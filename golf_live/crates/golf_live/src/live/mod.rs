@@ -10,12 +10,15 @@ mod dev;
 pub(crate) mod harness;
 pub(crate) mod headless;
 pub(crate) mod http;
+mod models;
 pub(crate) use http::confined;
 
 pub(crate) fn generation(project: &crate::project::Project) -> Option<String> {
     http::Status::read(&project.out()).map(|status| status.generation)
 }
+pub(crate) mod part_diff;
 mod progress;
+pub(crate) mod public_url;
 pub(crate) mod queue;
 pub(crate) mod site_push;
 mod stream;
@@ -52,11 +55,28 @@ const VIEWER_LEASE: Duration = Duration::from_secs(5);
 const MAX_PAGES: usize = 64;
 const MAX_PAGE_NAME: usize = 64;
 pub(crate) const MAX_TEXT: usize = 4000;
-/// Maximum UTF-8 bytes in a one-line history heading.
-pub(crate) const MAX_TITLE: usize = 120;
-/// Maximum UTF-8 bytes in a compact history summary.
-const MAX_HISTORY_SUMMARY: usize = 240;
-const MAX_QUESTIONS: usize = 12;
+/// The folder, in the live page's folder, of the placed parts' transfers that builds send while a
+/// page watches. The page reads them at `files/<sha256>`, as it reads posted files.
+pub(crate) const PARTS: &str = "parts";
+/// The most UTF-8 bytes of a placed part's target or path.
+const MAX_PART_NAME: usize = 512;
+/// The most `part_shown` records of one build or analysis.
+pub(crate) const MAX_PARTS: usize = 256;
+/// The most targets the history records for one build or analysis.
+pub(crate) const MAX_TARGETS: usize = 64;
+/// How old a placed part's transfer that no build of this page server sent must be before it is
+/// removed: one from an earlier page server.
+const ORPHAN_PART_AGE: Duration = Duration::from_secs(60 * 60);
+/// The most faces one `query` record names.
+const MAX_QUERY_FACES: usize = 256;
+/// The most UTF-8 bytes of a face id in a `query` record.
+const MAX_FACE_ID: usize = 128;
+/// The most UTF-8 bytes of a query's method.
+const MAX_QUERY_CALL: usize = 64;
+/// The most lines of a script's docstring that a command's record keeps.
+const MAX_ABOUT_LINES: usize = 2;
+/// The most characters of a script's docstring that a command's record keeps, `…` included.
+const MAX_ABOUT_CHARS: usize = 200;
 const WAIT_POLL: Duration = Duration::from_millis(100);
 /// How long a render waits for the page's capture. The page gives up after 20 seconds
 /// (`SAVED_CAPTURE_LIMIT_MS` in Cinema JS's `render-capture.js`), so its reason arrives first.
@@ -74,135 +94,233 @@ const OUTSIDE_PROJECT: &str = "the live page draws only saved models inside the 
 /// What `golf live open --no-browser` makes the headless live page's reason.
 pub(crate) const NO_BROWSER: &str = "golf live open --no-browser turned it off";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// A part a command placed, as its `part_shown` record gives it.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Dimension {
-    pub start: [f64; 3],
-    pub end: [f64; 3],
-    pub label: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct MeasurementSurface {
+pub(super) struct PartShown {
+    /// The build or analysis that placed it, as `begin` gave it.
+    pub entry: usize,
+    pub target: String,
     pub part: String,
-    pub face: String,
+    /// Its order within the command.
+    pub index: usize,
+    /// The size of its transfer.
+    pub bytes: u64,
+    /// Its location in the outermost assembly known so far: a 4x4 matrix, column by column.
+    pub location: [f64; 16],
+    /// The path of the earlier record this one supersedes, as its assembly was placed into
+    /// another.
+    pub replaces: Option<String>,
+    /// The input target whose saved model gave the part, where the command placed the part as that
+    /// model gave it and the target's saved model was built from the same one: the part is as the
+    /// saved model has it, so pages do not show it as being built.
+    pub input: Option<String>,
+    /// The SHA-256 of its transfer, in the parts folder.
+    pub blob: Option<String>,
+    /// Why its transfer is not sent: "too large".
+    pub skipped: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The kinds of change a `part_change` record gives.
+const PART_CHANGES: [&str; 6] = ["same", "moved", "changed", "new", "removed", "failed"];
+/// The most solids of a change whose faces a `part_change` record hides, and the most face ids.
+const MAX_HIDDEN_SOLIDS: usize = 256;
+const MAX_HIDDEN_FACES: usize = 8192;
+/// The most UTF-8 bytes of a `part_change` record's reasons.
+const MAX_REASON: usize = 400;
+
+/// Checks a `part_change` record's data (without its activity and target), as `part_diff` makes
+/// it.
+fn check_part_change(target: &str, data: &Value) -> io::Result<()> {
+    let bad = |what: &str| Err(invalid(format!("a part's change {what}")));
+    let Some(fields) = data.as_object() else {
+        return bad("is not an object");
+    };
+    let text = |value: &Value, most: usize| {
+        value
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= most)
+    };
+    let matrix = |value: &Value| {
+        value.as_array().is_some_and(|items| {
+            items.len() == 16 && items.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        })
+    };
+    if target.is_empty() || target.len() > MAX_PART_NAME || !text(&data["part"], MAX_PART_NAME) {
+        return bad(&format!(
+            "names a target and part of 1 to {MAX_PART_NAME} bytes"
+        ));
+    }
+    if !data["change"]
+        .as_str()
+        .is_some_and(|c| PART_CHANGES.contains(&c))
+    {
+        return bad(&format!("is one of {}", PART_CHANGES.join(", ")));
+    }
+    for (key, value) in fields {
+        let fits = match key.as_str() {
+            "part" | "change" => true,
+            "location" | "old_location" => matrix(value),
+            "of" | "blob" => value.as_str().is_some_and(crate::page::valid_sha),
+            "bytes" | "ignored" => value.as_u64().is_some(),
+            "added_mm3" | "removed_mm3" => value.as_f64().is_some_and(f64::is_finite),
+            "method" => matches!(value.as_str(), Some("exact" | "mesh")),
+            "reason" | "fallback" => text(value, MAX_REASON),
+            "hidden" => value.as_object().is_some_and(|solids| {
+                solids.len() <= MAX_HIDDEN_SOLIDS
+                    && solids
+                        .iter()
+                        .map(|(_, ids)| ids.as_array().map_or(0, Vec::len))
+                        .sum::<usize>()
+                        <= MAX_HIDDEN_FACES
+                    && solids.iter().all(|(name, ids)| {
+                        name.len() <= MAX_FACE_ID
+                            && ids
+                                .as_array()
+                                .is_some_and(|ids| ids.iter().all(|id| text(id, MAX_FACE_ID)))
+                    })
+            }),
+            _ => return bad(&format!("has no field {key}")),
+        };
+        if !fits {
+            return bad(&format!("has a {key} that is not valid"));
+        }
+    }
+    if data.get("blob").is_some() != data.get("bytes").is_some() {
+        return bad("has both a blob and its size, or neither");
+    }
+    Ok(())
+}
+
+/// A geometry query a command made, as its `query` record gives it.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Measurement {
-    pub surfaces: Vec<MeasurementSurface>,
-    pub field: Option<String>,
+pub(super) struct Query {
+    /// The build or analysis that made it, as `begin` gave it.
+    pub entry: usize,
+    pub target: String,
+    /// The part's path as its `part_shown` record gives it, else its name.
+    pub part: Option<String>,
+    /// The ids of the faces it selected or measured.
+    pub faces: Vec<String>,
+    /// The method, as `Class.method`.
+    pub call: String,
+    /// The script's `file:line` that made it.
+    pub line: String,
+    /// Its order within the command.
+    pub index: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum PresentationSection {
-    Active(ActiveSection),
-    Remove(RemoveSection),
+/// The activity ids of the `activity_finished` records among `records` (log records, each with
+/// `type` and `data`).
+pub(crate) fn finished_activities(records: &[Value]) -> std::collections::BTreeSet<u64> {
+    records
+        .iter()
+        .filter(|record| record["type"] == "activity_finished")
+        .filter_map(|record| record["data"]["activity"]["id"].as_u64())
+        .collect()
 }
 
+/// Whether a record of `kind` with `data` is a `part_shown` or `query` record of an activity in
+/// `finished`.
+pub(crate) fn streamed_by(
+    kind: &str,
+    data: &Value,
+    finished: &std::collections::BTreeSet<u64>,
+) -> bool {
+    matches!(kind, "part_shown" | "query")
+        && data["activity"]
+            .as_u64()
+            .is_some_and(|id| finished.contains(&id))
+}
+
+/// The type of the record that takes the place of a `part_shown` or `query` record that a send or
+/// a Site push leaves out. It keeps the left-out record's progress id, so pages see no gap in the
+/// ids and do not report missing records; pages do nothing with it.
+pub(crate) const LEFT_OUT: &str = "stream_left_out";
+
+/// The data of the record that takes the place of a left-out record with `data`: its activity and
+/// progress id.
+pub(crate) fn left_out(data: &Value) -> Value {
+    let mut out = json!({"activity": data["activity"]});
+    if let Some(progress) = data.get("progress_id") {
+        out["progress_id"] = progress.clone();
+    }
+    out
+}
+
+/// Records a build in the live page's log at `root` that sends a `part_shown` record for each
+/// of `parts` (path and transfer), and finishes where `finish`.
+#[cfg(test)]
+pub(crate) fn record_streamed_build(root: &std::path::Path, parts: &[(&str, &[u8])], finish: bool) {
+    let live = Live::new(Project::new(root));
+    live.load_log().expect("the log loads");
+    let entry = live
+        .before("build", &json!({}), None)
+        .expect("begin")
+        .expect("the build is recorded");
+    let folder = live.project.out().join(PARTS);
+    fs::create_dir_all(&folder).expect("parts folder");
+    for (index, (path, transfer)) in parts.iter().enumerate() {
+        let blob = site_push::sha256_hex(transfer);
+        fs::write(folder.join(&blob), transfer).expect("store the transfer");
+        let mut location = [0.0; 16];
+        location[0] = 1.0;
+        location[5] = 1.0;
+        location[10] = 1.0;
+        location[15] = 1.0;
+        live.part_shown(PartShown {
+            entry,
+            target: "stand".into(),
+            part: (*path).into(),
+            index,
+            bytes: transfer.len() as u64,
+            location,
+            replaces: None,
+            input: None,
+            blob: Some(blob),
+            skipped: None,
+        })
+        .expect("the part is recorded");
+    }
+    if finish {
+        let mut outcome = Outcome {
+            value: json!({"artifact": "stand", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        live.after(Some(entry), &mut outcome, &AtomicBool::new(false));
+    }
+}
+
+/// The placed parts a build or analysis sent while it ran.
+#[derive(Clone, Default)]
+struct Streamed {
+    /// How many `part_shown` records it has.
+    parts: usize,
+    /// How many `query` records it has.
+    queries: usize,
+    /// The transfers they name, in the parts folder.
+    blobs: std::collections::BTreeSet<String>,
+    /// The latest record of each part, in the order they came: a later record for the same part,
+    /// or one that names it in `replaces`, takes the earlier one's place. At most [`MAX_PARTS`].
+    shown: Vec<Value>,
+}
+
+/// A named cut of a command's view, as Cinema JS's presenter reads it: a render's section planes
+/// are `render-1` to `render-3`, combined with `union`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActiveSection {
     pub name: String,
     pub plane: [f64; 4],
     #[serde(default)]
-    pub handle: SectionHandle,
-    #[serde(default)]
-    pub show: bool,
-    #[serde(default)]
     pub ghost: bool,
-    #[serde(default)]
-    pub hatch: bool,
     #[serde(default)]
     pub union: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub models: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum SectionHandle {
-    Enabled(bool),
-    Mode(SectionHandleMode),
-}
-
-impl Default for SectionHandle {
-    fn default() -> Self {
-        Self::Enabled(false)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SectionHandleMode {
-    Translate,
-    Rotate,
-    Both,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveSection {
-    pub name: String,
-    #[serde(deserialize_with = "RemoveSection::read_remove")]
-    pub remove: bool,
-}
-
-impl RemoveSection {
-    fn read_remove<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-        if bool::deserialize(deserializer)? {
-            Ok(true)
-        } else {
-            Err(serde::de::Error::custom(SectionError::Remove))
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FeatureSection {
-    pub planes: Vec<[f64; 4]>,
-    pub ghost: bool,
-}
-
-#[derive(Debug, thiserror::Error)]
-enum SectionError {
-    #[error("sections takes at most eight named entries")]
-    TooMany,
-    #[error("section names must contain 1–64 UTF-8 bytes and must not start with __")]
-    Name,
-    #[error("duplicate section name: {0}")]
-    Duplicate(String),
-    #[error("section {0} needs a finite plane with a nonzero normal")]
-    Plane(String),
-    #[error("section removal requires remove: true")]
-    Remove,
-    #[error("section models must be nonempty viewer model names, not CAD part names")]
-    Models,
-    #[error("show_features takes at most three planes")]
-    FeatureLimit,
-    #[error("feature_section is internal; use show_features or named sections")]
-    Internal,
-}
-
-impl From<SectionError> for io::Error {
-    fn from(error: SectionError) -> Self {
-        Self::new(io::ErrorKind::InvalidInput, error)
-    }
-}
-
-impl PresentationSection {
-    fn name(&self) -> &str {
-        match self {
-            Self::Active(section) => &section.name,
-            Self::Remove(section) => &section.name,
-        }
-    }
-}
-
+/// What a command's record shows: the parts, faces and view that golf found for it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presentation {
@@ -212,9 +330,7 @@ pub struct Presentation {
     pub faces: Vec<String>,
     pub view: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sections: Vec<PresentationSection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feature_section: Option<FeatureSection>,
+    pub sections: Vec<ActiveSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub show_features: Vec<FeatureSelection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -225,111 +341,19 @@ pub struct Presentation {
     pub frame: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_view: Option<View>,
-    pub annotation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    // Retained when reading old logs; new calls use measurement.
-    #[serde(default)]
-    pub dimensions: Vec<Dimension>,
-    pub measurement: Option<Measurement>,
 }
 
-impl Presentation {
-    pub(crate) fn validate(&self) -> io::Result<()> {
-        if !self.dimensions.is_empty() {
-            return Err(invalid(
-                "use measurement.surfaces with CAD face IDs instead of dimension endpoints",
-            ));
-        }
-        if let Some(m) = &self.measurement {
-            const MAX_SURFACES: usize = 2;
-            if m.surfaces.is_empty()
-                || m.surfaces.len() > MAX_SURFACES
-                || m.surfaces
-                    .iter()
-                    .any(|s| s.part.trim().is_empty() || s.face.trim().is_empty())
-            {
-                return Err(invalid("measurement needs one or two named CAD surfaces"));
-            }
-        }
-        if self.view.as_deref().is_some_and(|v| {
-            !["front", "back", "left", "right", "top", "bottom", "iso"].contains(&v)
-        }) {
-            return Err(invalid(
-                "view must be front, back, left, right, top, bottom or iso",
-            ));
-        }
-        if !self.faces.is_empty() && self.parts.len() != 1 {
-            return Err(invalid("face IDs require exactly one named part"));
-        }
-        if !self.frame.is_empty() && self.frame_box.is_some() {
-            return Err(invalid("give frame or frame_box, not both"));
-        }
-        if self.show_features.len() > MAX_SECTION_PLANES
-            || self
-                .feature_section
-                .as_ref()
-                .is_some_and(|section| section.planes.len() > MAX_SECTION_PLANES)
-        {
-            return Err(SectionError::FeatureLimit.into());
-        }
-        let valid_plane = |plane: &[f64; 4]| {
-            plane.iter().all(|value| value.is_finite())
-                && plane[..3].iter().any(|&value| value != 0.0)
-        };
-        if self
-            .feature_section
-            .as_ref()
-            .is_some_and(|section| section.planes.iter().any(|plane| !valid_plane(plane)))
-        {
-            return Err(SectionError::Plane("feature_section".into()).into());
-        }
-        if self.sections.len() > MAX_PRESENTATION_SECTIONS {
-            return Err(SectionError::TooMany.into());
-        }
-        let mut names = std::collections::HashSet::new();
-        self.sections.iter().try_for_each(|section| {
-            let name = section.name();
-            if name.is_empty() || name.len() > MAX_SECTION_NAME || name.starts_with("__") {
-                return Err(SectionError::Name.into());
-            }
-            if !names.insert(name) {
-                return Err(SectionError::Duplicate(name.into()).into());
-            }
-            match section {
-                PresentationSection::Active(section) => {
-                    if !valid_plane(&section.plane) {
-                        return Err(SectionError::Plane(name.into()).into());
-                    }
-                    // Membership is checked against the viewer's shown models by the presenter.
-                    if section
-                        .models
-                        .as_ref()
-                        .is_some_and(|models| models.iter().any(String::is_empty))
-                    {
-                        return Err(SectionError::Models.into());
-                    }
-                }
-                PresentationSection::Remove(section) if !section.remove => {
-                    return Err(SectionError::Remove.into());
-                }
-                PresentationSection::Remove(_) => {}
-            }
-            Ok(())
-        })
-    }
-}
-
-const MAX_SECTION_PLANES: usize = 3;
-const MAX_PRESENTATION_SECTIONS: usize = 8;
-const MAX_SECTION_NAME: usize = 64;
 /// Maximum size of one live selection record, in bytes.
 const MAX_SELECTION_BYTES: usize = 1_048_576;
 /// Maximum total selected targets, hidden targets, revision states, faces, references and sections.
 const MAX_SELECTION_ENTRIES: usize = 4096;
 const MAX_SELECTION_SECTIONS: usize = 8;
+/// Longest section name, in UTF-8 bytes.
+const MAX_SECTION_NAME: usize = 64;
 /// Rounding allowance for the squared length of a serialized unit normal.
 const SELECTION_NORMAL_ROUNDING: f64 = 1e-12;
 
@@ -601,28 +625,182 @@ fn valid_selection(selection: &Value) -> bool {
     })
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum QuestionOption {
-    Text(String),
-    Visual {
-        label: String,
-        presentation: Box<Presentation>,
-    },
+/// A script's module docstring as a command's record keeps it: the lines of its first paragraph,
+/// trimmed, at most [`MAX_ABOUT_LINES`] of them and [`MAX_ABOUT_CHARS`] characters, the last of
+/// which is `…` where it was cut. `None` when nothing is left.
+pub(crate) fn about(docstring: &str) -> Option<String> {
+    let text = docstring
+        .trim()
+        .lines()
+        .map(str::trim)
+        .take_while(|line| !line.is_empty())
+        .take(MAX_ABOUT_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return None;
+    }
+    match text.char_indices().nth(MAX_ABOUT_CHARS) {
+        Some(_) => {
+            let end = text
+                .char_indices()
+                .nth(MAX_ABOUT_CHARS - 1)
+                .map_or(text.len(), |(end, _)| end);
+            Some(format!("{}…", text[..end].trim_end()))
+        }
+        None => Some(text),
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Whether a script's module docstring asks the user a question: its whole text, trimmed, ends with
+/// `?`. The record keeps only [`about`] of it, which may be cut before the question mark.
+pub(crate) fn asks(docstring: &str) -> bool {
+    docstring.trim_end().ends_with('?')
+}
+
+/// Where a target of a build or analysis is.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetState {
+    /// Not resolved yet.
+    Queued,
+    /// Resolving now.
+    Building,
+    /// Its saved value was valid, or no target that needs it had to run.
+    Reused,
+    /// Its script ran.
+    Built,
+    /// It was resolving when the run failed.
+    Failed,
+    /// The run failed before it was resolved.
+    Skipped,
+}
+
+impl TargetState {
+    /// Whether the target is done with: reused, built, failed or skipped.
+    fn finished(self) -> bool {
+        !matches!(self, TargetState::Queued | TargetState::Building)
+    }
+}
+
+/// One target of a build or analysis in the history: [`MAX_TARGETS`] at most per run.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TargetProgress {
+    pub target: String,
+    pub state: TargetState,
+    /// When it last started building, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+    /// When it was reused, built, failed or skipped, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<u64>,
+}
+
+/// A target that changed state, as the command that runs the build sends it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Question {
-    pub title: Option<String>,
-    pub text: String,
-    #[serde(default)]
-    pub links: BTreeMap<String, Presentation>,
-    #[serde(default)]
-    pub options: Vec<QuestionOption>,
-    pub presentation: Option<Presentation>,
-    #[serde(default)]
-    pub answer: Option<String>,
+pub(crate) struct TargetChange {
+    pub target: String,
+    pub state: TargetState,
+}
+
+/// Applies `changes` made at `time` to a run's targets, and gives the indexes of those that
+/// changed. A new target past [`MAX_TARGETS`], or with a name longer than [`MAX_PART_NAME`], is
+/// left out; a target built or failed keeps that state.
+fn apply_targets(
+    targets: &mut Vec<TargetProgress>,
+    changes: &[TargetChange],
+    time: u64,
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    for change in changes {
+        let index = match targets.iter().position(|t| t.target == change.target) {
+            Some(index) => index,
+            None if targets.len() < MAX_TARGETS && change.target.len() <= MAX_PART_NAME => {
+                targets.push(TargetProgress {
+                    target: change.target.clone(),
+                    state: TargetState::Queued,
+                    started: None,
+                    finished: None,
+                });
+                changed.push(targets.len() - 1);
+                targets.len() - 1
+            }
+            None => continue,
+        };
+        let target = &mut targets[index];
+        if target.state == change.state
+            || matches!(target.state, TargetState::Built | TargetState::Failed)
+        {
+            continue;
+        }
+        if !changed.contains(&index) {
+            changed.push(index);
+        }
+        target.state = change.state;
+        match change.state {
+            TargetState::Queued => {
+                target.started = None;
+                target.finished = None;
+            }
+            TargetState::Building => {
+                target.started = Some(time);
+                target.finished = None;
+            }
+            TargetState::Reused
+            | TargetState::Built
+            | TargetState::Failed
+            | TargetState::Skipped => {
+                target.started.get_or_insert(time);
+                target.finished = Some(time);
+            }
+        }
+    }
+    changed
+}
+
+/// Sets the targets of a finished build or analysis from its result, at `time`: the result's
+/// `targets` (the worker's trace, `built` or `hit` for each target it resolved) decide the states,
+/// also where the run reported none as it went. A target the trace leaves out that is still
+/// queued or building is reused where the run succeeded; where it failed, the one building
+/// failed and the ones queued were skipped.
+fn finish_targets(targets: &mut Vec<TargetProgress>, result: &Value, error: bool, time: u64) {
+    let traced: Vec<TargetChange> = result["targets"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !name.starts_with("snapshot:"))
+        .map(|(name, trace)| TargetChange {
+            target: name.clone(),
+            state: match trace["status"].as_str() {
+                Some("built") => TargetState::Built,
+                _ => TargetState::Reused,
+            },
+        })
+        .collect();
+    for change in &traced {
+        // The trace says what happened, whatever the run reported as it went.
+        if let Some(target) = targets
+            .iter_mut()
+            .find(|t| t.target == change.target && t.state != change.state)
+        {
+            target.state = TargetState::Queued;
+        }
+    }
+    apply_targets(targets, &traced, time);
+    let rest: Vec<_> = targets
+        .iter()
+        .filter(|t| !t.state.finished())
+        .map(|t| TargetChange {
+            target: t.target.clone(),
+            state: match (error, t.state) {
+                (false, _) => TargetState::Reused,
+                (true, TargetState::Building) => TargetState::Failed,
+                (true, _) => TargetState::Skipped,
+            },
+        })
+        .collect();
+    apply_targets(targets, &rest, time);
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -633,10 +811,19 @@ pub struct Activity {
     pub finished: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    /// What the command's script says it does: [`about`] of its module docstring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Whether the script's whole module docstring asks the user a question ([`asks`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
     pub arguments: Value,
     pub result: Option<Value>,
     pub error: bool,
     pub presentation: Presentation,
+    /// The targets a build or analysis resolved, in the order it named them, with their states.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<TargetProgress>,
     /// Whether the render waits for the page's capture. A restored record never waits.
     #[serde(
         default,
@@ -653,52 +840,17 @@ pub struct Activity {
     pub headless_capture: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Thread {
-    pub id: usize,
-    /// The agent session that opened it, on the page `golf live` serves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    pub title: Option<String>,
-    #[serde(default)]
-    pub auto_opened: bool,
-    pub history_summary: Option<String>,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ask_in_chat: bool,
-    #[serde(default)]
-    pub links: BTreeMap<String, Presentation>,
-    #[serde(default)]
-    pub closing_links: BTreeMap<String, Presentation>,
-    pub started: u64,
-    pub closed: Option<u64>,
-    pub presentation: Option<Presentation>,
-    pub summary: Option<String>,
-    pub closing_presentation: Option<Presentation>,
-    pub questions: Vec<Question>,
-    pub activity: Vec<Activity>,
-}
-
-/// An answer the user sent to a question on the page.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct PageAnswer {
-    thread: usize,
-    question: usize,
-    question_text: String,
-    option: Option<String>,
-    answer: String,
-}
-
-/// What `live.jsonl` keeps: the threads, the answers, and the page's events for the agent.
+/// What `live.jsonl` keeps: the commands, oldest first, the posts, and the latest `part_change`
+/// records of each target's latest run.
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Saved {
-    threads: Vec<Thread>,
+    activities: Vec<Activity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     posts: Vec<Value>,
+    /// Each one's data, as [`progress::keep_part_changes`] keeps them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    events: Vec<wake::PageEvent>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    confirmed: Vec<wake::Confirmation>,
+    part_changes: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress_id: Option<u64>,
 }
@@ -715,23 +867,22 @@ struct Seen {
 
 #[derive(Clone, Default)]
 struct State {
-    threads: Vec<Thread>,
+    /// The commands, oldest first; each one's id is its index.
+    activities: Vec<Activity>,
     posts: Vec<Value>,
-    active: Option<usize>,
     enabled: bool,
     /// When a page that is not headless last said it is open.
     ready: Option<Instant>,
     /// The pages open within [`VIEWER_LEASE`], by the name each sends with its readiness.
     pages: BTreeMap<String, Seen>,
-    acknowledgements: Value,
     displayed_models: Option<BTreeMap<String, String>>,
     renderer_stage: Option<crate::renderer_stage::RendererStage>,
     renderer_revision: u64,
     renderer_delivered: BTreeMap<(String, String), u64>,
-    /// The renders waiting for the page's capture, by thread and activity.
-    awaited: std::collections::BTreeSet<(usize, usize)>,
+    /// The renders waiting for the page's capture, by activity.
+    awaited: std::collections::BTreeSet<usize>,
     /// The captures that came for them.
-    captures: BTreeMap<(usize, usize), Capture>,
+    captures: BTreeMap<usize, Capture>,
     /// The page server `golf live` runs, where the agent is woken rather than waiting.
     wake: Option<wake::Wake>,
     /// golf's own headless browser.
@@ -740,8 +891,12 @@ struct State {
     selection_at: u64,
     selection_revision: u64,
     selection_delivered: BTreeMap<(String, String), u64>,
-    /// Events and confirmations restored before the live process attaches.
-    kept: (Vec<wake::PageEvent>, Vec<wake::Confirmation>),
+    /// The placed parts each build or analysis sent, by activity.
+    streamed: BTreeMap<usize, Streamed>,
+    /// The latest `model_state` record of each saved model that is not current.
+    model_states: BTreeMap<String, Value>,
+    /// The targets whose last build, recorded here, failed or was not valid.
+    model_problems: BTreeMap<String, models::Problem>,
 }
 
 #[derive(Clone, Default)]
@@ -781,6 +936,8 @@ pub struct Live {
     log: Mutex<progress::Log>,
     changed: Condvar,
     endpoint: Mutex<Option<String>>,
+    /// The address the user's browser uses, where a forwarder passes it on to `endpoint`.
+    public_url: Mutex<Option<public_url::PublicUrl>>,
     pub(super) generation: String,
     agent_token: String,
     assets: Mutex<Option<std::path::PathBuf>>,
@@ -801,23 +958,29 @@ pub struct Live {
     pub(crate) site_push: site_push::SitePush,
     /// The thread that runs golf's headless browser.
     browser_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The comparisons of the parts watched builds change with the saved models before them.
+    pub(crate) diffs: Arc<part_diff::Diffs>,
+    /// The data of the `part_change` records the log keeps, as [`progress::keep_part_changes`]
+    /// keeps them. Locked after the state and the log.
+    part_changes: Mutex<Vec<Value>>,
+    /// Wakes the thread that watches the saved models' files, while it runs.
+    models_wake: Mutex<Option<std::sync::mpsc::Sender<models::Wake>>>,
 }
 
 pub(crate) struct RuntimeAssets {
     pub folder: std::path::PathBuf,
 }
 
-/// The live page's own files beside `live.html`, which every copy of the page ships with the
-/// runtime: `golf page prepare` and the ChatGPT Site install.
-pub(crate) const PAGE_FILES: [&str; 8] = [
-    "live.js",
-    "live.css",
-    "report-style.css",
-    "revisions.js",
-    "version-list.js",
-    "system-playback.js",
+/// The page's own files beside `stage.html`, which every copy of the page ships with the runtime:
+/// `golf page prepare` and the ChatGPT Site install.
+pub(crate) const PAGE_FILES: [&str; 7] = [
     "selection.js",
     "render-capture.js",
+    "camera-move.js",
+    "live-scan.js",
+    "follow.js",
+    "history.js",
+    "model-state.js",
 ];
 
 pub(crate) fn runtime_file_names() -> impl Iterator<Item = &'static str> {
@@ -850,13 +1013,15 @@ pub(crate) fn static_snapshot(project: &Project) -> io::Result<Value> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, progress::Log::default()),
         Err(e) => return Err(e),
     };
-    let threads = saved.as_ref().map_or_else(Vec::new, |s| s.threads.clone());
+    let activities = saved
+        .as_ref()
+        .map_or_else(Vec::new, |s| s.activities.clone());
     let posts = saved.as_ref().map_or_else(Vec::new, |s| s.posts.clone());
+    let part_changes = saved.map_or_else(Vec::new, |s| s.part_changes);
     Ok(json!({
-        "threads": threads,
+        "activities": activities,
         "posts": posts,
-        "events": [],
-        "agent": null,
+        "part_changes": part_changes,
         "progress_id": log.id(),
     }))
 }
@@ -954,12 +1119,21 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 impl Live {
     pub fn new(project: Project) -> Arc<Self> {
+        let diffs = Arc::new(part_diff::Diffs::new(project.clone()));
+        Self::with_diffs(project, diffs)
+    }
+
+    /// A page server whose parts are compared by `diffs`.
+    pub(crate) fn with_diffs(project: Project, diffs: Arc<part_diff::Diffs>) -> Arc<Self> {
         Arc::new(Self {
+            diffs,
+            part_changes: Mutex::new(Vec::new()),
             project,
             state: Mutex::new(State::default()),
             log: Mutex::new(progress::Log::default()),
             changed: Condvar::new(),
             endpoint: Mutex::new(None),
+            public_url: Mutex::new(None),
             generation: http::random_hex(16),
             agent_token: http::random_hex(16),
             assets: Mutex::new(None),
@@ -973,7 +1147,21 @@ impl Live {
             duplicate_waiting: Mutex::new(None),
             site_push: site_push::SitePush::default(),
             browser_thread: Mutex::new(None),
+            models_wake: Mutex::new(None),
         })
+    }
+
+    /// Compares the parts runs change from now on and records what changed (`part_change`): for
+    /// the server and `golf page send`, not a process that records one command.
+    pub(crate) fn compare_parts(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.diffs.connect(Arc::new(move |run, target, data| {
+            if let Some(live) = me.upgrade()
+                && let Err(error) = live.part_change(run, target, data)
+            {
+                eprintln!("golf live: recording a part's change: {error}");
+            }
+        }));
     }
 
     pub(super) fn check_agent_token(&self, body: &Value) -> io::Result<()> {
@@ -1026,16 +1214,11 @@ impl Live {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn saved(state: &State) -> Saved {
-        let (events, confirmed) = state.wake.as_ref().map_or_else(
-            || state.kept.clone(),
-            |w| (w.events.clone(), w.confirmed.clone()),
-        );
+    fn saved(state: &State, part_changes: Vec<Value>) -> Saved {
         Saved {
-            threads: state.threads.clone(),
+            activities: state.activities.clone(),
             posts: state.posts.clone(),
-            events,
-            confirmed,
+            part_changes,
             progress_id: None,
         }
     }
@@ -1044,19 +1227,21 @@ impl Live {
         &self,
         previous: &State,
         state: &State,
-        mut events: Vec<(&'static str, Value)>,
+        events: Vec<(&'static str, Value)>,
     ) -> io::Result<()> {
         fs::create_dir_all(self.project.out())?;
         let path = self.project.out().join("live.jsonl");
         let mut log = calls::lock(&self.log);
+        let mut part_changes = calls::lock(&self.part_changes);
         if log.id() == 0 {
-            log.checkpoint(&path, Self::saved(previous))?;
+            log.checkpoint(&path, Self::saved(previous, part_changes.clone()))?;
         }
-        events.extend(progress::changed_events(
-            &Self::saved(previous),
-            &Self::saved(state),
-        ));
-        log.append(&path, events, Self::saved(state))?;
+        let mut next = part_changes.clone();
+        for (kind, data) in &events {
+            progress::keep_part_changes(&mut next, kind, data);
+        }
+        log.append(&path, events, Self::saved(state, next.clone()))?;
+        *part_changes = next;
         self.changed.notify_all();
         Ok(())
     }
@@ -1080,14 +1265,9 @@ impl Live {
         calls::lock(&self.log).later(cursor)
     }
 
-    fn publish_phase(&self, entry: (usize, usize), phase: &str) {
-        let (thread, activity) = entry;
+    fn publish_phase(&self, entry: usize, phase: &str) {
         let mut state = self.state();
-        let Some(item) = state
-            .threads
-            .get_mut(thread)
-            .and_then(|t| t.activity.get_mut(activity))
-        else {
+        let Some(item) = state.activities.get(entry) else {
             return;
         };
         if item.finished.is_some() {
@@ -1098,20 +1278,333 @@ impl Live {
             return;
         }
         let previous = state.clone();
-        state.threads[thread].activity[activity].phase = Some(phase.clone());
+        state.activities[entry].phase = Some(phase.clone());
         if let Err(error) = self.save_events(
             &previous,
             &state,
-            vec![(
-                "activity_phase",
-                json!({"thread":state.threads[thread].id,
-                "activity":state.threads[thread].activity[activity].id,"phase":phase}),
-            )],
+            vec![("activity_phase", json!({"activity":entry,"phase":phase}))],
         ) {
-            state.threads[thread].activity[activity].phase =
-                previous.threads[thread].activity[activity].phase.clone();
+            state.activities[entry].phase = previous.activities[entry].phase.clone();
             eprintln!("golf live: recording phase: {error}");
         }
+    }
+
+    /// Records the targets of a build or analysis, run in its own process, that changed state,
+    /// whether or not a page watches, on the activity: the history lists them after a reload too.
+    /// The record, `activity_targets`, gives only the targets that changed.
+    fn publish_targets(&self, entry: usize, changes: &[TargetChange]) {
+        let mut state = self.state();
+        let previous = state.clone();
+        let Some(item) = state
+            .activities
+            .get_mut(entry)
+            .filter(|item| item.finished.is_none())
+        else {
+            return;
+        };
+        let changed = apply_targets(&mut item.targets, changes, now());
+        if changed.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = changed.iter().map(|&index| &item.targets[index]).collect();
+        let event = (
+            "activity_targets",
+            json!({"activity":entry,"targets":targets}),
+        );
+        if let Err(error) = self.save_events(&previous, &state, vec![event]) {
+            state.activities[entry].targets = previous.activities[entry].targets.clone();
+            eprintln!("golf live: recording targets: {error}");
+        }
+    }
+
+    /// Records a part that a build or analysis, run in its own process, placed while a page
+    /// watched. Its transfer must be in the parts folder already.
+    fn part_shown(&self, shown: PartShown) -> io::Result<()> {
+        let too_long = |text: &str| text.len() > MAX_PART_NAME;
+        if too_long(&shown.target)
+            || too_long(&shown.part)
+            || shown.replaces.as_deref().is_some_and(too_long)
+            || shown.input.as_deref().is_some_and(too_long)
+        {
+            return Err(invalid(format!(
+                "a part's target, path, input and replaced path have at most {MAX_PART_NAME} bytes"
+            )));
+        }
+        match (&shown.blob, &shown.skipped) {
+            (Some(blob), None) => {
+                let stored = crate::page::valid_sha(blob)
+                    .then(|| fs::metadata(self.project.out().join(PARTS).join(blob)).ok())
+                    .flatten();
+                if !stored.is_some_and(|meta| meta.is_file() && meta.len() == shown.bytes) {
+                    return Err(invalid(
+                        "the part's transfer is not in the live page's parts folder",
+                    ));
+                }
+            }
+            (None, Some(skipped)) if skipped == "too large" => {}
+            _ => return Err(invalid("a part has a blob, or is skipped as too large")),
+        }
+        let mut data = json!({"target": shown.target, "part": shown.part, "index": shown.index,
+            "bytes": shown.bytes, "location": shown.location});
+        if let Some(replaces) = &shown.replaces {
+            data["replaces"] = json!(replaces);
+        }
+        if let Some(input) = &shown.input {
+            data["input"] = json!(input);
+        }
+        match (&shown.blob, shown.skipped) {
+            (Some(blob), _) => data["blob"] = json!(blob),
+            (_, skipped) => data["skipped"] = json!(skipped),
+        }
+        let entry = shown.entry;
+        let compare = shown.blob.clone().map(|blob| {
+            (
+                shown.target.clone(),
+                shown.part.clone(),
+                blob,
+                shown.replaces.clone(),
+            )
+        });
+        let location = shown.location;
+        self.record_streamed(entry, "part_shown", data, |state, record| {
+            let streamed = state.streamed.entry(entry).or_default();
+            if streamed.parts >= MAX_PARTS {
+                return Err(invalid(format!(
+                    "a build or analysis sends at most {MAX_PARTS} parts"
+                )));
+            }
+            streamed.parts += 1;
+            streamed.blobs.extend(shown.blob);
+            streamed.shown.retain(|earlier| {
+                earlier["part"] != record["part"]
+                    && record
+                        .get("replaces")
+                        .is_none_or(|replaces| earlier["part"] != *replaces)
+            });
+            streamed.shown.push(record.clone());
+            Ok(())
+        })?;
+        if let (Some((target, part, blob, replaces)), Some(run)) = (compare, self.run_ids(entry)) {
+            self.diffs
+                .sent(run, &target, &part, &blob, location, replaces.as_deref());
+        }
+        Ok(())
+    }
+
+    /// The activity id of the command at `entry`, while it runs.
+    fn run_ids(&self, entry: usize) -> Option<usize> {
+        let state = self.state();
+        let item = state.activities.get(entry)?;
+        item.finished.is_none().then_some(item.id)
+    }
+
+    /// Keeps the saved models as they are before the build or analysis at `entry`, which a page
+    /// watches, for the parts it changes to be compared with.
+    pub(super) fn keep_models(&self, entry: usize) {
+        let Some(run) = self.run_ids(entry) else {
+            return;
+        };
+        if let Err(error) = part_diff::keep_models(&self.project, run) {
+            eprintln!("golf live: could not keep the saved models before the build: {error}");
+        }
+    }
+
+    /// Records what a part of run `run` (its activity id) changed, as `part_diff` found. It may
+    /// come after the run ended. A change the record cannot hold is recorded as `failed`, with why.
+    pub(crate) fn part_change(&self, run: usize, target: &str, mut data: Value) -> io::Result<()> {
+        if let Err(error) = check_part_change(target, &data) {
+            let reason = part_diff::cut(
+                format!("the change does not fit its record: {error}"),
+                MAX_REASON,
+            );
+            let mut failed = json!({"part": data["part"], "change": "failed", "reason": reason});
+            if let Some(location) = data.get("location") {
+                failed["location"] = location.clone();
+            }
+            data = failed;
+            check_part_change(target, &data)?;
+        }
+        let mut state = self.state();
+        let item = state
+            .activities
+            .get(run)
+            .ok_or_else(|| invalid("the page has no such command"))?;
+        if !matches!(item.tool.as_str(), "build" | "analyse") {
+            return Err(invalid("only builds and analyses change parts"));
+        }
+        data["activity"] = json!(run);
+        data["target"] = json!(target);
+        let state = &mut *state;
+        self.save_events(state, state, vec![("part_change", data)])
+    }
+
+    /// Records a geometry query that a build or analysis, run in its own process, made while a
+    /// page watched.
+    fn query(&self, query: Query) -> io::Result<()> {
+        if query.target.len() > MAX_PART_NAME
+            || query
+                .part
+                .as_ref()
+                .is_some_and(|part| part.len() > MAX_PART_NAME)
+            || query.line.len() > MAX_PART_NAME
+        {
+            return Err(invalid(format!(
+                "a query's target, part and line have at most {MAX_PART_NAME} bytes"
+            )));
+        }
+        if query.call.is_empty() || query.call.len() > MAX_QUERY_CALL {
+            return Err(invalid(format!(
+                "a query's call has 1 to {MAX_QUERY_CALL} bytes"
+            )));
+        }
+        if query.faces.len() > MAX_QUERY_FACES
+            || query
+                .faces
+                .iter()
+                .any(|face| face.is_empty() || face.len() > MAX_FACE_ID)
+        {
+            return Err(invalid(format!(
+                "a query has at most {MAX_QUERY_FACES} faces, each id of 1 to {MAX_FACE_ID} bytes"
+            )));
+        }
+        let data = json!({"target": query.target, "part": query.part, "faces": query.faces,
+            "call": query.call, "line": query.line, "index": query.index});
+        self.record_streamed(query.entry, "query", data, |state, _| {
+            state.streamed.entry(query.entry).or_default().queries += 1;
+            Ok(())
+        })
+    }
+
+    /// Removes the placed parts' transfers that only finished builds and analyses sent, and those
+    /// no build of this page server sent that are older than [`ORPHAN_PART_AGE`]. Transfers that
+    /// a running command sent, or a kept `part_change` record names, stay.
+    fn remove_finished_parts(&self) {
+        let (finished, kept) = {
+            let mut state = self.state();
+            let done = |state: &State, entry: usize| {
+                state
+                    .activities
+                    .get(entry)
+                    .is_none_or(|item| item.finished.is_some())
+            };
+            let ended = state
+                .streamed
+                .keys()
+                .copied()
+                .filter(|&entry| done(&state, entry) && !self.diffs.holds(entry))
+                .collect::<Vec<_>>();
+            let finished = ended
+                .iter()
+                .filter_map(|entry| state.streamed.remove(entry))
+                .flat_map(|streamed| streamed.blobs)
+                .collect::<std::collections::BTreeSet<_>>();
+            // The change transfers the kept `part_change` records name stay too.
+            let changes = calls::lock(&self.part_changes)
+                .iter()
+                .filter_map(|change| change["blob"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            let kept = state
+                .streamed
+                .values()
+                .flat_map(|streamed| streamed.blobs.iter().cloned())
+                .chain(changes)
+                .collect::<std::collections::BTreeSet<_>>();
+            (finished, kept)
+        };
+        let folder = self.project.out().join(PARTS);
+        let Ok(entries) = fs::read_dir(&folder) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kept.contains(&name) {
+                continue;
+            }
+            let orphan = || {
+                entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > ORPHAN_PART_AGE)
+            };
+            if (finished.contains(&name) || orphan())
+                && let Err(error) = fs::remove_file(entry.path())
+            {
+                eprintln!("golf live: could not remove the placed part {name}: {error}");
+            }
+        }
+    }
+
+    /// Records `data`, with the activity id of `entry` added, as a record of `kind` that a build
+    /// or analysis run in its own process sends while it runs. One that arrives after its command
+    /// finished is not recorded.
+    fn record_streamed(
+        &self,
+        entry: usize,
+        kind: &'static str,
+        mut data: Value,
+        count: impl FnOnce(&mut State, &Value) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut state = self.state();
+        let item = state
+            .activities
+            .get(entry)
+            .ok_or_else(|| invalid("the page has no such command"))?;
+        if !matches!(item.tool.as_str(), "build" | "analyse") {
+            return Err(invalid(
+                "only builds and analyses send parts and queries while they run",
+            ));
+        }
+        if item.finished.is_some() {
+            return Ok(());
+        }
+        data["activity"] = json!(item.id);
+        count(&mut state, &data)?;
+        self.save_events(&state, &state, vec![(kind, data)])
+    }
+
+    /// Records a `model_state` record for each saved model in `next` (each model's record, as
+    /// [`models::Watch::states`] gives them) whose state changed, and keeps the latest of each that
+    /// is not current. A model that is gone gets a current record.
+    fn publish_model_states(&self, next: BTreeMap<String, Value>) {
+        let mut state = self.state();
+        let mut events = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (model, record) in next {
+            let current = record["state"] == "current";
+            let changed = match state.model_states.get(&model) {
+                Some(before) => *before != record,
+                None => !current,
+            };
+            if changed {
+                events.push(("model_state", record.clone()));
+            }
+            if !current {
+                kept.insert(model, record);
+            }
+        }
+        for model in state.model_states.keys() {
+            if !kept.contains_key(model) && !events.iter().any(|(_, r)| r["model"] == **model) {
+                events.push((
+                    "model_state",
+                    json!({"model": model, "state": "current", "fingerprint": null}),
+                ));
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        state.model_states = kept;
+        if let Err(error) = self.save_events(&state, &state, events) {
+            eprintln!("golf live: recording model states: {error}");
+        }
+    }
+
+    /// The `model_state` records kept: the latest of each saved model that is not current.
+    #[cfg(test)]
+    pub(crate) fn model_states(&self) -> Vec<Value> {
+        self.state().model_states.values().cloned().collect()
     }
 
     fn start(self: &Arc<Self>) -> io::Result<Option<String>> {
@@ -1126,9 +1619,23 @@ impl Live {
         self.start_with_assets(assets, error, &mut endpoint)
     }
 
-    /// Starts the live page and gives its URL.
+    /// Starts the live page and gives its URL on 127.0.0.1.
     pub fn open_page(self: &Arc<Self>) -> io::Result<Option<String>> {
         self.start()
+    }
+
+    pub(crate) fn public_url(&self) -> Option<public_url::PublicUrl> {
+        self.public_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Makes the page server also take browser requests for `url`, and publishes it with the
+    /// routes once the server runs.
+    pub(crate) fn set_public_url(&self, url: public_url::PublicUrl) -> io::Result<()> {
+        *self.public_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(url.clone());
+        http::publish_public_url(&self.project.out(), &self.generation, url)
     }
 
     pub fn assets(&self) -> io::Result<std::path::PathBuf> {
@@ -1142,7 +1649,6 @@ impl Live {
         }
         let folder = runtime_assets()?.folder;
         if [
-            "live.html",
             "stage.html",
             "stage.js",
             "components/viewer.js",
@@ -1155,7 +1661,7 @@ impl Live {
             Ok(folder)
         } else {
             Err(invalid(
-                "the live page's files are missing: install golf-live's wheel, or set GOLF_LIVE_ASSETS to a folder with live.html, stage.html and its viewer assets",
+                "the live page's files are missing: install golf-live's wheel, or set GOLF_LIVE_ASSETS to a folder with stage.html and its viewer assets",
             ))
         }
     }
@@ -1169,7 +1675,9 @@ impl Live {
                 if log.unreadable_tail(&self.project.out().join("live.jsonl"), &text)? {
                     log.checkpoint(
                         &self.project.out().join("live.jsonl"),
-                        saved.clone().unwrap_or_else(|| Self::saved(&state)),
+                        saved
+                            .clone()
+                            .unwrap_or_else(|| Self::saved(&state, Vec::new())),
                     )?;
                     if let Some(notice) = &log.notice {
                         eprintln!("golf live: {notice}");
@@ -1177,16 +1685,9 @@ impl Live {
                 }
                 *calls::lock(&self.log) = log;
                 if let Some(saved) = saved {
-                    state.threads = saved.threads;
+                    state.activities = saved.activities;
                     state.posts = saved.posts;
-                    state.active = state.threads.iter().rposition(|t| t.closed.is_none());
-                    match &mut state.wake {
-                        Some(wake) => {
-                            wake.events = saved.events;
-                            wake.confirmed = saved.confirmed;
-                        }
-                        None => state.kept = (saved.events, saved.confirmed),
-                    }
+                    *calls::lock(&self.part_changes) = saved.part_changes;
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1209,308 +1710,104 @@ impl Live {
             // Interrupted work stays visible, but does not resume timers or block the new session.
             let previous = state.clone();
             let mut events = Vec::new();
-            for thread in state.threads.iter_mut().filter(|t| t.closed.is_none()) {
-                let mut running = false;
-                for activity in thread.activity.iter_mut().filter(|a| a.finished.is_none()) {
-                    if headless::active(&self.project, (thread.id, activity.id))? {
-                        running = true;
-                        continue;
-                    }
-                    activity.finished = Some(now());
-                    activity.phase = None;
-                    activity.error = true;
-                    activity.result = Some(
-                        json!({"error":{"kind":"interrupted","message":"Session ended before this action finished."}}),
-                    );
-                    events.push(progress::activity("activity_finished", thread.id, activity));
-                }
-                if running {
+            for activity in state.activities.iter_mut().filter(|a| a.finished.is_none()) {
+                if headless::active(&self.project, activity.id)? {
                     continue;
                 }
-                thread.closed = Some(now());
-                thread.summary = Some("Session ended before this thread was closed.".into());
-                events.push(("thread_closed", json!(thread)));
+                let finished = now();
+                activity.finished = Some(finished);
+                activity.phase = None;
+                activity.error = true;
+                let result = json!({"error":{"kind":"interrupted","message":"Session ended before this action finished."}});
+                finish_targets(&mut activity.targets, &result, true, finished);
+                activity.result = Some(result);
+                events.push(progress::activity("activity_finished", activity));
             }
             if !events.is_empty()
                 && let Err(error) = self.save_events(&previous, &state, events)
             {
                 eprintln!("golf live: recording interrupted work: {error}");
             }
-            state.active = state
-                .threads
-                .iter()
-                .rposition(|thread| thread.closed.is_none());
+        }
+        // A new log starts with its checkpoint before a page opens. A page reads the log's id when
+        // it opens and streams the records after it; a checkpoint the first record wrote would take
+        // an id the page never gets, and the stream would start again from a snapshot, without the
+        // record's change: the first render would not play.
+        {
+            let mut log = calls::lock(&self.log);
+            if log.id() == 0 {
+                fs::create_dir_all(self.project.out())?;
+                let part_changes = calls::lock(&self.part_changes).clone();
+                log.checkpoint(
+                    &self.project.out().join("live.jsonl"),
+                    Self::saved(&state, part_changes),
+                )?;
+            }
         }
         let url = http::start_locked(self.clone(), assets.clone(), page_error, lock)?;
         *self.assets.lock().unwrap_or_else(|e| e.into_inner()) = assets;
         state.enabled = true;
+        let watching = self.clone();
+        std::thread::Builder::new()
+            .name("golf-live-models".into())
+            .spawn(move || models::watch(watching, true))?;
         *endpoint = url.clone();
         Ok(url)
     }
 
+    /// The latest `part_shown` record of each part that the running builds and analyses showed,
+    /// with its activity. Finished commands give none.
     #[cfg(test)]
-    fn command(
-        self: &Arc<Self>,
-        tool: &str,
-        value: Value,
-        cancel: &AtomicBool,
-    ) -> io::Result<Value> {
-        self.command_with_resolver(tool, value, cancel, &mut |_| {
-            Err(invalid("no feature resolver"))
-        })
-    }
-
-    fn command_with_resolver(
-        self: &Arc<Self>,
-        tool: &str,
-        value: Value,
-        _cancel: &AtomicBool,
-        resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
-    ) -> io::Result<Value> {
-        if !["live_message", "live_close"].contains(&tool) {
-            return Err(invalid("unknown live tool"));
-        }
-        #[derive(Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct Args {
-            message: Option<String>,
-            #[serde(default)]
-            ask_in_chat: bool,
-            title: Option<String>,
-            history_summary: Option<String>,
-            summary: Option<String>,
-            presentation: Option<Presentation>,
-            questions: Option<Vec<Question>>,
-            #[serde(default)]
-            links: BTreeMap<String, Presentation>,
-        }
-        let value = if value.is_null() { json!({}) } else { value };
-        let mut args: Args = serde_json::from_value(value.clone())?;
-        if args.ask_in_chat && tool != "live_message" {
-            return Err(invalid("ask_in_chat belongs on a live message"));
-        }
-        validate_links(&args.links)?;
-        for (name, value, limit) in [
-            ("title", &args.title, MAX_TITLE),
-            (
-                "history_summary",
-                &args.history_summary,
-                MAX_HISTORY_SUMMARY,
-            ),
-        ] {
-            if value
-                .as_ref()
-                .is_some_and(|v| v.trim().is_empty() || v.len() > limit || v.contains(['\n', '\r']))
-            {
-                return Err(invalid(format!(
-                    "{name} must be one nonempty line of at most {limit} bytes"
-                )));
-            }
-        }
-        if let Some(p) = &args.presentation {
-            p.validate()?;
-        }
-        if tool == "live_message" || tool == "live_close" {
-            if !self.state().enabled {
-                return Err(invalid("start golf live open first"));
-            }
-            // The CLI may already have resolved feature cuts before sending these arguments.
-            let mut value = value;
-            resolve_presentations(&mut value, resolve)?;
-            args = serde_json::from_value(value)?;
-            let mut state = self.state();
-            if !state.enabled {
-                return Err(invalid("start golf live open first"));
-            }
-            let previous = state.clone();
-            if tool == "live_message" {
-                let message = args
-                    .message
-                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
-                    .ok_or_else(|| invalid("message must contain 1–4000 bytes"))?;
-                if let Some(id) = state.active {
-                    // In an open thread, the message is a progress note in it.
-                    let thread = &mut state.threads[id];
-                    let at = now();
-                    let mut arguments = json!({"message": message, "links": args.links});
-                    if args.ask_in_chat {
-                        arguments["ask_in_chat"] = json!(true);
-                    }
-                    thread.activity.push(Activity {
-                        id: thread.activity.len(),
-                        tool: "note".to_owned(),
-                        started: at,
-                        finished: Some(at),
-                        phase: None,
-                        arguments,
-                        result: None,
-                        error: false,
-                        presentation: args.presentation.unwrap_or_default(),
-                        awaits_capture: false,
-                        headless_capture: false,
-                    });
-                    let renamed = thread.auto_opened && args.title.is_some();
-                    if renamed {
-                        thread.title = args.title.clone();
-                        thread.auto_opened = false;
-                    }
-                    let mut events = Vec::new();
-                    if renamed {
-                        events.push(("thread_updated", json!(&state.threads[id])));
-                    }
-                    events.push(progress::activity(
-                        "note_added",
-                        id,
-                        state.threads[id]
-                            .activity
-                            .last()
-                            .ok_or_else(|| invalid("missing note"))?,
-                    ));
-                    if let Err(error) = self.save_events(&previous, &state, events) {
-                        *state = previous;
-                        return Err(error);
-                    }
-                    self.changed.notify_all();
-                    let mut reply = json!({"thread": id, "note": true});
-                    if args.title.is_some() && !renamed {
-                        reply["warnings"] = json!(["the thread is already open; title ignored"]);
-                    }
-                    return Ok(reply);
-                }
-                let id = state.threads.len();
-                let session = wake::owner_id(&state);
-                state.threads.push(Thread {
-                    id,
-                    session,
-                    title: args.title,
-                    auto_opened: false,
-                    history_summary: None,
-                    message,
-                    ask_in_chat: args.ask_in_chat,
-                    links: args.links,
-                    closing_links: BTreeMap::new(),
-                    started: now(),
-                    closed: None,
-                    presentation: args.presentation,
-                    summary: None,
-                    closing_presentation: None,
-                    questions: vec![],
-                    activity: vec![],
-                });
-                state.active = Some(id);
-            } else {
-                let summary = args
-                    .summary
-                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
-                    .ok_or_else(|| invalid("summary must contain 1–4000 bytes"))?;
-                let questions = args.questions.unwrap_or_default();
-                if questions.len() > MAX_QUESTIONS {
-                    return Err(invalid("at most 12 questions"));
-                }
-                for q in &questions {
-                    validate_links(&q.links)?;
-                    let mut labels = std::collections::BTreeSet::new();
-                    for option in &q.options {
-                        let label = match option {
-                            QuestionOption::Text(label) => label,
-                            QuestionOption::Visual {
-                                label,
-                                presentation,
-                            } => {
-                                presentation.validate()?;
-                                label
-                            }
-                        };
-                        if label.trim().is_empty()
-                            || label.len() > MAX_TEXT
-                            || !labels.insert(label)
-                        {
-                            return Err(invalid(
-                                "option labels must be unique and contain 1–4000 bytes",
-                            ));
-                        }
-                    }
-                    if q.title.as_ref().is_some_and(|v| {
-                        v.trim().is_empty() || v.len() > MAX_TITLE || v.contains(['\n', '\r'])
-                    }) {
-                        return Err(invalid(
-                            "question title must be one nonempty line of at most 120 bytes",
-                        ));
-                    }
-                    if q.text.trim().is_empty() || q.text.len() > MAX_TEXT || q.answer.is_some() {
-                        return Err(invalid(
-                            "questions need text and cannot supply their own answer",
-                        ));
-                    }
-                    if let Some(p) = &q.presentation {
-                        p.validate()?;
-                    }
-                }
-                let id = state.active.ok_or_else(|| invalid("no active thread"))?;
-                let thread = &mut state.threads[id];
-                thread.summary = Some(summary);
-                thread.history_summary = args.history_summary;
-                thread.closing_links = args.links;
-                thread.closed = Some(now());
-                thread.questions = questions;
-                thread.closing_presentation = args.presentation;
-                state.active = None;
-            }
-            let id = if tool == "live_message" {
-                state.active
-            } else {
-                previous.active
-            };
-            let event = id
-                .and_then(|id| {
-                    state.threads.get(id).map(|thread| {
-                        (
-                            if tool == "live_message" {
-                                "thread_opened"
-                            } else {
-                                "thread_closed"
-                            },
-                            json!(thread),
-                        )
-                    })
-                })
-                .into_iter()
-                .collect();
-            if let Err(error) = self.save_events(&previous, &state, event) {
-                *state = previous;
-                return Err(error);
-            }
-            self.changed.notify_all();
-            let id = id.ok_or_else(|| invalid("missing thread"))?;
-            return if tool == "live_message" {
-                Ok(json!({"thread": id, "note": false, "viewer_connected": state.connected()}))
-            } else {
-                Ok(json!({"thread": id,
-                    "questions": (0..state.threads[id].questions.len()).collect::<Vec<_>>(),
-                    "viewer_connected": state.connected(), "warnings": []}))
-            };
-        }
-        Ok(self.snapshot())
+    pub(crate) fn parts_shown(&self) -> Vec<Value> {
+        self.state().parts_shown()
     }
 
     pub fn snapshot(&self) -> Value {
+        self.snapshot_with(false)
+    }
+
+    /// The snapshot a page reads, with `parts_shown`: the latest record of each part the running
+    /// builds and analyses showed, so a page opened during a build shows the parts made so far.
+    /// Both come from one look at the state, so the parts belong to the runs the snapshot gives
+    /// as running.
+    pub(crate) fn page_snapshot(&self) -> Value {
+        self.snapshot_with(true)
+    }
+
+    fn snapshot_with(&self, parts: bool) -> Value {
         let endpoint = self
             .endpoint
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let public = endpoint.as_ref().and(self.public_url());
+        let url = public.as_ref().map_or_else(
+            || endpoint.clone(),
+            |public| Some(public.as_str().to_owned()),
+        );
         let state = self.state();
-        json!({"project":self.project.root,"generation":self.generation,"url":endpoint,"viewer_connected":state.connected(),"active_thread":state.active,"threads":state.threads,"posts":state.posts,
-            "presentations":state.acknowledgements,
+        let mut snapshot = json!({"project":self.project.root,"generation":self.generation,"url":url,
+            "local_url":endpoint,"public_url":public,"viewer_connected":state.connected(),"activities":state.activities,"posts":state.posts,
             "last_displayed_models":state.displayed_models,
             "renderer_stage":state.renderer_stage,
             "agent":state.wake.as_ref().map(wake::Wake::snapshot),
-            "events":state.wake.as_ref().map(|w| &w.events),
             "progress_id":calls::lock(&self.log).id(),
-            "progress_warning":calls::lock(&self.log).notice})
+            "progress_warning":calls::lock(&self.log).notice});
+        if parts {
+            snapshot["parts_shown"] = json!(state.parts_shown());
+            snapshot["model_states"] = json!(state.model_states.values().collect::<Vec<_>>());
+            snapshot["part_changes"] = json!(*calls::lock(&self.part_changes));
+        }
+        snapshot
     }
 
-    pub fn before(&self, tool: &str, arguments: &Value) -> io::Result<Option<(usize, usize)>> {
+    /// Records a command's start; `about` is the module docstring of the script it runs.
+    pub fn before(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        about: Option<&str>,
+    ) -> io::Result<Option<usize>> {
         if ![
             "build",
             "analyse",
@@ -1526,25 +1823,72 @@ impl Live {
         {
             return Ok(None);
         }
+        self.remove_finished_parts();
         let state = self.state();
         if !state.enabled {
             return Ok(None);
         }
-        self.record_command(state, tool, arguments).map(Some)
+        self.record_command(state, tool, arguments, about).map(Some)
     }
 
-    pub fn after(&self, entry: Option<(usize, usize)>, outcome: &mut Outcome, cancel: &AtomicBool) {
-        let Some((thread, activity)) = entry else {
+    pub fn after(&self, entry: Option<usize>, outcome: &mut Outcome, cancel: &AtomicBool) {
+        let Some(entry) = entry else {
             return;
         };
         let mut state = self.state();
         let previous = state.clone();
-        let item = &mut state.threads[thread].activity[activity];
-        item.finished = Some(now());
+        let finished = now();
+        let item = &mut state.activities[entry];
+        item.finished = Some(finished);
         item.phase = None;
         item.error = outcome.error;
+        if matches!(item.tool.as_str(), "build" | "analyse") {
+            finish_targets(&mut item.targets, &outcome.value, item.error, finished);
+        }
         item.presentation = automatic(&item.tool, &item.arguments, &outcome.value);
         item.result = Some(outcome.value.clone());
+        let problems = models::run_problems(item);
+        if !problems.is_empty() {
+            for (target, problem) in problems {
+                match problem {
+                    Some(problem)
+                        if state.model_problems.len() < models::MAX_MODELS
+                            || state.model_problems.contains_key(&target) =>
+                    {
+                        state.model_problems.insert(target, problem);
+                    }
+                    Some(_) => {}
+                    None => {
+                        state.model_problems.remove(&target);
+                    }
+                }
+            }
+            if let Some(wake) = calls::lock(&self.models_wake).as_ref() {
+                let _ = wake.send(models::Wake::Recheck);
+            }
+        }
+        let item = &mut state.activities[entry];
+        // The page's history counts the parts and queries a run sent, after a reload too.
+        if let (Some(streamed), Some(result)) = (
+            previous.streamed.get(&entry),
+            item.result.as_mut().and_then(Value::as_object_mut),
+        ) {
+            result.insert(
+                "streamed".to_owned(),
+                json!({"parts": streamed.shown.len(), "queries": streamed.queries}),
+            );
+        }
+        if matches!(item.tool.as_str(), "build" | "analyse") {
+            let value = &outcome.value;
+            let saved = (item.tool == "build")
+                .then(|| {
+                    value["artifact"]
+                        .as_str()
+                        .zip(value["fingerprint"].as_str())
+                })
+                .flatten();
+            self.diffs.ended(item.id, saved, outcome.error);
+        }
         let render = item.tool == "render" && !item.error;
         // A saved model the page cannot read, one outside the project, is not sent to it.
         let readable =
@@ -1567,51 +1911,25 @@ impl Live {
             renderer["page_error"] = skipped[0]["reason"].clone();
             renderer["skipped"] = json!(skipped);
         }
-        state.threads[thread].activity[activity].awaits_capture = capture;
-        let message = state.threads[thread].message.clone();
-        if state.threads[thread].activity[activity].tool == "compare_assemblies" {
-            // Its result is the source report unchanged; activity is recorded only in live state.
-            if let Err(error) = self.save_events(
-                &previous,
-                &state,
-                vec![progress::activity(
-                    "activity_finished",
-                    thread,
-                    &state.threads[thread].activity[activity],
-                )],
-            ) {
-                eprintln!("golf: saving comparison activity: {error}");
-            }
-            return;
+        state.activities[entry].awaits_capture = capture;
+        let item = &state.activities[entry];
+        let mut events = vec![progress::activity("activity_finished", item)];
+        // A comparison's result is the source report unchanged: nothing more is recorded of it.
+        if item.tool != "compare_assemblies" {
+            events.extend(progress::outcome_events(item));
         }
-        let mut events = vec![progress::activity(
-            "activity_finished",
-            thread,
-            &state.threads[thread].activity[activity],
-        )];
-        events.extend(progress::outcome_events(
-            thread,
-            &state.threads[thread].activity[activity],
-        ));
         if let Err(e) = self.save_events(&previous, &state, events) {
             outcome.value["live_warning"] = json!(e.to_string());
         }
-        let reminder = if state.threads[thread].auto_opened {
-            "golf opened a Commands thread. Name it with a title on your next golf live message."
-        } else {
-            "Use golf live message to show progress. When a decision is needed, show its geometry with ask_in_chat and ask one question in the main chat."
-        };
-        outcome.value["live"] = json!({"thread":thread,"message":message,"reminder":reminder});
         if capture {
             let drawn = std::mem::take(&mut outcome.images);
             let drawn_value = outcome.value.clone();
-            let key = (thread, activity);
-            state.awaited.insert(key);
-            let (state_after, page, skipped) = self.await_capture(state, key, cancel);
+            state.awaited.insert(entry);
+            let (state_after, page, skipped) = self.await_capture(state, entry, cancel);
             state = state_after;
             // A capture that comes later is for no one.
-            state.awaited.remove(&key);
-            state.captures.remove(&key);
+            state.awaited.remove(&entry);
+            state.captures.remove(&entry);
             match page {
                 Some(page) => {
                     outcome.images = page.images;
@@ -1662,7 +1980,7 @@ impl Live {
                 }
             }
             let previous = state.clone();
-            let item = &mut state.threads[thread].activity[activity];
+            let item = &mut state.activities[entry];
             item.error = outcome.error;
             item.result = Some(outcome.value.clone());
             item.awaits_capture = false;
@@ -1672,8 +1990,7 @@ impl Live {
                 &state,
                 vec![progress::activity(
                     "activity_updated",
-                    thread,
-                    &state.threads[thread].activity[activity],
+                    &state.activities[entry],
                 )],
             ) {
                 outcome.value["live_warning"] = json!(e.to_string());
@@ -1687,7 +2004,7 @@ impl Live {
     fn await_capture<'a>(
         &'a self,
         mut state: MutexGuard<'a, State>,
-        key: (usize, usize),
+        key: usize,
         cancel: &AtomicBool,
     ) -> (MutexGuard<'a, State>, Option<Drawn>, Vec<Value>) {
         let ended = || cancel.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst);
@@ -1755,14 +2072,13 @@ impl Live {
         }
         // Headless pages draw only the renders given to them.
         let previous = state.clone();
-        state.threads[key.0].activity[key.1].headless_capture = true;
+        state.activities[key].headless_capture = true;
         if let Err(error) = self.save_events(
             &previous,
             &state,
             vec![progress::activity(
                 "activity_updated",
-                key.0,
-                &state.threads[key.0].activity[key.1],
+                &state.activities[key],
             )],
         ) {
             skipped.push(json!({"renderer": "headless live page", "reason": error.to_string()}));
@@ -1883,29 +2199,20 @@ impl Live {
         self.changed.notify_all();
     }
 
-    /// The transfer file of the saved model that render `name` (`<thread>-<activity>`) drew, while
-    /// that render waits for the page's capture.
+    /// The transfer file of the saved model that render `name` (`<activity>`) drew, while that
+    /// render waits for the page's capture.
     fn render_model(&self, name: &str) -> io::Result<Vec<u8>> {
         let unknown = || io::Error::new(io::ErrorKind::NotFound, "no render waits for this model");
-        let key = name
+        let key: usize = name
             .strip_suffix(".golf-transfer")
-            .and_then(|name| name.split_once('-'))
-            .and_then(|(thread, activity)| Some((thread.parse().ok()?, activity.parse().ok()?)))
+            .and_then(|activity| activity.parse().ok())
             .ok_or_else(unknown)?;
         let (artifact, fingerprint) = {
             let state = self.state();
             let result = state
                 .awaited
                 .contains(&key)
-                .then(|| {
-                    state
-                        .threads
-                        .get(key.0)?
-                        .activity
-                        .get(key.1)?
-                        .result
-                        .as_ref()
-                })
+                .then(|| state.activities.get(key)?.result.as_ref())
                 .flatten()
                 .ok_or_else(unknown)?;
             match (
@@ -1982,92 +2289,19 @@ impl Live {
                     self.save_events(&previous, &state, vec![("viewer_status", status)])?;
                 }
             }
-            Some("message") => {
-                let text = value["text"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
-                    .ok_or_else(|| invalid("message must contain 1–4000 bytes"))?;
-                let previous = state.clone();
-                wake::message(&mut state, text)?;
-                woken = true;
-                if let Err(error) = self.save_events(&previous, &state, Vec::new()) {
-                    *state = previous;
-                    return Err(error);
-                }
-            }
-            Some("answer") => {
-                let previous = state.clone();
-                let thread = value["thread"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(|| invalid("thread is required"))?;
-                let index = value["question"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(|| invalid("question is required"))?;
-                let answer = value["answer"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
-                    .ok_or_else(|| invalid("answer must contain 1–4000 bytes"))?;
-                let closed = state
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.id == thread && t.closed.is_some())
-                    .ok_or_else(|| {
-                        invalid("this thread is not closed, so it has no questions to answer")
-                    })?;
-                let question = closed
-                    .questions
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("unknown question"))?;
-                if question.answer.is_some() {
-                    return Err(invalid("this question is already answered"));
-                }
-                question.answer = Some(answer.to_owned());
-                let option = question.options.iter().find_map(|option| {
-                    let label = match option {
-                        QuestionOption::Text(label) | QuestionOption::Visual { label, .. } => label,
-                    };
-                    (label == answer).then(|| label.clone())
-                });
-                let answer = PageAnswer {
-                    thread,
-                    question: index,
-                    question_text: question.text.clone(),
-                    option,
-                    answer: answer.to_owned(),
-                };
-                woken = wake::answer(&mut state, &answer);
-                if let Err(error) = self.save_events(
-                    &previous,
-                    &state,
-                    vec![(
-                        "question_answered",
-                        json!({"thread":thread,"question":index,"answer":answer.answer}),
-                    )],
-                ) {
-                    *state = previous;
-                    return Err(error);
-                }
-            }
             Some("capture") => {
-                let thread = value["thread"]
-                    .as_u64()
-                    .and_then(|v| usize::try_from(v).ok())
-                    .ok_or_else(|| invalid("thread required"))?;
                 let activity = value["activity"]
                     .as_u64()
                     .and_then(|v| usize::try_from(v).ok())
                     .ok_or_else(|| invalid("activity required"))?;
                 let item = state
-                    .threads
-                    .get(thread)
-                    .and_then(|t| t.activity.get(activity))
+                    .activities
+                    .get(activity)
                     .filter(|a| a.tool == "render" && a.finished.is_some() && !a.error)
                     .ok_or_else(|| invalid("unknown completed render"))?;
                 // Only the render that waits for it takes a capture, and only the first images: a
                 // late one is not read, so it cannot change images a reply already gave.
-                let key = (thread, activity);
+                let key = activity;
                 if !state.awaited.contains(&key)
                     || state.captures.get(&key).is_some_and(|c| c.drawn.is_some())
                 {
@@ -2115,7 +2349,7 @@ impl Live {
                     .into_iter()
                     .enumerate()
                     .map(|(index, bytes)| {
-                        let path = folder.join(format!("{thread}-{activity}-{index}.png"));
+                        let path = folder.join(format!("{activity}-{index}.png"));
                         fs::write(&path, bytes)?;
                         Ok(path)
                     })
@@ -2141,23 +2375,18 @@ impl Live {
                 }
             }
             Some("drawing") => {
-                let key = (
-                    value["thread"]
-                        .as_u64()
-                        .and_then(|v| usize::try_from(v).ok()),
-                    value["activity"]
-                        .as_u64()
-                        .and_then(|v| usize::try_from(v).ok()),
-                );
+                let key = value["activity"]
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok());
                 let page = value["page"].as_str().unwrap_or_default();
                 if page.len() > MAX_PAGE_NAME {
                     return Err(invalid("a page name has at most 64 bytes"));
                 }
                 // Only a render that waits for a page takes its word.
-                if let (Some(thread), Some(activity)) = key
-                    && state.awaited.contains(&(thread, activity))
+                if let Some(activity) = key
+                    && state.awaited.contains(&activity)
                 {
-                    let capture = state.captures.entry((thread, activity)).or_default();
+                    let capture = state.captures.entry(activity).or_default();
                     if capture.drawing.len() < MAX_PAGES {
                         capture.drawing.insert(page.to_owned());
                     }
@@ -2187,9 +2416,6 @@ impl Live {
                 }
                 state.renderer_stage = Some(report);
             }
-            Some("ack") => {
-                state.acknowledgements = value;
-            }
             _ => return Err(invalid("unknown browser action")),
         }
         self.changed.notify_all();
@@ -2202,6 +2428,20 @@ impl Live {
 }
 
 impl State {
+    /// The latest `part_shown` record of each part that the running builds and analyses showed,
+    /// with its activity. Finished commands give none.
+    fn parts_shown(&self) -> Vec<Value> {
+        self.streamed
+            .iter()
+            .filter(|&(&activity, _)| {
+                self.activities
+                    .get(activity)
+                    .is_some_and(|item| item.finished.is_none())
+            })
+            .flat_map(|(_, streamed)| streamed.shown.iter().cloned())
+            .collect()
+    }
+
     fn open(&self) -> impl Iterator<Item = &Seen> {
         self.pages
             .values()
@@ -2254,118 +2494,6 @@ impl State {
     }
 }
 
-fn validate_links(links: &BTreeMap<String, Presentation>) -> io::Result<()> {
-    const MAX_LINKS: usize = 32;
-    if links.len() > MAX_LINKS
-        || links.keys().any(|key| {
-            key.is_empty()
-                || !key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-        })
-    {
-        return Err(invalid(
-            "at most 32 links with alphanumeric, underscore or hyphen names",
-        ));
-    }
-    links.values().try_for_each(Presentation::validate)
-}
-
-fn resolve_presentation(
-    presentation: &mut Presentation,
-    resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
-) -> io::Result<()> {
-    // A presentation the CLI resolved already has its view.
-    if presentation.show_features.is_empty() || presentation.resolved_view.is_some() {
-        return Ok(());
-    }
-    let request = json!({
-        "parts": if presentation.parts.is_empty() { Value::Null } else { json!(presentation.parts) },
-        "artifact":presentation.artifact, "fingerprint":presentation.fingerprint,
-        "section": [],
-        "show_features": presentation.show_features,
-        "frame": presentation.frame,
-        "frame_box": presentation.frame_box,
-        "views": presentation.view.as_ref().map(|view| vec![view]),
-        "section_ghost": false,
-    });
-    let resolved = resolve(request)?;
-    presentation.artifact = serde_json::from_value(resolved["artifact"].clone())?;
-    presentation.fingerprint = serde_json::from_value(resolved["fingerprint"].clone())?;
-    presentation.feature_section = Some(FeatureSection {
-        planes: serde_json::from_value(resolved["section"].clone())?,
-        ghost: resolved["section_ghost"] == true,
-    });
-    presentation.highlights = serde_json::from_value(resolved["highlight"].clone())?;
-    presentation.frame_box = serde_json::from_value(resolved["frame_box"].clone())?;
-    presentation.frame = serde_json::from_value(resolved["frame"].clone()).unwrap_or_default();
-    presentation.resolved_view = serde_json::from_value(resolved["views"][0].clone())?;
-    presentation.validate()
-}
-
-/// Resolves the features each presentation of `live_message` or `live_close` arguments shows,
-/// using the configured default when the presentation omits its artifact.
-pub(crate) fn resolve_features(
-    arguments: &mut Value,
-    resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
-) -> io::Result<()> {
-    each_presentation(arguments, &mut |value| {
-        if value.get("feature_section").is_some() {
-            return Err(SectionError::Internal.into());
-        }
-        Ok(())
-    })?;
-    resolve_presentations(arguments, resolve)
-}
-
-fn each_presentation(
-    value: &mut Value,
-    f: &mut dyn FnMut(&mut Value) -> io::Result<()>,
-) -> io::Result<()> {
-    if let Some(presentation) = value.get_mut("presentation") {
-        f(presentation)?;
-    }
-    if let Some(links) = value.get_mut("links").and_then(Value::as_object_mut) {
-        links.values_mut().try_for_each(&mut *f)?;
-    }
-    if let Some(options) = value.get_mut("options").and_then(Value::as_array_mut) {
-        options
-            .iter_mut()
-            .filter_map(|option| option.get_mut("presentation"))
-            .try_for_each(&mut *f)?;
-    }
-    value
-        .get_mut("questions")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-        .try_for_each(|question| each_presentation(question, f))
-}
-
-fn resolve_presentations(
-    arguments: &mut Value,
-    resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
-) -> io::Result<()> {
-    each_presentation(arguments, &mut |value| {
-        if ["version", "compare_version", "extras"]
-            .iter()
-            .any(|key| value.get(key).is_some())
-        {
-            return Err(invalid(
-                "Use a named artifact and fingerprint for geometry. Publish analysis overlays with golf analyse.",
-            ));
-        }
-        if value.is_null() {
-            return Ok(());
-        }
-        let mut presentation: Presentation = serde_json::from_value(value.clone())?;
-        presentation.validate()?;
-        resolve_presentation(&mut presentation, resolve)?;
-        *value = serde_json::to_value(presentation)?;
-        Ok(())
-    })
-}
-
 fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
     let mut p = Presentation {
         artifact: result["artifact"].as_str().map(str::to_owned),
@@ -2412,14 +2540,11 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
             p.sections = planes
                 .into_iter()
                 .enumerate()
-                .map(|(index, plane)| {
-                    PresentationSection::Active(ActiveSection {
-                        name: format!("render-{}", index + 1),
-                        plane,
-                        union: true,
-                        ghost: resolved["section_ghost"] == true,
-                        ..ActiveSection::default()
-                    })
+                .map(|(index, plane)| ActiveSection {
+                    name: format!("render-{}", index + 1),
+                    plane,
+                    union: true,
+                    ghost: resolved["section_ghost"] == true,
                 })
                 .collect();
             p.highlights =
@@ -2463,6 +2588,43 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
 mod tests {
     use super::*;
 
+    #[test]
+    fn about_keeps_the_first_paragraph_to_two_lines_and_200_characters() {
+        assert_eq!(
+            about("  Builds a bracket.  "),
+            Some("Builds a bracket.".to_owned())
+        );
+        assert_eq!(
+            about("Summary.\n\nDetails that the page leaves out."),
+            Some("Summary.".to_owned())
+        );
+        assert_eq!(
+            about("One.\n    Two.\nThree."),
+            Some("One.\nTwo.".to_owned())
+        );
+        assert_eq!(about(" \n\t "), None);
+        let exact = "é".repeat(MAX_ABOUT_CHARS);
+        assert_eq!(about(&exact), Some(exact.clone()));
+        let long = format!("{} {}", "word".repeat(49), "é".repeat(50));
+        let cut = about(&long).expect("a long docstring is cut");
+        assert_eq!(cut, format!("{} {}…", "word".repeat(49), "é".repeat(2)));
+        assert_eq!(cut.chars().count(), MAX_ABOUT_CHARS);
+        assert_eq!(about(&cut), Some(cut));
+    }
+
+    #[test]
+    fn a_docstring_asks_when_its_whole_text_ends_with_a_question_mark() {
+        assert!(asks("Is the hole wide enough?\n"));
+        let long = format!(
+            "{}\n\nShould the plate be 8 mm thick?",
+            "Context. ".repeat(40)
+        );
+        assert!(asks(&long), "the question past the kept text still counts");
+        assert!(!about(&long).expect("kept text").ends_with('?'));
+        assert!(!asks("Builds a plate."));
+        assert!(!asks("Is it? Builds a plate."));
+    }
+
     struct Fixture {
         live: Arc<Live>,
         folder: std::path::PathBuf,
@@ -2480,9 +2642,6 @@ mod tests {
             live.serve_commands();
             live.state().enabled = true;
             Self { live, folder }
-        }
-        fn command(&self, tool: &str, value: Value) -> io::Result<Value> {
-            self.live.command(tool, value, &AtomicBool::new(false))
         }
     }
     impl Drop for Fixture {
@@ -2768,132 +2927,246 @@ mod tests {
     #[test]
     fn build_activity_keeps_the_logical_model_and_fingerprint() {
         let f = Fixture::new();
-        let entry = f.live.before("build", &json!({})).expect("start build");
+        let entry = f
+            .live
+            .before("build", &json!({}), None)
+            .expect("start build");
         let summary = json!({"artifact":"stand.model:build","fingerprint":"a".repeat(64)});
         let mut outcome = Outcome::ok(summary.clone());
         f.live.after(entry, &mut outcome, &AtomicBool::new(false));
-        assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["result"],
-            summary
-        );
+        assert_eq!(f.live.snapshot()["activities"][0]["result"], summary);
     }
 
     #[test]
-    fn a_chat_question_can_open_or_continue_a_thread() {
+    fn commands_are_one_flat_list_with_their_question_mark() {
         let f = Fixture::new();
-        for text in ["Which face is the datum?", "Which bore needs clearance?"] {
-            f.command("live_message", json!({"message":text,"ask_in_chat":true}))
-                .expect("show question in the open thread");
+        let first = f
+            .live
+            .before("build", &json!({}), Some("Builds a plate."))
+            .expect("start a build");
+        assert_eq!(first, Some(0));
+        let second = f
+            .live
+            .before("analyse", &json!({}), Some("Is the hole wide enough?"))
+            .expect("start an analysis");
+        assert_eq!(second, Some(1));
+        assert_eq!(
+            f.live.before("note", &json!({}), None).expect("no record"),
+            None
+        );
+        let snapshot = f.live.snapshot();
+        assert!(snapshot.get("threads").is_none());
+        let activities = snapshot["activities"].as_array().expect("activities");
+        assert_eq!(activities.len(), 2);
+        assert_eq!(activities[0]["id"], 0);
+        assert!(activities[0].get("asks").is_none());
+        assert_eq!(activities[1]["asks"], true);
+        let path = f.live.project.out().join("live.jsonl");
+        let text = fs::read_to_string(&path).expect("read log");
+        assert!(!text.contains("thread"), "{text}");
+        let (saved, _) = progress::Log::replay(text.as_bytes());
+        assert_eq!(saved.expect("replayed").activities.len(), 2);
+    }
+
+    fn change(target: &str, state: TargetState) -> TargetChange {
+        TargetChange {
+            target: target.to_owned(),
+            state,
         }
-        f.command(
-            "live_message",
-            json!({"message":"Using the bore you selected."}),
-        )
-        .expect("continue after the chat reply");
-        let thread = &f.live.snapshot()["threads"][0];
-        assert_eq!(thread["ask_in_chat"], true);
-        assert_eq!(thread["activity"][0]["arguments"]["ask_in_chat"], true);
-        assert!(
-            thread["activity"][1]["arguments"]
-                .get("ask_in_chat")
-                .is_none()
-        );
-        assert!(thread["closed"].is_null());
-        assert_eq!(thread["questions"], json!([]));
+    }
+
+    fn crashed() -> Outcome {
+        Outcome::from(golf_live_protocol::ErrorReply::new(
+            golf_live_protocol::ErrorKind::Crashed,
+            "test finish",
+        ))
+    }
+
+    /// The targets of the first activity as the log on disk replays them.
+    fn saved_targets(f: &Fixture) -> Vec<TargetProgress> {
+        let path = f.live.project.out().join("live.jsonl");
+        let (saved, _) = progress::Log::replay(&fs::read(&path).expect("read the log"));
+        saved.expect("replay targets").activities[0].targets.clone()
+    }
+
+    fn states(targets: &[TargetProgress]) -> Vec<(&str, TargetState)> {
+        targets
+            .iter()
+            .map(|t| (t.target.as_str(), t.state))
+            .collect()
     }
 
     #[test]
-    fn title_on_a_note_warns_that_it_was_ignored() {
-        let f = Fixture::new();
-        let opened = f
-            .command(
-                "live_message",
-                json!({"message":"First", "title":"Original"}),
-            )
-            .expect("open thread");
-        assert_eq!(
-            opened,
-            json!({"thread":0,"note":false,"viewer_connected":false})
+    fn targets_are_saved_with_the_activity_and_a_failed_run_fails_the_one_building() {
+        let fixture = Fixture::new();
+        let entry = fixture
+            .live
+            .before("build", &json!({}), None)
+            .expect("start activity")
+            .expect("run activity is recorded");
+        fixture.live.publish_targets(
+            entry,
+            &[
+                change("leg", TargetState::Queued),
+                change("top", TargetState::Queued),
+                change("stand", TargetState::Queued),
+                change("leg", TargetState::Reused),
+                change("top", TargetState::Building),
+            ],
         );
-        assert_eq!(f.live.snapshot()["threads"][0]["title"], "Original");
-        let noted = f
-            .command(
-                "live_message",
-                json!({"message":"Next", "title":"Replacement"}),
-            )
-            .expect("add note to open thread");
+        let saved = saved_targets(&fixture);
         assert_eq!(
-            noted["warnings"],
-            json!(["the thread is already open; title ignored"])
+            states(&saved),
+            [
+                ("leg", TargetState::Reused),
+                ("top", TargetState::Building),
+                ("stand", TargetState::Queued)
+            ]
         );
-        assert_eq!(f.live.snapshot()["threads"][0]["title"], "Original");
+        assert!(saved[1].started.is_some() && saved[1].finished.is_none());
+        // Each step records only the targets that changed.
+        fixture
+            .live
+            .publish_targets(entry, &[change("top", TargetState::Building)]);
+        fixture.live.publish_targets(
+            entry,
+            &[
+                change("leg", TargetState::Reused),
+                change("top", TargetState::Built),
+            ],
+        );
+        let path = fixture.live.project.out().join("live.jsonl");
+        let deltas: Vec<Value> = fs::read_to_string(&path)
+            .expect("read log")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .filter(|record| record["type"] == "activity_targets")
+            .map(|record| record["data"]["targets"].clone())
+            .collect();
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[1].as_array().map(Vec::len), Some(1));
+        assert_eq!(deltas[1][0]["target"], "top");
+        assert_eq!(deltas[1][0]["state"], "built");
+        // A built target keeps its state.
+        fixture
+            .live
+            .publish_targets(entry, &[change("top", TargetState::Building)]);
+        assert_eq!(saved_targets(&fixture)[1].state, TargetState::Built);
+        fixture
+            .live
+            .publish_targets(entry, &[change("stand", TargetState::Building)]);
+        fixture
+            .live
+            .after(Some(entry), &mut crashed(), &AtomicBool::new(false));
+        // A late change to a finished run is ignored.
+        fixture
+            .live
+            .publish_targets(entry, &[change("stand", TargetState::Built)]);
+        let saved = saved_targets(&fixture);
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["arguments"]["message"],
-            "Next"
+            states(&saved),
+            [
+                ("leg", TargetState::Reused),
+                ("top", TargetState::Built),
+                ("stand", TargetState::Failed)
+            ]
+        );
+        assert!(saved[2].finished.is_some());
+    }
+
+    #[test]
+    fn a_failed_run_skips_the_targets_it_never_reached() {
+        let fixture = Fixture::new();
+        let entry = fixture
+            .live
+            .before("build", &json!({}), None)
+            .expect("start activity")
+            .expect("run activity is recorded");
+        fixture.live.publish_targets(
+            entry,
+            &[
+                change("leg", TargetState::Queued),
+                change("stand", TargetState::Queued),
+                change("leg", TargetState::Building),
+            ],
+        );
+        fixture
+            .live
+            .after(Some(entry), &mut crashed(), &AtomicBool::new(false));
+        assert_eq!(
+            states(&saved_targets(&fixture)),
+            [
+                ("leg", TargetState::Failed),
+                ("stand", TargetState::Skipped)
+            ]
         );
     }
 
     #[test]
-    fn first_title_names_an_auto_opened_thread_and_keeps_the_command() {
-        let f = Fixture::new();
-        let entry = f.live.before("build", &json!({})).expect("start command");
-        assert_eq!(entry, Some((0, 0)));
-        let untitled = f
-            .command("live_message", json!({"message":"Working"}))
-            .expect("add a note without a title");
-        assert_eq!(untitled, json!({"thread":0,"note":true}));
-        let named = f
-            .command(
-                "live_message",
-                json!({"message":"Check the plate","title":"Plate"}),
-            )
-            .expect("name the auto-opened thread");
-        assert_eq!(named, json!({"thread":0,"note":true}));
-        let thread = &f.live.snapshot()["threads"][0];
-        assert_eq!(thread["title"], "Plate");
+    fn the_results_trace_decides_the_targets_also_where_the_run_reported_none() {
+        let fixture = Fixture::new();
+        // A warm build reports no targets as it goes: its trace gives them.
+        let warm = fixture
+            .live
+            .before("build", &json!({}), None)
+            .expect("start a warm build")
+            .expect("recorded");
+        let trace = json!({"artifact":"stand","fingerprint":"f","targets":{
+            "stand":{"status":"hit"},"leg":{"status":"built"},"snapshot:base":{"status":"hit"}}});
+        fixture
+            .live
+            .after(Some(warm), &mut Outcome::ok(trace), &AtomicBool::new(false));
+        let saved = saved_targets(&fixture);
+        let mut warm = states(&saved);
+        warm.sort_by_key(|(name, _)| *name);
         assert_eq!(
-            thread["message"],
-            "A command ran before a thread was named."
+            warm,
+            [("leg", TargetState::Built), ("stand", TargetState::Reused)]
         );
-        assert_eq!(thread["activity"][0]["tool"], "build");
+        // The trace overrides what the run reported, and a target it leaves out is reused.
+        let entry = fixture
+            .live
+            .before("build", &json!({}), None)
+            .expect("start a build")
+            .expect("recorded");
+        fixture.live.publish_targets(
+            entry,
+            &[
+                change("stand", TargetState::Queued),
+                change("leg", TargetState::Queued),
+                change("top", TargetState::Building),
+            ],
+        );
+        let trace = json!({"artifact":"stand","fingerprint":"f","targets":{
+            "stand":{"status":"built"},"leg":{"status":"hit"}}});
+        fixture.live.after(
+            Some(entry),
+            &mut Outcome::ok(trace),
+            &AtomicBool::new(false),
+        );
+        let path = fixture.live.project.out().join("live.jsonl");
+        let (saved, _) = progress::Log::replay(&fs::read(&path).expect("read the log"));
+        let saved = saved.expect("replayed").activities[1].targets.clone();
         assert_eq!(
-            thread["activity"][2]["arguments"]["message"],
-            "Check the plate"
+            states(&saved),
+            [
+                ("stand", TargetState::Built),
+                ("leg", TargetState::Reused),
+                ("top", TargetState::Reused)
+            ]
         );
-        let warned = f
-            .command(
-                "live_message",
-                json!({"message":"Again","title":"Different"}),
-            )
-            .expect("add a later note");
-        assert_eq!(
-            warned["warnings"],
-            json!(["the thread is already open; title ignored"])
-        );
-        assert_eq!(f.live.snapshot()["threads"][0]["title"], "Plate");
+        assert!(saved.iter().all(|t| t.finished.is_some()));
     }
 
     #[test]
-    fn closing_a_thread_does_not_return_its_activity() {
-        let f = Fixture::new();
-        f.command("live_message", json!({"message":"Start"}))
-            .expect("open thread");
-        f.command("live_message", json!({"message":"Progress"}))
-            .expect("add note");
-        let closed = f
-            .command(
-                "live_close",
-                json!({"summary":"Done", "questions":[{"text":"Keep it?"}]}),
-            )
-            .expect("close thread");
-        assert_eq!(
-            closed,
-            json!({"thread":0,"questions":[0],"viewer_connected":false,"warnings":[]})
-        );
-        assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["arguments"]["message"],
-            "Progress"
-        );
+    fn a_run_records_at_most_max_targets() {
+        let mut targets = Vec::new();
+        let changes: Vec<_> = (0..MAX_TARGETS + 5)
+            .map(|i| change(&format!("t{i}"), TargetState::Queued))
+            .collect();
+        assert_eq!(apply_targets(&mut targets, &changes, 1).len(), MAX_TARGETS);
+        assert_eq!(targets.len(), MAX_TARGETS);
+        assert!(apply_targets(&mut targets, &changes, 2).is_empty());
     }
 
     #[test]
@@ -2901,19 +3174,18 @@ mod tests {
         let fixture = Fixture::new();
         let entry = fixture
             .live
-            .before("build", &json!({}))
+            .before("build", &json!({}), None)
             .expect("start activity")
             .expect("run activity is recorded");
         let path = fixture.live.project.out().join("live.jsonl");
         let initial = calls::lock(&fixture.live.log).id();
         fixture.live.publish_phase(entry, &"x".repeat(200));
         fixture.live.publish_phase(entry, &"x".repeat(200));
-        fixture.live.publish_phase((9, 0), "unknown thread");
-        fixture.live.publish_phase((0, 9), "unknown activity");
+        fixture.live.publish_phase(9, "unknown activity");
         assert_eq!(calls::lock(&fixture.live.log).id(), initial + 1);
         let (saved, _) = progress::Log::replay(&fs::read(&path).expect("read phases"));
         assert_eq!(
-            saved.expect("replay active phase").threads[0].activity[0].phase,
+            saved.expect("replay active phase").activities[0].phase,
             Some("x".repeat(120))
         );
         let mut outcome = Outcome::from(golf_live_protocol::ErrorReply::new(
@@ -2927,7 +3199,7 @@ mod tests {
         let (saved, log) = progress::Log::replay(&fs::read(&path).expect("read finished activity"));
         assert_eq!(log.id(), calls::lock(&fixture.live.log).id());
         assert_eq!(
-            saved.expect("replay finished phase").threads[0].activity[0].phase,
+            saved.expect("replay finished phase").activities[0].phase,
             None
         );
     }
@@ -2937,24 +3209,29 @@ mod tests {
         let fixture = Fixture::new();
         let entry = fixture
             .live
-            .before("build", &json!({}))
+            .before("build", &json!({}), None)
             .expect("record command");
-        assert_eq!(entry, Some((0, 0)));
+        assert_eq!(entry, Some(0));
+        fixture.live.publish_targets(
+            0,
+            &[
+                change("leg", TargetState::Building),
+                change("stand", TargetState::Queued),
+            ],
+        );
         let path = fixture.live.project.out().join("live.jsonl");
         let (saved, _) = progress::Log::replay(&fs::read(&path).expect("read log"));
         let saved = saved.expect("replay unfinished command");
-        assert_eq!(saved.threads[0].activity[0].finished, None);
-        assert_eq!(saved.threads[0].closed, None);
+        assert_eq!(saved.activities[0].finished, None);
         let restarted = Live::new(fixture.live.project.clone());
         restarted.serve_commands();
         restarted
             .start_with_assets(Some(fixture.folder.clone()), None, &mut None)
             .expect("restart page");
         let state = restarted.state();
-        assert!(state.threads[0].closed.is_some());
-        assert!(state.threads[0].activity[0].finished.is_some());
+        assert!(state.activities[0].finished.is_some());
         assert_eq!(
-            state.threads[0].activity[0]
+            state.activities[0]
                 .result
                 .as_ref()
                 .expect("interrupted result")["error"]["kind"],
@@ -2963,157 +3240,36 @@ mod tests {
         drop(state);
         let (saved, _) = progress::Log::replay(&fs::read(&path).expect("read after restart"));
         let saved = saved.expect("replay interrupted command");
-        assert!(saved.threads[0].activity[0].error);
+        assert!(saved.activities[0].error);
         assert_eq!(
-            saved.threads[0].summary.as_deref(),
-            Some("Session ended before this thread was closed.")
+            states(&saved.activities[0].targets),
+            [
+                ("leg", TargetState::Failed),
+                ("stand", TargetState::Skipped)
+            ]
         );
         restarted.stopped.store(true, Ordering::SeqCst);
     }
 
     #[test]
-    fn feature_presentations_resolve_in_messages_links_and_options() {
-        let f = Fixture::new();
-        let feature = json!({"parts":["plate"],"artifact":"plate",
-            "show_features":[{"part":"plate","id":"Wall(1v1)"}]});
-        let expected = json!({"artifact":"plate","fingerprint":"a".repeat(64),"section":[[0,0,-1,3]],"highlight":{"plate":["Face(2v1)"]},
-            "frame_box":[-2,-2,-4,2,2,0],"views":[[0,0,-1]],"section_ghost":false});
-        let calls = {
-            let mut calls = Vec::new();
-            let mut resolve = |request: Value| {
-                calls.push(request);
-                Ok(expected.clone())
-            };
-            f.live
-                .command_with_resolver(
-                    "live_message",
-                    json!({"message":"Check wall",
-            "presentation":feature,"links":{"wall":feature}}),
-                    &AtomicBool::new(false),
-                    &mut resolve,
-                )
-                .expect("resolve opening views");
-            f.live
-                .command_with_resolver(
-                    "live_close",
-                    json!({"summary":"Check wall",
-            "questions":[{"text":"Keep it?","links":{"wall":feature},
-                "presentation":feature,"options":[{"label":"Wall","presentation":feature}]}]}),
-                    &AtomicBool::new(false),
-                    &mut resolve,
-                )
-                .expect("resolve all question views");
-            calls
-        };
-        assert_eq!(calls.len(), 5);
-        assert!(calls.iter().all(|request| request["artifact"] == "plate"
-            && request["show_features"] == feature["show_features"]));
-        let snapshot = f.live.snapshot();
-        for presentation in [
-            &snapshot["threads"][0]["presentation"],
-            &snapshot["threads"][0]["links"]["wall"],
-            &snapshot["threads"][0]["questions"][0]["presentation"],
-            &snapshot["threads"][0]["questions"][0]["links"]["wall"],
-            &snapshot["threads"][0]["questions"][0]["options"][0]["presentation"],
-        ] {
-            assert_eq!(
-                presentation["feature_section"],
-                json!({
-                    "planes": [[0., 0., -1., 3.]], "ghost": false
-                })
-            );
-            assert!(presentation.get("section").is_none());
-            assert!(presentation.get("section_ghost").is_none());
-            assert_eq!(presentation["highlights"], json!({"plate":["Face(2v1)"]}));
-            assert_eq!(
-                presentation["frame_box"],
-                json!([-2., -2., -4., 2., 2., 0.])
-            );
-            assert_eq!(presentation["resolved_view"], json!([0., 0., -1.]));
-        }
-        let mut current: Presentation = serde_json::from_value(json!({
-            "show_features":[{"part":"plate","id":"Wall(1v1)"}]
-        }))
-        .expect("current version presentation");
-        resolve_presentation(&mut current, &mut |request| {
-            assert!(request["artifact"].is_null());
-            Ok(expected.clone())
-        })
-        .expect("resolve using the selected version");
-        assert_eq!(current.artifact.as_deref(), Some("plate"));
-    }
-
-    #[test]
-    fn explicit_frame_survives_feature_resolution_and_saved_presentation_reuse() {
-        let f = Fixture::new();
-        let invalid_frame: Presentation = serde_json::from_value(json!({
-            "frame":["plate"],"frame_box":[-5,-5,-5,5,5,5]
-        }))
-        .expect("presentation with both frame forms");
-        assert!(invalid_frame.validate().is_err());
-        let input = json!({"parts":["plate"],"artifact":"plate",
-            "frame_box":[-5,-5,-5,5,5,5],
-            "show_features":[{"part":"plate","id":"Wall(1v1)"},
-                             {"part":"plate","id":"Wall(2v1)"}]});
-        let resolved = json!({"section":[[0,0,1,0],[1,0,0,0]],
-            "highlight":{"plate":["Face(1v1)"]},
-            "frame_box":[-5,-5,-5,5,5,5],"views":[[0,0,-1]],
-            "section_ghost":false});
-        f.live
-            .command_with_resolver(
-                "live_message",
-                json!({"message":"First","presentation":input}),
-                &AtomicBool::new(false),
-                &mut |request| {
-                    assert_eq!(request["frame_box"], json!([-5., -5., -5., 5., 5., 5.]));
-                    Ok(resolved.clone())
-                },
-            )
-            .expect("resolve explicit frame");
-        let saved = f.live.snapshot()["threads"][0]["presentation"].clone();
-        f.live
-            .command_with_resolver(
-                "live_message",
-                json!({"message":"Reuse","links":{"saved":saved}}),
-                &AtomicBool::new(false),
-                &mut |_| panic!("a saved feature view must not resolve again"),
-            )
-            .expect("reuse resolved feature view");
-        assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["arguments"]["links"]["saved"]["feature_section"]
-                ["planes"],
-            json!([[0., 0., 1., 0.], [1., 0., 0., 0.]])
-        );
-    }
-
-    #[test]
-    fn stale_feature_presentation_is_not_recorded() {
-        let f = Fixture::new();
-        let result = f.live.command_with_resolver(
-            "live_message",
-            json!({"message":"Wall",
-            "presentation":{"parts":["plate"],"artifact":"drill",
-                "show_features":[{"part":"plate","id":"Wall(1v1)"}]}}),
-            &AtomicBool::new(false),
-            &mut |request| {
-                assert_eq!(request["artifact"], "drill");
-                Err(invalid(
-                    "feature id belongs to version 1, not version 2; rerun features",
-                ))
-            },
-        );
-        assert!(
-            result
-                .expect_err("stale feature rejected")
-                .to_string()
-                .contains("rerun features")
-        );
-        assert!(
-            f.live.snapshot()["threads"]
-                .as_array()
-                .expect("threads")
-                .is_empty()
-        );
+    fn a_page_opened_on_a_new_log_streams_its_first_record() {
+        let fixture = Fixture::new();
+        let live = &fixture.live;
+        live.start_with_assets(Some(fixture.folder.clone()), None, &mut None)
+            .expect("start page");
+        // The page opens before any command: it reads the log's id, then streams what follows.
+        let opened = live.snapshot()["progress_id"]
+            .as_u64()
+            .expect("progress id");
+        assert_eq!(opened, 1, "the new log starts with its checkpoint");
+        live.before("render", &json!({"views":["iso"]}), None)
+            .expect("record command");
+        let records = live
+            .progress_after(opened)
+            .expect("the page's cursor is in the stream");
+        assert_eq!(records.first().map(|(id, _)| *id), Some(opened + 1));
+        assert!(records[0].1.contains("\"activity_started\""));
+        live.stopped.store(true, Ordering::SeqCst);
     }
 
     #[test]
@@ -3122,14 +3278,13 @@ mod tests {
         f.live
             .browser(json!({"action":"ready","hidden":true}))
             .expect("hidden viewer");
-        f.command("live_message", json!({"message":"Show the wall"}))
-            .expect("thread");
         let entry = f
             .live
             .before(
                 "render",
                 &json!({"show_features":[{"part":"plate",
             "id":"Wall(1v2)"}],"views":["top"]}),
+                None,
             )
             .expect("render activity");
         let mut outcome = Outcome {
@@ -3142,14 +3297,13 @@ mod tests {
         };
         f.live.after(entry, &mut outcome, &AtomicBool::new(false));
         let snapshot = f.live.snapshot();
-        let activity = &snapshot["threads"][0]["activity"][0];
+        let activity = &snapshot["activities"][0];
         assert_eq!(activity["presentation"]["artifact"], "plate");
         assert_eq!(activity["presentation"]["fingerprint"], "b".repeat(64));
         assert_eq!(activity["presentation"]["frame"], json!(["plate"]));
         assert_eq!(
             activity["presentation"]["sections"],
-            json!([{"name":"render-1", "plane":[0., 0., -1., 3.],
-                "handle":false, "show":false, "ghost":false, "hatch":false, "union":true}])
+            json!([{"name":"render-1", "plane":[0., 0., -1., 3.], "ghost":false, "union":true}])
         );
         assert_eq!(
             activity["presentation"]["highlights"],
@@ -3165,7 +3319,7 @@ mod tests {
         );
         // No render waits for it, so a capture of the wrong count is not read.
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"images":["bad"]}))
+            .browser(json!({"action":"capture","activity":0,"images":["bad"]}))
             .expect("a late capture is not read");
     }
 
@@ -3175,9 +3329,7 @@ mod tests {
         f.live
             .browser(json!({"action":"ready"}))
             .expect("visible page");
-        f.command("live_message", json!({"message":"Look at the section"}))
-            .expect("thread");
-        let entry = f.live.before("render", &json!({})).expect("render");
+        let entry = f.live.before("render", &json!({}), None).expect("render");
         // The display record gave the section and its two views; the styles gave the rest.
         let mut outcome = Outcome {
             value: json!({"images":[{"file":"straight.png"},{"file":"angled.png"}],
@@ -3189,7 +3341,7 @@ mod tests {
             error: false,
         };
         f.live.state().captures.insert(
-            (0, 0),
+            0,
             Capture {
                 drawn: Some(Drawn {
                     images: vec!["page_straight.png".into(), "page_angled.png".into()],
@@ -3221,11 +3373,9 @@ mod tests {
         f.live
             .browser(json!({"action":"ready"}))
             .expect("visible page");
-        f.command("live_message", json!({"message":"Outside"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("render");
         // `golf render --model ../elsewhere`: the model has no name in the project.
         let mut outcome = Outcome::ok(
@@ -3252,11 +3402,9 @@ mod tests {
         f.live
             .browser(json!({"action":"ready"}))
             .expect("visible page");
-        f.command("live_message", json!({"message":"A render"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let live = f.live.clone();
         let waiting = std::thread::spawn(move || {
@@ -3269,12 +3417,12 @@ mod tests {
             outcome
         });
         let deadline = Instant::now() + CAPTURE_WAIT;
-        while !f.live.state().awaited.contains(&(0, 0)) {
+        while !f.live.state().awaited.contains(&0) {
             assert!(Instant::now() < deadline, "the render did not wait");
             std::thread::sleep(WAIT_POLL);
         }
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"error":"no WebGL"}))
+            .browser(json!({"action":"capture","activity":0,"error":"no WebGL"}))
             .expect("the page's error");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
@@ -3291,11 +3439,9 @@ mod tests {
                 .browser(json!({"action":"ready","page":page}))
                 .expect("an open page");
         });
-        f.command("live_message", json!({"message":"A render"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let live = f.live.clone();
         let waiting = std::thread::spawn(move || {
@@ -3304,18 +3450,16 @@ mod tests {
             outcome
         });
         let deadline = Instant::now() + CAPTURE_WAIT;
-        while !f.live.state().awaited.contains(&(0, 0)) {
+        while !f.live.state().awaited.contains(&0) {
             assert!(Instant::now() < deadline, "the render did not wait");
             std::thread::sleep(WAIT_POLL);
         }
         f.live
-            .browser(
-                json!({"action":"capture","thread":0,"activity":0,"page":"headless",
-                "error":"3D view unavailable in this browser."}),
-            )
+            .browser(json!({"action":"capture","activity":0,"page":"headless",
+                "error":"3D view unavailable in this browser."}))
             .expect("the headless page's error");
         assert!(
-            f.live.state().awaited.contains(&(0, 0)),
+            f.live.state().awaited.contains(&0),
             "the render stopped waiting for the stage"
         );
         let png = format!(
@@ -3323,15 +3467,13 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nimage")
         );
         f.live
-            .browser(
-                json!({"action":"capture","thread":0,"activity":0,"page":"stage",
-                "images":[png]}),
-            )
+            .browser(json!({"action":"capture","activity":0,"page":"stage",
+                "images":[png]}))
             .expect("the stage's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
             outcome.images,
-            vec![f.folder.join(".golf/live/live-captures/0-0-0.png")]
+            vec![f.folder.join(".golf/live/live-captures/0-0.png")]
         );
         assert_eq!(
             outcome.value["renderer"],
@@ -3345,8 +3487,6 @@ mod tests {
         f.live
             .browser(json!({"action":"ready"}))
             .expect("visible page");
-        f.command("live_message", json!({"message":"Two renders"}))
-            .expect("thread");
         // The worker names the images and draws none.
         let render = || Outcome::ok(json!({"images":[{"file":"cinema.png"}]}));
         let png = format!(
@@ -3355,24 +3495,24 @@ mod tests {
         );
         let first = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the first render");
         // The first render's wait ends at once; its capture comes later, and is for no one.
         let mut outcome = render();
         f.live.after(first, &mut outcome, &AtomicBool::new(true));
         assert!(outcome.images.is_empty());
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"images":[png]}))
+            .browser(json!({"action":"capture","activity":0,"images":[png]}))
             .expect("a late capture");
         assert!(f.live.state().captures.is_empty());
-        assert!(!f.folder.join(".golf/live/live-captures/0-0-0.png").exists());
+        assert!(!f.folder.join(".golf/live/live-captures/0-0.png").exists());
         // A late capture is not read, so a malformed one is no error.
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"images":["bad"]}))
+            .browser(json!({"action":"capture","activity":0,"images":["bad"]}))
             .expect("a malformed late capture");
         let second = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the second render");
         let live = f.live.clone();
         let waiting = std::thread::spawn(move || {
@@ -3381,19 +3521,19 @@ mod tests {
             outcome
         });
         let deadline = Instant::now() + CAPTURE_WAIT;
-        while !f.live.state().awaited.contains(&(0, 1)) {
+        while !f.live.state().awaited.contains(&1) {
             assert!(Instant::now() < deadline, "the second render did not wait");
             std::thread::sleep(WAIT_POLL);
         }
         assert!(
             f.live
-                .browser(json!({"action":"capture","thread":0,"activity":1,
+                .browser(json!({"action":"capture","activity":1,
                     "images":[png, png]}))
                 .is_err(),
             "the waiting render takes one image"
         );
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":1,"images":[png]}))
+            .browser(json!({"action":"capture","activity":1,"images":[png]}))
             .expect("the second render's capture");
         // A second viewer's capture of the same render changes nothing.
         let other = format!(
@@ -3401,17 +3541,17 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nother")
         );
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":1,"images":[other]}))
+            .browser(json!({"action":"capture","activity":1,"images":[other]}))
             .expect("another capture of the second render");
         let outcome = waiting.join().expect("the second render's wait ends");
         assert_eq!(
-            fs::read(f.folder.join(".golf/live/live-captures/0-1-0.png")).expect("the capture"),
+            fs::read(f.folder.join(".golf/live/live-captures/1-0.png")).expect("the capture"),
             b"\x89PNG\r\n\x1a\nimage"
         );
         assert_eq!(outcome.value["renderer"]["source"], "live page");
         assert_eq!(
             outcome.images,
-            vec![f.folder.join(".golf/live/live-captures/0-1-0.png")]
+            vec![f.folder.join(".golf/live/live-captures/1-0.png")]
         );
     }
 
@@ -3425,11 +3565,9 @@ mod tests {
         f.live
             .browser(json!({"action":"ready"}))
             .expect("visible page");
-        f.command("live_message", json!({"message":"Another model"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("render");
         // `golf render --model build/other`, as the command records it on the page.
         let value = json!({"artifact":"build/other","model_fingerprint":fingerprint,
@@ -3445,22 +3583,19 @@ mod tests {
             outcome
         });
         let deadline = Instant::now() + CAPTURE_WAIT;
-        while !f.live.state().awaited.contains(&(0, 0)) {
+        while !f.live.state().awaited.contains(&0) {
             assert!(Instant::now() < deadline, "the render did not wait");
             std::thread::sleep(WAIT_POLL);
         }
         // The page learns which render waits from the render's record.
+        assert_eq!(f.live.snapshot()["activities"][0]["awaits_capture"], true);
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["awaits_capture"],
-            true
-        );
-        assert_eq!(
-            f.live.render_model("0-0.golf-transfer").expect("the model"),
+            f.live.render_model("0.golf-transfer").expect("the model"),
             fixture::expected_transfer(&group)
         );
         assert_eq!(
             f.live
-                .render_model("0-1.golf-transfer")
+                .render_model("1.golf-transfer")
                 .expect_err("no such render")
                 .kind(),
             io::ErrorKind::NotFound
@@ -3470,7 +3605,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nother")
         );
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"images":[png]}))
+            .browser(json!({"action":"capture","activity":0,"images":[png]}))
             .expect("the page's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
@@ -3479,16 +3614,16 @@ mod tests {
         );
         assert_eq!(
             outcome.images,
-            vec![f.folder.join(".golf/live/live-captures/0-0-0.png")]
+            vec![f.folder.join(".golf/live/live-captures/0-0.png")]
         );
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0].get("awaits_capture"),
+            f.live.snapshot()["activities"][0].get("awaits_capture"),
             None
         );
         // Once the render has its images, the page cannot read the model through it.
         assert_eq!(
             f.live
-                .render_model("0-0.golf-transfer")
+                .render_model("0.golf-transfer")
                 .expect_err("the render is done")
                 .kind(),
             io::ErrorKind::NotFound
@@ -3501,11 +3636,9 @@ mod tests {
         f.live
             .browser(json!({"action":"ready","hidden":true}))
             .expect("ready, hidden");
-        f.command("live_message", json!({"message":"Look at the plate"}))
-            .expect("open thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record render");
         let mut outcome = Outcome::ok(json!({"renderer": {"name": "none"}}));
         let start = Instant::now();
@@ -3527,19 +3660,17 @@ mod tests {
             .browser(json!({"action":"ready","page":"stage","hidden":true}))
             .expect("the stage, in a background tab");
         f.live
-            .browser(json!({"action":"ready","page":"live","hidden":false}))
-            .expect("the full page, in front");
-        // The stage says it is hidden again, after the full page.
+            .browser(json!({"action":"ready","page":"other","hidden":false}))
+            .expect("the other tab, in front");
+        // The stage says it is hidden again, after the other tab.
         f.live
             .browser(json!({"action":"ready","page":"stage","hidden":true}))
             .expect("the stage again");
         assert!(f.live.state().connected());
         assert!(!f.live.state().hidden());
-        f.command("live_message", json!({"message":"A render"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let live = f.live.clone();
         let waiting = std::thread::spawn(move || {
@@ -3548,7 +3679,7 @@ mod tests {
             outcome
         });
         let deadline = Instant::now() + CAPTURE_WAIT;
-        while !f.live.state().awaited.contains(&(0, 0)) {
+        while !f.live.state().awaited.contains(&0) {
             assert!(Instant::now() < deadline, "the render did not wait");
             std::thread::sleep(WAIT_POLL);
         }
@@ -3557,25 +3688,23 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nimage")
         );
         f.live
-            .browser(json!({"action":"capture","thread":0,"activity":0,"images":[png]}))
-            .expect("the full page's capture");
+            .browser(json!({"action":"capture","activity":0,"images":[png]}))
+            .expect("the other tab's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
             outcome.value["renderer"],
             json!({"name":"cinema-js","source":"live page"})
         );
         // A headless browser's page draws, and the reply says it was headless.
-        f.command("live_message", json!({"message":"Another render"}))
-            .expect("thread");
         f.live
             .browser(json!({"action":"ready","page":"bot","hidden":false,"headless":true}))
             .expect("a headless page");
         f.live
-            .browser(json!({"action":"ready","page":"live","hidden":true}))
-            .expect("the full page, hidden");
+            .browser(json!({"action":"ready","page":"other","hidden":true}))
+            .expect("the other tab, hidden");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let key = entry.expect("the render has an entry");
         let live = f.live.clone();
@@ -3592,7 +3721,7 @@ mod tests {
             std::thread::sleep(WAIT_POLL);
         }
         f.live
-            .browser(json!({"action":"capture","thread":key.0,"activity":key.1,
+            .browser(json!({"action":"capture","activity":key,
                 "images":[png],"headless":true}))
             .expect("the headless page's capture");
         let outcome = waiting.join().expect("the render's wait ends");
@@ -3604,10 +3733,10 @@ mod tests {
         f.live
             .browser(json!({"action":"ready","page":"bot","hidden":true,"headless":true}))
             .expect("the headless page, hidden");
-        // Once the full page is hidden too, no page draws.
+        // Once the other tab is hidden too, no page draws.
         f.live
-            .browser(json!({"action":"ready","page":"live","hidden":true}))
-            .expect("the full page, hidden");
+            .browser(json!({"action":"ready","page":"other","hidden":true}))
+            .expect("the other tab, hidden");
         assert!(f.live.state().hidden());
     }
 
@@ -3636,11 +3765,9 @@ mod tests {
 
     /// Starts `after` for a render recorded now, in another thread, once it waits for a page.
     fn waiting_render(f: &Fixture) -> std::thread::JoinHandle<Outcome> {
-        f.command("live_message", json!({"message":"A render"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let key = entry.expect("the render has an entry");
         let live = f.live.clone();
@@ -3664,10 +3791,10 @@ mod tests {
         )
     }
 
-    /// Waits until the render waiting in thread `thread` is given to headless pages.
-    fn given_to_headless_pages(f: &Fixture, thread: usize) {
+    /// Waits until the render `activity` is given to headless pages.
+    fn given_to_headless_pages(f: &Fixture, activity: usize) {
         let deadline = Instant::now() + CAPTURE_WAIT + ACK_WAIT;
-        while f.live.snapshot()["threads"][thread]["activity"][0]["headless_capture"] != true {
+        while f.live.snapshot()["activities"][activity]["headless_capture"] != true {
             assert!(
                 Instant::now() < deadline,
                 "the render was not given to headless pages"
@@ -3690,7 +3817,7 @@ mod tests {
             .expect("the user's stage");
         let waiting = waiting_render(&f);
         f.live
-            .browser(json!({"action":"drawing","page":"stage","thread":0,"activity":0}))
+            .browser(json!({"action":"drawing","page":"stage","activity":0}))
             .expect("the stage starts drawing");
         // The user closes the tab: the stage stops saying it is open.
         f.live
@@ -3701,10 +3828,8 @@ mod tests {
             .at -= VIEWER_LEASE;
         given_to_headless_pages(&f, 0);
         f.live
-            .browser(
-                json!({"action":"capture","thread":0,"activity":0,"page":"golf-own",
-                "images":[png()],"headless":true,"gpu":"swiftshader"}),
-            )
+            .browser(json!({"action":"capture","activity":0,"page":"golf-own",
+                "images":[png()],"headless":true,"gpu":"swiftshader"}))
             .expect("the headless page's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert!(!outcome.error);
@@ -3717,7 +3842,7 @@ mod tests {
         assert_eq!(outcome.value.get("warnings"), None);
         assert_eq!(
             outcome.images,
-            vec![f.folder.join(".golf/live/live-captures/0-0-0.png")]
+            vec![f.folder.join(".golf/live/live-captures/0-0.png")]
         );
     }
 
@@ -3742,10 +3867,8 @@ mod tests {
             .browser(json!({"action":"ready","page":"golf-own","headless":true}))
             .expect("golf's headless page opens");
         f.live
-            .browser(
-                json!({"action":"capture","thread":0,"activity":0,"page":"golf-own",
-                "images":[png()],"headless":true}),
-            )
+            .browser(json!({"action":"capture","activity":0,"page":"golf-own",
+                "images":[png()],"headless":true}))
             .expect("the headless page's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
@@ -3769,28 +3892,26 @@ mod tests {
             .expect("the user's stage");
         let waiting = waiting_render(&f);
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0].get("headless_capture"),
+            f.live.snapshot()["activities"][0].get("headless_capture"),
             None,
             "the headless page waits while the user's page may draw"
         );
         // The stage says at once that it draws, then draws for longer than golf waits for that.
         f.live
-            .browser(json!({"action":"drawing","page":"stage","thread":0,"activity":0}))
+            .browser(json!({"action":"drawing","page":"stage","activity":0}))
             .expect("the stage starts drawing");
         std::thread::sleep(ACK_WAIT + WAIT_POLL * 10);
         f.live
             .browser(json!({"action":"ready","page":"stage"}))
             .expect("the stage is still open");
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0].get("headless_capture"),
+            f.live.snapshot()["activities"][0].get("headless_capture"),
             None,
             "the headless page waits while the user's page draws"
         );
         f.live
-            .browser(
-                json!({"action":"capture","thread":0,"activity":0,"page":"stage",
-                "images":[png()]}),
-            )
+            .browser(json!({"action":"capture","activity":0,"page":"stage",
+                "images":[png()]}))
             .expect("the stage's capture");
         let outcome = waiting.join().expect("the render's wait ends");
         assert_eq!(
@@ -3804,11 +3925,9 @@ mod tests {
         let f = Fixture::new();
         f.live
             .set_browser(HeadlessBrowser::Unavailable(NO_BROWSER.into()));
-        f.command("live_message", json!({"message":"A render"}))
-            .expect("thread");
         let entry = f
             .live
-            .before("render", &json!({"views":["iso"]}))
+            .before("render", &json!({"views":["iso"]}), None)
             .expect("record the render");
         let mut outcome = Outcome::ok(json!({"renderer": {"name": "none"}}));
         f.live.after(entry, &mut outcome, &AtomicBool::new(false));
@@ -3853,314 +3972,111 @@ mod tests {
     }
 
     #[test]
-    fn rich_links_keep_each_message_context() {
-        let f = Fixture::new();
-        let opening = json!({"datum":{"parts":["plate"],"view":"top","artifact":"plate"}});
-        let closing = json!({"width":{"measurement":{"surfaces":[{"part":"plate","face":"Face(1v1)"}],"field":"Diameter"},"artifact":"plate"}});
-        f.command(
-            "live_message",
-            json!({"message":"Check [datum](geometry:datum)","links":opening}),
-        )
-        .expect("open rich message");
-        f.command("live_close", json!({"summary":"**Valid** [width](geometry:width)","links":closing,"questions":[{"text":"Keep [datum](geometry:datum)?","links":opening,"options":["Neither",{"label":"Top datum","presentation":{"parts":["plate"],"view":"top","artifact":"plate"}}]}]})).expect("close with rich question");
-        let restored = f.live.snapshot();
-        assert_eq!(
-            restored["threads"][0]["questions"][0]["options"][0],
-            "Neither"
-        );
-        assert_eq!(
-            restored["threads"][0]["questions"][0]["options"][1]["presentation"]["view"],
-            "top"
-        );
-        assert_eq!(
-            restored["threads"][0]["links"]["datum"]["artifact"],
-            "plate"
-        );
-        assert_eq!(
-            restored["threads"][0]["closing_links"]["width"]["measurement"]["field"],
-            "Diameter"
-        );
-        assert_eq!(
-            restored["threads"][0]["questions"][0]["links"]["datum"]["view"],
-            "top"
-        );
-    }
-
-    #[test]
-    fn invalid_rich_presentations_do_not_close_the_thread() {
-        let f = Fixture::new();
-        f.command("live_message", json!({"message":"Check plate"}))
-            .expect("open thread");
-        for links in [
-            json!({"bad name":{"view":"top"}}),
-            json!({"face":{"faces":["Face(1v1)"]}}),
-            json!({"old":{"version":0}}),
-            json!({"width":{"dimensions":[{"start":[0,0,0],"end":[0,0,0],"label":"0 mm"}]}}),
-        ] {
-            assert!(
-                f.command("live_close", json!({"summary":"Done","links":links}))
-                    .is_err()
-            );
-            assert_eq!(f.live.snapshot()["active_thread"], 0);
-        }
-    }
-
-    #[test]
-    fn named_sections_round_trip_with_defaults_and_explicit_user_removal() {
-        let sections = json!([
-            {"name":"cut-a", "plane":[1., 0., 0., 2.], "handle":"both", "show":true,
-                "ghost":true, "hatch":true, "union":true, "models":["viewer-model"]},
-            {"name":"cut-b", "plane":[0., 1., 0., 3.]},
-            {"name":"user", "remove":true}
-        ]);
-        let presentation: Presentation = serde_json::from_value(json!({"sections": sections}))
-            .expect("active and removal entries parse");
-        presentation
-            .validate()
-            .expect("two cuts and user removal are valid");
-        let written = serde_json::to_value(presentation).expect("presentation writes");
-        assert_eq!(written["sections"][0], sections[0]);
-        assert_eq!(
-            written["sections"][1],
-            json!({
-                "name":"cut-b", "plane":[0., 1., 0., 3.], "handle":false,
-                "show":false, "ghost":false, "hatch":false, "union":false
-            })
-        );
-        assert_eq!(written["sections"][2], sections[2]);
-        let restored: Presentation =
-            serde_json::from_value(written.clone()).expect("saved sections read back");
-        restored.validate().expect("saved sections stay valid");
-        assert_eq!(
-            serde_json::to_value(restored).expect("restored sections write"),
-            written
-        );
-        assert!(written.get("section").is_none());
-        assert!(written.get("section_ghost").is_none());
-    }
-
-    #[test]
-    fn section_schema_rejects_unknown_fields_and_legacy_presentations() {
-        for value in [
-            json!({"section":[0, 0, 1, 0]}),
-            json!({"section":[[0, 0, 1, 0]]}),
-            json!({"section_ghost":false}),
-            json!({"unknown":true}),
-            json!({"sections":[null]}),
-            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "unknown":true}]}),
-            json!({"sections":[{"name":"a", "remove":true, "ghost":false}]}),
-            json!({"sections":[{"name":"a", "remove":true, "plane":[0, 0, 1, 0]}]}),
-            json!({"sections":[{"name":"a", "remove":false}]}),
-            json!({"sections":[{"name":"a", "plane":[0, 0, 1]}]}),
-            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "handle":"spin"}]}),
-            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "handle":1}]}),
-        ] {
-            assert!(
-                serde_json::from_value::<Presentation>(value.clone()).is_err(),
-                "{value}"
-            );
-        }
-        for handle in [
-            json!(false),
-            json!(true),
-            json!("translate"),
-            json!("rotate"),
-            json!("both"),
-        ] {
-            let p: Presentation = serde_json::from_value(json!({"sections":[
-                {"name":"user", "plane":[0, 0, 1, 0], "handle":handle}
-            ]}))
-            .expect("documented handle value parses");
-            p.validate().expect("user is a valid active name");
-            assert_eq!(
-                serde_json::to_value(p).expect("handle writes")["sections"][0]["handle"],
-                handle
-            );
-        }
-    }
-
-    #[test]
-    fn sections_validate_names_planes_and_the_eight_entry_limit() {
-        let read = |sections: Value| {
-            serde_json::from_value::<Presentation>(json!({"sections":sections}))
-                .expect("section values have the right types")
-        };
-        for name in [
-            String::new(),
-            "__internal".into(),
-            "x".repeat(65),
-            "é".repeat(33),
-        ] {
-            for section in [
-                json!({"name":name, "plane":[0, 0, 1, 0]}),
-                json!({"name":name, "remove":true}),
-            ] {
-                assert!(read(json!([section])).validate().is_err(), "{name}");
-            }
-        }
-        read(json!([{"name":"é".repeat(32), "plane":[0, 0, 1, 0]}]))
-            .validate()
-            .expect("the name limit counts UTF-8 bytes");
-        for second in [
-            json!({"name":"a", "plane":[1, 0, 0, 0]}),
-            json!({"name":"a", "remove":true}),
-        ] {
-            assert!(
-                read(json!([{"name":"a", "plane":[0, 0, 1, 0]}, second]))
-                    .validate()
-                    .is_err()
-            );
-        }
-        let sections: Vec<_> = (0..8)
-            .map(|index| json!({"name":format!("cut-{index}"), "remove":true}))
-            .collect();
-        let mut p = read(json!(sections));
-        p.validate().expect("eight entries are valid");
-        p.sections.push(PresentationSection::Remove(RemoveSection {
-            name: "user".into(),
-            remove: true,
-        }));
-        assert!(
-            p.validate().is_err(),
-            "removals count against the entry limit"
-        );
-        for plane in [
-            [0., 0., 0., 1.],
-            [f64::NAN, 0., 1., 0.],
-            [0., f64::INFINITY, 1., 0.],
-            [0., 0., 1., f64::NEG_INFINITY],
-        ] {
-            let p = Presentation {
-                sections: vec![PresentationSection::Active(ActiveSection {
-                    name: "cut".into(),
-                    plane,
-                    ..ActiveSection::default()
-                })],
-                ..Presentation::default()
-            };
-            assert!(p.validate().is_err(), "{plane:?}");
-        }
-        read(json!([{"name":"cut", "plane":[0, 0, 2, 4]}]))
-            .validate()
-            .expect("Cinema normalizes non-unit normals");
-        assert!(
-            read(json!([{"name":"cut", "plane":[0, 0, 1, 0], "models":[""]}]))
-                .validate()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn public_presentations_validate_every_message_link_and_question() {
-        for presentation in [
-            json!({"section":[0, 0, 1, 0]}),
-            json!({"section_ghost":false}),
-            json!({"feature_section":null}),
-            json!({"feature_section":{"planes":[[0, 0, 1, 0]], "ghost":false}, "resolved_view":"top"}),
-            json!({"sections":[{"name":"bad", "plane":[0, 0, 0, 1]}]}),
-            json!({"sections":[{"name":"__private", "remove":true}]}),
-            json!({"unknown":true}),
-        ] {
-            for mut arguments in [
-                json!({"presentation":presentation}),
-                json!({"links":{"cut":presentation}}),
-                json!({"questions":[{"text":"Keep?", "presentation":presentation}]}),
-                json!({"questions":[{"text":"Keep?", "links":{"cut":presentation}}]}),
-                json!({"questions":[{"text":"Keep?", "options":[{"label":"Cut", "presentation":presentation}]}]}),
-            ] {
-                assert!(
-                    resolve_features(&mut arguments, &mut |_| panic!(
-                        "invalid input must not resolve"
-                    ))
-                    .is_err(),
-                    "{arguments}"
-                );
-            }
-        }
-        let f = Fixture::new();
-        f.command("live_message", json!({"message":"Start"}))
-            .expect("open thread");
-        for arguments in [
-            json!({"summary":"Done", "presentation":{"sections":[{"name":"bad", "plane":[0, 0, 0, 1]}]}}),
-            json!({"summary":"Done", "links":{"cut":{"sections":[{"name":"__bad", "remove":true}]}}}),
-            json!({"summary":"Done", "questions":[{"text":"Keep?", "presentation":{"sections":[{"name":"__bad", "remove":true}]}}]}),
-            json!({"summary":"Done", "questions":[{"text":"Keep?", "links":{"cut":{"sections":[{"name":"__bad", "remove":true}]}}}]}),
-            json!({"summary":"Done", "questions":[{"text":"Keep?", "options":[{"label":"Cut", "presentation":{"sections":[{"name":"__bad", "remove":true}]}}]}]}),
-        ] {
-            assert!(f.command("live_close", arguments).is_err());
-            assert_eq!(f.live.snapshot()["active_thread"], 0);
-        }
-    }
-
-    #[test]
-    fn feature_cuts_are_separate_from_named_sections_and_survive_transport() {
-        let sections: Vec<_> = (0..8)
-            .map(|index| json!({"name":format!("cut-{index}"), "plane":[1, 0, 0, 2]}))
-            .collect();
-        let features = vec![json!({"part":"plate", "id":"Hole(1v1)"}); 3];
-        let mut arguments = json!({"message":"Look", "presentation":{
-            "sections":sections, "show_features":features
-        }});
-        resolve_features(&mut arguments, &mut |request| {
-            assert_eq!(request["section"], json!([]));
-            assert_eq!(request["section_ghost"], false);
-            Ok(json!({"section":[[0, 0, 1, 3]], "section_ghost":true,
-                "highlight":{}, "frame_box":null, "views":["top"]}))
-        })
-        .expect("eight named sections do not consume the feature plane limit");
-        let feature_section = json!({"planes":[[0., 0., 1., 3.]], "ghost":true});
-        assert_eq!(
-            arguments["presentation"]["feature_section"],
-            feature_section
-        );
-        assert_eq!(
-            arguments["presentation"]["sections"]
-                .as_array()
-                .expect("sections")
-                .len(),
-            8
-        );
-        let f = Fixture::new();
-        f.command("live_message", arguments)
-            .expect("CLI-resolved presentation reaches the server");
-        assert_eq!(
-            f.live.snapshot()["threads"][0]["presentation"]["feature_section"],
-            feature_section
-        );
-        let mut too_many = json!({"presentation":{"show_features":[
-            {"part":"plate", "id":"Hole(1v1)"}, {"part":"plate", "id":"Hole(2v1)"},
-            {"part":"plate", "id":"Hole(3v1)"}, {"part":"plate", "id":"Hole(4v1)"}
-        ]}});
-        assert!(
-            resolve_features(&mut too_many, &mut |_| panic!(
-                "feature limit checked first"
-            ))
-            .is_err()
-        );
-    }
-
-    #[test]
     fn automatic_render_sections_keep_union_and_ghost_without_changing_png_requests() {
         for ghost in [false, true] {
             let render = json!({"parts":["plate"], "section":[[1., 0., 0., 2.], [0., 1., 0., 3.], [0., 0., 1., 4.]],
                 "section_ghost":ghost, "views":["top"]});
             let result = json!({"artifact":"plate", "resolved_render":render});
             let p = automatic("render", &json!({}), &result);
-            p.validate()
-                .expect("three automatic render planes are valid");
             let value = serde_json::to_value(p).expect("stage presentation writes");
             assert_eq!(
                 value["sections"],
                 json!([
-                    {"name":"render-1", "plane":[1., 0., 0., 2.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true},
-                    {"name":"render-2", "plane":[0., 1., 0., 3.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true},
-                    {"name":"render-3", "plane":[0., 0., 1., 4.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true}
+                    {"name":"render-1", "plane":[1., 0., 0., 2.], "ghost":ghost, "union":true},
+                    {"name":"render-2", "plane":[0., 1., 0., 3.], "ghost":ghost, "union":true},
+                    {"name":"render-3", "plane":[0., 0., 1., 4.], "ghost":ghost, "union":true}
                 ])
             );
-            assert!(value.get("feature_section").is_none());
             assert!(value.get("section").is_none());
             assert!(value.get("section_ghost").is_none());
             assert_eq!(result["resolved_render"], render);
         }
+        assert_eq!(
+            serde_json::to_value(Presentation::default()).expect("the presentation writes")["sections"],
+            Value::Null
+        );
+        for removed in [
+            json!({"annotation":"a"}),
+            json!({"measurement":{"surfaces":[]}}),
+            json!({"dimensions":[]}),
+            json!({"section":[[0, 0, 1, 0]]}),
+        ] {
+            serde_json::from_value::<Presentation>(removed)
+                .expect_err("agent presentations are gone");
+        }
+    }
+
+    #[test]
+    fn part_changes_reach_late_pages_and_go_when_their_target_builds_again() {
+        let dir = tempfile::tempdir().expect("project");
+        let project = Project::new(dir.path());
+        let live = Live::new(project.clone());
+        live.load_log().expect("the log loads");
+        let first = live
+            .before("build", &json!({}), None)
+            .expect("begin")
+            .expect("recorded");
+        let change = |part: &str, change: &str| json!({"part": part, "change": change});
+        live.part_change(first, "stand", change("stand.top", "same"))
+            .expect("recorded");
+        live.part_change(first, "plate", change("plate", "same"))
+            .expect("recorded");
+        // A change its record cannot hold arrives as a failure that says why.
+        let mut too_big = change("stand.leg", "changed");
+        too_big["hidden"] = json!({"removed[0]": vec!["Face(1v1)"; MAX_HIDDEN_FACES + 1]});
+        live.part_change(first, "stand", too_big).expect("recorded");
+        let mut outcome = Outcome {
+            value: json!({"artifact": "stand", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        live.after(Some(first), &mut outcome, &AtomicBool::new(false));
+        let parts = |snapshot: &Value| {
+            snapshot["part_changes"]
+                .as_array()
+                .expect("part changes")
+                .iter()
+                .map(|c| {
+                    let text = |key: &str| c[key].as_str().unwrap_or_default().to_owned();
+                    (text("target"), text("part"), text("change"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let want = [
+            ("stand".into(), "stand.top".into(), "same".into()),
+            ("plate".into(), "plate".into(), "same".into()),
+            ("stand".into(), "stand.leg".into(), "failed".into()),
+        ];
+        let snapshot = live.page_snapshot();
+        assert_eq!(parts(&snapshot), want);
+        assert_eq!(snapshot["part_changes"][2]["activity"], first);
+        assert!(
+            snapshot["part_changes"][2]["reason"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("the change does not fit its record")),
+            "{snapshot}"
+        );
+        // A page server started again, and an artifact page's send, read them from the log.
+        let again = Live::new(project.clone());
+        again.load_log().expect("the log loads");
+        assert_eq!(parts(&again.page_snapshot()), want);
+        assert_eq!(parts(&static_snapshot(&project).expect("snapshot")), want);
+        // The next build of stand clears stand's changes.
+        let second = live
+            .before("build", &json!({}), None)
+            .expect("begin")
+            .expect("recorded");
+        live.publish_targets(
+            second,
+            &[TargetChange {
+                target: "stand".into(),
+                state: TargetState::Building,
+            }],
+        );
+        let left = [("plate".into(), "plate".into(), "same".into())];
+        assert_eq!(parts(&live.page_snapshot()), left);
+        let replayed = Live::new(project);
+        replayed.load_log().expect("the log loads");
+        assert_eq!(parts(&replayed.page_snapshot()), left);
     }
 }

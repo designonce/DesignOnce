@@ -8,6 +8,14 @@ export async function init(page) {
   let releaseModel;
   const requested = [];
   page.__siteFixture = { requested, release: () => releaseModel?.() };
+  // The page copies a selection to the clipboard; the scenario reads what it wrote.
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text) => window.__copied.push(text) },
+    });
+  });
   const serve = async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/events') {
@@ -28,7 +36,20 @@ export async function init(page) {
       });
       const response = await page.request.get(new URL('/dist/models/1.golf-transfer', url).href);
       await route.fulfill({ response });
-    } else if (/^\/(viewer\/|models\/|state\.json$|live\.html$)/.test(url.pathname)) {
+    } else if (url.pathname === '/pages.json') {
+      await route.fulfill({ json: [{ id: '2026-12-01-review', title: 'Bracket review' }] });
+    } else if (url.pathname === '/viewer/components/viewer.js') {
+      requested.push(url.pathname);
+      const response = await page.request.get(new URL(`/dist${url.pathname}`, url).href);
+      // The scenario reads the stage's viewer.
+      await route.fulfill({
+        response,
+        body: (await response.text()).replace(
+          'follow?.attach(viewer);',
+          'follow?.attach(viewer); window.__viewer = viewer;',
+        ),
+      });
+    } else if (/^\/(viewer\/|models\/|state\.json$)/.test(url.pathname)) {
       requested.push(url.pathname);
       const response = await page.request.get(new URL(`/dist${url.pathname}`, url).href);
       await route.fulfill({ response });
@@ -53,14 +74,26 @@ export async function run(page) {
     (await page.locator('script[type="module"]').getAttribute('src')) === './viewer/stage.js',
     'Site index loads relocated stage module',
   );
-  check(
-    (await page.locator('#full-page').getAttribute('href')) === './live.html',
-    'full UI link exists',
-  );
+  check((await page.locator('a[href*="live.html"]').count()) === 0, 'no link to another page');
   const fullPage = await page.request.get(new URL('/dist/live.html', page.url()).href);
+  check(!fullPage.ok(), 'the Site has no full live page');
+  // The Site's other pages are listed in the corner, beside the theme button.
+  await page.waitForSelector('#site-pages summary');
   check(
-    fullPage.ok() && (await fullPage.text()).includes('data-live-mode="site"'),
-    'Site full UI link resolves to the rewritten page',
+    (await page.locator('#site-pages summary').textContent()) === 'Pages (1)' &&
+      (await page.locator('#site-pages a').getAttribute('href')) === './2026-12-01-review/',
+    'the Site lists its pages',
+  );
+  // The history shows the run the Site's snapshot holds, with its outcome and docstring.
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.golf-history-row .golf-history-line')?.textContent ===
+      'Analysed size · 2 s · Passed',
+  );
+  check(
+    (await page.locator('.golf-history-row .golf-history-about').textContent()) ===
+      'Measures the stand.',
+    'the run shows what its script does',
   );
   await page.waitForFunction(() => document.querySelector('#stage canvas') !== null);
   await page.waitForFunction(() => document.querySelector('#axis')?.checkVisibility() === false);
@@ -88,6 +121,26 @@ export async function run(page) {
     }
   }
   check(presented, 'real snapshot model is drawn on the Site stage');
+  // A face the user selects on a Site is copied as a line to paste into the chat.
+  const picked = await page.evaluate(() => {
+    let part;
+    window.__viewer.models[0].traverse((node) => {
+      if (!part && node.faceIds?.some((id) => id.startsWith('Face('))) part = node;
+    });
+    const face = part.faceIds.find((id) => id.startsWith('Face('));
+    window.__viewer.select(part.faces([face]));
+    return { name: part.name, face };
+  });
+  await page.waitForFunction(() =>
+    document.querySelector('.golf-controls-hint')?.textContent.includes('Ctrl + C: Copy selection'),
+  );
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(() => window.__copied.length > 0);
+  const copied = await page.evaluate(() => window.__copied[0]);
+  check(
+    copied.includes(picked.face),
+    `the copied line names the picked face: ${copied} (${JSON.stringify(picked)})`,
+  );
   const model = await page.request.get(new URL('/dist/models/1.golf-transfer', page.url()).href);
   const bytes = await model.body();
   const digest = createHash('sha256').update(bytes).digest('hex');

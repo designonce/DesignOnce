@@ -14,15 +14,8 @@ fn prepare_publishes_an_empty_stills_manifest_without_built_models() {
     fs::write(dir.path().join("pages/index.html"), "home").expect("home");
     let out = dir.path().join("publish");
     for _ in 0..2 {
-        let reply = prepare(
-            &project,
-            &out,
-            false,
-            "index.html",
-            &Runtime::Bundled,
-            &assets,
-        )
-        .expect("prepare without models");
+        let reply = prepare(&project, &out, "index.html", &Runtime::Bundled, &assets)
+            .expect("prepare without models");
         assert_eq!(
             reply["stills"],
             json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]})
@@ -113,15 +106,8 @@ fn old_publish_format_is_refused() {
     fs::create_dir(dir.path().join("pages")).expect("pages");
     fs::write(dir.path().join("pages/index.html"), "home").expect("home");
     let out = dir.path().join("publish");
-    let reply = prepare(
-        &project,
-        &out,
-        false,
-        "index.html",
-        &Runtime::Bundled,
-        &assets,
-    )
-    .expect("legacy prepare");
+    let reply =
+        prepare(&project, &out, "index.html", &Runtime::Bundled, &assets).expect("legacy prepare");
     let mut prior = reply["publish"].clone();
     prior
         .as_object_mut()
@@ -129,30 +115,16 @@ fn old_publish_format_is_refused() {
         .remove("runtime_hashes");
     prior["schema"] = json!(1);
     write_json(&out.join("publish.json"), &prior).expect("old manifest");
-    let error = prepare(
-        &project,
-        &out,
-        false,
-        "index.html",
-        &Runtime::Bundled,
-        &assets,
-    )
-    .expect_err("refuse old format");
+    let error = prepare(&project, &out, "index.html", &Runtime::Bundled, &assets)
+        .expect_err("refuse old format");
     assert!(error.to_string().contains("use a new output folder"));
     prior["schema"] = json!(2);
     write_json(&out.join("publish.json"), &prior).expect("manifest without ownership");
     assert!(
-        prepare(
-            &project,
-            &out,
-            false,
-            "index.html",
-            &Runtime::Bundled,
-            &assets
-        )
-        .expect_err("refuse missing hashes")
-        .to_string()
-        .contains("use a new output folder")
+        prepare(&project, &out, "index.html", &Runtime::Bundled, &assets)
+            .expect_err("refuse missing hashes")
+            .to_string()
+            .contains("use a new output folder")
     );
 }
 
@@ -166,17 +138,17 @@ fn current_publish_round_trips_and_refuses_other_runtime_versions() {
     fs::write(dir.path().join("pages/index.html"), "home").expect("home");
     let out = dir.path().join("publish");
     let first = Runtime::select(Some("full"), "1.2.3").expect("first version");
-    prepare(&project, &out, false, "index.html", &first, &assets).expect("first prepare");
+    prepare(&project, &out, "index.html", &first, &assets).expect("first prepare");
     let second = Runtime::select(Some("full"), "1.2.4").expect("new version");
     let prior: Value =
         serde_json::from_slice(&fs::read(out.join("publish.json")).expect("manifest"))
             .expect("JSON");
     assert_eq!(prior["schema"], 2);
-    let reply = prepare(&project, &out, false, "index.html", &first, &assets)
-        .expect("current format round trip");
+    let reply =
+        prepare(&project, &out, "index.html", &first, &assets).expect("current format round trip");
     assert_eq!(prior["runtime_hashes"], reply["publish"]["runtime_hashes"]);
     assert!(
-        prepare(&project, &out, false, "index.html", &second, &assets)
+        prepare(&project, &out, "index.html", &second, &assets)
             .expect_err("refuse older runtime version")
             .to_string()
             .contains("use a new output folder")
@@ -197,11 +169,10 @@ fn npm_prepare_preserves_authored_sources_and_replaces_only_owned_runtime() {
     fs::write(pages.join("worker.js"), "user worker").expect("user file");
     let out = dir.path().join("publish");
     let npm = Runtime::select(Some("full"), "1.2.3").expect("release");
-    prepare(&project, &out, false, "nested/index.html", &npm, &assets)
-        .expect("initial npm prepare");
-    for full in [false, true, false] {
+    prepare(&project, &out, "nested/index.html", &npm, &assets).expect("initial npm prepare");
+    for _ in 0..2 {
         let reply =
-            prepare(&project, &out, full, "nested/index.html", &npm, &assets).expect("npm prepare");
+            prepare(&project, &out, "nested/index.html", &npm, &assets).expect("npm prepare");
         let files = &reply["publish"]["files"];
         assert_eq!(
             fs::read_to_string(files["cinema.js"].as_str().expect("shim path")).expect("shim"),
@@ -219,14 +190,10 @@ fn npm_prepare_preserves_authored_sources_and_replaces_only_owned_runtime() {
         );
         let entry = fs::read_to_string(reply["publish"]["file_path"].as_str().expect("entry"))
             .expect("entry HTML");
-        assert!(entry.contains(if full {
-            "data-live-mode=\"artifact\""
-        } else {
-            "./nested/index.html"
-        }));
+        assert!(entry.contains("./nested/index.html"));
     }
     fs::write(out.join("runtime/cinema.js"), "customized").expect("edit generated file");
-    assert!(prepare(&project, &out, false, "index.html", &npm, &assets).is_err());
+    assert!(prepare(&project, &out, "index.html", &npm, &assets).is_err());
     assert_eq!(
         fs::read_to_string(out.join("runtime/cinema.js")).expect("retained"),
         "customized"
@@ -299,7 +266,6 @@ fn hosted_kernel_splits_the_base64_module_and_publishes_no_wasm() {
         let reply = prepare(
             &project,
             &dir.path().join(out),
-            false,
             "index.html",
             &runtime,
             &assets,
@@ -343,7 +309,6 @@ fn prepare_with_page_file(name: &str, bytes: &[u8]) -> io::Result<Value> {
     prepare(
         &project,
         &dir.path().join("out"),
-        false,
         "index.html",
         &Runtime::Bundled,
         &assets,

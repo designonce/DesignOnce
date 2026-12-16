@@ -35,9 +35,62 @@ stops only the pair's revisions and regions: it masks every other model with tha
 not in the user's model state. Inactive report helpers use a separate temporary layer. The Compare
 toggle at the right end of the badges turns the comparison off: the slider disappears and the badges
 stay, the regions stay hidden and the tree controls which models show. Read it from
-`viewer.revisionsShown` and change it with `viewer.setRevisionsShown(on)`. The badge state is not
+`viewer.revisionsShown` and change it with `viewer.setRevisionsShown(on)`. A model loaded again
+after a build keeps the model and node hides of the one it replaces, by path. The badge state is not
 part of the selection record. The two-argument helper also starts selection sharing and stage
 acknowledgement; supplied callbacks customize these.
+
+The generated stage also follows the agent: parts as a build makes them (pulsing and drawn over
+everything while they are being built: a part an unchanged input gave does not pulse, and a part
+stops once golf finds what it changed or the build ends), the material each changed part added and
+removed (added green, removed red, unchanged faint; a part whose change golf could not compute gets
+an outline), and camera moves and labelled scans for renders and queries, which stop while the user
+has turned its **Follow agent** toggle off. A run card at the top left, right of the assembly tree,
+names the latest run with its state and shows its docstring, once it ends its results (a Changes
+toggle that shows the changes with the revision slider at the top centre, query buttons, or its
+error), and last its targets in build order, folded to one line. Its history, which the run card's
+history button opens under it, lists each command the agent ran, newest first; each finished row but
+the newest is one line, the run's title such as `build drill`, until the user opens it. On a phone
+the model fills the screen, the run card shows as one line at the top, and a sheet from the bottom
+holds the run card, the history and the assembly tree under tabs. To get the same on a custom page,
+import `createFollow` from `./follow.js`, pass `follow: createFollow({ feed, element: stage })` to
+`openProjectViewer`, and call its `dispose()` on teardown. For the history, import `createHistory`
+and `createRunCards` from `./history.js`, call `createHistory({ feed, element, follow })` with an
+element inside the stage, where it floats under the run card, then
+`createRunCards({ feed, element: stage, history, follow })`, and for the phone layout
+`createPhoneSheet({ element: stage, cards, history })` with those cards; pass
+`presented: () => history.presented()` to `openProjectViewer` so render pictures draw once their
+model shows, and call `dispose()` on each on teardown. `runEntries(rows)` groups the history's rows
+into runs (a script, or a series of other commands) as the run card shows them. To mark the saved
+models the agent is editing (they pulse, and the view says "Agent Editing Geometry") and those out
+of date (drawn faint and grey under everything else with `depthMode: 'underlay'`), part by part
+where golf knows which parts are affected, import `createModelStates` from `./model-state.js`, call
+`createModelStates({ feed, onChange })`, call its `attach(viewer)` once the viewer exists, call its
+`presented(catalog, visible, findModel)` from `openProjectViewer`'s `presented`, and call its
+`dispose()` on teardown. Its `treeMarks({ target })` gives the marks of saved model `target`'s row
+("Out of date", or "2 parts out of date" where only some parts are), and
+`treeMarks({ target, path })` those of the row of its part at node `path` (pass them to
+`viewer.tree.setMarks`, keyed by `treeKey({ model: model.name, path })`); `historyMarks` gives those
+of a history row (pass it in `createHistory`'s `marks`). `onChange` is called when they change, so
+set the tree's marks and call `history.redraw()` then. It reads the `model_state` records golf live
+sends: `model`, `state` (`editing`, `out_of_date`, `maybe_out_of_date` or `current`, the most urgent
+of the model's parts), `fingerprint`, `reason`, `files` and `parts`; `feed.state.model_states` holds
+the latest of each model that is not current. `parts`, when present, lists the parts that are not
+current as groups `{ state, reason, nodes }`, `nodes` runs `[first, count]` of the saved model's
+drawn nodes (`/0`, `/1` and on); parts it does not list are current. Without `parts`, the state is
+the whole model's. A part placed from an input target's saved model takes that input's state for the
+part; the parts the model's own script makes take the state of its own files. `files` names only
+files inside the project; `reason` counts those outside it.
+
+`feed.state.activities` is the history as a list of the commands the agent ran, oldest first. Each
+has `id`, `tool`, `started`, `finished`, `phase`, `about` (the script's docstring, cut to two lines
+and 200 characters), `asks`, `arguments`, `result`, `error`, `presentation` and `targets`. `asks` is
+true when the script's whole docstring ends with `?`: mark a question with `asks`, not `about`. A
+build's or analysis's `arguments` hold its `entry` as typed and its `script`, the file it runs,
+relative to the project. Its `targets` list the targets it resolves in the order they build, the
+target asked for last; they change while it runs, through `activity_targets` records, only on a page
+served by `golf live open` or a connected Site; an artifact page gets each run's targets as they
+ended.
 
 A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
 Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user
@@ -52,7 +105,7 @@ handle **before** the viewer.
 
 | Feed API                     | Meaning                                                                                                                                   |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `threads`                                     |
+| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`                                  |
 | `feed.status`                | `kind`: `connecting`, `live`, `catching-up`, `not-live`, `signed-out`; `missing` flags a gap; `snapshotMadeAt` is milliseconds when known |
 | `feed.projectGeometry(path)` | Loads public geometry from the hosted project catalog                                                                                     |
 | `feed.subscribe(fn)`         | Calls `fn(feed, change)` on updates; returns an unsubscribe function                                                                      |
@@ -157,7 +210,7 @@ inspection panel is open. The measure and reference tools turn each other off. M
 selection for sharing but hides its model colors and hover. Clicks and box drags do not select while
 measuring. The hint lists the measure actions.
 
-The project stage and full page write
+The project stage writes
 `{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 `sections` is required, even when empty. It reports the toolbar's remembered `user` plane first
 (including when off), then active presenter-owned agent planes, not cuts made by page code or

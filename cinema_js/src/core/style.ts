@@ -9,7 +9,8 @@ export type StyleOptions = {
   color: string;
   opacity: number;
   visible: boolean;
-  pickable: boolean;
+  /** `'hidden'`: takes picks even where it is not drawn (hidden or fully transparent). */
+  pickable: boolean | 'hidden';
   surface: 'shaded' | 'edges' | 'wireframe';
   strokeWidth: number;
   /** Include a face's CAD boundaries and view-dependent contour. */
@@ -29,7 +30,10 @@ export type StyleOptions = {
   duration: number;
   /** How the surface mixes with what is behind it (Cinema's `blend-mode`). */
   blendMode: BlendMode;
-  /** `overlay` draws over the rest with its own depth; `xray` through everything (`depth-mode`). */
+  /**
+   * `overlay` draws over the rest with its own depth; `xray` through everything; `underlay` under
+   * everything, so every other surface draws over it (`depth-mode`).
+   */
   depthMode: DepthMode;
   /** Which sides of the surface are drawn (`side`). */
   side: 'front' | 'back' | 'double';
@@ -44,7 +48,7 @@ export type StyleRead = { [K in keyof StyleOptions]: StyleOptions[K] | undefined
 
 export const BLEND_MODES = ['normal', 'add', 'multiply', 'premultiplied', 'screen'] as const;
 export type BlendMode = (typeof BLEND_MODES)[number];
-export const DEPTH_MODES = ['normal', 'overlay', 'xray'] as const;
+export const DEPTH_MODES = ['normal', 'overlay', 'xray', 'underlay'] as const;
 export const OUTLINE_DEPTHS = ['normal', 'front'] as const;
 export type OutlineDepth = (typeof OUTLINE_DEPTHS)[number];
 export type DepthMode = (typeof DEPTH_MODES)[number];
@@ -84,7 +88,6 @@ export type StyleTarget = { model: string; path: string; entity?: string };
 const SIMPLE: Partial<Record<keyof StyleOptions, Parameters<typeof checkValue>[0]>> = {
   opacity: 'number',
   visible: 'boolean',
-  pickable: 'boolean',
   surface: ['shaded', 'edges', 'wireframe'],
   strokeWidth: 'number',
   borderCurves: 'boolean',
@@ -113,6 +116,13 @@ export function checkStyle(input: unknown, where: string): Partial<StyleOptions>
     const kind = SIMPLE[key as keyof StyleOptions];
     if (kind) {
       checkValue(kind, value, `${where}.${key}`);
+    } else if (key === 'pickable') {
+      if (value !== true && value !== false && value !== 'hidden') {
+        throw invalid(
+          `${where}.pickable`,
+          `needs true, false or 'hidden', not ${JSON.stringify(value)}`,
+        );
+      }
     } else if (key === 'position' || key === 'rotation') {
       const ok = Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
       if (!ok) {
@@ -224,6 +234,30 @@ export class StyleTable {
     for (const [m, t] of entities) this.entities.set(m, new Map(t));
   }
 
+  /**
+   * Puts back each target's styles that changed from snapshot `before` to snapshot `after`, as
+   * `before` had them, while they are still as `after` has them: a change made since stays.
+   */
+  revert(before: unknown, after: unknown): void {
+    type Models = Map<string, Map<string, Partial<StyleOptions>>>;
+    const was = (before as { models: Models }).models;
+    const then = (after as { models: Models }).models;
+    const same = (a: unknown, b: unknown) =>
+      JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    for (const model of new Set([...was.keys(), ...then.keys()])) {
+      const old = was.get(model);
+      const set = then.get(model);
+      for (const k of new Set([...(old?.keys() ?? []), ...(set?.keys() ?? [])])) {
+        const from = old?.get(k);
+        const to = set?.get(k);
+        if (same(from, to) || !same(this.models.get(model)?.get(k), to)) continue;
+        const [path, entity] = k.split('#');
+        this.set({ model, path, entity }, null);
+        if (from) this.set({ model, path, entity }, from);
+      }
+    }
+  }
+
   /** Merges `style` into the target's own styles, or removes them all for `null`. */
   set(target: StyleTarget, style: Partial<StyleOptions> | null): void {
     let table = this.models.get(target.model);
@@ -291,8 +325,11 @@ export class StyleTable {
     const at = [target.path, ...ancestors(target.path)];
     const hidden = this.hiddenPaths.get(target.model);
     const shown = this.shownPaths.get(target.model);
-    if (hidden?.size && at.some((p) => hidden.has(p))) resolved.visible = false;
-    else if (shown?.size && at.some((p) => shown.has(p))) resolved.visible = true;
+    if (hidden?.size && at.some((p) => hidden.has(p))) {
+      // Hidden in the tree, it takes no picks either, even with `pickable: 'hidden'`.
+      resolved.visible = false;
+      if (resolved.pickable === 'hidden') resolved.pickable = false;
+    } else if (shown?.size && at.some((p) => shown.has(p))) resolved.visible = true;
     return resolved;
   }
 

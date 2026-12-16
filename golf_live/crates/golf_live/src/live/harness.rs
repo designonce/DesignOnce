@@ -114,11 +114,35 @@ pub(crate) fn sandboxed(env: Env) -> Option<bool> {
     }
 }
 
-fn codex_home(env: Env) -> Option<PathBuf> {
-    let set = |name: &str| env(name).filter(|value| !value.is_empty());
-    set("CODEX_HOME")
+/// The user's home folder: `HOME`; on Windows `USERPROFILE` first, as Codex takes it there, and
+/// `HOME` only where that is not set. Empty values count as not set.
+pub(crate) fn home(env: Env) -> Option<PathBuf> {
+    home_on(env, cfg!(windows))
+}
+
+fn home_on(env: Env, windows: bool) -> Option<PathBuf> {
+    let names: &[&str] = match windows {
+        true => &["USERPROFILE", "HOME"],
+        false => &["HOME"],
+    };
+    names
+        .iter()
+        .find_map(|name| env(name).filter(|value| !value.is_empty()))
         .map(PathBuf::from)
-        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".codex")))
+}
+
+/// The variables [`home`] reads, as messages name them.
+const HOME_VARIABLES: &str = if cfg!(windows) {
+    "USERPROFILE nor HOME"
+} else {
+    "HOME"
+};
+
+fn codex_home_of(env: Env) -> Option<PathBuf> {
+    env("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home(env).map(|home| home.join(".codex")))
 }
 
 /// The name, in what a live check found, of how golf knows that a Codex session's commands run on
@@ -132,7 +156,7 @@ pub(crate) fn codex_elsewhere(env: Env) -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    codex_home(env)
+    codex_home_of(env)
         .filter(|home| matches!(home.metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound))
 }
 
@@ -163,7 +187,8 @@ pub(crate) fn codex_route(env: Env) -> io::Result<codex::Route> {
     let thread = env("CODEX_THREAD_ID")
         .filter(|thread| !thread.is_empty())
         .ok_or_else(|| unset("CODEX_THREAD_ID"))?;
-    let home = codex_home(env).ok_or_else(|| unset("neither CODEX_HOME nor HOME"))?;
+    let home = codex_home_of(env)
+        .ok_or_else(|| unset(&format!("neither CODEX_HOME nor {HOME_VARIABLES}")))?;
     if let Some(folder) = codex_elsewhere(env) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -212,6 +237,7 @@ fn claude_missing(
 pub(crate) fn agent(root: &Path, exe: &Path, env: Env) -> Option<Agent> {
     let harness = Harness::detect(env);
     let session = harness.session(env)?;
+    let mut codex_home = None;
     let (route, reason) = match harness {
         Harness::ClaudeCode => {
             let missing = claude_missing(root, exe, env, claude::version(env));
@@ -222,7 +248,13 @@ pub(crate) fn agent(root: &Path, exe: &Path, env: Env) -> Option<Agent> {
         }
         Harness::Codex => match codex_route(env) {
             Ok(route) => (Some(Route::Codex(route)), None),
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => {
+                // A sandbox refused Codex's sockets here: the live process may still reach them.
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    codex_home = codex_home_of(env);
+                }
+                (None, Some(e.to_string()))
+            }
         },
         Harness::ClaudeRemote => (
             None,
@@ -238,6 +270,7 @@ pub(crate) fn agent(root: &Path, exe: &Path, env: Env) -> Option<Agent> {
         session,
         route,
         reason,
+        codex_home,
         process: env("CLAUDE_PID").filter(|_| harness == Harness::ClaudeCode),
     })
 }
@@ -280,6 +313,9 @@ pub(crate) fn check(root: &Path, exe: &Path, env: Env) -> Value {
     if let Some(page) = &page {
         found.insert("route_used".into(), json!(page.route()));
         found.insert("route_failures".into(), json!(page.failures()));
+        if let Some(note) = super::client::route_note(page.route(), page.failures()) {
+            found.insert("route_note".into(), json!(note));
+        }
         let status = json!({"request": "status", "session": null});
         let reached = match page.request(&status, PAGE_TIMEOUT) {
             Ok(_) => "reached".to_owned(),
@@ -381,6 +417,8 @@ pub(crate) fn check(root: &Path, exe: &Path, env: Env) -> Value {
         "command_routes": route.as_ref().map(|s| &s["command_routes"]),
         "command_transport": if route.is_some() { "reached" } else if served { "unreachable" } else { "not running" },
         "page_access": route.as_ref().map_or(if tcp.is_ok() { "unknown" } else { "unavailable" }, |s| s["page_access"].as_str().unwrap_or("unavailable")),
+        "url": route.as_ref().map(|s| &s["url"]),
+        "public_url": route.as_ref().map(|s| &s["public_url"]),
         "wake": route.as_ref().map(|s| &s["wake"]),
         "ok": missing.is_empty(),
         "harness": harness.name(),
@@ -538,6 +576,28 @@ mod tests {
             Harness::detect(&env(&[("CLAUDECODE", "1"), ("UV_NATIVE_TLS", "true")])),
             Harness::Unknown
         );
+    }
+
+    #[test]
+    fn windows_takes_the_home_folder_from_userprofile() {
+        let profile = [("USERPROFILE", r"C:\Users\a")];
+        assert_eq!(
+            home_on(&env(&profile), true),
+            Some(PathBuf::from(r"C:\Users\a"))
+        );
+        assert_eq!(home_on(&env(&profile), false), None);
+        let both = [("USERPROFILE", r"C:\Users\a"), ("HOME", "/home/a")];
+        assert_eq!(
+            home_on(&env(&both), true),
+            Some(PathBuf::from(r"C:\Users\a"))
+        );
+        assert_eq!(home_on(&env(&both), false), Some(PathBuf::from("/home/a")));
+        let shell = [("USERPROFILE", ""), ("HOME", "/c/Users/a")];
+        assert_eq!(
+            home_on(&env(&shell), true),
+            Some(PathBuf::from("/c/Users/a"))
+        );
+        assert_eq!(home_on(&env(&[]), true), None);
     }
 
     #[test]

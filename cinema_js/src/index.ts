@@ -16,10 +16,12 @@ export type { Annotation, AnnotationOptions } from './api/annotation.ts';
 export type {
   AssemblyTree,
   ModelInfo,
+  TreeMark,
   TreeRow,
   TreeState,
   TreeTarget,
 } from './api/assembly-tree.ts';
+export { treeKey } from './api/assembly-tree.ts';
 export type {
   ArcDatum,
   Datum,
@@ -54,10 +56,12 @@ export type {
   InstanceList,
   Model,
   Node,
+  OwnStyles,
   Script,
   Selection,
   Styled,
 } from './api/model.ts';
+export { ownStyles, restoreOwnStyles } from './api/model.ts';
 export type {
   AnyReference,
   Reference,
@@ -78,6 +82,7 @@ export {
   drawRender,
   type RenderRequest,
   type RenderScene,
+  renderCamera,
 } from './api/render-request.ts';
 export type {
   RevisionController,
@@ -228,6 +233,7 @@ export { look } from './core/look.ts';
 export { type OccurrenceRef, sameOccurrence } from './core/occurrence.ts';
 export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
+export { interpolateView } from './core/smoothing.ts';
 export type { StyleOptions, StyleRead } from './core/style.ts';
 export type { SurfaceGridLook, SurfaceGridOptions } from './core/surface-grid.ts';
 export { Vec3 } from './core/vec3.ts';
@@ -239,7 +245,12 @@ export {
   measurementLabel,
   selectMeasurement,
 } from './present/measurement.ts';
-export { createPresenter, type Presentation, type Presenter } from './present/present.ts';
+export {
+  createPresenter,
+  type Presentation,
+  type Presenter,
+  type PresentOptions,
+} from './present/present.ts';
 export {
   type PartInfo,
   type Report,

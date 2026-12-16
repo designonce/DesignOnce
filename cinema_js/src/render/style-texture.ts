@@ -6,7 +6,8 @@
 // opacity plus 2 × the surface mode (0 shaded, 1 drawn as background (`edges`), 2 not drawn:
 // `wireframe`, or hidden) plus 6 × the sides drawn (0 front, 1 back, 2 both).
 
-import { Color, DataTexture, FloatType, type Material, RGBAFormat } from 'three';
+import { Color, DataTexture, FloatType, type Material, RedFormat, RGBAFormat } from 'three';
+import { SCAN_FRAGMENT_PARS, SCAN_OPACITY, type ScanUniforms, scanUniforms } from './scan.ts';
 import {
   THREAD_FRAGMENT,
   THREAD_FRAGMENT_PARS,
@@ -56,9 +57,42 @@ export class StyleTexture {
   /** How many texels draw each of `SIDES`, kept as texels are written. */
   private sideCounts = [1, 0, 0];
 
+  /** The band a scan draws, shared by the scene's bodies (`scan.ts`). */
+  scan: ScanUniforms = scanUniforms();
+  /**
+   * Which faces of which instances a scan sweeps over, a texel per face and instance as in
+   * `texture` (1 scanned, 0 not); a 1 × 1 texture while no scan runs.
+   */
+  scanTexture: DataTexture = new DataTexture(new Float32Array(1), 1, 1, RedFormat, FloatType);
+  /** The faces scanned in each instance (`all` for every face); `null` while no scan runs. */
+  private scanRows: ReadonlyMap<number, ReadonlySet<number> | 'all'> | null = null;
+
   constructor(maxTextureSize: () => number = () => 16384) {
     this.maxTextureSize = maxTextureSize;
     this.texture = this.make();
+    this.scanTexture.needsUpdate = true;
+  }
+
+  /** Sets the faces a scan sweeps over, by instance and face index; `null` when it ends. */
+  setScan(rows: ReadonlyMap<number, ReadonlySet<number> | 'all'> | null): void {
+    this.scanRows = rows;
+    this.makeScan();
+  }
+
+  private makeScan(): void {
+    const rows = this.scanRows;
+    const width = rows ? this.faces : 1;
+    const height = rows ? this.instances : 1;
+    const data = new Float32Array(width * height);
+    for (const [instance, faces] of rows ?? []) {
+      if (instance >= height) continue;
+      for (let f = 0; f < width; f += 1) {
+        if (faces === 'all' || faces.has(f)) data[instance * width + f] = 1;
+      }
+    }
+    this.scanTexture.dispose();
+    this.scanTexture = new DataTexture(data, width, height, RedFormat, FloatType);
+    this.scanTexture.needsUpdate = true;
   }
 
   /** True when a texel has an opacity below 1, so the body draws as transparent. */
@@ -150,6 +184,7 @@ export class StyleTexture {
         this.write(i, f);
       }
     }
+    if (this.scanRows) this.makeScan();
   }
 
   private make(faces = this.faces, instances = this.instances): DataTexture {
@@ -263,6 +298,17 @@ if (styleMode > 0.5 || vStyle.a >= 1.0) discard;
 #endif`;
 
 /**
+ * Fragment shader code that sets `scanBandHere`, the scan's band at this fragment of a scanned face
+ * (0 elsewhere, and in the `all` and `cap` passes), and `scanThrough`: an inspect scan draws the
+ * face see-through here, in the see-through pass in place of the solid one.
+ */
+const SCAN_FACE_TEST = `float scanBandHere = 0.0;
+#if STYLE_PASS == 1 || STYLE_PASS == 2
+if (vScan > 0.5 && scanKind > 0.5) scanBandHere = scanBand();
+#endif
+bool scanThrough = scanKind > 1.5 && scanBandHere > 0.001 && vStyle.a < 2.0;`;
+
+/**
  * Makes a material read its colours from a body's style texture, light its threads' faces as if
  * they had their ridges, and draw the faces of `pass`.
  */
@@ -279,20 +325,24 @@ export function useStyleTexture(
     styleMap: { value: styles().texture },
     threadMap: { value: styles().threads.texture },
     styleBackground: { value: new Color(1, 1, 1) },
+    scanMask: { value: styles().scanTexture },
   };
   material.userData.styleFaces = { styleMap: uniforms.styleMap, pass } satisfies StyleFaces;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.styleMap = uniforms.styleMap;
     shader.uniforms.threadMap = uniforms.threadMap;
     shader.uniforms.styleBackground = uniforms.styleBackground;
+    shader.uniforms.scanMask = uniforms.scanMask;
+    Object.assign(shader.uniforms, styles().scan);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>\n${STYLE_VERTEX_PARS}\n${THREAD_VERTEX_PARS}`,
+        `#include <common>\n${STYLE_VERTEX_PARS}\n${THREAD_VERTEX_PARS}\nuniform sampler2D scanMask;\nuniform float scanKind;\nflat out float vScan;`,
       )
       .replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>\n${STYLE_VERTEX}\n${THREAD_VERTEX}`,
+        `#include <begin_vertex>\n${STYLE_VERTEX}\n${THREAD_VERTEX}
+vScan = scanKind > 0.5 ? texelFetch(scanMask, ivec2(int(faceIndex + 0.5), styleRow), 0).r : 0.0;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -301,14 +351,29 @@ export function useStyleTexture(
 #define STYLE_PASS ${PASS_DEFINE[pass]}
 uniform vec3 styleBackground;
 ${STYLE_FRAGMENT_PARS}
-${THREAD_FRAGMENT_PARS}`,
+${THREAD_FRAGMENT_PARS}
+${SCAN_FRAGMENT_PARS}
+flat in float vScan;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-${STYLE_FACE_TEST}
+${SCAN_FACE_TEST}
+${STYLE_FACE_TEST.replace(
+  'if (styleMode > 0.5 || vStyle.a >= 1.0) discard;',
+  'if ((styleMode > 0.5 || vStyle.a >= 1.0) && !scanThrough) discard;',
+)}
+#if STYLE_PASS == 1
+if (scanThrough) discard;
+#endif
 if (vStyle.r >= 0.0) diffuseColor.rgb = vStyle.rgb;
-diffuseColor.a *= vStyle.a - 2.0 * styleMode;`,
+diffuseColor.a *= vStyle.a - 2.0 * styleMode;
+if (scanThrough) diffuseColor.a *= mix(1.0, ${SCAN_OPACITY.toFixed(2)}, scanBandHere);`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `if (scanKind > 0.5 && scanKind < 1.5) outgoingLight = mix(outgoingLight, vec3(2.0), scanBandHere * 0.9);
+#include <opaque_fragment>`,
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -324,5 +389,6 @@ diffuseColor.a *= vStyle.a - 2.0 * styleMode;`,
     uniforms.styleMap.value = styles().texture;
     uniforms.threadMap.value = styles().threads.texture;
     uniforms.styleBackground.value.set(background());
+    uniforms.scanMask.value = styles().scanTexture;
   };
 }

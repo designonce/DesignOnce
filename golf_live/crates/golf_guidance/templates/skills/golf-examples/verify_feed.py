@@ -17,8 +17,9 @@ from urllib.parse import urlsplit
 
 
 def contains_message(value, message):
+    """Whether an activity in `value` has `message` as its docstring (`about`)."""
     if isinstance(value, dict):
-        return value.get("message") == message or any(contains_message(child, message) for child in value.values())
+        return value.get("about") == message or any(contains_message(child, message) for child in value.values())
     return isinstance(value, list) and any(contains_message(child, message) for child in value)
 
 
@@ -29,7 +30,7 @@ def verify(get, message, snapshot, entry, manifest, transfer_sha=None):
         state = json.loads(get("/state.json"))
         if entry is not None:
             catalog = json.loads(get("/golf/project.json"))
-        found = contains_message(state["threads"], message)
+        found = contains_message(state["activities"], message)
     else:
         found = False
         cursor = 0
@@ -123,7 +124,7 @@ def model_folder(root, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("message", nargs="?", help="Exact text of the setup activity")
+    parser.add_argument("message", nargs="?", help="Exact docstring of the setup activity's script")
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--model", help="Model name from [tool.golf.models] in pyproject.toml")
     args = parser.parse_args()

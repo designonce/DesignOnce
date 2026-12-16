@@ -3,6 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The `golf live` commands, and how other `golf` processes reach the page server it runs.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::io::BufRead;
@@ -19,6 +20,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use anyhow::Context;
 use clap::Subcommand;
 use serde_json::Value;
 use serde_json::json;
@@ -31,6 +33,7 @@ use super::harness;
 use super::harness::Harness;
 use super::http;
 use super::http::Endpoint;
+use super::public_url::PublicUrl;
 use super::stream::Stream;
 use super::wake::Session;
 use crate::project::Project;
@@ -58,6 +61,10 @@ const ANOTHER_BUILD: &str = "the live page runs another golf build; golf live st
 
 #[derive(Subcommand)]
 pub(crate) enum LiveCommand {
+    /// Compares the parts of a watched build with the saved model before it, as golf live asks:
+    /// reads the work from standard input and writes each part's change to standard output.
+    #[command(hide = true)]
+    DiffParts,
     /// Starts command routes and an optional local page; run it as a
     /// background command. Where the page is served already, prints its URL and exits.
     ///
@@ -67,32 +74,15 @@ pub(crate) enum LiveCommand {
     /// page, and exits when this server stops or golf ends. Set GOLF_RENDER_BROWSER to choose the
     /// browser, or to none.
     Open {
-        /// Share the full live page instead of the renderer-only stage.
-        #[arg(long)]
-        full: bool,
-        /// Share the renderer-only stage (the default).
-        #[arg(long, conflicts_with = "full")]
-        stage: bool,
         /// Start no headless browser: renders then need a page the user has open.
         #[arg(long)]
         no_browser: bool,
-    },
-    /// Opens a thread or adds a note. Reads JSON from FILE or standard input.
-    /// Required: `message` (text). Optional: `title` (new thread or first title for golf's
-    /// Commands thread), `presentation` (view), `links` (named views).
-    /// Set ask_in_chat to true to show one visual question for the user to answer in the main chat.
-    /// Example: {"message":"Checking the plate","title":"Plate"}.
-    Message {
-        /// A JSON file; - or none reads standard input.
-        file: Option<PathBuf>,
-    },
-    /// Closes the thread. Reads JSON from FILE or standard input. Required: `summary` (text).
-    /// Optional: `history_summary` (one line), `presentation` (view), `links` (named views),
-    /// `questions` (objects with required `text`, optional `title`, `options`, `presentation`,
-    /// `links`). Example: {"summary":"Plate made"}.
-    Close {
-        /// A JSON file; - or none reads standard input.
-        file: Option<PathBuf>,
+        /// The address the user's browser uses, where a forwarder passes another host or port on
+        /// to this page server, such as `https://xyz.preview.example/`. The page then also takes
+        /// requests for that host and origin. Where the page is served already, it takes the new
+        /// address.
+        #[arg(long, value_name = "URL")]
+        public_url: Option<super::public_url::PublicUrl>,
     },
     /// Posts JSON from standard input, or a file by reference, under a name.
     Post {
@@ -106,7 +96,7 @@ pub(crate) enum LiveCommand {
     Status,
     /// Prints the latest selection from the live page or its connected Site.
     Selection,
-    /// Shows an answer to one of the page's events on the page.
+    /// Answers the page's test event, which confirms the page wakes this session.
     Reply {
         /// The event's id as the event gives it, such as ev-1-0a1b2c3d.5e6f.
         id: String,
@@ -168,7 +158,7 @@ const OLDER_PAGE: &str = "the live page was started by an older golf, which this
 
 /// The requests that change the page. Each one is sent with a `request_id`, so the client can
 /// resend it once after an unknown outcome without it running twice.
-const ONCE_ONLY: [&str; 5] = ["message", "close", "reply", "begin", "finish"];
+const ONCE_ONLY: [&str; 3] = ["reply", "begin", "finish"];
 
 impl Page {
     pub(crate) fn find(root: &Path) -> Option<Self> {
@@ -586,18 +576,6 @@ fn exe() -> io::Result<PathBuf> {
     Ok(plain(exe.canonicalize().unwrap_or(exe)))
 }
 
-fn input(file: Option<&Path>) -> io::Result<Value> {
-    let text = match file {
-        Some(path) if path != Path::new("-") => fs::read_to_string(path)?,
-        _ => {
-            let mut text = String::new();
-            io::stdin().read_to_string(&mut text)?;
-            text
-        }
-    };
-    Ok(serde_json::from_str(&text)?)
-}
-
 fn failed(error: impl std::fmt::Display) -> ExitCode {
     eprintln!("golf: {error}");
     ExitCode::FAILURE
@@ -663,6 +641,16 @@ fn unreachable_server(e: &io::Error) -> io::Error {
     )
 }
 
+/// What to tell the agent where commands reach the page server through the file queue because the
+/// socket routes failed, as in a sandbox that refuses this command's sockets.
+pub(crate) fn route_note(route: &str, failures: &[String]) -> Option<&'static str> {
+    (route == "queue" && !failures.is_empty()).then_some(
+        "Commands reach the live process through the file queue, so they and the page's updates \
+         work. The Unix and TCP routes failed here (route_failures), as where a sandbox refuses \
+         this command's sockets; they need no repair while the queue works.",
+    )
+}
+
 /// What the agent does next, from the page server's status.
 fn next(status: &Value) -> &'static str {
     next_for(
@@ -676,13 +664,15 @@ fn next(status: &Value) -> &'static str {
 fn next_for(status: &Value, remote: bool, container: bool, separate_network: bool) -> &'static str {
     let agent = &status["agent"];
     if status["url"].is_null() {
-        "The live command route is running, but the page is unavailable (see page_error). Run golf setup diagnose and repair the page."
+        "The live command route is running, but the page is unavailable. Do what page_error says; where it names no cause, run golf setup diagnose and repair the page."
+    } else if status["public_url"].is_string() && status["browser_reachable"] != false {
+        "Give the user url, the public URL given with --public-url, and ask whether it opens: golf cannot check it. Never give them local_url. Show progress as you work and ask geometry questions in the main chat."
     } else if separate_network {
         "golf detected a separate network namespace: do not share this loopback page; use a renderer stage reachable by the user's browser."
     } else if container {
-        "golf runs in a container: do not share this loopback page unless the user confirms access; use a renderer stage reachable by the user's browser."
+        "golf runs in a container: do not share this loopback page unless the user confirms access; use a renderer stage reachable by the user's browser, or forward its port and pass the forwarding URL with golf live open --public-url."
     } else if remote {
-        "golf runs over SSH or remotely: do not share this loopback page; use a renderer stage reachable by the user's browser."
+        "golf runs over SSH or remotely: do not share this loopback page; use a renderer stage reachable by the user's browser, or forward its port and pass the forwarding URL with golf live open --public-url."
     } else if status["browser_reachable"] == false {
         "The browser cannot be confirmed to reach this page. Check golf live status and repair the stage route."
     } else if agent["attached"] != true {
@@ -697,67 +687,121 @@ fn next_for(status: &Value, remote: bool, container: bool, separate_network: boo
     }
 }
 
-/// Adds the page URLs and the local browser check to an open or status reply.
-fn page_route(reply: &mut Value, full: bool) {
+/// Adds the profile and the local browser check to an open or status reply.
+fn page_route(reply: &mut Value) {
     let reason = harness::access_reason(&env)
         .map(str::to_owned)
         .or_else(|| harness::codex_elsewhere(&env).map(|home| harness::remote_workspace(&home)));
-    page_route_with_reason(reply, full, reason.as_deref());
+    page_route_with_reason(reply, reason.as_deref());
 }
 
-fn page_route_with_reason(reply: &mut Value, full: bool, reason: Option<&str>) {
-    let stage_url = reply["url"].as_str().map(str::to_owned);
-    let live_url = stage_url.as_deref().map(|url| format!("{url}live.html"));
-    let reached = if reason.is_none() {
-        stage_url
-            .as_deref()
-            .and_then(|url| {
-                let address = url.strip_prefix("http://127.0.0.1:")?.split_once('/')?.0;
-                let port = address.parse::<u16>().ok()?;
-                let mut stream = std::net::TcpStream::connect_timeout(
-                    &SocketAddr::from(([127, 0, 0, 1], port)),
-                    CONNECT,
-                )
-                .ok()?;
-                stream.set_read_timeout(Some(CONNECT)).ok()?;
-                stream.set_write_timeout(Some(CONNECT)).ok()?;
-                let path = url.strip_prefix(&format!("http://127.0.0.1:{port}"))?;
-                write!(
-                    stream,
-                    "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-                )
-                .ok()?;
-                let mut line = String::new();
-                BufReader::new(stream).read_line(&mut line).ok()?;
-                Some(line.starts_with("HTTP/1.1 200 "))
-            })
-            .unwrap_or(false)
-    } else {
-        false
-    };
-    let reachable = reached && live_url.is_some();
-    reply["stage_url"] = json!(stage_url);
-    reply["full_page_url"] = json!(live_url);
-    reply["url"] = if full {
-        reply["full_page_url"].clone()
-    } else {
-        reply["stage_url"].clone()
+fn page_route_with_reason(reply: &mut Value, reason: Option<&str>) {
+    let url = reply["local_url"]
+        .as_str()
+        .or(reply["url"].as_str())
+        .map(str::to_owned);
+    let public = reply["public_url"].as_str().map(str::to_owned);
+    // With a public URL the reason a loopback page is out of the user's reach does not apply.
+    let probe = match (reason.filter(|_| public.is_none()), url.as_deref()) {
+        (None, Some(url)) => loopback_page(url),
+        _ => Ok(false),
     };
     reply["profile"] = json!(match Harness::detect(&env) {
         Harness::Codex => "codex-live",
         _ => "claude-live",
     });
-    reply["browser_reachable"] = json!(reachable);
-    reply["browser_reachability"] = json!(if reachable {
-        "Loopback stage responded here; the user's browser still needs to open it.".to_owned()
-    } else if let Some(reason) = reason {
-        format!(
-            "{reason}: the user's browser cannot be confirmed to reach this loopback page. Use a renderer stage reachable by the user's browser."
-        )
-    } else {
-        "The local page could not be reached here. Check golf live status and repair the stage route."
-            .to_owned()
-    });
+    let (reachable, reachability) = match &public {
+        Some(public) => public_reachability(probe, public),
+        None => reachability(probe, reason),
+    };
+    reply["browser_reachable"] = reachable;
+    reply["browser_reachability"] = json!(reachability);
+}
+
+/// `browser_reachable` and `browser_reachability` for a page the user opens at `public`, which a
+/// forwarder passes on: golf checks only the page on 127.0.0.1, never the forwarder.
+fn public_reachability(probe: io::Result<bool>, public: &str) -> (Value, String) {
+    match probe {
+        Ok(false) => (
+            json!(false),
+            "The page on 127.0.0.1 could not be reached here, so its public URL cannot work. \
+             Check golf live status and repair the stage route."
+                .to_owned(),
+        ),
+        Ok(true) => (
+            Value::Null,
+            format!(
+                "The page on 127.0.0.1 responded here. golf cannot check the public URL {public}: \
+                 give it to the user and ask whether it opens."
+            ),
+        ),
+        Err(error) => (
+            Value::Null,
+            format!(
+                "golf could not check the page on 127.0.0.1 from here ({error}), and golf cannot \
+                 check the public URL {public}: give it to the user and ask whether it opens."
+            ),
+        ),
+    }
+}
+
+/// `browser_reachable` and `browser_reachability`, from what `loopback_page` found and the reason
+/// the user's browser may not reach a loopback page, where there is one.
+fn reachability(probe: io::Result<bool>, reason: Option<&str>) -> (Value, String) {
+    match (probe, reason) {
+        (Ok(true), _) => (
+            json!(true),
+            "Loopback page responded here; the user's browser still needs to open it.".to_owned(),
+        ),
+        (_, Some(reason)) => (
+            json!(false),
+            format!(
+                "{reason}: the user's browser cannot be confirmed to reach this loopback page. Use a renderer stage reachable by the user's browser."
+            ),
+        ),
+        // A sandbox that refuses this command's sockets says nothing of the page: the live
+        // process serves it outside the sandbox.
+        (Err(error), None) if error.kind() == io::ErrorKind::PermissionDenied => (
+            Value::Null,
+            format!(
+                "This command may not connect to 127.0.0.1 ({error}), as in a sandbox, so golf could not check the page from here. The live process serves the page outside this command's sandbox, and commands still reach it (see route_used). Give the user the URL and ask whether it opens."
+            ),
+        ),
+        _ => (
+            json!(false),
+            "The local page could not be reached here. Check golf live status and repair the stage route."
+                .to_owned(),
+        ),
+    }
+}
+
+/// Whether the page at `url`, on 127.0.0.1, answers a GET with 200 here. The error is the
+/// connection's: `PermissionDenied` where this process may not connect, as in a sandbox.
+fn loopback_page(url: &str) -> io::Result<bool> {
+    let Some(port) = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
+        .and_then(|(port, _)| port.parse::<u16>().ok())
+    else {
+        return Ok(false);
+    };
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), CONNECT)?;
+    let answered = (|| {
+        stream.set_read_timeout(Some(CONNECT))?;
+        stream.set_write_timeout(Some(CONNECT))?;
+        let path = url
+            .strip_prefix(&format!("http://127.0.0.1:{port}"))
+            .unwrap_or("/");
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        io::Result::Ok(line.starts_with("HTTP/1.1 200 "))
+    })();
+    Ok(answered.unwrap_or(false))
 }
 
 /// Adds `setup` to a reply where this session differs from the one `golf setup` checked.
@@ -866,7 +910,7 @@ fn stop_stale_server(project: &Project) -> io::Result<bool> {
 /// `golf live open` where a page server runs, or is starting: attaches the session to it.
 /// Attaches to the page server that holds the project's lock. `None` when no process holds the lock
 /// any more: the server exited after the caller saw it, so the caller can start a new one.
-fn attach_running(root: &Path, exe: &Path, full: bool) -> Option<ExitCode> {
+fn attach_running(root: &Path, exe: &Path, public_url: Option<&PublicUrl>) -> Option<ExitCode> {
     let deadline = Instant::now() + STARTING;
     loop {
         let (page, failures, final_error) = Page::find_with_final_error(root);
@@ -892,15 +936,28 @@ fn attach_running(root: &Path, exe: &Path, full: bool) -> Option<ExitCode> {
             }
             let hook = wake_setup(root, exe);
             let agent = harness::agent(root, exe, &env);
-            let reply = page.request(&json!({"request": "attach", "agent": agent}), SHORT);
+            let reply = page
+                .request(&json!({"request": "attach", "agent": agent}), SHORT)
+                .and_then(|reply| match public_url {
+                    None => Ok(reply),
+                    Some(_) if !takes(&reply, "public_url") => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "this project's page server runs an older golf, which takes no \
+                         --public-url: golf live stop, then golf live open --public-url",
+                    )),
+                    Some(url) => page.request(&json!({"request": "public_url", "url": url}), SHORT),
+                });
             (page, reply, hook)
         });
         match attached {
             Some((page, Ok(mut status), hook)) => {
                 status["route_used"] = json!(page.route());
                 status["route_failures"] = json!(page.failures());
+                if let Some(note) = route_note(page.route(), page.failures()) {
+                    status["route_note"] = json!(note);
+                }
                 status["already_running"] = json!(true);
-                page_route(&mut status, full);
+                page_route(&mut status);
                 if let Some(hook) = hook {
                     status["hook_setup"] = json!(hook);
                 }
@@ -937,8 +994,8 @@ fn open(
     project: Project,
     settings: Settings,
     exe: &Path,
-    full: bool,
     no_browser: bool,
+    public_url: Option<PublicUrl>,
     dev_assets: Option<PathBuf>,
 ) -> ExitCode {
     if http::served(&project.out())
@@ -958,11 +1015,12 @@ fn open(
             }
         };
         // The server can exit after the check above. Then this process starts a new one.
-        if attach && let Some(code) = attach_running(&project.root, exe, full) {
+        if attach && let Some(code) = attach_running(&project.root, exe, public_url.as_ref()) {
             return code;
         }
     }
     let live = Live::new(project.clone());
+    live.compare_parts();
     if let Some(folder) =
         dev_assets.or_else(|| std::env::var_os("GOLF_LIVE_DEV_ASSETS").map(PathBuf::from))
     {
@@ -975,6 +1033,11 @@ fn open(
         }
     }
     live.serve_commands();
+    if let Some(url) = public_url.clone()
+        && let Err(error) = live.set_public_url(url)
+    {
+        return failed(error);
+    }
     // Held calls still require the caller checks at the Unix socket.
     if harness::sandboxed(&env) == Some(false)
         && let Err(e) = live.hold(Server::new(project.clone(), settings))
@@ -988,7 +1051,7 @@ fn open(
         ),
         // Another golf live open started one first.
         Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
-            return attach_running(&project.root, exe, full).unwrap_or_else(|| {
+            return attach_running(&project.root, exe, public_url.as_ref()).unwrap_or_else(|| {
                 failed(unreachable_server(&io::Error::new(
                     io::ErrorKind::NotFound,
                     "the server that started first has exited",
@@ -1004,7 +1067,7 @@ fn open(
         return failed(e);
     }
     let mut status = live.status(session().as_ref());
-    page_route(&mut status, full);
+    page_route(&mut status);
     if let Some(hook) = hook {
         status["hook_setup"] = json!(hook);
     }
@@ -1055,18 +1118,6 @@ fn should_stop_live(
 const UNUSED: Duration = Duration::from_secs(2 * 60 * 60);
 /// Seconds that replace `UNUSED`, for tests.
 const UNUSED_VARIABLE: &str = "GOLF_LIVE_TEST_LIVE_UNUSED";
-
-/// Resolves the features `golf live message` or `close` shows, in this process.
-fn resolve_features(
-    project: &Project,
-    settings: &Settings,
-    arguments: &mut Value,
-) -> io::Result<()> {
-    super::resolve_features(arguments, &mut |request| {
-        crate::model_artifacts::resolve_feature(&project.root, settings, request)
-            .map_err(io::Error::other)
-    })
-}
 
 /// Runs a Claude Code hook. Missing input or a missing page exits 0.
 pub(crate) fn hook(project: &Path, prompt: bool) -> ExitCode {
@@ -1160,36 +1211,15 @@ pub(crate) fn run(
     let project = Project::new(plain(project.root));
     let root = project.root.clone();
     let request = |body: Value, timeout| page(&root).and_then(|page| page.request(&body, timeout));
-    let sends_page = matches!(
-        command,
-        LiveCommand::Message { .. } | LiveCommand::Close { .. } | LiveCommand::Post { .. }
-    );
+    let sends_page = matches!(command, LiveCommand::Post { .. });
     let result = match command {
+        LiveCommand::DiffParts => return super::part_diff::child(),
         LiveCommand::Open {
-            full, no_browser, ..
-        } => return open(project, settings, &exe, full, no_browser, dev_assets),
-        LiveCommand::Message { file } => input(file.as_deref()).and_then(|mut arguments| {
-            resolve_features(&project, &settings, &mut arguments)?;
-            let body = json!({"request": "message", "session": session(), "arguments": arguments});
-            if (!http::served(&project.out()) || http::Status::read(&project.out()).is_none())
-                && crate::page::recorded_page(&project)?.is_some()
-            {
-                super::headless::request(&root, body)
-            } else {
-                request(body, FINISH)
-            }
-        }),
-        LiveCommand::Close { file } => input(file.as_deref()).and_then(|mut arguments| {
-            resolve_features(&project, &settings, &mut arguments)?;
-            let body = json!({"request": "close", "session": session(), "arguments": arguments});
-            if (!http::served(&project.out()) || http::Status::read(&project.out()).is_none())
-                && crate::page::recorded_page(&project)?.is_some()
-            {
-                super::headless::request(&root, body)
-            } else {
-                request(body, FINISH)
-            }
-        }),
+            no_browser,
+            public_url,
+        } => {
+            return open(project, settings, &exe, no_browser, public_url, dev_assets);
+        }
         LiveCommand::Post { name, file, clear } => {
             let mut text = String::new();
             if !clear
@@ -1206,6 +1236,9 @@ pub(crate) fn run(
                 .map(|mut value| {
                     value["route_used"] = json!(page.route());
                     value["route_failures"] = json!(page.failures());
+                    if let Some(note) = route_note(page.route(), page.failures()) {
+                        value["route_note"] = json!(note);
+                    }
                     if Harness::detect(&env) == Harness::ClaudeCode {
                         let settings = claude::settings_file(&claude::hook_root(&root, &env));
                         value["hook_settings"] = json!(settings);
@@ -1221,7 +1254,7 @@ pub(crate) fn run(
             Err(e) => Err(e),
         })
         .map(|mut value| {
-            page_route(&mut value, false);
+            page_route(&mut value);
             value["next"] = json!(next(&value));
             status_with_hook_error(&root, value)
         }),
@@ -1349,12 +1382,171 @@ pub(super) fn record_on_server(
     root: &Path,
     tool: &str,
     arguments: &Value,
+    about: Option<&str>,
     call: impl FnOnce() -> Outcome,
 ) -> Outcome {
     let page = page(root);
-    let mut outcome = begin_finish(page, session(), tool, arguments, false, call);
+    let begin = begin_request(tool, arguments, about, session());
+    let mut outcome = begin_finish(root, page, &begin, |_| call());
     outcome.value["worker"] = json!("local");
     outcome
+}
+
+/// Where a command that runs in this process sends what the page shows while it runs: the page
+/// server that recorded its `begin`.
+pub(crate) struct Feed<'a> {
+    page: &'a Page,
+    entry: &'a Value,
+    /// The folder for the placed parts' transfers, where a page watched when the command began.
+    files: Option<PathBuf>,
+    /// The parts sent so far.
+    shown: Cell<usize>,
+    /// The queries sent so far.
+    queried: Cell<usize>,
+    /// Whether the page server refused or missed a `targets` request: the build sends no more.
+    targets_failed: Cell<bool>,
+}
+
+impl Feed<'_> {
+    /// The folder the worker writes placed parts' transfers to, where a page watches.
+    pub(crate) fn stream_folder(&self) -> Option<&Path> {
+        self.files.as_deref()
+    }
+
+    /// Records the phase that starts as the command's `activity_phase`, where a page watches.
+    pub(crate) fn phase(&self, phase: &str) {
+        if self.files.is_none() {
+            return;
+        }
+        let request = json!({"request": "phase", "entry": self.entry, "phase": phase});
+        if let Err(error) = self.page.request(&request, CONNECT) {
+            eprintln!("golf: the live page did not record the phase {phase}: {error}");
+        }
+    }
+
+    /// Records targets of the build that changed state on its activity, whether or not a page
+    /// watches. After one failure it sends no more.
+    pub(crate) fn targets(&self, changes: &[super::TargetChange]) {
+        if changes.is_empty() || self.targets_failed.get() {
+            return;
+        }
+        let request = json!({"request": "targets", "entry": self.entry, "targets": changes});
+        if let Err(error) = self.page.request(&request, CONNECT) {
+            self.targets_failed.set(true);
+            eprintln!("golf: the live page did not record the build's targets: {error}");
+        }
+    }
+
+    /// Records a part the worker sent, `{"target", "path", "bytes", "location"}` with `blob` or
+    /// `skipped` and maybe `replaces` and `input`, as a `part_shown` record. Past
+    /// [`super::MAX_PARTS`], parts are not sent.
+    pub(crate) fn part(&self, part: &Value) {
+        if self.shown.get() >= super::MAX_PARTS {
+            return;
+        }
+        let request = match self.part_request(part) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("golf: the live page cannot show a part the worker sent: {error:#}");
+                return;
+            }
+        };
+        self.shown.set(self.shown.get() + 1);
+        if let Err(error) = self.page.request(&request, CONNECT) {
+            eprintln!("golf: the live page did not record a part: {error}");
+        }
+    }
+
+    /// Records a geometry query the worker sent, `{"target", "part", "faces", "call", "line"}`, as
+    /// a `query` record. Only a watched command's worker sends them.
+    pub(crate) fn query(&self, query: &Value) {
+        let request = match self.query_request(query) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("golf: the live page cannot show a query the worker sent: {error:#}");
+                return;
+            }
+        };
+        self.queried.set(self.queried.get() + 1);
+        if let Err(error) = self.page.request(&request, CONNECT) {
+            eprintln!("golf: the live page did not record a query: {error}");
+        }
+    }
+
+    fn query_request(&self, query: &Value) -> anyhow::Result<Value> {
+        anyhow::ensure!(
+            self.files.is_some(),
+            "no page watched when the command began"
+        );
+        let part = &query["part"];
+        anyhow::ensure!(
+            part.is_null() || part.is_string(),
+            "its part is neither a path nor null"
+        );
+        let faces = query["faces"]
+            .as_array()
+            .context("it has no list of faces")?
+            .iter()
+            .map(|face| face.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .context("a face id is not text")?;
+        Ok(json!({"request": "query", "entry": self.entry,
+            "target": text(query, "target")?, "part": part, "faces": faces,
+            "call": text(query, "call")?, "line": text(query, "line")?,
+            "index": self.queried.get()}))
+    }
+
+    fn part_request(&self, part: &Value) -> anyhow::Result<Value> {
+        let files = self
+            .files
+            .as_deref()
+            .context("no page watched when the command began")?;
+        let bytes = part["bytes"].as_u64().context("it has no size")?;
+        let location = part["location"]
+            .as_array()
+            .filter(|numbers| numbers.len() == 16 && numbers.iter().all(Value::is_number))
+            .context("its location is not 16 numbers")?;
+        let mut request = json!({"request": "part_shown", "entry": self.entry,
+            "target": text(part, "target")?, "part": text(part, "path")?,
+            "index": self.shown.get(), "bytes": bytes, "location": location});
+        if !part["replaces"].is_null() {
+            request["replaces"] = json!(text(part, "replaces")?);
+        }
+        if !part["input"].is_null() {
+            request["input"] = json!(text(part, "input")?);
+        }
+        if let Some(skipped) = part["skipped"].as_str() {
+            request["skipped"] = json!(skipped);
+        } else {
+            let blob = part["blob"]
+                .as_str()
+                .filter(|sha| crate::page::valid_sha(sha))
+                .context("it has neither a SHA-256 blob nor a reason it is skipped")?;
+            let stored = fs::metadata(files.join(blob))
+                .with_context(|| format!("its transfer {blob} is not in {}", files.display()))?;
+            anyhow::ensure!(
+                stored.is_file() && stored.len() == bytes,
+                "its transfer {blob} is not a file of {bytes} bytes"
+            );
+            request["blob"] = json!(blob);
+        }
+        Ok(request)
+    }
+}
+
+/// The text field `field` of a line the worker sent.
+fn text<'a>(line: &'a Value, field: &str) -> anyhow::Result<&'a str> {
+    line[field]
+        .as_str()
+        .with_context(|| format!("its {field} is not text"))
+}
+
+/// A CAD command as its record on the page starts.
+pub(crate) struct CadCommand<'a> {
+    pub tool: &'a str,
+    pub arguments: &'a Value,
+    /// The module docstring of the script the command runs.
+    pub about: Option<&'a str>,
 }
 
 /// Runs a CAD command, recording it on the page where `golf live` serves one. Where this command
@@ -1364,12 +1556,16 @@ pub(super) fn record_on_server(
 pub(crate) fn report(
     root: &Path,
     session: Option<Session>,
-    tool: &str,
-    arguments: &Value,
+    command: CadCommand,
     settings: &Settings,
     fresh: bool,
-    call: impl FnOnce() -> Outcome,
+    call: impl FnOnce(Option<&Feed>) -> Outcome,
 ) -> Outcome {
+    let CadCommand {
+        tool,
+        arguments,
+        about,
+    } = command;
     let out = Project::new(root).out();
     if !http::served(&out) || http::Status::read(&out).is_none() {
         if crate::page::recorded_page(&Project::new(root))
@@ -1377,9 +1573,9 @@ pub(crate) fn report(
             .flatten()
             .is_some()
         {
-            return super::headless::record(root, tool, arguments, call);
+            return super::headless::record(root, tool, arguments, about, || call(None));
         }
-        let mut outcome = call();
+        let mut outcome = call(None);
         outcome.value["worker"] = json!("local");
         return outcome;
     }
@@ -1473,9 +1669,16 @@ pub(crate) fn report(
     });
     let page =
         page.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, unreached.join("; ")));
-    let mut outcome = begin_finish(page, session, tool, arguments, caller, call);
+    let mut begin = begin_request(tool, arguments, about, session);
+    if caller {
+        begin["caller"] = json!(std::process::id());
+    }
+    let mut outcome = begin_finish(root, page, &begin, call);
     outcome.value["worker"] = json!("local");
     if let Some((used, failures)) = route {
+        if let Some(note) = route_note(used, &failures) {
+            outcome.value["route_note"] = json!(note);
+        }
         outcome.value["route_used"] = json!(used);
         outcome.value["route_failures"] = json!(failures);
     }
@@ -1688,26 +1891,35 @@ fn unknown(id: &str) -> Outcome {
     ))
 }
 
-/// Runs the command here, recorded on the page with `begin` and `finish`. With `caller`, `begin`
-/// gives this process's number, so the page server stays up until the command finishes.
-fn begin_finish(
-    page: Result<Page, io::Error>,
-    session: Option<Session>,
+/// The `begin` request that records a command on the page.
+fn begin_request(
     tool: &str,
     arguments: &Value,
-    caller: bool,
-    call: impl FnOnce() -> Outcome,
-) -> Outcome {
+    about: Option<&str>,
+    session: Option<Session>,
+) -> Value {
     let mut begin =
         json!({"request": "begin", "tool": tool, "arguments": arguments, "session": session});
-    if caller {
-        begin["caller"] = json!(std::process::id());
+    if let Some(about) = about {
+        begin["about"] = json!(about);
     }
-    let begun = page.and_then(|page| page.request(&begin, SHORT).map(|reply| (page, reply)));
+    begin
+}
+
+/// Runs the command here, recorded on the page with the `begin` request and `finish`. Where
+/// `begin` gives this process's number as `caller`, the page server stays up until the command
+/// finishes.
+fn begin_finish(
+    root: &Path,
+    page: Result<Page, io::Error>,
+    begin: &Value,
+    call: impl FnOnce(Option<&Feed>) -> Outcome,
+) -> Outcome {
+    let begun = page.and_then(|page| page.request(begin, SHORT).map(|reply| (page, reply)));
     let (page, reply) = match begun {
         Ok(begun) => begun,
         Err(e) => {
-            let mut outcome = call();
+            let mut outcome = call(None);
             let warning = match e.kind() {
                 io::ErrorKind::InvalidInput => Some(e.to_string()),
                 _ => Some(unreachable_server(&e).to_string()),
@@ -1719,7 +1931,16 @@ fn begin_finish(
             return outcome;
         }
     };
-    let mut outcome = call();
+    let feed = (!reply["entry"].is_null()).then(|| Feed {
+        page: &page,
+        entry: &reply["entry"],
+        files: (reply["watching"] == true).then(|| Project::new(root).out().join(super::PARTS)),
+        shown: Cell::new(0),
+        queried: Cell::new(0),
+        targets_failed: Cell::new(false),
+    });
+    let mut outcome = call(feed.as_ref());
+    drop(feed);
     if let Some(note) = reply["note"].as_str() {
         outcome.value["live_warning"] = json!(note);
     }
@@ -1881,13 +2102,12 @@ mod tests {
     }
 
     #[test]
-    fn stage_is_default_and_remote_browser_is_not_claimed_reachable() {
+    fn one_page_url_and_remote_browser_is_not_claimed_reachable() {
         let live = "http://127.0.0.1:43127/";
         let mut reply = json!({"url": live});
-        page_route_with_reason(&mut reply, false, Some("golf runs over SSH"));
+        page_route_with_reason(&mut reply, Some("golf runs over SSH"));
         assert_eq!(reply["url"], live);
-        assert_eq!(reply["stage_url"], reply["url"]);
-        assert_eq!(reply["full_page_url"], format!("{live}live.html"));
+        assert!(reply.get("stage_url").is_none() && reply.get("full_page_url").is_none());
         assert_eq!(reply["browser_reachable"], false);
         assert!(
             reply["browser_reachability"]
@@ -1895,15 +2115,49 @@ mod tests {
                 .expect("reason")
                 .contains("renderer stage reachable")
         );
-        let mut full = json!({"url": live});
-        page_route_with_reason(&mut full, true, Some("golf runs over SSH"));
-        assert_eq!(full["url"], reply["full_page_url"]);
-        assert_eq!(full["stage_url"], reply["url"]);
+    }
+
+    #[test]
+    fn a_page_this_command_may_not_connect_to_is_not_called_broken() {
+        // A port nothing listens on is refused; it is not this command's sandbox.
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = closed.local_addr().expect("address").port();
+        drop(closed);
+        let mut reply = json!({"url": format!("http://127.0.0.1:{port}/")});
+        page_route_with_reason(&mut reply, None);
+        assert_eq!(reply["browser_reachable"], false);
+        assert!(
+            reply["browser_reachability"]
+                .as_str()
+                .expect("reason")
+                .contains("repair the stage route")
+        );
+        // A sandbox's refusal leaves the page unknown and the URL to give, on Linux (EPERM) and
+        // Windows (WSAEACCES, 10013) alike.
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let (reachable, why) = reachability(Err(denied), None);
+        assert_eq!(reachable, Value::Null);
+        assert!(why.contains("Give the user the URL"), "{why}");
+        let (reachable, _) = reachability(Err(io::ErrorKind::PermissionDenied.into()), Some("SSH"));
+        assert_eq!(reachable, false);
+        let mut status = json!({"url": "http://127.0.0.1:1/", "browser_reachable": false,
+            "agent": {"attached": true, "route": null}});
+        assert!(next_for(&status, false, false, false).contains("repair"));
+        status["browser_reachable"] = Value::Null;
+        assert!(next_for(&status, false, false, false).starts_with("The page cannot wake"));
+    }
+
+    #[test]
+    fn only_the_queue_after_failed_sockets_gets_a_route_note() {
+        let failed = ["tcp: Operation not permitted (os error 1)".to_owned()];
+        assert!(route_note("queue", &failed).is_some());
+        assert!(route_note("queue", &[]).is_none());
+        assert!(route_note("tcp", &failed).is_none());
     }
 
     #[test]
     fn separate_network_does_not_claim_a_sandbox() {
-        let status = json!({"url": "http://127.0.0.1/live.html", "agent": {"attached": true}});
+        let status = json!({"url": "http://127.0.0.1/", "agent": {"attached": true}});
         let advice = next_for(&status, false, false, true);
         assert!(advice.contains("separate network namespace"));
         assert!(advice.contains("renderer stage reachable"));
@@ -1912,8 +2166,36 @@ mod tests {
     }
 
     #[test]
+    fn a_public_url_is_given_to_the_user_but_never_claimed_reachable() {
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = closed.local_addr().expect("address").port();
+        drop(closed);
+        let mut reply = json!({"url": "https://xyz.preview.example/",
+            "local_url": format!("http://127.0.0.1:{port}/"),
+            "public_url": "https://xyz.preview.example/",
+            "agent": {"attached": true, "route": null}});
+        // A container or remote session does not stop a forwarded page from reaching the user.
+        page_route_with_reason(&mut reply, Some("golf runs in a container"));
+        assert_eq!(reply["browser_reachable"], Value::Null, "{reply:#}");
+        assert!(
+            reply["browser_reachability"]
+                .as_str()
+                .is_some_and(|text| text.contains("cannot check the public URL")),
+            "{reply:#}"
+        );
+        assert!(next_for(&reply, true, true, true).starts_with("Give the user url"));
+        let (reachable, _) = public_reachability(Ok(true), "https://xyz.preview.example/");
+        assert_eq!(reachable, Value::Null);
+        let (reachable, why) = public_reachability(Ok(false), "https://xyz.preview.example/");
+        assert_eq!(reachable, json!(false));
+        assert!(why.contains("127.0.0.1 could not be reached"));
+        reply["browser_reachable"] = json!(false);
+        assert!(next_for(&reply, false, false, false).contains("repair"));
+    }
+
+    #[test]
     fn a_separate_network_is_named_before_ssh_and_containers() {
-        let status = json!({"url": "http://127.0.0.1/live.html", "agent": {"attached": true}});
+        let status = json!({"url": "http://127.0.0.1/", "agent": {"attached": true}});
         assert!(next_for(&status, true, true, true).contains("separate network namespace"));
         assert!(next_for(&status, true, true, false).contains("container"));
         assert!(next_for(&status, true, false, false).contains("SSH"));

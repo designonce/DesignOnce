@@ -5,6 +5,8 @@ import { jsonResponse, readBoundedBytes, sha256Hex, verifyWriteKey } from "../_g
 
 const MAX_EVENT_BYTES = 64 * 1024;
 const MAX_LIMIT = 100;
+/** The least time between two writes of when a page last polled. */
+const PRESENCE_WRITE_INTERVAL_MS = 1000;
 
 interface EventRow {
   cursor: number;
@@ -21,6 +23,21 @@ export async function GET(request: Request): Promise<Response> {
     return jsonResponse({ error: "D1 binding DB is not configured" }, 503);
   }
   const url = new URL(request.url);
+  // A golf page marks its polls with `page=1`; golf live and other readers do not. One row keeps
+  // the time of the latest marked poll, which api/presence returns. A poll changes it only when
+  // the stored time is more than a second old, so open pages write at most once a second. A
+  // failed write does not stop the page reading its events.
+  if (url.searchParams.get("page") === "1") {
+    try {
+      await env.DB.prepare(
+        "INSERT INTO golf_presence (id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at WHERE golf_presence.at < excluded.at - ?2",
+      )
+        .bind(Date.now(), PRESENCE_WRITE_INTERVAL_MS)
+        .run();
+    } catch (error) {
+      console.error("golf: could not record that a page is open", error);
+    }
+  }
   const afterRaw = Number(url.searchParams.get("after") ?? "0");
   const after = Number.isSafeInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
   const limitRaw = Number(url.searchParams.get("limit") ?? "50");

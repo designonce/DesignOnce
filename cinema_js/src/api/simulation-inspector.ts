@@ -426,7 +426,7 @@ export function createSimulationInspector(
     ]);
   };
   const selectJoint = () => {
-    saved.forEach(restoreOwnStyles);
+    for (const item of saved) restoreOwnStyles(item);
     const definition = data.joints?.find((joint) => joint.name === selected);
     if (definition)
       for (const name of [definition.parent, definition.child])
@@ -522,7 +522,7 @@ export function createSimulationInspector(
       offCamera?.();
       offPick?.();
       viewer?.setOverlay(overlayName, null);
-      saved.forEach(restoreOwnStyles);
+      for (const item of saved) restoreOwnStyles(item);
       element.remove();
     },
   };

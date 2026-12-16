@@ -5,7 +5,7 @@
 // golf-live as PNGs. The live page and the stage both draw them; the page's own viewer, its models
 // and its camera do not change.
 
-import { createViewer, drawRender } from './cinema.js';
+import { createViewer, drawRender, renderCamera as framedCamera, look } from './cinema.js';
 
 /**
  * How long a page draws a saved model for. golf-live waits 25 seconds from when the render
@@ -52,6 +52,32 @@ export function gpu() {
     // No WebGL: the render's own error says so.
   }
   return renderer ?? undefined;
+}
+
+/** The view a render's first image shows: its first view, else `top` for a sheet, else `iso`. */
+export const renderView = (request) => request.views?.[0] ?? (request.sheet ? 'top' : 'iso');
+
+/**
+ * The camera of a render's first image of `model` in `viewer`, framed as the captures frame it.
+ * Nothing in the viewer changes: not its styles, its hidden edges or its camera.
+ */
+export const renderCamera = (viewer, model, request) =>
+  framedCamera(viewer, model, request, renderView(request));
+
+/**
+ * The styles that show a render's parts of `model` as its captures do, for `viewer.capture`'s
+ * `style` option, which takes them off again: the parts it does not draw are hidden, and its faint
+ * parts faint. Sections and highlights are left out.
+ */
+export function renderStyles(model, { parts, hidden, faint } = {}) {
+  const instances = (model?.children ?? []).filter((node) => typeof node.faces === 'function');
+  return instances.flatMap((instance) => {
+    if ((parts && !parts.includes(instance.name)) || hidden?.includes(instance.name))
+      return [{ target: instance, style: { visible: false } }];
+    if (faint?.includes(instance.name))
+      return [{ target: instance, style: { opacity: look.faintOpacity } }];
+    return [];
+  });
 }
 
 /** A PNG `Blob` as a data URL, as golf-live takes captures. */
@@ -106,7 +132,7 @@ export function createRenderCapture({
     return kept;
   }
 
-  async function draw(thread, activity) {
+  async function draw(activity) {
     const controller = new AbortController();
     const { signal } = controller;
     let timer;
@@ -125,7 +151,7 @@ export function createRenderCapture({
       const args = activity.result.resolved_render ?? activity.arguments;
       used = drawer(args);
       const drawing = (async () => {
-        const response = await fetch(`./render-models/${thread}-${activity.id}.golf-transfer`, {
+        const response = await fetch(`./render-models/${activity.id}.golf-transfer`, {
           signal,
         });
         if (!response.ok)
@@ -150,7 +176,6 @@ export function createRenderCapture({
       await event({
         action: 'capture',
         page: name,
-        thread,
         activity: activity.id,
         images,
         headless: automated,
@@ -161,7 +186,6 @@ export function createRenderCapture({
       await event({
         action: 'capture',
         page: name,
-        thread,
         activity: activity.id,
         error: error.message,
       }).catch(() => {});
@@ -172,19 +196,19 @@ export function createRenderCapture({
 
   return {
     /**
-     * The drawing of `activity` in thread `thread`, to run once, when it is a render of a saved
+     * The drawing of `activity`, to run once, when it is a render of a saved
      * model that golf-live waits for and this page has not drawn it; otherwise `undefined`.
      */
-    next(thread, activity) {
+    next(activity) {
       if (activity?.tool !== 'render' || !activity.result?.model_fingerprint) return undefined;
-      const key = `${thread}:${activity.id}`;
+      const key = activity.id;
       const wanted = automated ? activity.headless_capture : activity.awaits_capture;
       if (!wanted || started.has(key)) return undefined;
       started.add(key);
       // golf-live gives the render to another page if this one does not soon say it draws it, so
       // the page says so now, before the drawings queued ahead of this one end.
-      void event({ action: 'drawing', page: name, thread, activity: activity.id }).catch(() => {});
-      return () => draw(thread, activity);
+      void event({ action: 'drawing', page: name, activity: activity.id }).catch(() => {});
+      return () => draw(activity);
     },
     /** Forgets the renders drawn, for a new run whose renders reuse their numbers. */
     reset() {

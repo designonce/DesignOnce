@@ -294,18 +294,17 @@ mod tests {
     #[test]
     fn live_guide_lists_commands_and_json_fields() {
         let guide = docs_text(Some("live")).expect("live guide is served");
-        for command in ["open", "status", "message", "close", "stop"] {
-            assert!(guide.contains(&format!("golf live {command}")));
+        for command in ["open", "status", "reply", "selection", "stop"] {
+            assert!(guide.contains(&format!("golf live {command}")), "{command}");
         }
-        for field in [
-            "message",
-            "title",
-            "ask_in_chat",
-            "presentation",
-            "links",
-            "summary",
-        ] {
-            assert!(guide.contains(&format!("`{field}`")));
+        for removed in ["message", "close"] {
+            assert!(
+                !guide.contains(&format!("golf live {removed}")),
+                "{removed}"
+            );
+        }
+        for field in ["last_displayed_models", "command_routes", "agent.confirmed"] {
+            assert!(guide.contains(&format!("`{field}")), "{field}");
         }
     }
 

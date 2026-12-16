@@ -576,7 +576,11 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     omitted = 0;
     publish(null, true);
   }
+  let sectionMoving = false;
   function refresh(immediate = false) {
+    // A record made while the user drags a section would share a plane they have not let go of.
+    // The drag's final change refreshes.
+    if (sectionMoving) return;
     const next = awaitingModel || (presenter.catalogGeneration !== undefined && presenter.catalogGeneration !== feed.state.generation)
       ? null : record(viewer, feed, presenter, undefined, stale);
     unsupported = next?.unsupported ?? (viewer.selectionGroups ?? [{ selection: viewer.selection ?? [] }])
@@ -633,9 +637,17 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       post(value);
   });
   const stopSelection = viewer.on('selectionchange', () => { check(); refresh(); });
-  const stopTree = viewer.on('treechange', () => { check(); refresh(); });
+  // A page may hide many parts in one task: the tree is read again once, after them.
+  let treeQueued = false;
+  const treeChanged = () => {
+    if (treeQueued) return;
+    treeQueued = true;
+    queueMicrotask(() => { treeQueued = false; if (!disposed) { check(); refresh(); } });
+  };
+  const stopTree = viewer.on('treechange', treeChanged);
   let sectionQueued = false;
   const stopSections = viewer.on('sectionchange', ({ final }) => {
+    sectionMoving = final !== true;
     if (final !== true || sectionQueued) return;
     sectionQueued = true;
     // An add event precedes the presenter's ownership registration. Read after it completes.
@@ -658,7 +670,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   });
   const stopReferences = viewer.on('referencechange', () => { check(); refresh(); });
   const stopVisibility = viewer.on('modelvisibilitychange', ({ revision: next }) => {
-    if (next > visibilityRevision) { visibilityRevision = next; check(); refresh(); }
+    if (next > visibilityRevision) { visibilityRevision = next; treeChanged(); }
   });
   const stopChange = viewer.on('change', () => check());
   const stopError = viewer.on('error', () => clear());

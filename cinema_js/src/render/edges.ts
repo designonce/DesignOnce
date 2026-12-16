@@ -29,6 +29,7 @@ import {
 } from 'three';
 import { look } from '../core/look.ts';
 import type { BodyChanges, EdgeLine } from '../kernel/mesh.ts';
+import { SCAN_FRAGMENT_PARS, type ScanUniforms } from './scan.ts';
 
 const VERTEX = `
 #include <clipping_planes_pars_vertex>
@@ -172,6 +173,17 @@ void main() {
   // The colour uniform is linear; write it in the output colour space, as Three.js materials do.
   #include <colorspace_fragment>
 }`;
+
+/** The edges a scan draws: only in its band, fading out with it (`scan.ts`). */
+const SCAN_FRAGMENT = FRAGMENT.replace(
+  'varying float vMark;',
+  `varying float vMark;\n${SCAN_FRAGMENT_PARS}`,
+)
+  .replace(
+    'void main() {',
+    'void main() {\n  float band = scanBand();\n  if (band <= 0.001) discard;',
+  )
+  .replace('gl_FragColor = vec4(color, opacity);', 'gl_FragColor = vec4(color, opacity * band);');
 
 /** The default colour of CAD edges, from the look that golf_render's images use too. */
 export const EDGE_COLOR: string = look.edge;
@@ -419,6 +431,38 @@ export class EdgeLayer {
     mesh.frustumCulled = false;
     mesh.matrixAutoUpdate = false;
     mesh.renderOrder = hidden ? 2 : 1;
+    return mesh;
+  }
+
+  /**
+   * A mesh that draws these edges in a scan's band, in `color`, over everything when `front`. Its
+   * width and resolution are set as for `mesh`.
+   */
+  scanMesh(
+    scan: ScanUniforms,
+    color: string,
+    front: boolean,
+  ): Mesh<InstancedBufferGeometry, ShaderMaterial> {
+    const material = new ShaderMaterial({
+      vertexShader: VERTEX,
+      fragmentShader: SCAN_FRAGMENT,
+      uniforms: {
+        resolution: { value: new Vector2(1, 1) },
+        width: { value: 1 },
+        depthOffset: { value: 0 },
+        color: { value: new Color(color) },
+        opacity: { value: 1 },
+        ...scan,
+      },
+      clipping: true,
+      depthTest: !front,
+      depthWrite: false,
+      transparent: true,
+    });
+    const mesh = new Mesh(this.geometry, material);
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.renderOrder = 30;
     return mesh;
   }
 

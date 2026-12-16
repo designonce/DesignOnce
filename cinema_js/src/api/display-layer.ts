@@ -59,7 +59,7 @@ export function displayStyles(
     const shown = !style.hidden;
     return {
       ...instance,
-      pickable: instance.pickable && shown && faceOpacity > 0,
+      pickable: shown && faceOpacity > 0 ? instance.pickable : false,
       render:
         style.outline === undefined || instance.selectedOutline
           ? instance.render

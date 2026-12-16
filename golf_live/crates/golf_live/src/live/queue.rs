@@ -13,32 +13,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::Mutex;
-#[cfg(unix)]
 use std::sync::atomic::Ordering;
-#[cfg(unix)]
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-#[cfg(unix)]
-use rustix::fs::AtFlags;
-#[cfg(unix)]
-use rustix::fs::Mode;
-#[cfg(unix)]
-use rustix::fs::OFlags;
-#[cfg(unix)]
-use rustix::fs::{self as rfs};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-#[cfg(unix)]
 use serde_json::json;
 
 use super::Live;
 use super::http;
+use crate::folder::Folder;
 
 // Bound the size of one queued command before reading it into memory.
 const MAX_REQUEST_FILE: u64 = 1024 * 1024;
@@ -46,22 +35,26 @@ const MAX_REQUEST_FILE: u64 = 1024 * 1024;
 const MAX_REPLY_FILE: u64 = 3 * 1024 * 1024;
 
 fn file_limit(name: &str) -> u64 {
-    if name.starts_with("resp-") || name.starts_with("done-") {
+    if name.starts_with("done-") {
         MAX_REPLY_FILE
     } else {
         MAX_REQUEST_FILE
     }
 }
+/// How often the server looks for requests while none came for [`BUSY_FOR`], and how often a
+/// client looks for its reply once [`BUSY_FOR`] has passed.
 const POLL: Duration = Duration::from_millis(150);
-#[cfg(unix)]
+/// How often the server looks for requests within [`BUSY_FOR`] of the last one, and a client for its
+/// reply within [`BUSY_FOR`] of sending it. A watched build sends a request for each part, one
+/// after another, so the time each one waits adds up.
+const BUSY_POLL: Duration = Duration::from_millis(15);
+const BUSY_FOR: Duration = Duration::from_secs(2);
+/// The most requests the server takes in one look at the folder.
+const SCAN_REQUESTS: usize = 128;
 const MAX_LIFETIME_MS: u64 = 90_000;
-#[cfg(unix)]
 const OUTCOME_LIFETIME_MS: u64 = 300_000;
-#[cfg(unix)]
 const SHORT_WORKERS: usize = 4;
-#[cfg(unix)]
 const WAIT_WORKERS: usize = 2;
-#[cfg(unix)]
 const BACKLOG: usize = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -206,8 +199,12 @@ pub(super) fn request(
     body: &Value,
     timeout: Duration,
 ) -> io::Result<Value> {
+    let sent = std::time::Instant::now();
     request_with_step(folder, generation, token, body, timeout, now, |_, _| {
-        std::thread::sleep(POLL)
+        std::thread::sleep(match sent.elapsed() < BUSY_FOR {
+            true => BUSY_POLL,
+            false => POLL,
+        })
     })
 }
 
@@ -235,13 +232,11 @@ fn request_with_step(
         body: body.clone(),
     };
     let req = format!("req-{id}.json");
-    let resp = folder.join(format!("resp-{id}.json"));
     publish(folder, &req, &serde_json::to_vec(&record)?)?;
+    // The outcome survives the caller's deadline and can be inspected using this ID.
+    let done = folder.join(format!("done-{id}.json"));
     let result = loop {
-        // The outcome survives the caller's deadline and can be inspected using this ID.
-        let done = folder.join(format!("done-{id}.json"));
-        let reply_file = if resp.exists() { &resp } else { &done };
-        match read_file(reply_file) {
+        match read_file(&done) {
             Ok(bytes) => {
                 let reply: Reply = match serde_json::from_slice(&bytes) {
                     Ok(reply) => reply,
@@ -281,29 +276,57 @@ fn request_with_step(
         }
     };
     let _ = fs::remove_file(folder.join(req));
-    let _ = fs::remove_file(resp);
+    // A reply that arrived leaves nothing to inspect. Outcomes kept for minutes would otherwise
+    // fill the folder while a build sends a request for each part.
+    if !result
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::Other)
+    {
+        let _ = fs::remove_file(done);
+    }
     result
 }
 
-#[cfg(unix)]
-fn open_folder(folder: &Path) -> io::Result<fs::File> {
-    let file = crate::folder::Folder::open(folder)?.into_file();
-    let meta = file.metadata()?;
-    if meta.uid() != rustix::process::getuid().as_raw() || meta.mode() & 0o077 != 0 {
+/// Opens the queue folder for the server. On Unix it must be this user's and private to them.
+fn open_folder(folder: &Path) -> io::Result<Folder> {
+    let opened = Folder::open(folder)?;
+    #[cfg(unix)]
+    {
+        let meta = opened.metadata()?;
+        if meta.uid() != rustix::process::getuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "queue directory is not private",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    if fs::symlink_metadata(folder)?.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "queue directory is not private",
+            "queue directory is a link",
         ));
     }
-    Ok(file)
+    Ok(opened)
 }
 
-#[cfg(unix)]
+/// Whether `folder` is still the folder the server opened as `opened`: not moved or replaced.
+fn still_there(folder: &Path, opened: &fs::Metadata) -> bool {
+    let Ok(now) = fs::symlink_metadata(folder) else {
+        return false;
+    };
+    #[cfg(unix)]
+    return now.dev() == opened.dev() && now.ino() == opened.ino();
+    // Windows gives no stable file identity in std: the folder must still be a folder, not a link.
+    #[cfg(not(unix))]
+    return now.is_dir() && !now.file_type().is_symlink() && opened.is_dir();
+}
+
 fn valid_name(name: &str) -> bool {
     let Some((prefix, suffix)) = name.split_once('-') else {
         return false;
     };
-    if !matches!(prefix, "req" | "taken" | "resp" | "done") {
+    if !matches!(prefix, "req" | "taken" | "done") {
         return false;
     }
     let Some(id) = suffix.strip_suffix(".json") else {
@@ -312,7 +335,6 @@ fn valid_name(name: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[cfg(unix)]
 fn valid_temp(name: &str) -> bool {
     let Some((base, suffix)) = name.strip_prefix('.').and_then(|s| s.rsplit_once('-')) else {
         return false;
@@ -323,22 +345,23 @@ fn valid_temp(name: &str) -> bool {
     valid_name(base) && random.len() == 16 && random.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[cfg(unix)]
-fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
+fn read_at(folder: &Folder, name: &str) -> io::Result<Vec<u8>> {
     let limit = file_limit(name);
-    let fd = rfs::openat(
-        folder,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let file = fs::File::from(fd);
+    // Unix opens without following links; elsewhere a link is refused before it is opened.
+    #[cfg(not(unix))]
+    if folder.status(name)?.symlink {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsafe queue file",
+        ));
+    }
+    let file = folder.open_read(name)?;
     let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.len() > limit
-        || meta.uid() != rustix::process::getuid().as_raw()
-        || meta.mode() & 0o077 != 0
-    {
+    #[cfg(unix)]
+    let private = meta.uid() == rustix::process::getuid().as_raw() && meta.mode() & 0o077 == 0;
+    #[cfg(not(unix))]
+    let private = true;
+    if !meta.is_file() || meta.len() > limit || !private {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsafe queue file",
@@ -355,8 +378,7 @@ fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(unix)]
-fn publish_at(folder: &fs::File, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn publish_at(folder: &Folder, name: &str, bytes: &[u8]) -> io::Result<()> {
     if !valid_name(name) || bytes.len() as u64 > file_limit(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -364,40 +386,20 @@ fn publish_at(folder: &fs::File, name: &str, bytes: &[u8]) -> io::Result<()> {
         ));
     }
     let temp = format!(".{name}-{}.tmp", http::random_hex(8));
-    let fd = rfs::openat(
-        folder,
-        temp.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let result = (|| {
-        let mut file = fs::File::from(fd);
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        rfs::renameat_with(
-            folder,
-            temp.as_str(),
-            folder,
-            name,
-            rfs::RenameFlags::NOREPLACE,
-        )?;
-        folder.sync_all()?;
-        Ok(())
-    })();
+    folder.write_temp(&temp, bytes)?;
+    let result = folder.rename_new(&temp, name).and_then(|()| folder.sync());
     if result.is_err() {
-        let _ = rfs::unlinkat(folder, temp.as_str(), AtFlags::empty());
+        let _ = folder.remove(&temp);
     }
     result
 }
 
-#[cfg(unix)]
 struct Job {
     record: Record,
     taken: String,
 }
 
-#[cfg(unix)]
-fn finish(folder: &fs::File, record: &Record, ok: bool, result: Value, clock: u64) -> bool {
+fn finish(folder: &Folder, record: &Record, ok: bool, result: Value) -> bool {
     let reply = Reply {
         generation: record.generation.clone(),
         id: record.id.clone(),
@@ -405,24 +407,16 @@ fn finish(folder: &fs::File, record: &Record, ok: bool, result: Value, clock: u6
         result,
         ok,
     };
-    if let Ok(bytes) = serde_json::to_vec(&reply)
-        && publish_at(folder, &format!("done-{}.json", record.id), &bytes).is_ok()
-    {
-        if clock < reply.deadline {
-            let _ = publish_at(folder, &format!("resp-{}.json", record.id), &bytes);
-        }
-        return true;
-    }
-    false
+    serde_json::to_vec(&reply)
+        .is_ok_and(|bytes| publish_at(folder, &format!("done-{}.json", record.id), &bytes).is_ok())
 }
 
-#[cfg(unix)]
-fn workers(folder: &fs::File, live: &Arc<Live>, count: usize) -> mpsc::SyncSender<Job> {
+fn workers(folder: &Folder, live: &Arc<Live>, count: usize) -> io::Result<mpsc::SyncSender<Job>> {
     let (sender, receiver) = mpsc::sync_channel::<Job>(BACKLOG);
     let receiver = Arc::new(Mutex::new(receiver));
     for _ in 0..count {
         let receiver = receiver.clone();
-        let folder = folder.try_clone().expect("clone verified queue descriptor");
+        let folder = folder.try_clone()?;
         let live = live.clone();
         std::thread::Builder::new()
             .name("golf-live-queue-worker".into())
@@ -454,20 +448,18 @@ fn workers(folder: &fs::File, live: &Arc<Live>, count: usize) -> mpsc::SyncSende
                             }}),
                         ),
                     };
-                    if finish(&folder, &job.record, ok, result, now()) {
-                        let _ = rfs::unlinkat(&folder, job.taken.as_str(), AtFlags::empty());
+                    if finish(&folder, &job.record, ok, result) {
+                        let _ = folder.remove(&job.taken);
                     }
                     live.requested();
                 }
-            })
-            .expect("start queue worker");
+            })?;
     }
-    sender
+    Ok(sender)
 }
 
-#[cfg(unix)]
 fn handle(
-    folder: &fs::File,
+    folder: &Folder,
     name: &str,
     live: &Arc<Live>,
     token: &str,
@@ -492,28 +484,20 @@ fn handle(
         || record.generation != live.generation
         || !super::constant_time_eq(&record.token, token)
     {
-        let _ = rfs::unlinkat(folder, name, AtFlags::empty());
+        let _ = folder.remove(name);
         return Ok(());
     }
+    // A request sent again after its outcome was kept: its client reads that outcome.
     let done = format!("done-{id}.json");
-    if let Ok(bytes) = read_at(folder, &done) {
-        if clock < record.deadline {
-            let _ = publish_at(folder, &format!("resp-{id}.json"), &bytes);
-        }
-        let _ = rfs::unlinkat(folder, name, AtFlags::empty());
+    if folder.status(&done).is_ok() {
+        let _ = folder.remove(name);
         return Ok(());
     }
     let taken = format!("taken-{id}.json");
-    if rfs::statat(folder, taken.as_str(), AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+    if folder.status(&taken).is_ok() {
         return Ok(());
     }
-    rfs::renameat_with(
-        folder,
-        name,
-        folder,
-        taken.as_str(),
-        rfs::RenameFlags::NOREPLACE,
-    )?;
+    folder.rename_new(name, &taken)?;
     let sender = if record.body["request"] == "wait" {
         waits
     } else {
@@ -531,39 +515,38 @@ fn handle(
             &job.record,
             false,
             json!({"error":"queue busy", "kind":"busy"}),
-            clock,
         ) {
-            let _ = rfs::unlinkat(folder, taken.as_str(), AtFlags::empty());
+            let _ = folder.remove(&taken);
         }
     }
-    let _ = live;
     Ok(())
 }
 
-#[cfg(unix)]
+/// Takes the requests in the folder, at most [`SCAN_REQUESTS`], and removes files left too long.
+/// Whether it found a request.
 fn scan(
-    folder: &fs::File,
+    folder: &Folder,
     live: &Arc<Live>,
     token: &str,
     clock: u64,
     short: &mpsc::SyncSender<Job>,
     waits: &mpsc::SyncSender<Job>,
-) -> io::Result<()> {
-    let mut entries = rfs::Dir::read_from(folder)?;
-    for entry in (&mut entries).take(128) {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        if !valid_name(name) && !valid_temp(name) {
+) -> io::Result<bool> {
+    let mut taken = 0;
+    for name in folder.names()? {
+        if !valid_name(&name) && !valid_temp(&name) {
             continue;
         }
-        if name.starts_with("req-")
-            && handle(folder, name, live, token, clock, short, waits).is_ok()
-        {
-            continue;
+        if name.starts_with("req-") {
+            if taken == SCAN_REQUESTS {
+                continue;
+            }
+            taken += 1;
+            if handle(folder, &name, live, token, clock, short, waits).is_ok() {
+                continue;
+            }
         }
-        let Ok(stat) = rfs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        let Ok(status) = folder.status(&name) else {
             continue;
         };
         let lifetime = if name.starts_with("done-") {
@@ -571,35 +554,40 @@ fn scan(
         } else {
             120_000
         };
-        if rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
-            && stat.st_uid == rustix::process::getuid().as_raw()
-            && clock.saturating_sub((stat.st_mtime as u64).saturating_mul(1000)) > lifetime
-        {
-            let _ = rfs::unlinkat(folder, name, AtFlags::empty());
+        let modified = status
+            .modified
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis() as u64);
+        if status.regular && status.own && clock.saturating_sub(modified) > lifetime {
+            let _ = folder.remove(&name);
         }
     }
-    Ok(())
+    Ok(taken > 0)
 }
 
-#[cfg(unix)]
 pub(super) fn serve(folder: &Path, live: &Arc<Live>, token: &str) {
     let Ok(dir) = open_folder(folder) else { return };
-    let short = workers(&dir, live, SHORT_WORKERS);
-    let waits = workers(&dir, live, WAIT_WORKERS);
+    let (Ok(short), Ok(waits)) = (
+        workers(&dir, live, SHORT_WORKERS),
+        workers(&dir, live, WAIT_WORKERS),
+    ) else {
+        return;
+    };
     let Ok(original) = dir.metadata() else { return };
+    let mut last: Option<std::time::Instant> = None;
     while !live.stopped.load(Ordering::SeqCst) {
-        if !fs::symlink_metadata(folder)
-            .is_ok_and(|m| m.dev() == original.dev() && m.ino() == original.ino())
-        {
+        if !still_there(folder, &original) {
             break;
         }
-        let _ = scan(&dir, live, token, now(), &short, &waits);
-        std::thread::sleep(POLL);
+        if scan(&dir, live, token, now(), &short, &waits).unwrap_or(false) {
+            last = Some(std::time::Instant::now());
+        }
+        std::thread::sleep(match last.is_some_and(|last| last.elapsed() < BUSY_FOR) {
+            true => BUSY_POLL,
+            false => POLL,
+        });
     }
 }
-
-#[cfg(not(unix))]
-pub(super) fn serve(_folder: &Path, _live: &Arc<Live>, _token: &str) {}
 
 #[cfg(test)]
 mod tests {
@@ -714,6 +702,48 @@ mod tests {
             );
         }
         // The reply is published before the worker removes its claimed request.
+        let outcomes = fs::read_dir(f.folder())
+            .expect("read queue")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("done-"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            outcomes,
+            Vec::<String>::new(),
+            "clients remove outcomes they read"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_is_found_among_more_outcomes_than_one_scan_takes() {
+        const CLOCK: u64 = 1_700_000_000_000;
+        let f = Fixture::manual();
+        for i in 0..SCAN_REQUESTS * 2 {
+            fs::write(f.folder().join(format!("done-{i:032x}.json")), b"{}")
+                .expect("write an outcome");
+        }
+        let record = Record {
+            generation: f.live.generation.clone(),
+            id: "e".repeat(32),
+            deadline: CLOCK + 3000,
+            token: "page-token".into(),
+            body: json!({"request":"status"}),
+        };
+        publish(
+            &f.folder(),
+            &format!("req-{}.json", record.id),
+            &serde_json::to_vec(&record).expect("serialize request"),
+        )
+        .expect("publish request");
+        let dir = open_folder(&f.folder()).expect("open queue");
+        let (short, short_rx) = mpsc::sync_channel(1);
+        let (waits, _waits_rx) = mpsc::sync_channel(1);
+        assert!(scan(&dir, &f.live, "page-token", CLOCK, &short, &waits).expect("scan queue"));
+        assert_eq!(
+            short_rx.try_recv().expect("the request is taken").record.id,
+            record.id
+        );
     }
 
     #[test]
@@ -744,7 +774,7 @@ mod tests {
             let (waits, _waits_rx) = mpsc::sync_channel(1);
             scan(&dir, &f.live, "page-token", CLOCK, &short, &waits).expect("scan queue");
             assert!(!path.exists());
-            assert!(!f.folder().join(format!("resp-{id}.json")).exists());
+            assert!(!f.folder().join(format!("done-{id}.json")).exists());
         }
         fs::write(&path, vec![b'x'; MAX_REQUEST_FILE as usize + 1])
             .expect("write oversized request");
@@ -752,7 +782,7 @@ mod tests {
             read_file(&path).expect_err("oversize rejected").kind(),
             io::ErrorKind::InvalidData
         );
-        assert!(!f.folder().join(format!("resp-{id}.json")).exists());
+        assert!(!f.folder().join(format!("done-{id}.json")).exists());
     }
 
     #[cfg(unix)]
@@ -796,9 +826,9 @@ mod tests {
                     &read_at(&dir, &format!("req-{id}.json")).expect("read queue request"),
                 )
                 .expect("decode queue request");
-                assert!(finish(&dir, &record, true, result.clone(), CLOCK));
+                assert!(finish(&dir, &record, true, result.clone()));
                 assert_eq!(
-                    read_file(&folder.join(format!("resp-{id}.json")))
+                    read_file(&folder.join(format!("done-{id}.json")))
                         .expect("read near-limit reply")
                         .len(),
                     MAX_REPLY_FILE as usize - 1
@@ -818,9 +848,9 @@ mod tests {
             token: "page-token".into(),
             body: json!({"request":"selection"}),
         };
-        assert!(!finish(&dir, &record, true, oversized.clone(), CLOCK));
+        assert!(!finish(&dir, &record, true, oversized.clone()));
         assert!(!folder.join(format!("done-{}.json", record.id)).exists());
-        let path = folder.join(format!("resp-{}.json", record.id));
+        let path = folder.join(format!("done-{}.json", record.id));
         fs::write(
             &path,
             serde_json::to_vec(&reply(oversized)).expect("serialize oversized reply"),
@@ -889,7 +919,7 @@ mod tests {
                 };
                 publish(
                     folder,
-                    &format!("resp-{id}.json"),
+                    &format!("done-{id}.json"),
                     &serde_json::to_vec(&reply).expect("encode reply"),
                 )
                 .expect("publish stale reply");
@@ -986,13 +1016,8 @@ mod tests {
                     &read_at(&dir, &format!("req-{id}.json")).expect("read claimed request"),
                 )
                 .expect("decode claimed request");
-                rfs::renameat(
-                    &dir,
-                    format!("req-{id}.json").as_str(),
-                    &dir,
-                    format!("taken-{id}.json").as_str(),
-                )
-                .expect("claim request before timeout");
+                dir.rename(&format!("req-{id}.json"), &format!("taken-{id}.json"))
+                    .expect("claim request before timeout");
                 *claimed.borrow_mut() = Some(record);
                 ticks.set(CLOCK + 1000);
             },
@@ -1001,13 +1026,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(error.to_string().contains("outcome ambiguous"));
         let record = claimed.into_inner().expect("worker has claimed request");
-        assert!(finish(
-            &dir,
-            &record,
-            true,
-            json!({"saved":true}),
-            CLOCK + 1001
-        ));
+        assert!(finish(&dir, &record, true, json!({"saved":true})));
         let (short, short_rx) = mpsc::sync_channel(1);
         let (waits, _wait_rx) = mpsc::sync_channel(1);
         let name = format!("req-{}.json", record.id);
@@ -1038,7 +1057,7 @@ mod tests {
         fs::create_dir(&outside).expect("create outside directory");
         fs::write(outside.join(".bashrc"), b"keep").expect("write dotfile");
         fs::write(
-            outside.join(format!("resp-{}.json", "d".repeat(32))),
+            outside.join(format!("done-{}.json", "d".repeat(32))),
             b"keep",
         )
         .expect("write matching name");
@@ -1052,7 +1071,7 @@ mod tests {
             b"keep"
         );
         assert_eq!(
-            fs::read(outside.join(format!("resp-{}.json", "d".repeat(32))))
+            fs::read(outside.join(format!("done-{}.json", "d".repeat(32))))
                 .expect("outside reply intact"),
             b"keep"
         );
@@ -1064,9 +1083,9 @@ mod tests {
         const EXPIRED: u64 = 4_000_000_000_000;
         let f = Fixture::manual();
         let dir = open_folder(&f.folder()).expect("open queue");
-        let valid = format!("resp-{}.json", "a".repeat(32));
+        let valid = format!("done-{}.json", "a".repeat(32));
         let temporary = format!(".{valid}-{}.tmp", "b".repeat(16));
-        for name in [&valid, &temporary, ".bashrc", "resp-not-an-id.json"] {
+        for name in [&valid, &temporary, ".bashrc", "done-not-an-id.json"] {
             fs::write(f.folder().join(name), b"keep").expect("create cleanup candidate");
         }
         let (short, _rx) = mpsc::sync_channel(1);
@@ -1079,7 +1098,7 @@ mod tests {
             b"keep"
         );
         assert_eq!(
-            fs::read(f.folder().join("resp-not-an-id.json")).expect("keep unknown file"),
+            fs::read(f.folder().join("done-not-an-id.json")).expect("keep unknown file"),
             b"keep"
         );
     }

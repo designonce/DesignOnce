@@ -416,8 +416,9 @@ params = { order = ["accepted", "working", "thick"], labels = ["Accepted", "Work
 ### Source assets and machine
 
 Use separate STEP files for supplier alternatives. This fixture generates simple assets in common
-coordinates. In production, keep the original files and record which release supplied each one. Run
-`make_assets.py` from the project root with its Python interpreter.
+coordinates. In production, keep the original files and record which release supplied each one.
+`make_assets.py` only writes these input files, so it is not a target: run it once from the project
+root with the project's Python interpreter. Run the builders below with `golf build`.
 
 ```python make_assets.py
 from pathlib import Path
@@ -440,6 +441,8 @@ export_step_file(original, "assets/original.step")
 ```
 
 ```python src/frame.py
+"""Reads the frame's STEP revisions."""
+
 from golf_py import import_step_file
 
 
@@ -463,6 +466,8 @@ def after():
 ```
 
 ```python src/bracket.py
+"""A 10 by 6 bracket and a version with rounded corners."""
+
 from golf_py import Axis, Part
 
 
@@ -484,6 +489,8 @@ One carrier places the bracket. Two occurrences of the carrier place the same br
 twice. The right occurrence also rotates the bracket's local placement.
 
 ```python src/machine.py
+"""Places the frame and two carriers that hold the bracket."""
+
 from golf_py import Assembly, Location
 
 
@@ -519,6 +526,8 @@ named placements from the edited result. After forking an assembly, read the new
 fork. See [the STEP workflow](workflow.md#use-features-from-a-step-import).
 
 ```python src/original.py
+"""Reads the original frame assembly from its STEP file."""
+
 from frame import read_frame
 
 
@@ -527,6 +536,9 @@ def build():
 ```
 
 ```python src/extract/bracket.py
+"""Takes the bracket out of the original assembly."""
+
+
 def build(original):
     return original.placements[0].target.placements[0].target
 ```
@@ -535,6 +547,8 @@ Each modifier receives its own load of the saved bracket. Edit it in place. A ch
 leaves the cached extraction available for comparisons and other alternatives.
 
 ```python src/modify/bracket.py
+"""Thickens the bracket."""
+
 from golf_py import Part
 
 
@@ -544,6 +558,9 @@ def build(bracket):
 ```
 
 ```python src/reassemble.py
+"""Places the edited bracket in both carriers or in the right one only."""
+
+
 def replace_all(original, edited):
     # Both original placements refer to this carrier definition.
     carrier = original.placements[0].target
@@ -585,6 +602,8 @@ composed location. The report binds the overlay to the `context` argument, not t
 Part.
 
 ```python src/checks.py
+"""Measures the volume each frame revision and bracket change adds and removes."""
+
 from golf_py import Assembly
 from golf_live_worker.report import Overlay, Report
 

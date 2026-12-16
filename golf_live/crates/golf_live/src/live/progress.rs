@@ -18,80 +18,73 @@ use serde_json::json;
 
 use super::Activity;
 use super::Saved;
-use super::Thread;
-use super::wake;
+use super::TargetProgress;
 use crate::folder::Folder;
 
+/// The format of the records in `live.jsonl`. Format 2 keeps a flat list of commands; a log of
+/// another format, such as format 1 with its threads, is refused.
+const FORMAT: u8 = 2;
+/// The format of the records pages read: the local server's event stream, a Site's records and an
+/// artifact's documents. It is not the log's format: a page reads the same records whatever log
+/// they came from.
+pub(super) const PAGE_FORMAT: u8 = 1;
+
 fn apply(state: &mut Saved, kind: &str, data: Value) -> io::Result<()> {
+    let changes = changes_part(kind).then(|| data.clone());
     let field = |name: &str| -> io::Result<Value> {
         data.get(name)
             .cloned()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("missing {name}")))
     };
-    let thread = || -> io::Result<usize> { Ok(serde_json::from_value(field("thread")?)?) };
+    let id = || -> io::Result<usize> { Ok(serde_json::from_value(field("activity")?)?) };
     match kind {
         "state_changed" => {
             *state = serde_json::from_value(data)?;
         }
-        "thread_opened" | "thread_updated" | "thread_closed" => {
-            let item: Thread = serde_json::from_value(data)?;
-            if let Some(existing) = state.threads.iter_mut().find(|t| t.id == item.id) {
-                *existing = item;
-            } else {
-                state.threads.push(item);
-            }
-        }
-        "note_added" | "activity_started" | "activity_finished" | "activity_updated" => {
-            let id = thread()?;
+        "activity_started" | "activity_finished" | "activity_updated" => {
             let mut item: Activity = serde_json::from_value(field("activity")?)?;
             if item.finished.is_some() {
                 item.phase = None;
             }
-            let target = state
-                .threads
-                .iter_mut()
-                .find(|t| t.id == id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown thread"))?;
-            if let Some(existing) = target.activity.iter_mut().find(|a| a.id == item.id) {
-                *existing = item;
-            } else {
-                target.activity.push(item);
+            let count = state.activities.len();
+            match state.activities.get_mut(item.id) {
+                Some(existing) => *existing = item,
+                None if item.id == count => state.activities.push(item),
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "an activity's id is not its place in the list",
+                    ));
+                }
             }
         }
         "activity_phase" => {
-            let id = thread()?;
-            let activity: usize = serde_json::from_value(field("activity")?)?;
+            let activity = id()?;
             let phase: String = serde_json::from_value(field("phase")?)?;
-            if let Some(item) = state.threads.iter_mut().find(|t| t.id == id).and_then(|t| {
-                t.activity
-                    .iter_mut()
-                    .find(|a| a.id == activity && a.finished.is_none())
-            }) {
+            if let Some(item) = state
+                .activities
+                .get_mut(activity)
+                .filter(|a| a.finished.is_none())
+            {
                 item.phase = Some(phase);
             }
         }
-        "question_answered" => {
-            let id = thread()?;
-            let index: usize = serde_json::from_value(field("question")?)?;
-            let answer: String = serde_json::from_value(field("answer")?)?;
-            let question = state
-                .threads
-                .iter_mut()
-                .find(|t| t.id == id)
-                .and_then(|t| t.questions.get_mut(index))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown question"))?;
-            question.answer = Some(answer);
-        }
-        "agent_event_changed" => {
-            let item: wake::PageEvent = serde_json::from_value(data)?;
-            if let Some(existing) = state.events.iter_mut().find(|e| e.id == item.id) {
-                *existing = item;
-            } else {
-                state.events.push(item);
+        "activity_targets" => {
+            // The targets of a run that changed: each replaces the one of its name.
+            let activity = id()?;
+            let targets: Vec<TargetProgress> = serde_json::from_value(field("targets")?)?;
+            if let Some(item) = state
+                .activities
+                .get_mut(activity)
+                .filter(|a| a.finished.is_none())
+            {
+                for target in targets {
+                    match item.targets.iter_mut().find(|t| t.target == target.target) {
+                        Some(existing) => *existing = target,
+                        None => item.targets.push(target),
+                    }
+                }
             }
-        }
-        "agent_status" => {
-            state.confirmed = serde_json::from_value(field("confirmed")?)?;
         }
         "content_posted" => {
             let name: String = serde_json::from_value(field("name")?)?;
@@ -100,33 +93,139 @@ fn apply(state: &mut Saved, kind: &str, data: Value) -> io::Result<()> {
                 state.posts.push(data);
             }
         }
-        "version_changed" => {}
+        "part_shown" => {
+            // The page shows the part while its command runs; the state keeps nothing of it.
+            id()?;
+            let _: String = serde_json::from_value(field("part")?)?;
+            if data.get("blob").is_none() && data.get("skipped").is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a shown part has no blob",
+                ));
+            }
+        }
+        "part_change" => {
+            // What a part of a build changed, which the page draws; the state keeps nothing of it.
+            id()?;
+            let _: String = serde_json::from_value(field("target")?)?;
+            let _: String = serde_json::from_value(field("part")?)?;
+            let _: String = serde_json::from_value(field("change")?)?;
+        }
+        "query" => {
+            // The page plays the query while its command runs; the state keeps nothing of it.
+            id()?;
+            let _: Option<String> = serde_json::from_value(field("part")?)?;
+            let _: Vec<String> = serde_json::from_value(field("faces")?)?;
+            let _: String = serde_json::from_value(field("call")?)?;
+            let _: String = serde_json::from_value(field("line")?)?;
+        }
+        "model_state" => {
+            // The page marks the model; the server keeps the latest of each, not the log's state.
+            let _: String = serde_json::from_value(field("model")?)?;
+            let state: String = serde_json::from_value(field("state")?)?;
+            if !["current", "maybe_out_of_date", "out_of_date", "editing"].contains(&state.as_str())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown model state",
+                ));
+            }
+        }
         "viewer_status" | "validation_result" | "warning" | "failure" => {}
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "unknown progress event",
+                format!("unknown progress event {kind}"),
             ));
         }
+    }
+    if let Some(data) = changes {
+        keep_part_changes(&mut state.part_changes, kind, &data);
     }
     Ok(())
 }
 
-pub(super) fn activity(
-    kind: &'static str,
-    thread: usize,
-    item: &Activity,
-) -> (&'static str, Value) {
-    (kind, json!({"thread":thread,"activity":item}))
+/// The most `part_change` records the state keeps; the oldest go first.
+pub(super) const MAX_PART_CHANGES: usize = 4 * super::MAX_PARTS;
+
+/// Whether a record of `kind` can change the `part_change` records the state keeps.
+fn changes_part(kind: &str) -> bool {
+    matches!(
+        kind,
+        "part_change"
+            | "activity_started"
+            | "activity_updated"
+            | "activity_finished"
+            | "activity_targets"
+    )
 }
 
-pub(super) fn outcome_events(thread: usize, item: &Activity) -> Vec<(&'static str, Value)> {
+/// Keeps `changes`, the data of the latest `part_change` record of each part of each target's
+/// latest run, up to date with a record of `kind` with `data`. A target's changes go when a newer
+/// run builds the target or records a change of it.
+pub(super) fn keep_part_changes(changes: &mut Vec<Value>, kind: &str, data: &Value) {
+    if !changes_part(kind) {
+        return;
+    }
+    let run = |change: &Value| change["activity"].as_u64();
+    // Drops the changes of `target` that runs before `newer` recorded.
+    let older = |changes: &mut Vec<Value>, target: &str, newer: u64| {
+        changes.retain(|change| change["target"] != target || run(change) >= Some(newer));
+    };
+    if kind == "part_change" {
+        let (Some(target), Some(part), Some(this)) =
+            (data["target"].as_str(), data["part"].as_str(), run(data))
+        else {
+            return;
+        };
+        if changes
+            .iter()
+            .any(|change| change["target"] == target && run(change) > Some(this))
+        {
+            return;
+        }
+        older(changes, target, this);
+        changes.retain(|change| change["target"] != target || change["part"] != part);
+        changes.push(data.clone());
+        let over = changes.len().saturating_sub(MAX_PART_CHANGES);
+        changes.drain(..over);
+        return;
+    }
+    let (this, activity) = match kind {
+        "activity_targets" => (data["activity"].as_u64(), data),
+        _ => (data["activity"]["id"].as_u64(), &data["activity"]),
+    };
+    let Some(this) = this else {
+        return;
+    };
+    let built = activity["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|target| {
+            matches!(
+                target["state"].as_str(),
+                Some("building" | "built" | "failed")
+            )
+        })
+        .filter_map(|target| target["target"].as_str())
+        .chain(activity["result"]["artifact"].as_str());
+    for target in built.collect::<Vec<_>>() {
+        older(changes, target, this);
+    }
+}
+
+pub(super) fn activity(kind: &'static str, item: &Activity) -> (&'static str, Value) {
+    (kind, json!({"activity":item}))
+}
+
+pub(super) fn outcome_events(item: &Activity) -> Vec<(&'static str, Value)> {
     let mut events = Vec::new();
     let Some(result) = item.result.as_ref() else {
         return events;
     };
     if item.error {
-        events.push(("failure", json!({"thread":thread,"activity":item.id,
+        events.push(("failure", json!({"activity":item.id,
             "kind":result["error"]["kind"],"message":result["error"]["message"].as_str().unwrap_or("").chars().take(400).collect::<String>()})));
     }
     for check in result["checks"]
@@ -138,15 +237,14 @@ pub(super) fn outcome_events(thread: usize, item: &Activity) -> Vec<(&'static st
     {
         events.push((
             "validation_result",
-            json!({"thread":thread,"activity":item.id,
+            json!({"activity":item.id,
             "passed":check["passed"],"check":check["name"].as_str().unwrap_or("").chars().take(120).collect::<String>()}),
         ));
     }
     if result.get("passed").is_some() || result.get("valid").is_some() {
         events.push((
             "validation_result",
-            json!({"thread":thread,"activity":item.id,
-            "passed":result["passed"],"valid":result["valid"]}),
+            json!({"activity":item.id,"passed":result["passed"],"valid":result["valid"]}),
         ));
     }
     for warning in result["warnings"]
@@ -164,27 +262,9 @@ pub(super) fn outcome_events(thread: usize, item: &Activity) -> Vec<(&'static st
     {
         events.push((
             "warning",
-            json!({"thread":thread,"activity":item.id,
+            json!({"activity":item.id,
             "message":warning.as_str().unwrap_or("").chars().take(400).collect::<String>()}),
         ));
-    }
-    events
-}
-
-pub(super) fn changed_events(before: &Saved, after: &Saved) -> Vec<(&'static str, Value)> {
-    let mut events = Vec::new();
-    for item in &after.events {
-        if before
-            .events
-            .iter()
-            .find(|e| e.id == item.id)
-            .is_none_or(|old| serde_json::to_value(old).ok() != serde_json::to_value(item).ok())
-        {
-            events.push(("agent_event_changed", json!(item)));
-        }
-    }
-    if serde_json::to_value(&before.confirmed).ok() != serde_json::to_value(&after.confirmed).ok() {
-        events.push(("agent_status", json!({"confirmed":after.confirmed})));
     }
     events
 }
@@ -204,6 +284,8 @@ pub(super) struct Log {
     file: Option<fs::File>,
     folder: Option<Folder>,
     pub(super) notice: Option<String>,
+    /// Why replay refused the log: it was written in another format.
+    refused: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -270,11 +352,11 @@ impl Log {
             records.clear();
             if let Some(saved) = saved {
                 records.push(
-                    json!({"schema":1,"type":"state_changed","at":super::wake::now_ms()/1000,
-                    "data":{"threads":saved.threads,"progress_id":last}}),
+                    json!({"schema":PAGE_FORMAT,"type":"state_changed","at":super::wake::now_ms()/1000,
+                    "data":{"activities":saved.activities,"progress_id":last}}),
                 );
                 records.extend(saved.posts.into_iter().map(|post| json!({
-                    "schema":1,"type":"content_posted","at":super::wake::now_ms()/1000,"data":post
+                    "schema":PAGE_FORMAT,"type":"content_posted","at":super::wake::now_ms()/1000,"data":post
                 })));
             }
         }
@@ -345,93 +427,55 @@ impl Log {
                 break;
             }
             let read = (|| -> io::Result<()> {
-                if let Ok(record) = serde_json::from_slice::<Record>(line) {
-                    match record {
-                        Record::Snapshot {
-                            schema: 1,
-                            id,
-                            state,
-                        } => {
-                            if id < log.id || state.progress_id != Some(id) {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    "invalid checkpoint id",
-                                ));
-                            }
-                            log.id = id;
-                            saved = Some(state);
-                        }
-                        Record::Event {
-                            schema: 1,
-                            id,
-                            event_type,
-                            data,
-                            ..
-                        } => {
-                            if id
-                                != log.id.checked_add(1).ok_or_else(|| {
-                                    io::Error::new(
-                                        io::ErrorKind::InvalidData,
-                                        "progress id overflow",
-                                    )
-                                })?
-                            {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    "progress id gap",
-                                ));
-                            }
-                            let next = saved.as_mut().ok_or_else(|| {
-                                io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    "event before checkpoint",
-                                )
-                            })?;
-                            apply(next, &event_type, data)?;
-                            next.progress_id = Some(id);
-                            log.id = id;
-                        }
-                        _ => {
+                let value: Value = serde_json::from_slice(line).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid progress record")
+                })?;
+                match value.get("schema").and_then(Value::as_u64) {
+                    Some(format) if format == u64::from(FORMAT) => {}
+                    format => {
+                        let format = format.map_or_else(|| "1".to_owned(), |f| f.to_string());
+                        let reason = format!(
+                            "it was written by an older golf in format {format}; this golf reads \
+                             only format {FORMAT}"
+                        );
+                        log.refused = Some(reason.clone());
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+                    }
+                }
+                match serde_json::from_value::<Record>(value)? {
+                    Record::Snapshot { id, state, .. } => {
+                        if id < log.id || state.progress_id != Some(id) {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "unknown progress schema",
+                                "invalid checkpoint id",
                             ));
                         }
+                        log.id = id;
+                        saved = Some(state);
                     }
-                } else if let Ok(mut old) = serde_json::from_slice::<Saved>(line) {
-                    if saved
-                        .as_ref()
-                        .is_some_and(|s: &Saved| s.progress_id.is_some())
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "legacy record after progress records",
-                        ));
+                    Record::Event {
+                        id,
+                        event_type,
+                        data,
+                        ..
+                    } => {
+                        if id
+                            != log.id.checked_add(1).ok_or_else(|| {
+                                io::Error::new(io::ErrorKind::InvalidData, "progress id overflow")
+                            })?
+                        {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "progress id gap",
+                            ));
+                        }
+                        let next = saved.as_mut().ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "event before checkpoint")
+                        })?;
+                        apply(next, &event_type, data)?;
+                        next.progress_id = Some(id);
+                        log.id = id;
                     }
-                    old.progress_id = None;
-                    saved = Some(old);
-                } else if let Ok(threads) = serde_json::from_slice::<Vec<Thread>>(line) {
-                    if saved
-                        .as_ref()
-                        .is_some_and(|s: &Saved| s.progress_id.is_some())
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "legacy record after progress records",
-                        ));
-                    }
-                    saved = Some(Saved {
-                        threads,
-                        posts: Vec::new(),
-                        events: Vec::new(),
-                        confirmed: Vec::new(),
-                        progress_id: None,
-                    });
-                } else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid progress record",
-                    ));
                 }
                 log.records += 1;
                 log.bytes += (line.len() + 1) as u64;
@@ -464,10 +508,17 @@ impl Log {
             }
             folder.sync()?;
             let aside = folder.path(&name);
-            self.notice = Some(format!(
-                "Unreadable progress records preserved in {}",
-                aside.display()
-            ));
+            self.notice = Some(match self.refused.take() {
+                Some(reason) => format!(
+                    "live.jsonl was not read: {reason}. Its records are set aside in {}; golf \
+                     live starts a new history",
+                    aside.display()
+                ),
+                None => format!(
+                    "Unreadable progress records preserved in {}",
+                    aside.display()
+                ),
+            });
             self.bytes = 0;
             self.records = 0;
             self.file = None;
@@ -493,7 +544,7 @@ impl Log {
             serde_json::to_writer(
                 &mut lines,
                 &Record::Event {
-                    schema: 1,
+                    schema: FORMAT,
                     id,
                     at: super::wake::now_ms(),
                     event_type: event_type.to_owned(),
@@ -506,7 +557,7 @@ impl Log {
         let mut snapshot = state;
         snapshot.progress_id = Some(id);
         let mut compacted = serde_json::to_vec(&Record::Snapshot {
-            schema: 1,
+            schema: FORMAT,
             id,
             state: snapshot,
         })?;
@@ -517,8 +568,10 @@ impl Log {
             .filter(|line| !line.is_empty())
             .enumerate()
         {
-            let text = String::from_utf8(line.to_vec())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            // The stream sends pages their records, in the format pages read.
+            let mut record: Value = serde_json::from_slice(line)?;
+            record["schema"] = json!(PAGE_FORMAT);
+            let text = record.to_string();
             self.history_bytes += text.len();
             self.history
                 .push_back((id - count + offset as u64 + 1, text));
@@ -538,7 +591,7 @@ impl Log {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "progress id overflow"))?;
         state.progress_id = Some(id);
         let mut line = serde_json::to_vec(&Record::Snapshot {
-            schema: 1,
+            schema: FORMAT,
             id,
             state,
         })?;
@@ -807,10 +860,9 @@ mod tests {
 
     fn saved() -> Saved {
         Saved {
-            threads: Vec::new(),
+            activities: Vec::new(),
             posts: Vec::new(),
-            events: Vec::new(),
-            confirmed: Vec::new(),
+            part_changes: Vec::new(),
             progress_id: None,
         }
     }
@@ -872,14 +924,28 @@ mod tests {
     }
 
     #[test]
-    fn reads_rc25_threads_and_pr181_saved() {
-        let legacy = b"[]\n{\"threads\":[],\"events\":[],\"confirmed\":[]}\n";
-        let (state, log) = Log::replay(legacy);
-        assert_eq!(log.id(), 0);
-        assert_eq!(state.expect("legacy snapshots are read").threads.len(), 0);
-        let (state, log) = Log::replay(b"[]\n");
-        assert_eq!(log.id(), 0);
-        assert_eq!(state.expect("bare threads are read").events.len(), 0);
+    fn a_log_of_an_older_format_is_refused_and_set_aside_with_its_reason() {
+        let dir = tempfile::tempdir().expect("log directory");
+        let path = dir.path().join("live.jsonl");
+        for old in [
+            &b"{\"schema\":1,\"kind\":\"snapshot\",\"id\":1,\"state\":{\"threads\":[],\"progress_id\":1}}\n"[..],
+            b"[]\n{\"threads\":[],\"events\":[],\"confirmed\":[]}\n",
+        ] {
+            fs::write(&path, old).expect("write an older log");
+            let (state, mut log) = Log::replay(old);
+            assert!(state.is_none(), "nothing of an older log is read");
+            assert_eq!(log.id(), 0);
+            assert!(log.unreadable_tail(&path, old).expect("set aside"));
+            let notice = log.notice.clone().expect("a notice");
+            assert!(
+                notice.contains("written by an older golf in format 1")
+                    && notice.contains("reads only format 2"),
+                "{notice}"
+            );
+            log.checkpoint(&path, saved()).expect("a new log");
+            assert_eq!(Log::replay(&fs::read(&path).expect("new log")).1.id(), 1);
+            fs::remove_file(&path).expect("remove the new log");
+        }
     }
 
     #[test]
@@ -890,7 +956,7 @@ mod tests {
         log.checkpoint(&path, saved()).expect("first checkpoint");
         let first = fs::read(&path).expect("checkpoint on disk");
         let mut truncated = first.clone();
-        truncated.extend_from_slice(b"{\"schema\":1,\"kind\":\"snapshot\"");
+        truncated.extend_from_slice(b"{\"schema\":2,\"kind\":\"snapshot\"");
         let (state, replay) = Log::replay(&truncated);
         assert_eq!(replay.id(), 1);
         assert_eq!(
@@ -900,7 +966,7 @@ mod tests {
         let gap = format!(
             "{}{}\n",
             String::from_utf8(first.clone()).expect("utf8 log"),
-            json!({"schema":1,"kind":"event","id":3,"at":42,"type":"state_changed","data":saved()})
+            json!({"schema":2,"kind":"event","id":3,"at":42,"type":"state_changed","data":saved()})
         );
         let (state, replay) = Log::replay(gap.as_bytes());
         assert_eq!(replay.id(), 1);
@@ -908,7 +974,7 @@ mod tests {
         let middle = format!(
             "{}broken\n{}",
             String::from_utf8(first).expect("utf8 log"),
-            json!({"schema":1,"kind":"event","id":2,"at":42,"type":"state_changed","data":saved()})
+            json!({"schema":2,"kind":"event","id":2,"at":42,"type":"state_changed","data":saved()})
         );
         let (state, replay) = Log::replay(format!("{middle}\n").as_bytes());
         assert_eq!(replay.id(), 1);
@@ -922,7 +988,7 @@ mod tests {
         let mut log = Log::default();
         log.checkpoint(&path, saved()).expect("first checkpoint");
         let event =
-            json!({"schema":1,"kind":"event","id":2,"at":42,"type":"state_changed","data":saved()});
+            json!({"schema":2,"kind":"event","id":2,"at":42,"type":"state_changed","data":saved()});
         fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -943,75 +1009,35 @@ mod tests {
         );
     }
 
+    fn started(id: usize) -> Activity {
+        serde_json::from_value(json!({
+            "id":id,"tool":"build","started":2,"finished":null,
+            "arguments":{},"result":null,"error":false,"presentation":{}
+        }))
+        .expect("unfinished activity")
+    }
+
     #[test]
     fn each_change_replays_and_repeated_entities_replace_by_id() {
         let dir = tempfile::tempdir().expect("temporary log directory");
         let path = dir.path().join("live.jsonl");
         let mut log = Log::default();
-        let thread: Thread = serde_json::from_value(json!({
-            "id":0,"title":null,"history_summary":null,"message":"work","links":{},
-            "closing_links":{},"started":1,"closed":null,"version":null,
-            "presentation":null,"summary":null,"closing_presentation":null,"closing_version":null,
-            "questions":[{"title":null,"text":"Keep it?","presentation":null}],"activity":[]
-        }))
-        .expect("test thread");
         let mut expected = saved();
         log.checkpoint(&path, expected.clone())
             .expect("initial checkpoint");
-        let started: Activity = serde_json::from_value(json!({
-            "id":0,"tool":"run","started":2,"finished":null,"version":null,
-            "arguments":{},"result":null,"error":false,"presentation":{}
-        }))
-        .expect("unfinished activity");
+        let started = started(0);
         let mut finished = started.clone();
         finished.finished = Some(3);
-        finished.result = Some(json!({"version":1,"passed":false,"warnings":["source changed"]}));
-        let note: Activity = serde_json::from_value(json!({
-            "id":1,"tool":"note","started":3,"finished":3,"version":1,
-            "arguments":{"message":"progress"},"result":null,"error":false,"presentation":{}
-        }))
-        .expect("progress note");
-        let mut renamed = thread.clone();
-        renamed.title = Some("Plate".into());
-        let mut closed = renamed.clone();
-        closed.activity = vec![finished.clone(), note.clone()];
-        closed.closed = Some(4);
-        closed.summary = Some("done".into());
-        closed.questions[0].answer = Some("yes".into());
-        let page_event: wake::PageEvent = serde_json::from_value(json!({
-            "id":"ev-1","kind":"answer","text":"yes","session":null,"sent":5,
-            "delivered":6,"taken":true,"route":"claude-hook","error":null,"reply":null
-        }))
-        .expect("page event");
-        let mut updated = page_event.clone();
-        updated.reply = Some(wake::Reply {
-            text: "received".into(),
-            at: 7,
-            session: None,
-        });
+        finished.result = Some(json!({"passed":false,"warnings":["source changed"]}));
         let mut events = vec![
-            ("thread_opened", json!(thread)),
-            activity("activity_started", 0, &started),
-            activity("activity_started", 0, &started),
-            activity("activity_finished", 0, &finished),
-            activity("activity_updated", 0, &finished),
-            activity("note_added", 0, &note),
-            ("thread_updated", json!(renamed)),
-            ("thread_closed", json!(closed)),
-            (
-                "question_answered",
-                json!({"thread":0,"question":0,"answer":"yes"}),
-            ),
-            ("agent_event_changed", json!(page_event)),
-            ("agent_event_changed", json!(updated)),
-            (
-                "agent_status",
-                json!({"agent":{"attached":true},"confirmed":[]}),
-            ),
+            activity("activity_started", &started),
+            activity("activity_started", &started),
+            activity("activity_finished", &finished),
+            activity("activity_updated", &finished),
+            activity("activity_started", &self::started(1)),
             ("viewer_status", json!({"viewer_connected":true})),
-            ("version_changed", json!({"version":1})),
         ];
-        let details = outcome_events(0, &finished);
+        let details = outcome_events(&finished);
         assert_eq!(
             details.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
             ["validation_result", "warning"]
@@ -1023,13 +1049,201 @@ mod tests {
         log.append(&path, events, expected.clone())
             .expect("append changes");
         let text = fs::read_to_string(&path).expect("read progress log");
-        assert!(!text.contains("\"code\""), "delivery codes stay private");
+        assert!(!text.contains("thread"), "records name no thread");
         let (restored, restarted) = Log::replay(text.as_bytes());
         assert_eq!(restarted.id(), log.id());
         expected.progress_id = Some(log.id());
         assert_eq!(json!(restored.expect("replayed state")), json!(expected));
-        assert_eq!(expected.threads[0].activity.len(), 2);
-        assert_eq!(expected.events.len(), 1);
+        assert_eq!(expected.activities.len(), 2);
+        assert_eq!(expected.activities[0].finished, Some(3));
+        // An activity whose id is not its place in the list, and the record kinds of format 1,
+        // are refused.
+        let mut state = saved();
+        apply(
+            &mut state,
+            "activity_started",
+            json!({"activity": self::started(1)}),
+        )
+        .expect_err("an activity out of place is refused");
+        for kind in [
+            "thread_opened",
+            "note_added",
+            "question_answered",
+            "agent_event_changed",
+            "agent_status",
+            "version_changed",
+        ] {
+            apply(&mut state, kind, json!({})).expect_err("an old record kind is refused");
+        }
+    }
+
+    #[test]
+    fn target_deltas_replace_targets_by_name_while_the_run_goes() {
+        let mut state = saved();
+        apply(
+            &mut state,
+            "activity_started",
+            json!({"activity": started(0)}),
+        )
+        .expect("start");
+        let targets = |list: Value| json!({"activity":0,"targets":list});
+        apply(
+            &mut state,
+            "activity_targets",
+            targets(json!([{"target":"leg","state":"queued"},{"target":"top","state":"queued"}])),
+        )
+        .expect("first targets");
+        apply(
+            &mut state,
+            "activity_targets",
+            targets(json!([{"target":"top","state":"building","started":4}])),
+        )
+        .expect("a change");
+        let names = |state: &Saved| {
+            state.activities[0]
+                .targets
+                .iter()
+                .map(|t| (t.target.clone(), t.state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&state),
+            [
+                ("leg".to_owned(), super::super::TargetState::Queued),
+                ("top".to_owned(), super::super::TargetState::Building)
+            ]
+        );
+        apply(
+            &mut state,
+            "activity_targets",
+            targets(json!([{"target":1}])),
+        )
+        .expect_err("a target without a name and state is refused");
+        let mut done = started(0);
+        done.finished = Some(5);
+        apply(&mut state, "activity_finished", json!({"activity": done})).expect("finish");
+        apply(
+            &mut state,
+            "activity_targets",
+            targets(json!([{"target":"late","state":"queued"}])),
+        )
+        .expect("a late change applies to nothing");
+        assert!(state.activities[0].targets.is_empty());
+    }
+
+    #[test]
+    fn model_states_apply_without_changing_the_state_and_unknown_states_are_refused() {
+        let mut state = saved();
+        let before = json!(state);
+        for record in [
+            json!({"model":"plate","state":"editing","fingerprint":"b","files":["src/plate.py"]}),
+            json!({"model":"plate","state":"out_of_date","reason":"src/plate.py changed"}),
+            json!({"model":"plate","state":"maybe_out_of_date"}),
+            json!({"model":"plate","state":"current","fingerprint":null}),
+        ] {
+            apply(&mut state, "model_state", record).expect("a model state applies");
+        }
+        assert_eq!(json!(state), before);
+        for record in [
+            json!({"model":"plate","state":"stale"}),
+            json!({"state":"current"}),
+            json!({"model":"plate"}),
+        ] {
+            apply(&mut state, "model_state", record).expect_err("refused");
+        }
+    }
+
+    #[test]
+    fn shown_parts_round_trip_and_change_nothing_in_the_state() {
+        let dir = tempfile::tempdir().expect("temporary log directory");
+        let path = dir.path().join("live.jsonl");
+        let mut log = Log::default();
+        let mut state = saved();
+        log.checkpoint(&path, state.clone()).expect("checkpoint");
+        let shown = json!({"activity":0,"target":"machine","part":"machine.frame",
+            "index":0,"blob":"a".repeat(64),"bytes":8});
+        let skipped = json!({"activity":0,"target":"machine","part":"machine.wheel",
+            "index":1,"skipped":"too large","bytes":13_000_000});
+        let before = state.clone();
+        for data in [&shown, &skipped] {
+            apply(&mut state, "part_shown", data.clone()).expect("a shown part applies");
+        }
+        assert_eq!(json!(state), json!(before));
+        log.append(
+            &path,
+            vec![("part_shown", shown.clone()), ("part_shown", skipped)],
+            state.clone(),
+        )
+        .expect("append parts");
+        let text = fs::read(&path).expect("read log");
+        let (restored, replayed) = Log::replay(&text);
+        assert_eq!(replayed.id(), log.id());
+        let mut expected = before;
+        expected.progress_id = Some(log.id());
+        assert_eq!(json!(restored.expect("replayed state")), json!(expected));
+        let record = String::from_utf8(text)
+            .expect("text")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .find(|record| record["type"] == "part_shown")
+            .expect("a part_shown record");
+        assert_eq!(record["data"], shown);
+
+        for data in [
+            json!({"part":"p","blob":"a".repeat(64),"bytes":1}),
+            json!({"activity":0,"part":"p","bytes":1}),
+        ] {
+            apply(&mut state, "part_shown", data).expect_err("an incomplete part is refused");
+        }
+    }
+
+    #[test]
+    fn queries_round_trip_and_change_nothing_in_the_state() {
+        let dir = tempfile::tempdir().expect("temporary log directory");
+        let path = dir.path().join("live.jsonl");
+        let mut log = Log::default();
+        let mut state = saved();
+        log.checkpoint(&path, state.clone()).expect("checkpoint");
+        let placed = json!({"activity":0,"target":"machine","part":"machine.frame",
+            "faces":["Face(3v1)"],"call":"FaceList.highest","line":"model.py:6","index":0});
+        let loose = json!({"activity":0,"target":"machine","part":null,"faces":[],
+            "call":"Part.area","line":"model.py:12","index":1});
+        let before = state.clone();
+        for data in [&placed, &loose] {
+            apply(&mut state, "query", data.clone()).expect("a query applies");
+        }
+        assert_eq!(json!(state), json!(before));
+        log.append(
+            &path,
+            vec![("query", placed.clone()), ("query", loose.clone())],
+            state.clone(),
+        )
+        .expect("append queries");
+        let text = fs::read(&path).expect("read log");
+        let (restored, replayed) = Log::replay(&text);
+        assert_eq!(replayed.id(), log.id());
+        let mut expected = before;
+        expected.progress_id = Some(log.id());
+        assert_eq!(json!(restored.expect("replayed state")), json!(expected));
+        let records = String::from_utf8(text)
+            .expect("text")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .filter(|record| record["type"] == "query")
+            .map(|record| record["data"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(records, [placed, loose]);
+
+        for data in [
+            json!({"part":"p","faces":[],"call":"Part.area","line":"m.py:1"}),
+            json!({"activity":0,"part":"p","call":"Part.area","line":"m.py:1"}),
+            json!({"activity":0,"part":"p","faces":[1],"call":"Part.area",
+                "line":"m.py:1"}),
+            json!({"activity":0,"part":"p","faces":[],"line":"m.py:1"}),
+            json!({"activity":0,"faces":[],"call":"Part.area","line":"m.py:1"}),
+        ] {
+            apply(&mut state, "query", data).expect_err("an incomplete query is refused");
+        }
     }
 
     #[test]
@@ -1038,38 +1252,13 @@ mod tests {
         let path = dir.path().join("live.jsonl");
         let mut log = Log::default();
         let mut state = saved();
-        let thread: Thread = serde_json::from_value(json!({
-            "id":0,"title":null,"history_summary":null,"message":"work","links":{},
-            "closing_links":{},"started":1,"closed":null,"version":null,
-            "presentation":null,"summary":null,"closing_presentation":null,"closing_version":null,
-            "questions":[],"activity":[]
-        }))
-        .expect("test thread");
-        let started: Activity = serde_json::from_value(json!({
-            "id":0,"tool":"run","started":2,"finished":null,"version":null,
-            "arguments":{},"result":null,"error":false,"presentation":{}
-        }))
-        .expect("test activity");
+        let started = started(0);
         log.checkpoint(&path, state.clone()).expect("checkpoint");
         let events = vec![
-            ("thread_opened", json!(thread)),
-            activity("activity_started", 0, &started),
-            (
-                "activity_phase",
-                json!({"thread":0,"activity":0,"phase":"loading"}),
-            ),
-            (
-                "activity_phase",
-                json!({"thread":9,"activity":0,"phase":"ignored"}),
-            ),
-            (
-                "activity_phase",
-                json!({"thread":0,"activity":9,"phase":"ignored"}),
-            ),
-            (
-                "activity_phase",
-                json!({"thread":0,"activity":0,"phase":"running"}),
-            ),
+            activity("activity_started", &started),
+            ("activity_phase", json!({"activity":0,"phase":"loading"})),
+            ("activity_phase", json!({"activity":9,"phase":"ignored"})),
+            ("activity_phase", json!({"activity":0,"phase":"running"})),
         ];
         for (kind, data) in &events {
             apply(&mut state, kind, data.clone()).expect("apply event");
@@ -1077,9 +1266,9 @@ mod tests {
         log.append(&path, events, state.clone())
             .expect("append phases");
         let (restored, replayed) = Log::replay(&fs::read(&path).expect("read log"));
-        assert_eq!(replayed.id(), 7);
+        assert_eq!(replayed.id(), 5);
         assert_eq!(
-            restored.expect("replayed phases").threads[0].activity[0]
+            restored.expect("replayed phases").activities[0]
                 .phase
                 .as_deref(),
             Some("running")
@@ -1088,22 +1277,16 @@ mod tests {
         let mut finished = started.clone();
         finished.finished = Some(3);
         let events = vec![
-            activity("activity_finished", 0, &finished),
-            (
-                "activity_phase",
-                json!({"thread":0,"activity":0,"phase":"late"}),
-            ),
+            activity("activity_finished", &finished),
+            ("activity_phase", json!({"activity":0,"phase":"late"})),
         ];
         for (kind, data) in &events {
             apply(&mut state, kind, data.clone()).expect("apply finished event");
         }
         log.append(&path, events, state).expect("append finish");
         let (restored, replayed) = Log::replay(&fs::read(&path).expect("read finished log"));
-        assert_eq!(replayed.id(), 9);
-        assert_eq!(
-            restored.expect("replayed finish").threads[0].activity[0].phase,
-            None
-        );
+        assert_eq!(replayed.id(), 7);
+        assert_eq!(restored.expect("replayed finish").activities[0].phase, None);
     }
 
     #[test]
@@ -1114,7 +1297,7 @@ mod tests {
                 "warnings":["source changed"]}]},"error":false,"presentation":{}
         }))
         .expect("test outcome");
-        let events = outcome_events(0, &item);
+        let events = outcome_events(&item);
         assert_eq!(
             events.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
             ["validation_result", "validation_result", "warning"]
@@ -1122,13 +1305,12 @@ mod tests {
         assert_eq!(events[2].1["message"], "source changed");
         item.error = true;
         item.result = Some(json!({"error":{"kind":"crashed","message":"worker stopped"}}));
-        let events = outcome_events(0, &item);
+        let events = outcome_events(&item);
         assert_eq!(
             events,
             vec![(
                 "failure",
-                json!({"thread":0,"activity":0,
-            "kind":"crashed","message":"worker stopped"})
+                json!({"activity":0,"kind":"crashed","message":"worker stopped"})
             )]
         );
     }
@@ -1143,7 +1325,9 @@ mod tests {
             .append(true)
             .open(&path)
             .expect("old reader opens log")
-            .write_all(b"{\"threads\":[],\"events\":[],\"confirmed\":[]}\n")
+            .write_all(
+                b"{\"schema\":1,\"kind\":\"snapshot\",\"id\":2,\"state\":{\"threads\":[]}}\n",
+            )
             .expect("old reader appends legacy state");
         let bytes = fs::read(&path).expect("log with legacy tail");
         let (state, mut resumed) = Log::replay(&bytes);
@@ -1224,5 +1408,63 @@ mod tests {
                 .id(),
             2
         );
+    }
+
+    #[test]
+    fn part_changes_keep_each_targets_latest_run_and_go_when_it_builds_again() {
+        let change = |run: u64, target: &str, part: &str| json!({"activity": run, "target": target, "part": part, "change": "same"});
+        let mut changes = Vec::new();
+        for record in [
+            change(1, "stand", "stand.top"),
+            change(1, "stand", "stand.leg"),
+            change(1, "plate", "plate"),
+            // The same part again: the later record takes its place.
+            change(1, "stand", "stand.top"),
+        ] {
+            keep_part_changes(&mut changes, "part_change", &record);
+        }
+        let names = |changes: &[Value]| {
+            changes
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{}:{}",
+                        c["activity"],
+                        c["part"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&changes), ["1:stand.leg", "1:plate", "1:stand.top"]);
+        // Run 2 builds stand: run 1's changes of stand go, and a late one of run 1 is not kept.
+        let building = json!({"activity": 2, "targets": [{"target": "stand", "state": "building"},
+            {"target": "plate", "state": "queued"}]});
+        keep_part_changes(&mut changes, "activity_targets", &building);
+        assert_eq!(names(&changes), ["1:plate"]);
+        keep_part_changes(
+            &mut changes,
+            "part_change",
+            &change(2, "stand", "stand.top"),
+        );
+        keep_part_changes(
+            &mut changes,
+            "part_change",
+            &change(1, "stand", "stand.leg"),
+        );
+        assert_eq!(names(&changes), ["1:plate", "2:stand.top"]);
+        // A finished run of plate whose result names it clears it too.
+        let finished =
+            json!({"activity": {"id": 3, "targets": [], "result": {"artifact": "plate"}}});
+        keep_part_changes(&mut changes, "activity_finished", &finished);
+        assert_eq!(names(&changes), ["2:stand.top"]);
+        for index in 0..MAX_PART_CHANGES + 1 {
+            keep_part_changes(
+                &mut changes,
+                "part_change",
+                &change(2, "stand", &format!("p{index}")),
+            );
+        }
+        assert_eq!(changes.len(), MAX_PART_CHANGES);
+        assert_eq!(changes[0]["part"], "p1", "the oldest go first");
     }
 }

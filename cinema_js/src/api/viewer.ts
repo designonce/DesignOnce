@@ -9,7 +9,7 @@ import type { Action, SelectionMode } from '../core/actions.ts';
 import type { BindingCommand, BindingOverrides, ViewerBindings } from '../core/binding-types.ts';
 import type { BindingSample } from '../core/bindings.ts';
 import { matchBinding, resolveHolds } from '../core/bindings.ts';
-import { Camera, cameraState, type FitTarget } from '../core/camera.ts';
+import { Camera, type CameraState, cameraState, type FitTarget } from '../core/camera.ts';
 import { type ColorInput, parseColor } from '../core/color.ts';
 import { CSS_COLORS } from '../core/css-colors.ts';
 import { invalid, ViewerError } from '../core/errors.ts';
@@ -46,6 +46,8 @@ import { locationMatrix, type TreeNodeData } from '../kernel/tree.ts';
 import { kernelDir } from '../kernel/wasm-loader.ts';
 import type { BoxFace, ScreenBox } from '../render/pick.ts';
 import type { ReferenceGizmo } from '../render/reference-gizmos.ts';
+import { CAPTURE_COLOR, SCAN_LABEL, SCAN_TRAIL, scanLook } from '../render/scan.ts';
+import type { ScanItem } from '../render/scene.ts';
 import { DEFAULT_PART_COLOR } from '../render/scene.ts';
 import { faceSuccessors, replayOwned } from '../transfer/ownership.ts';
 import {
@@ -152,6 +154,11 @@ export type ViewerParts = {
 type PortMaker = (element: HTMLElement, options?: { alpha?: boolean }) => RenderPort;
 
 let browserPort: PortMaker | undefined;
+
+/** The ms a scan's line takes to cross the view (`viewer.scan`). */
+const SCAN_DURATION = 1000 / 1.2;
+/** The ms a scan's label shows alone under reduced motion (`viewer.scan`). */
+const REDUCED_MOTION_LABEL = 1500;
 
 /** Reads an OBJ file into the tree and bodies the scene takes; `index.ts` sets it (Three.js). */
 type ObjReader = (
@@ -297,6 +304,8 @@ export class Viewer implements ModelHost, SectionHost {
   private lastPlacedReference: string | null = null;
   private readonly stopReferences: () => void;
   readonly styles = new StyleTable();
+  /** Whether `setHiddenEdges` turned the edges behind surfaces on. */
+  private hiddenEdgesShown = false;
   readonly colorNames = CSS_COLORS;
   private options: ViewerOptions;
   private readonly bindingState: ReturnType<typeof createBindings>;
@@ -606,7 +615,8 @@ export class Viewer implements ModelHost, SectionHost {
           .map((name) => new Model(this, name)),
       (model, path) => {
         const style = this.styles.resolve({ model, path });
-        return style.visible && style.opacity > 0;
+        // A part hidden with its clicks kept has something else drawn in its place: it shows.
+        return (style.visible && style.opacity > 0) || style.pickable === 'hidden';
       },
       (_models, stateChanged) => {
         if (stateChanged) this.boundsVersion += 1;
@@ -827,13 +837,20 @@ export class Viewer implements ModelHost, SectionHost {
       .addEventListener('change', this.onScheme);
     this.port.setViewCube(this.options.viewCube, this.camera, this.cubeActions());
     this.inputRouter = new InputRouter({
-      preparePress: (press) => this.navigation.preparePress(press),
+      preparePress: (press) => {
+        // A press of a button bound to a camera drag starts a navigation, before the drag moves.
+        if (press.action && this.options.controls) this.events.emit('navigationstart', {});
+        return this.navigation.preparePress(press);
+      },
       boxPress: (input) =>
         input.device !== 'touch' &&
         this.boxBinding(input) &&
         (input.type !== 'pointerdown' || !this.cameraDragEligible(input, input.buttons)),
       cameraAction: (action, now) => {
         if (!this.options.controls) return false;
+        // A wheel step, key or two-finger touch starts a navigation; a drag's later steps do not.
+        const step = (action.payload as { step?: string } | undefined)?.step;
+        if (step === undefined || step === 'begin') this.events.emit('navigationstart', {});
         this.navigation.action(action as CameraCommand, now);
         return true;
       },
@@ -1629,7 +1646,13 @@ export class Viewer implements ModelHost, SectionHost {
   setHiddenEdges(on: boolean): this {
     this.check();
     this.port.setHiddenEdges?.(on);
+    this.hiddenEdgesShown = on;
     return this;
+  }
+
+  /** Whether the edges behind surfaces are drawn (`setHiddenEdges`). */
+  get hiddenEdges(): boolean {
+    return this.hiddenEdgesShown;
   }
 
   /**
@@ -2051,12 +2074,15 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   private async captureWith(options: CaptureOptions, format: 'png' | 'webp'): Promise<Blob> {
-    // Styles for this picture only: the style table is put back as it was afterwards.
-    const snapshot = options.style ? this.styles.snapshot() : null;
+    // Styles for this picture only: afterwards each target the picture styled gets its styles back,
+    // unless other code changed them while the picture was drawn.
+    const before = options.style ? this.styles.snapshot() : null;
+    let after: unknown = null;
     try {
       for (const { target, style } of options.style ?? []) {
         target.style({ ...style, duration: 0 });
       }
+      if (before) after = this.styles.snapshot();
       this.sendStyles();
       const base = {
         width: options.width,
@@ -2082,8 +2108,9 @@ export class Viewer implements ModelHost, SectionHost {
       }
       return await contactSheet(shots, options.columns, format, options.quality);
     } finally {
-      if (snapshot) {
-        this.styles.restore(snapshot);
+      if (before) {
+        if (after) this.styles.revert(before, after);
+        else this.styles.restore(before);
         for (const model of this.bodies.keys()) {
           this.restyle(model);
         }
@@ -2154,6 +2181,173 @@ export class Viewer implements ModelHost, SectionHost {
     return this.navigation.home();
   }
 
+  /**
+   * A copy of the live camera's state (DESIGN.md §5.6), which `viewer.camera.setState` takes: a page
+   * keeps it to come back to a view, or eases between two with `interpolateView`.
+   */
+  getView(): CameraState {
+    this.check();
+    return structuredClone(cameraState(this.camera));
+  }
+
+  /**
+   * Ends the camera's running motion where it is: an eased move of the view cube or `home()`,
+   * inertia, smoothed input and spin. Gives no `navigationstart`.
+   */
+  stopNavigation(): void {
+    this.check();
+    this.navigation.stop();
+  }
+
+  /**
+   * Plays a scan over the view (DESIGN.md §5.8): a line in the page's primary colour crosses the
+   * view from left to right in `duration` ms, with a band behind it 27% of the view wide. In the
+   * band, `capture` brightens the targets' surfaces and draws their edges black at twice their
+   * width; `inspect` draws the targets' faces see-through and their edges over everything in blue.
+   * While it plays, `label` shows at the top centre of the view: "Agent Viewing Geometry" in white
+   * for `capture`, the colour it brightens the surfaces towards, and "Agent Inspecting Geometry"
+   * in the inspect blue for `inspect` by default; `false` shows none. Targets are models, nodes,
+   * instances or selections of faces; none means everything shown. Under reduced motion only the
+   * label shows, for 1.5 s, with no line and no band. The promise resolves when the band has
+   * passed (or the label has gone) and everything is drawn as before, at once under reduced motion
+   * with no label, and when a later scan, `stopScan()` or `dispose()` ends it. Captures never
+   * show a scan.
+   */
+  scan(
+    kind: 'capture' | 'inspect',
+    targets: readonly Selectable[] | null = null,
+    options: { duration?: number; label?: string | false } = {},
+  ): Promise<void> {
+    this.check();
+    if (kind !== 'capture' && kind !== 'inspect')
+      throw invalid('scan', "needs 'capture' or 'inspect'");
+    const duration = options.duration ?? SCAN_DURATION;
+    if (options.label !== undefined && options.label !== false && typeof options.label !== 'string')
+      throw invalid('label', 'needs text or false');
+    if (!(Number.isFinite(duration) && duration > 0))
+      throw invalid('duration', 'needs a number of ms above 0');
+    this.endScan?.();
+    if (!this.port.startScan) return Promise.resolve();
+    const look = scanLook(kind, this.themeName());
+    const text = options.label ?? SCAN_LABEL[kind];
+    const label =
+      text === false || text === '' ? null : { text, color: look.label, halo: look.halo };
+    // Under reduced motion the label says what the agent does, with nothing moving.
+    const reduced = reducedMotion();
+    if (reduced) {
+      if (!label || !this.port.showScanLabel) return Promise.resolve();
+      this.port.showScanLabel(kind, label);
+    } else {
+      // The drawing layer must have the styles made so far, so its instances are the viewer's.
+      this.sendStyles();
+      this.port.startScan(
+        kind,
+        this.scanItems(targets?.length ? targets : this.models),
+        look.edge,
+        label,
+      );
+    }
+    return new Promise((resolve) => {
+      let start: number | null = null;
+      const end = () => {
+        if (this.endScan !== end) return;
+        this.endScan = null;
+        if (!this.disposed) {
+          if (reduced) this.port.showScanLabel?.(kind, null);
+          else this.port.endScan?.();
+        }
+        resolve();
+      };
+      this.endScan = end;
+      this.port.animate((now) => {
+        if (this.endScan !== end) return false;
+        start ??= now;
+        if (reduced) {
+          if (now - start < REDUCED_MOTION_LABEL) return true;
+          end();
+          return false;
+        }
+        const position = (now - start) / duration;
+        if (position >= 1 + SCAN_TRAIL) {
+          end();
+          return false;
+        }
+        this.port.moveScan?.(position);
+        return true;
+      });
+    });
+  }
+
+  /**
+   * Ends the running scan at once: everything is drawn as before and its promise resolves. Does
+   * nothing when no scan runs. A page that is hidden ends its scan, so that none goes on when the
+   * page shows again.
+   */
+  stopScan(): void {
+    this.check();
+    this.endScan?.();
+  }
+
+  /** Ends the running scan and resolves its promise; `null` when none runs. */
+  private endScan: (() => void) | null = null;
+
+  /**
+   * Shows `text` at the top centre of the view until the next call, in the style of a scan's
+   * label (DESIGN.md §5.8): `color` (white by default) with a halo that keeps it readable, dark
+   * round light text and light round dark text. `null` or empty text removes it. While a scan
+   * plays, its label shows in place of this one. A page uses it to say what the agent does for
+   * longer than a scan, such as "Agent Editing Geometry" while the agent edits a model's files.
+   */
+  showStatus(text: string | null, options: { color?: ColorInput } = {}): void {
+    this.check();
+    if (text !== null && typeof text !== 'string') throw invalid('text', 'needs text or null');
+    if (!text) {
+      this.port.showStatusLabel?.(null);
+      return;
+    }
+    const color = parseColor(options.color ?? CAPTURE_COLOR, 'color', this.colorNames);
+    const value = Number.parseInt(color.slice(1), 16);
+    const luminance =
+      (0.2126 * ((value >> 16) & 255) + 0.7152 * ((value >> 8) & 255) + 0.0722 * (value & 255)) /
+      255;
+    const halo = luminance > 0.5 ? 'rgba(0, 0, 0, 0.85)' : 'rgba(255, 255, 255, 0.9)';
+    this.port.showStatusLabel?.({ text, color, halo });
+  }
+
+  /** The instances, faces and edges a scan of `targets` sweeps over. */
+  private scanItems(targets: readonly Selectable[]): ScanItem[] {
+    const items = new Map<string, ScanItem>();
+    for (const target of targets) {
+      for (const item of selectionItems(target)) {
+        const index = this.instanceIndex(item.model);
+        for (const node of index.paths.get(item.path) ?? []) {
+          if (node.part === undefined) continue;
+          const key = `${item.model}\u0000${node.path}`;
+          let scan = items.get(key);
+          if (!scan) {
+            scan = {
+              model: item.model,
+              body: node.part,
+              instance: (index.bodies.get(node.part) ?? []).indexOf(node),
+              faces: [],
+              edges: [],
+            };
+            items.set(key, scan);
+          }
+          if (!item.entity) {
+            scan.faces = null;
+            scan.edges = null;
+          } else if (item.entity.startsWith('Face') && scan.faces && scan.edges) {
+            scan.faces.push(item.entity);
+            const state = this.session.models.get(item.model)?.bodies.get(node.part);
+            scan.edges.push(...(state?.faces.get(item.entity)?.edges ?? []));
+          }
+        }
+      }
+    }
+    return [...items.values()].filter((scan) => scan.instance >= 0);
+  }
+
   /** The step the next `home()` takes; the cube's home button names it in its tooltip. */
   get homeStep(): HomeStep {
     return this.navigation.homeStep();
@@ -2193,6 +2387,7 @@ export class Viewer implements ModelHost, SectionHost {
     }
     this.revision?.dispose();
     for (const tour of [...this.tours]) tour.remove();
+    this.endScan?.();
     unlinkViewer(this);
     this.treeState.clear();
     this.disposed = true;
@@ -2251,6 +2446,10 @@ export class Viewer implements ModelHost, SectionHost {
 
   nodes(model: string): TreeNodeData[] {
     return this.session.models.get(model)?.nodes ?? [];
+  }
+
+  loadOf(model: string): unknown {
+    return this.session.models.get(model);
   }
 
   part(model: string, name: string): GolfPart | undefined {
@@ -2770,7 +2969,7 @@ export class Viewer implements ModelHost, SectionHost {
           path: node.path,
           matrix: node.partToWorld ?? node.location ?? IDENTITY,
           bodyToPart: node.bodyToPart,
-          pickable: s.pickable && s.visible,
+          pickable: s.pickable === 'hidden' ? 'hidden' : s.pickable && s.visible,
           face: {
             color: s.color || own,
             lineColor: s.color || pageColor || undefined,
@@ -3544,6 +3743,19 @@ export class Viewer implements ModelHost, SectionHost {
     if (command.action === 'cancel') return this.onInput(input);
     if (!this.options.controls) return { consumed: false };
     const now = performance.now();
+    if (
+      [
+        'turn',
+        'panStep',
+        'zoomStep',
+        'setView',
+        'fit',
+        'home',
+        'toggleSpin',
+        'stopMotion',
+      ].includes(command.action)
+    )
+      this.events.emit('navigationstart', {});
     switch (command.action) {
       case 'turn':
         this.navigation.action(
@@ -3631,16 +3843,21 @@ export class Viewer implements ModelHost, SectionHost {
   /** What the view cube asks of the viewer. */
   private cubeActions(): CubeActions {
     return {
-      move: (view, kind) =>
-        kind === 'roll'
-          ? this.navigation.moveTo(view, 'roll')
-          : this.dispatchWidget({
-              type: 'moveCamera',
-              payload: { camera: view, transition: 'widget' },
-            }),
-      roll: (degrees) =>
-        this.dispatchWidget({ type: 'rollView', payload: { degrees, transition: 'widget' } }),
+      move: (view, kind) => {
+        this.events.emit('navigationstart', {});
+        if (kind === 'roll') this.navigation.moveTo(view, 'roll');
+        else
+          this.dispatchWidget({
+            type: 'moveCamera',
+            payload: { camera: view, transition: 'widget' },
+          });
+      },
+      roll: (degrees) => {
+        this.events.emit('navigationstart', {});
+        this.dispatchWidget({ type: 'rollView', payload: { degrees, transition: 'widget' } });
+      },
       home: () => {
+        this.events.emit('navigationstart', {});
         this.dispatchWidget({ type: 'home', payload: undefined });
       },
       homeStep: () => this.homeStep,

@@ -192,13 +192,11 @@ pub(crate) fn test_assets(folder: &Path) {
     }
     fs::write(folder.join("golf_js_wasm.js"), "export default \"YQ==\";\n")
         .expect("fixture base64 module");
-    for name in ["stage.html", "live.html"] {
-        fs::write(
-            folder.join(name),
-            "<html lang=\"en\"><script type=\"module\" src=\"./stage.js\"></script></body></html>",
-        )
-        .expect("fixture HTML");
-    }
+    fs::write(
+        folder.join("stage.html"),
+        "<html lang=\"en\"><script type=\"module\" src=\"./stage.js\"></script></body></html>",
+    )
+    .expect("fixture HTML");
 }
 
 #[cfg(test)]

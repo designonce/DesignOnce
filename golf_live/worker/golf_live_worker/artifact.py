@@ -242,16 +242,8 @@ class _ModelPickler(pickle.Pickler):
         )
 
 
-def drawn_occurrence(value, selected, path=()):
-    """The page's node path for a selected geometry object, or the use `path` below it.
-
-    Pages draw a saved model as a flat list of bodies, `/0`, `/1` and on, in depth-first order of
-    the saved roots. The result is `None` when the selection does not draw exactly one body there.
-    """
-    stream = io.BytesIO()
-    writer = _ModelPickler(stream, value)
-    writer.dump(value)
-    writer.metadata(stream.getvalue())
+def _drawn_roots(writer):
+    """The roots of the saved model `writer` pickled, without those another root places."""
     roots = [part for part, shown in zip(writer.parts, writer.shown) if shown]
     roots += writer.assemblies[: writer.shown_assemblies]
     # As the saved model does, keep only the roots that no root places.
@@ -265,9 +257,12 @@ def drawn_occurrence(value, selected, path=()):
             nested[id(target)] = target
             if isinstance(target, golf_py.Assembly):
                 pending.extend(placement.target for placement in target.placements)
-    roots = [root for root in roots if id(root) not in nested]
-    if not any(root is selected for root in roots):
-        return None
+    return [root for root in roots if id(root) not in nested]
+
+
+def _drawn(roots):
+    """Each part the page draws for `roots`, in order: the part, its root, its use path below the
+    root, the index of its first drawn node and how many nodes it draws."""
     drawn = 0
     for root in roots:
         if isinstance(root, golf_py.Assembly):
@@ -275,14 +270,36 @@ def drawn_occurrence(value, selected, path=()):
         else:
             uses = [(root, (), None)]
         for part, trail, bodies in uses:
+            # Each body, sheet and wireframe a use draws is one drawn node.
             count = (
                 len(bodies)
                 if bodies is not None
                 else len(part.product_bodies()) + len(part.product_sheets()) + len(part.product_wireframes())
             )
-            if root is selected and trail == tuple(path):
-                return f"/{drawn}" if count == 1 else None
+            yield part, root, trail, drawn, count
             drawn += count
+
+
+def _pickled(value):
+    stream = io.BytesIO()
+    writer = _ModelPickler(stream, value)
+    writer.dump(value)
+    writer.metadata(stream.getvalue())
+    return writer
+
+
+def drawn_occurrence(value, selected, path=()):
+    """The page's node path for a selected geometry object, or the use `path` below it.
+
+    Pages draw a saved model as a flat list of bodies, `/0`, `/1` and on, in depth-first order of
+    the saved roots. The result is `None` when the selection does not draw exactly one body there.
+    """
+    roots = _drawn_roots(_pickled(value))
+    if not any(root is selected for root in roots):
+        return None
+    for _, root, trail, drawn, count in _drawn(roots):
+        if root is selected and trail == tuple(path):
+            return f"/{drawn}" if count == 1 else None
     return None
 
 
@@ -298,6 +315,48 @@ class _RowPickler(pickle.Pickler):
 
     def persistent_id(self, obj):
         return self.model.persistent_id(obj)
+
+
+# The most node ranges a saved model records for the parts its inputs gave it. Past it, the
+# manifest says the parts' origins are not known.
+MAX_ORIGIN_RANGES = 1024
+
+
+def input_parts(value):
+    """The first drawn node of each part of `value`, a loaded input model, by the part's id."""
+    first = {}
+    for part, _, _, drawn, _ in _drawn(_drawn_roots(_pickled(value))):
+        first.setdefault(id(part), drawn)
+    return first
+
+
+def _origins(roots, inputs):
+    """Which drawn nodes of the saved model came from which input: `{"nodes": n, "inputs":
+    {argument: [[first, count, first in the input], ...]}}`, the ranges in drawn order, where
+    `inputs` gives `input_parts` of each input by argument name. A part counts as the input's
+    when the script placed the input's own part object; a part the script made from it, moved or
+    cut, is the script's own. `None` when the ranges are more than `MAX_ORIGIN_RANGES`."""
+    ranges = {}
+    count = 0
+    total = 0
+    for part, _, _, drawn, nodes in _drawn(roots):
+        total = drawn + nodes
+        found = next(
+            ((argument, first[id(part)]) for argument, first in inputs.items() if id(part) in first),
+            None,
+        )
+        if found is None or not nodes:
+            continue
+        argument, start = found
+        rows = ranges.setdefault(argument, [])
+        if rows and rows[-1][0] + rows[-1][1] == drawn and rows[-1][2] + rows[-1][1] == start:
+            rows[-1][1] += nodes
+            continue
+        count += 1
+        if count > MAX_ORIGIN_RANGES:
+            return None
+        rows.append([drawn, nodes, start])
+    return {"nodes": total, "inputs": ranges}
 
 
 class _ModelReader(pickle.Unpickler):
@@ -500,8 +559,10 @@ def _check_model_destination(folder):
         raise ValueError(f"Output directory already contains unrelated files: {folder}")
 
 
-def save_model(folder, value, provenance):
-    """Publish one pickle containing the return value and its geometry."""
+def save_model(folder, value, provenance, inputs=None):
+    """Publish one pickle containing the return value and its geometry. `inputs`, the
+    `input_parts` of each input by argument name, records in `provenance["parts"]` which drawn
+    nodes came from which input (`_origins`)."""
     stream = io.BytesIO()
     try:
         writer = _ModelPickler(stream, value)
@@ -510,6 +571,8 @@ def save_model(folder, value, provenance):
     except (pickle.PicklingError, AttributeError, TypeError) as error:
         error.add_note(f"Cannot pickle the model for {folder}.")
         raise
+    if inputs is not None:
+        provenance = {**provenance, "parts": _origins(_drawn_roots(writer), inputs)}
     serialized, snapshot = _encode_model(writer.geometry(), metadata)
     fingerprint = _digest(serialized)
     manifest = {

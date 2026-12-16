@@ -128,8 +128,12 @@ export async function loadViewer({ stage, message, version, fingerprint, theme =
 }
 
 
-/** Display the saved models from a local project, Site snapshot or hosted feed. */
-export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true } = {}) {
+/**
+ * Display the saved models from a local project, Site snapshot or hosted feed. `follow`, from golf
+ * live's stage (`follow.js`), shows running builds and what they change, and says which saved
+ * models to show (`follow.shows(entry)`): those of the target tree the agent works on.
+ */
+export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true, follow } = {}) {
   let lastDisplay;
   let pendingDisplay;
   let disposed = false;
@@ -263,13 +267,14 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     return response.json();
   };
   const stop = showProject(stage, read, (path) => fromFeed() ? feed.projectGeometry(path) : new URL(path.replace(/^\//, ''), feed.resourceBase).href, {
-    feed, viewer, selection, visibility, suspension, revisions, poll: feed.host === 'local', report,
+    feed, viewer, selection, visibility, suspension, revisions, follow, poll: feed.host === 'local', report,
     subscribe: (refresh, failure) => feed.subscribe?.((_, change) => {
       if (change.type === 'error' && change.source === 'catalog' && feed.host === 'artifact') failure(change.error);
       else if (change.type !== 'error' && fromFeed()) refresh(change.type === 'state_changed');
     }),
     presented(catalog, visible, findModel) {
       presented?.(catalog, visible, findModel);
+      follow?.presented(catalog, visible, findModel);
     },
   });
   return () => {
@@ -283,8 +288,28 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
   };
 }
 
+/**
+ * Hides in `next` what the user hid in `previous`, the model it replaces: the model, unless only
+ * playback hid it (`playback`), and each node by path.
+ */
+function keepHidden(previous, next, playback) {
+  try {
+    if (previous.hidden && !playback) next.hidden = true;
+    previous.traverse((node) => {
+      if (!node.hidden) return;
+      try {
+        next.node(node.path).hidden = true;
+      } catch {
+        // The new model has no node at that path.
+      }
+    });
+  } catch (error) {
+    console.warn('Cannot keep the hidden parts', error);
+  }
+}
+
 /** Show published project geometry in its authored placement and follow completed builds. */
-function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, poll, report }) {
+function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, poll, report, follow }) {
   let viewer;
   let stopped = false;
   let timer;
@@ -377,6 +402,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     };
     const select = selection ?? ((shown, presenter) => shareSelection({ feed, viewer: shown, presenter }));
     sharing = select(viewer, presenterIdentity);
+    follow?.attach(viewer);
   }
   const identities = new Map();
   const treeIdentities = new Map();
@@ -401,6 +427,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     if (!hidden) revisionView?.setSuspended('playback', false);
   }
   visibility?.(setHidden);
+  function ensureViewer() {
+    if (!viewer && !stopped) create();
+    return viewer;
+  }
   let refreshing = false;
   let requested = false;
   const frame = () => new Promise((resolve, reject) => {
@@ -413,6 +443,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       error };
     health(error);
   }
+  // The follower asks for the models again when the target tree it shows changes.
+  follow?.connect(ensureViewer, () => {
+    if (!stopped) void refresh();
+  });
   async function refresh(retriedCatalog = false) {
     if (stopped) return;
     if (retriedCatalog) catalogFailure = null;
@@ -456,8 +490,11 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       latestCatalog = catalog;
       const models = Object.entries(catalog.models);
       const reports = Object.entries(catalog.reports ?? {});
-      const geometry = new Map(models.map(([entry, model]) => [JSON.stringify([entry]), model]));
+      const shows = (entry) => follow?.shows?.(entry) ?? true;
+      const geometry = new Map(models.filter(([entry]) => shows(entry))
+        .map(([entry, model]) => [JSON.stringify([entry]), model]));
       for (const [entry, report] of reports) {
+        if (!shows(entry)) continue;
         for (const [name, overlay] of Object.entries(report.overlays)) {
           geometry.set(JSON.stringify([entry, name]), overlay);
         }
@@ -485,8 +522,13 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
           return;
         }
         if (previous) {
+          const [entry, overlay] = JSON.parse(name);
+          // The new model keeps what the user hid in the old one, by path.
+          if (drawn && overlay === undefined) keepHidden(previous.drawn, drawn, previousVisibility.has(previous.drawn));
           previousVisibility.delete(previous.drawn);
-          await previous.drawn.remove();
+          // A follower may keep the old model to show what a build changed; it removes it later.
+          if (overlay !== undefined || !drawn || !follow?.retire(entry, previous.drawn))
+            await previous.drawn.remove();
         }
         if (!current(identity)) {
           await drawn?.remove();

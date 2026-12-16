@@ -456,7 +456,6 @@ fn prepare_stills(
 pub(super) fn prepare(
     project: &Project,
     out: &Path,
-    full_ui: bool,
     entry_name: &str,
     runtime: &crate::runtime::Runtime,
     assets: &Path,
@@ -614,23 +613,7 @@ pub(super) fn prepare(
             }
         }
     }
-    let live_html = fs::read_to_string(live::confined(assets, "live.html")?)?.replacen(
-        r#"<html lang="en">"#,
-        r#"<html lang="en" data-live-mode="artifact" data-golf-project>"#,
-        1,
-    );
-    let hosted_runtime = root.join(".golf/artifact-runtime");
-    ensure_directory(&root, &hosted_runtime)?;
-    let hosted_ui = hosted_runtime.join("live.html");
-    let mut temp = tempfile::NamedTempFile::new_in(&hosted_runtime)?;
-    temp.write_all(live_html.as_bytes())?;
-    temp.persist(&hosted_ui)?;
-    files
-        .entry("live.html".to_owned())
-        .or_insert_with(|| hosted_ui.clone());
-    let entry = if full_ui {
-        hosted_ui
-    } else if entry_name.contains('/') {
+    let entry = if entry_name.contains('/') {
         // Both artifact publishers mount their entry at index.html. Open the
         // authored document at its mapped URL so its relative links still work.
         let mut url = url::Url::parse("https://artifact.invalid/").map_err(io::Error::other)?;

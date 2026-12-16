@@ -31,6 +31,7 @@ export interface ViewerEventMap {
   themechange: Base<'themechange'> & { theme: 'light' | 'dark' };
   camerachange: Base<'camerachange'> & { camera: Camera };
   spinchange: Base<'spinchange'> & { spin: boolean };
+  navigationstart: Base<'navigationstart'>;
   change: Base<'change'> & { model: Model };
   sectionchange: Base<'sectionchange'> & {
     section: Section;

@@ -3166,3 +3166,66 @@ fn codex_checks_the_catalog_of_the_existing_static_site() {
     fs::write(path, br#"{"models":{},"revision":2}"#).expect("changed catalog");
     assert_eq!(check(&[])["snapshot"]["host_readback"], "pending");
 }
+
+/// Runs setup with a diagnostic that may not write outside the project, or nowhere where
+/// `nowhere`, as the diagnostic reports a denied write (`PermissionError`, Windows' WinError 5).
+fn setup_where_writes_are_denied(folders: &Folders, nowhere: bool) -> Value {
+    let pairs = harness_env(Kind::ClaudeCode, &folders.cache, "first");
+    let env = environment(&pairs);
+    let root = folders.root.clone();
+    let mut runs = |folder: &Path| match nowhere || !folder.starts_with(&root) {
+        true => Err(RunCheckError::Storage {
+            path: folder.join("build"),
+            source: io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "[WinError 5] Access is denied",
+            ),
+        }),
+        false => Ok(b"transfer".to_vec()),
+    };
+    let probe = |_: Kind| Ok(LiveFound::default());
+    let mut setup = Setup {
+        root: &folders.root,
+        exe: Path::new("/golf"),
+        env: &env,
+        cache: folders.cache.clone(),
+        platform: LINUX,
+        run_probe: &mut runs,
+        runtime: Some(folders.runtime.clone()),
+        live_probe: Some(&probe),
+    };
+    run(&mut setup, &args(None, &["diagnostic"]))
+}
+
+#[test]
+fn a_diagnostic_denied_its_cache_folder_runs_in_the_project() {
+    let folders = Folders::new("diagnostic-denied");
+    let reply = setup_where_writes_are_denied(&folders, false);
+    assert!(
+        reply.get("stop").is_none() && reply.get("tell_user").is_none(),
+        "{reply:#}"
+    );
+    assert_eq!(reply["checks"]["run"]["result"], "passed", "{reply:#}");
+    assert!(folders.root.join(".golf/setup/run-check/check.py").exists());
+}
+
+#[test]
+fn a_diagnostic_denied_every_folder_is_not_a_failed_golf() {
+    let folders = Folders::new("diagnostic-denied-everywhere");
+    let reply = setup_where_writes_are_denied(&folders, true);
+    assert!(
+        reply.get("stop").is_none() && reply.get("tell_user").is_none(),
+        "{reply:#}"
+    );
+    assert_eq!(reply["step"], "run", "{reply:#}");
+    let next = reply["next"].as_str().expect("what to do next");
+    assert!(
+        next.contains("outside the sandbox") && next.contains("WinError 5"),
+        "{next}"
+    );
+}
+
+#[test]
+fn the_diagnostic_exits_with_the_status_setup_takes_for_storage() {
+    assert!(CHECK_SCRIPT.contains(&format!("\nSTORAGE_EXIT = {STORAGE_EXIT}\n")));
+}

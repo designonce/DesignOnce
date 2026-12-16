@@ -11,7 +11,6 @@ use serde_json::json;
 use super::Live;
 use super::http;
 use super::progress;
-use super::wake;
 use crate::project::Project;
 use crate::server::Outcome;
 
@@ -21,13 +20,11 @@ pub(crate) struct Records {
     pub compacted: bool,
 }
 
-fn lease_path(project: &Project, entry: (usize, usize)) -> std::path::PathBuf {
-    project
-        .out()
-        .join(format!(".headless-{}-{}", entry.0, entry.1))
+fn lease_path(project: &Project, entry: usize) -> std::path::PathBuf {
+    project.out().join(format!(".headless-{entry}"))
 }
 
-pub(super) fn active(project: &Project, entry: (usize, usize)) -> io::Result<bool> {
+pub(super) fn active(project: &Project, entry: usize) -> io::Result<bool> {
     let path = lease_path(project, entry);
     let file = match std::fs::File::open(&path) {
         Ok(file) => file,
@@ -49,6 +46,7 @@ pub(crate) fn record(
     root: &Path,
     tool: &str,
     arguments: &Value,
+    about: Option<&str>,
     call: impl FnOnce() -> Outcome,
 ) -> Outcome {
     let project = Project::new(root);
@@ -58,7 +56,7 @@ pub(crate) fn record(
             if e.kind() == io::ErrorKind::ResourceBusy
                 && http::Status::read(&project.out()).is_some() =>
         {
-            return super::client::record_on_server(root, tool, arguments, call);
+            return super::client::record_on_server(root, tool, arguments, about, call);
         }
         Err(e) => {
             let mut outcome = call();
@@ -68,7 +66,20 @@ pub(crate) fn record(
         }
     };
     let live = Live::new(project);
-    let entry = live.load_log().and_then(|()| live.before(tool, arguments));
+    let entry = live
+        .load_log()
+        .and_then(|()| live.before(tool, arguments, about));
+    // An artifact page gets the changes of a build with its next send: the saved models before it
+    // are kept for that.
+    if let Ok(Some(begun)) = &entry
+        && tool == "build"
+        && crate::page::recorded_page(&live.project)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        live.keep_models(*begun);
+    }
     let entry = entry.and_then(|entry| {
         entry
             .map(|id| {
@@ -116,41 +127,6 @@ pub(crate) fn record(
         outcome.value["live_warning"] = json!(error.to_string());
     }
     outcome
-}
-
-pub(crate) fn request(root: &Path, body: Value) -> io::Result<Value> {
-    let project = Project::new(root);
-    let _lock = match http::lock_for_start(&project.out()) {
-        Ok(lock) => lock,
-        Err(e)
-            if e.kind() == io::ErrorKind::ResourceBusy
-                && http::Status::read(&project.out()).is_some() =>
-        {
-            return super::client::request_on_server(root, body);
-        }
-        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
-            return Ok(json!({"live_warning": format!("not recorded on the live page: {e}")}));
-        }
-        Err(e) => return Err(e),
-    };
-    let live = Live::new(project);
-    live.load_log()?;
-    let session: Option<wake::Session> =
-        serde_json::from_value(body.get("session").cloned().unwrap_or(Value::Null))?;
-    let tool = match body["request"].as_str() {
-        Some("message") => "live_message",
-        Some("close") => "live_close",
-        _ => {
-            return Err(super::invalid(
-                "headless live accepts only message and close",
-            ));
-        }
-    };
-    let arguments = body
-        .get("arguments")
-        .cloned()
-        .ok_or_else(|| super::invalid("arguments required"))?;
-    live.message_or_close(session.as_ref(), tool, arguments)
 }
 
 pub(crate) fn post(root: &Path, data: Value) -> io::Result<Value> {
@@ -208,7 +184,7 @@ mod tests {
     #[test]
     fn headless_command_records_activity() {
         let dir = project();
-        let result = record(dir.path(), "build", &json!({}), ok);
+        let result = record(dir.path(), "build", &json!({}), None, ok);
         assert_eq!(result.value["worker"], "local");
         let records = records_after(dir.path(), 0).expect("read events");
         let kinds: Vec<_> = records
@@ -227,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn held_lock_without_status_returns_command_and_message_replies() {
+    fn held_lock_without_status_returns_the_command_reply() {
         let dir = project();
         let out = Project::new(dir.path()).out();
         fs::create_dir_all(&out).expect("output folder");
@@ -238,21 +214,10 @@ mod tests {
             .open(out.join(".live.lock"))
             .expect("live lock file");
         holder.try_lock().expect("hold lock without status");
-        let outcome = record(dir.path(), "build", &json!({}), ok);
+        let outcome = record(dir.path(), "build", &json!({}), None, ok);
         assert_eq!(outcome.value["artifact"], "stand.model:build");
         assert!(
             outcome.value["live_warning"]
-                .as_str()
-                .expect("warning")
-                .contains("not recorded")
-        );
-        let reply = request(
-            dir.path(),
-            json!({"request":"message","session":null,"arguments":{"message":"hello"}}),
-        )
-        .expect("message returns a warning");
-        assert!(
-            reply["live_warning"]
                 .as_str()
                 .expect("warning")
                 .contains("not recorded")
@@ -268,46 +233,17 @@ mod tests {
         let result = super::super::client::report(
             dir.path(),
             None,
-            "build",
-            &json!({}),
+            super::super::client::CadCommand {
+                tool: "build",
+                arguments: &json!({}),
+                about: None,
+            },
             &settings,
             false,
-            ok,
+            |_| ok(),
         );
         assert_eq!(result.value["worker"], "local");
         assert!(!dir.path().join(".golf/live/live.jsonl").exists());
-    }
-
-    #[test]
-    fn headless_message_and_close() {
-        let dir = project();
-        let message = request(dir.path(), json!({"request":"message","session":null,"arguments":{"message":"Start","title":"Plate"}})).expect("open thread");
-        assert_eq!(message["thread"], 0);
-        assert_eq!(message["note"], false);
-        let note = request(
-            dir.path(),
-            json!({"request":"message","session":null,"arguments":{"message":"Working"}}),
-        )
-        .expect("note");
-        assert_eq!(note["note"], true);
-        let open = Live::new(Project::new(dir.path()));
-        open.load_log().expect("replay open thread");
-        assert!(open.snapshot()["threads"][0]["closed"].is_null());
-        let close = request(
-            dir.path(),
-            json!({"request":"close","session":null,"arguments":{"summary":"Done"}}),
-        )
-        .expect("close thread");
-        assert_eq!(close["thread"], 0);
-        let kinds: Vec<_> = records_after(dir.path(), 0)
-            .expect("read events")
-            .records
-            .iter()
-            .map(|r| r["type"].as_str().expect("event kind").to_owned())
-            .collect();
-        for kind in ["thread_opened", "note_added", "thread_closed"] {
-            assert!(kinds.contains(&kind.to_owned()));
-        }
     }
 
     #[test]
@@ -315,10 +251,11 @@ mod tests {
         let dir = project();
         let root = dir.path().to_path_buf();
         let first =
-            std::thread::spawn(move || record(&root, "build", &json!({"label":"first"}), ok));
+            std::thread::spawn(move || record(&root, "build", &json!({"label":"first"}), None, ok));
         let root = dir.path().to_path_buf();
-        let second =
-            std::thread::spawn(move || record(&root, "build", &json!({"label":"second"}), ok));
+        let second = std::thread::spawn(move || {
+            record(&root, "build", &json!({"label":"second"}), None, ok)
+        });
         first.join().expect("first thread");
         second.join().expect("second thread");
         let records = records_after(dir.path(), 0).expect("read events");
@@ -337,12 +274,11 @@ mod tests {
     #[test]
     fn live_open_records_a_running_headless_command() {
         let dir = project();
-        request(dir.path(), json!({"request":"message","session":null,"arguments":{"message":"Start","title":"Plate"}})).expect("open thread");
         let (inside, waiting) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         let root = dir.path().to_path_buf();
         let command = std::thread::spawn(move || {
-            record(&root, "build", &json!({}), || {
+            record(&root, "build", &json!({}), None, || {
                 inside.send(()).expect("signal command");
                 resume.recv().expect("release command");
                 ok()
@@ -363,18 +299,12 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("live started during the headless command")
             .expect("start page");
-        assert!(live.snapshot()["threads"][0]["activity"][0]["finished"].is_null());
+        assert!(live.snapshot()["activities"][0]["finished"].is_null());
         release.send(()).expect("release command");
         let outcome = command.join().expect("command finished");
         assert!(outcome.value["live_warning"].is_null(), "{}", outcome.value);
-        assert_eq!(
-            live.snapshot()["threads"][0]["activity"][0]["tool"],
-            "build"
-        );
-        assert!(
-            live.snapshot()["threads"][0]["closed"].is_null(),
-            "the running headless command retains its thread"
-        );
+        assert_eq!(live.snapshot()["activities"][0]["tool"], "build");
+        assert!(!live.snapshot()["activities"][0]["finished"].is_null());
         live.stopped.store(true, Ordering::SeqCst);
         open.join().expect("start thread");
     }
@@ -383,14 +313,14 @@ mod tests {
     fn records_after_reads_disk_and_compaction() {
         let dir = project();
         for _ in 0..20 {
-            record(dir.path(), "build", &json!({}), ok);
+            record(dir.path(), "build", &json!({}), None, ok);
         }
         let records = records_after(dir.path(), 5).expect("read more than in-memory page");
         assert_eq!(records.records.len() as u64, records.last - 5);
         assert!(!records.compacted);
         let path = dir.path().join(".golf/live/live.jsonl");
         let (saved, log) = progress::Log::replay(&fs::read(&path).expect("read log"));
-        fs::write(&path, format!("{}\n", json!({"kind":"snapshot","schema":1,"id":log.id(),"state":saved.expect("saved state")}))).expect("compact log");
+        fs::write(&path, format!("{}\n", json!({"kind":"snapshot","schema":2,"id":log.id(),"state":saved.expect("saved state")}))).expect("compact log");
         let records = records_after(dir.path(), 1).expect("read compacted log");
         assert!(records.compacted);
         assert_eq!(records.records[0]["type"], "state_changed");

@@ -32,15 +32,15 @@ class WheelLayoutFixturesTest(unittest.TestCase):
         (data / "live").mkdir()
         for name in (
             *RUNTIME_ORDER,
-            "live.html",
-            "live.js",
-            "live.css",
-            "report-style.css",
-            "revisions.js",
-            "version-list.js",
-            "system-playback.js",
+            "stage.html",
+            "stage.js",
             "selection.js",
             "render-capture.js",
+            "camera-move.js",
+            "live-scan.js",
+            "follow.js",
+            "history.js",
+            "model-state.js",
         ):
             (data / "live" / name).write_bytes(name.encode())
         wasm = (data / "live/golf_js_bg.wasm").read_bytes()

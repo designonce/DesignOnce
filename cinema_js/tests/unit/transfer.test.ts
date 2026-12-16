@@ -2365,3 +2365,47 @@ test('authored placement replay matches a full export and rejects a stale source
   assert.deepEqual(start.source.layout?.roots[1].location.translation, [0, 0, 0]);
   assert.deepEqual(applied.source.layout?.roots[1].location.translation, [12, 0, 0]);
 });
+
+test('restoreOwnStyles refuses a removed model, and leaves one loaded since under its name as it is', async () => {
+  const { ownStyles, restoreOwnStyles } = await import('../../src/api/model.ts');
+  const { viewer } = await transferViewer(false);
+  try {
+    const bytes = golf.export_transfer(assembly(), 0.1, 15);
+    const model = await viewer.load(bytes);
+    const block = model.find('block') as import('../../src/api/model.ts').Instance;
+    const saved = ownStyles(block, ['color']);
+    block.style({ color: '#ff0000' });
+    await model.remove();
+    const next = await viewer.load(bytes);
+    assert.equal(next.name, model.name, 'the new model takes the free name');
+    const again = next.find('block') as import('../../src/api/model.ts').Instance;
+    again.style({ color: '#00ff00' });
+    assert.throws(() => restoreOwnStyles(saved), { code: 'NotFound' });
+    assert.equal(again.style()?.color, '#00ff00');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('restoreOwnStyles with the styles set puts back only what still has them', async () => {
+  const { ownStyles, restoreOwnStyles } = await import('../../src/api/model.ts');
+  const { viewer } = await transferViewer(false);
+  try {
+    const model = await viewer.load(golf.export_transfer(assembly(), 0.1, 15));
+    const block = model.find('block') as import('../../src/api/model.ts').Instance;
+    const face = block.faces([block.faceIds[0]]);
+    face.style({ color: '#111111', opacity: 0.5 });
+    let saved = ownStyles(face, ['color', 'opacity']);
+    face.style({ color: '#2F74E0', opacity: 1 });
+    restoreOwnStyles(saved, { color: '#2f74e0', opacity: 1 });
+    assert.deepEqual([face.style()?.color, face.style()?.opacity], ['#111111', 0.5]);
+    // Other code changes the colour after: it stays, and the opacity goes back.
+    saved = ownStyles(face, ['color', 'opacity']);
+    face.style({ color: '#2f74e0', opacity: 1 });
+    face.style({ color: '#123456' });
+    restoreOwnStyles(saved, { color: '#2f74e0', opacity: 1 });
+    assert.deepEqual([face.style()?.color, face.style()?.opacity], ['#123456', 0.5]);
+  } finally {
+    viewer.dispose();
+  }
+});

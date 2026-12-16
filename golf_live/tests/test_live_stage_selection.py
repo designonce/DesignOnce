@@ -93,7 +93,7 @@ class LiveStageSelection(unittest.TestCase):
                 "PLAYWRIGHT_MODULE": os.environ["GOLF_TEST_PLAYWRIGHT_MODULE"],
             }
             done = subprocess.run(
-                [os.environ["GOLF_TEST_NODE"], os.environ["GOLF_TEST_STAGE_SCENARIO"], status["stage_url"]],
+                [os.environ["GOLF_TEST_NODE"], os.environ["GOLF_TEST_STAGE_SCENARIO"], status["url"]],
                 capture_output=True,
                 text=True,
                 timeout=90,

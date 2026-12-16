@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The live page captures renders whose request golf-live resolved from the script's display record
-// and its parts' styles: faint, hidden and opaque parts, highlights by part, a display view and a
-// section view with its ghost, hidden edges, and a sheet of two views.
+// The stage captures renders whose request golf-live resolved from the script's display record and
+// its parts' styles: faint, hidden and opaque parts, highlights by part, a display view and a section
+// view with its ghost, hidden edges, and a sheet of two views.
 
 const check = (ok, what) => {
   if (!ok) throw new Error(what);
@@ -40,30 +40,17 @@ class FakeEventSource {
 }
 window.EventSource = FakeEventSource;
 const state = {
-  threads: [
-    {
-      id: 0,
-      title: 'Styles',
-      message: 'Renders the script styled',
-      links: {},
-      closing_links: {},
-      started: Date.now() / 1000 - 30,
-      closed: null,
-      version: null,
-      presentation: {},
-      closing_version: null,
-      summary: null,
-      questions: [],
-      activity: [],
-    },
-  ],
-  current_version: 1,
-  user_answers: [],
-  agent_waiting: false,
+  activities: [],
   progress_id: 0,
 };
-const publishThread = () => {
-  const record = { schema: 1, id: ++progressId, type: 'thread_closed', data: state.threads[0] };
+/** Sends the newest render as golf-live does when it finishes. */
+const publishRender = () => {
+  const record = {
+    schema: 1,
+    id: ++progressId,
+    type: 'activity_finished',
+    data: { activity: state.activities.at(-1) },
+  };
   state.progress_id = progressId;
   for (const stream of streams)
     if (stream.readyState === FakeEventSource.OPEN)
@@ -81,9 +68,11 @@ window.fetch = async (input, init) => {
     posted.push(JSON.parse(init.body));
     return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
   }
-  if (name === '1.golf-transfer') return new Response(fixture);
-  if (name.endsWith('.golf-transfer'))
-    return new Response('Version is not recorded', { status: 404 });
+  if (url.pathname.startsWith('/render-models/')) return new Response(fixture);
+  if (url.pathname === '/golf/project.json')
+    return new Response(JSON.stringify({ models: {}, reports: {} }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
   return realFetch(input, init);
 };
 
@@ -91,20 +80,26 @@ const SIZE = [200, 150];
 const captures = () => posted.filter((e) => e.action === 'capture');
 /** Adds a finished render whose result is `resolved`, and gives the page's capture as pixels. */
 async function render(resolved) {
-  const id = state.threads[0].activity.length;
-  state.threads[0].activity.push({
+  const id = state.activities.length;
+  state.activities.push({
     id,
     tool: 'render',
     started: Date.now() / 1000 - 2,
     finished: Date.now() / 1000 - 1,
-    version: 1,
     arguments: {},
-    result: { resolved_render: { size: SIZE, ...resolved } },
+    result: {
+      artifact: 'build/stand',
+      model_fingerprint: 'f'.repeat(64),
+      resolved_render: { size: SIZE, ...resolved },
+    },
     presentation: {},
     error: false,
+    awaits_capture: true,
+    // The test's browser is headless: golf-live gives it renders no user's page drew.
+    headless_capture: true,
   });
   const before = captures().length;
-  publishThread();
+  publishRender();
   await until(() => captures().length > before, `render ${id} is captured`);
   const sent = captures().at(-1);
   check(!sent.error, `render ${id} is captured without error: ${sent.error}`);
@@ -137,11 +132,11 @@ const orange = (r, g, b) => r > 100 && r > g * 1.4 && g > b * 1.3;
 const sand = (r, _g, b) => r > 100 && b / r > 0.8 && b / r < 0.95;
 
 try {
-  const html = await (await fetch('/live.html')).text();
+  const html = await (await realFetch('/stage.html')).text();
   const page = new DOMParser().parseFromString(html, 'text/html');
   page.body.querySelector('script').remove();
   document.body.replaceChildren(...page.body.children);
-  await import('/live.js');
+  await import('/stage.js');
   await until(() => posted.some((e) => e.action === 'ready'), 'the page says it is ready');
   await until(() => streams.at(-1)?.readyState === FakeEventSource.OPEN, 'event stream opens');
 
@@ -150,9 +145,18 @@ try {
   const frame_box = [-35, -25, -30, 35, 25, 40];
   // From the display record's top view: the pin in the middle, the block at (40, 75).
   const [plain] = await render({ parts, views: ['top'], frame_box, highlight: {} });
-  await until(() => window.live.model, 'the model is loaded');
-  const block = window.live.model.children.find((instance) => instance.name === 'block');
+  // The block's face ids, from the same model in a viewer of the test's own.
+  const { createViewer } = await import('/dist/cinema.js');
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-400px;top:0;width:200px;height:150px';
+  document.body.append(holder);
+  const reader = createViewer(holder, { kernel: 'worker', preloadKernel: false });
+  const loaded = await reader.load(new Uint8Array(fixture));
+  const block = loaded.children.find((instance) => instance.name === 'block');
   check(block?.faceIds.length > 0, 'the block has CAD face ids');
+  const top = [...block.faceIds];
+  reader.dispose();
+  holder.remove();
 
   // A part the script showed faint.
   const [faint] = await render({
@@ -182,7 +186,6 @@ try {
   );
 
   // Highlights the script set on a part, which golf-live sends with that part faint.
-  const top = block.faceIds;
   const [marked] = await render({
     parts,
     views: ['iso'],

@@ -7,7 +7,13 @@
 import * as THREE from 'three';
 import { listenToCanvas } from '../api/canvas-input.ts';
 import { type DisplayRow, displayStyles } from '../api/display-layer.ts';
-import type { CurveStyle, InputHandler, InstanceStyle, RenderPort } from '../api/port.ts';
+import type {
+  CurveStyle,
+  InputHandler,
+  InstanceStyle,
+  RenderPort,
+  ScanLabel,
+} from '../api/port.ts';
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { overlayLabels } from '../core/overlay-labels.ts';
@@ -64,6 +70,27 @@ export function createRenderPort(
   holder.append(canvas);
   element.append(holder);
   const scene = new Scene(canvas, undefined, undefined, options.alpha ?? false);
+  /** The line of a running scan (`viewer.scan`), over the canvas. */
+  let scanLine: HTMLDivElement | undefined;
+  let scanLabel: HTMLDivElement | undefined;
+  /** The page's status (`viewer.showStatus`): hidden while a scan's label shows. */
+  let statusLabel: HTMLDivElement | undefined;
+  const topLabel = (className: string, label: ScanLabel) => {
+    const element = document.createElement('div');
+    element.className = className;
+    element.textContent = label.text;
+    element.style.cssText =
+      'position:absolute;top:12px;left:50%;transform:translateX(-50%);pointer-events:none;' +
+      'z-index:2;white-space:nowrap;letter-spacing:0.02em;' +
+      'font:600 13px/1.3 var(--golf-font-display, system-ui, sans-serif)';
+    element.style.color = label.color;
+    element.style.textShadow = `0 0 2px ${label.halo}, 0 0 4px ${label.halo}`;
+    holder.append(element);
+    return element;
+  };
+  const syncStatus = () => {
+    if (statusLabel) statusLabel.hidden = scanLabel !== undefined;
+  };
   const picks = new PickScene();
   const faceIds = new FaceIdPass(scene.renderer, () => scene.gpu.limits);
   scene.beforeDraw.push(() => {
@@ -982,6 +1009,45 @@ export function createRenderPort(
         height: `${box.bottom - box.top}px`,
       });
     },
+    showScanLabel(kind, label) {
+      scanLabel?.remove();
+      scanLabel = undefined;
+      if (label) {
+        scanLabel = topLabel('golf-scan-label', label);
+        scanLabel.dataset.kind = kind;
+      }
+      syncStatus();
+    },
+    showStatusLabel(label) {
+      statusLabel?.remove();
+      statusLabel = label ? topLabel('golf-status-label', label) : undefined;
+      syncStatus();
+    },
+    startScan(kind, items, edgeColor, label) {
+      scanLine?.remove();
+      port.showScanLabel?.(kind, label);
+      scanLine = document.createElement('div');
+      scanLine.className = 'golf-scan-line';
+      scanLine.setAttribute('aria-hidden', 'true');
+      // The page's primary colour, as the live pages name it, or the report theme's.
+      scanLine.style.cssText =
+        'position:absolute;top:0;bottom:0;left:0;width:2px;pointer-events:none;z-index:2;' +
+        'background:var(--primary, #1b1fe6)';
+      holder.append(scanLine);
+      scene.startScan(kind, items, edgeColor);
+    },
+    moveScan(position) {
+      if (scanLine) scanLine.style.left = `${position * 100}%`;
+      scene.moveScan(position);
+    },
+    endScan() {
+      scanLine?.remove();
+      scanLine = undefined;
+      scanLabel?.remove();
+      scanLabel = undefined;
+      syncStatus();
+      scene.endScan();
+    },
     capture: (options) => capture(scene, options),
     three: () => ({ THREE, scene: scene.three, camera: scene.camera, renderer: scene.renderer }),
     onInput(next) {
@@ -1015,6 +1081,7 @@ export function createRenderPort(
     },
     redraw: () => scene.redraw(),
     dispose() {
+      statusLabel?.remove();
       stopDotReferences?.();
       dots?.dispose();
       badges?.dispose();

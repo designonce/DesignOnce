@@ -326,11 +326,16 @@ const RULES: [&str; 2] = [
 
 /// The volume of the part the run check makes, in mm³, which the diagnose page computes.
 const CHECK_VOLUME: u64 = 24;
+/// The exit status of [`CHECK_SCRIPT`] where it may not write its folder.
+pub(crate) const STORAGE_EXIT: i32 = 3;
+
 const CHECK_SCRIPT: &str = r#"from pathlib import Path
 import sys
 
 from golf_py import Assembly, Part, export_transfer
 from golf_live_worker.artifact import ModelArtifact, save_model
+
+STORAGE_EXIT = 3
 
 
 def build():
@@ -338,7 +343,12 @@ def build():
 
 
 folder = Path(__file__).parent / "build/check"
-save_model(folder, build(), {"command": "golf setup --check"})
+try:
+    save_model(folder, build(), {"command": "golf setup --check"})
+except PermissionError as error:
+    # A folder this process may not write, as in a sandbox: setup tries another.
+    print(error, file=sys.stderr)
+    sys.exit(STORAGE_EXIT)
 artifact = ModelArtifact(folder)
 part = artifact.load()
 if abs(part.volume() - 24) > 1e-9:

@@ -21,7 +21,9 @@ import {
   OneFactor,
   OneMinusSrcAlphaFactor,
   OneMinusSrcColorFactor,
+  SrcAlphaFactor,
   Vector2,
+  ZeroFactor,
 } from 'three';
 import {
   type BlendMode,
@@ -66,16 +68,51 @@ export function renderKey(r: RenderStyle): string {
 }
 
 /**
- * The draw order of a surface: the model first; `overlay` after the depth is cleared (order 5,
- * `DEPTH_CLEAR_ORDER` just before it); `xray` last, through everything. Overlay and x-ray surfaces
- * are drawn in Three.js's transparent pass, which comes after every opaque object, so that the
- * depth is cleared after the whole model and its see-through parts.
+ * The draw order of a surface: `underlay` first, then the model; `overlay` after the depth is
+ * cleared (order 5, `DEPTH_CLEAR_ORDER` just before it); `xray` last, through everything. Overlay
+ * and x-ray surfaces are drawn in Three.js's transparent pass, which comes after every opaque
+ * object, so that the depth is cleared after the whole model and its see-through parts. Underlay
+ * surfaces (`UNDERLAY_ORDER`) are drawn into a layer of their own first, which the view then draws
+ * before every other surface (`underlay.ts`), so every other surface draws over them.
  */
 export function renderOrder(r: RenderStyle): number {
-  return r.depthMode === 'xray' ? 6 : r.depthMode === 'overlay' ? 5 : 0;
+  return r.depthMode === 'xray'
+    ? 6
+    : r.depthMode === 'overlay'
+      ? 5
+      : r.depthMode === 'underlay'
+        ? UNDERLAY_ORDER
+        : 0;
 }
 
 export const DEPTH_CLEAR_ORDER = 4.99;
+/** The draw order of underlay surfaces: before the rest of the opaque pass. */
+export const UNDERLAY_ORDER = -10;
+
+/**
+ * Makes `material` draw as an underlay, or not: in the opaque pass, so before every see-through
+ * surface, blended over what is drawn already by its alpha (Three.js blends an opaque material only
+ * with a custom blending), and writing no depth, so every other surface draws over it. `blend` is
+ * the blending it has when it is not an underlay.
+ */
+export function setUnderlay(material: Material, on: boolean, blend = NormalBlending): void {
+  if (on) {
+    material.transparent = false;
+    material.depthWrite = false;
+    if (material.blending === NormalBlending) {
+      material.blending = CustomBlending;
+      material.blendSrc = SrcAlphaFactor;
+      material.blendDst = OneMinusSrcAlphaFactor;
+      // The alpha of what is drawn stays: a canvas less than opaque shows the page through it.
+      material.blendSrcAlpha = ZeroFactor;
+      material.blendDstAlpha = OneFactor;
+    }
+  } else if (material.blending === CustomBlending && material.blendSrc === SrcAlphaFactor) {
+    material.blending = blend;
+    material.blendSrcAlpha = null;
+    material.blendDstAlpha = null;
+  }
+}
 
 /**
  * The material of a body's surface drawn with `r`; its faces' styles come from `styles`. A standard
@@ -96,7 +133,8 @@ export function surfaceMaterial(
     if (r.computedMaterial !== 'thickness') {
       const seeThrough = standardSurface(r, styles, background, baseColor, 'seeThrough');
       applyRender(seeThrough, r);
-      seeThrough.transparent = true;
+      // An underlay's see-through faces stay in the opaque pass, before the rest.
+      if (r.depthMode !== 'underlay') seeThrough.transparent = true;
       seeThrough.depthWrite = false;
       solid.userData.seeThrough = seeThrough;
     }
@@ -238,6 +276,7 @@ export function applyRender(material: Material, r: RenderStyle): void {
   material.transparent = blended || layered;
   material.depthWrite = !blended && r.depthMode !== 'xray';
   material.depthTest = r.depthMode !== 'xray';
+  if (r.depthMode === 'underlay') setUnderlay(material, true);
 }
 
 /** The standard surface material of a body's mesh: its first, while it draws two groups. */

@@ -386,6 +386,102 @@ try {
   };
   const shift = top(before) - top(after);
   check(Math.abs(shift - 100) <= 2, `moved ${shift} px`);
+
+  // A scan (`viewer.scan`): the front face spans 47% to 53% of the width. With the line at 55% the
+  // band covers it; at 40% it has not reached it.
+  const sum = ([r, g, b]) => r + g + b;
+  const all = [{ model: 'm', body: 'box', instance: 0, faces: null, edges: null }];
+  const plainCentre = plain.px(200, 150);
+  const scanned = sceneWith([0]);
+  scanned.startScan('capture', all, '#000000');
+  scanned.moveScan(0.4);
+  check(
+    changed(plain, picture(scanned)).length === 0,
+    'the band changed pixels before reaching them',
+  );
+  scanned.moveScan(0.55);
+  const bright = picture(scanned);
+  check(
+    sum(bright.px(200, 150)) > sum(plainCentre) + 60,
+    `the capture band brightens the face: ${bright.px(200, 150)} from ${plainCentre}`,
+  );
+  // Its edges are drawn black and wider in the band: the right edge at pixel 212.5.
+  let wide = 0;
+  for (let x = 205; x < 222; x += 1) if (dark(bright.px(x, 150))) wide += 1;
+  check(wide >= 2, `the capture band draws the edges: ${wide} px`);
+  scanned.endScan();
+  check(changed(plain, picture(scanned)).length === 0, 'the scan left changed pixels');
+
+  // An inspect scan of the front face draws it see-through in the band.
+  const inspected = sceneWith([0]);
+  inspected.startScan(
+    'inspect',
+    [{ model: 'm', body: 'box', instance: 0, faces: [front], edges: [] }],
+    '#000000',
+  );
+  inspected.moveScan(0.55);
+  const through = picture(inspected);
+  check(
+    sum(through.px(200, 150)) > sum(plainCentre) + 60,
+    `the inspect band shows through the face: ${through.px(200, 150)} from ${plainCentre}`,
+  );
+  inspected.endScan();
+  check(changed(plain, picture(inspected)).length === 0, 'the inspect scan left changed pixels');
+
+  // An underlay (`depthMode: 'underlay'`) shows only its nearest surface and the edges in front of
+  // it, at its opacity over what is behind: not its back faces, not a part behind it, not their
+  // edges. A second box 40 mm behind the first and 3 mm to its right has its left edge, x = -2 mm,
+  // at pixel 195, behind the first box's front face.
+  const behind = IDENTITY.map((v, i) => (i === 12 ? 3 : i === 13 ? 40 : v));
+  const underlayRow = {
+    ...base(),
+    face: { opacity: 0.35, visible: true, surface: 'shaded' },
+    edge: { strokeWidth: 1, visible: true, showThrough: false, opacity: 0.35 },
+    render: { ...base().render, depthMode: 'underlay' },
+  };
+  const ghostScene = (placements, rows) => {
+    const scene = sceneWith([0]);
+    scene.setInstances('m', 'box', placements);
+    if (rows) scene.styleInstances('m', 'box', rows);
+    return scene;
+  };
+  const solidScene = ghostScene([IDENTITY]);
+  const solid = picture(solidScene);
+  const one = ghostScene([IDENTITY], [underlayRow]);
+  const ghost = picture(one);
+  const two = ghostScene([IDENTITY, behind], [underlayRow, underlayRow]);
+  const ghosts = picture(two);
+  const inside = (pixels) => pixels.filter(([x, y]) => x > 190 && x < 210 && y > 120 && y < 180);
+  check(
+    inside(changed(ghost, ghosts)).length === 0,
+    `nothing behind an underlay's front face shows: ${JSON.stringify(inside(changed(ghost, ghosts)).slice(0, 5))}`,
+  );
+  check(
+    changed(ghost, ghosts).some(([x, y]) => x > 214 && x < 218 && y === 150),
+    'the second box shows where the first does not cover it',
+  );
+  // Its front face alone, at 0.35 over the background: no back face under it.
+  const background = solid.px(5, 5);
+  const expected = solid.px(200, 150).map((c, k) => 0.35 * c + 0.65 * background[k]);
+  const got = ghost.px(200, 150);
+  check(
+    got.every((c, k) => Math.abs(c - expected[k]) <= 4),
+    `an underlay's face is its front face at its opacity: ${got} for ${expected.map(Math.round)}`,
+  );
+  // Its edges stand out from its face no more than its face does from the background, so a model
+  // of many edges stays quiet, but they still show; and the view stays opaque.
+  const faceContrast = Math.abs(sum(background) - sum(got));
+  const edgeContrast = sum(got) - sum(ghost.px(212, 150));
+  check(
+    edgeContrast > 10 && edgeContrast <= faceContrast * 1.15,
+    `an underlay's edges are no stronger than its face: ${edgeContrast} by ${faceContrast}`,
+  );
+  const gl = one.renderer.getContext();
+  const alpha = new Uint8Array(4);
+  one.draw();
+  gl.readPixels(200, 150, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, alpha);
+  check(alpha[3] === 255, `the view is opaque over an underlay: alpha ${alpha[3]}`);
+  for (const scene of [solidScene, one, two]) scene.dispose();
   window.__result = { ok: true };
 } catch (error) {
   window.__result = { ok: false, error: String(error?.stack ?? error) };

@@ -41,13 +41,11 @@ class LiveCallReconnect(LiveCallBase):
         start = next(r for r in records if r.get("type") == "activity_started")
         self.assertTrue(
             all(
-                r["data"]["thread"] == start["data"]["thread"]
-                and r["data"]["activity"] == start["data"]["activity"]["id"]
-                and len(r["data"]["phase"]) <= 120
+                r["data"]["activity"] == start["data"]["activity"]["id"] and len(r["data"]["phase"]) <= 120
                 for r in phases
             )
         )
-        self.assertNotIn("phase", self.state()["threads"][0]["activity"][0])
+        self.assertNotIn("phase", self.state()["activities"][0])
 
     @opens_own_live
     def test_a_slow_cli_phase_reader_does_not_delay_the_result(self):
@@ -136,7 +134,8 @@ class LiveCallReconnect(LiveCallBase):
 
         class Site(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
+                # Reads the request so the reply follows it.
+                self.rfile.read(int(self.headers["Content-Length"]))
                 key = self.headers.get("X-Golf-Write-Key", "").encode()
                 access = self.headers.get("OAI-Sites-Authorization")
                 valid = hashlib.sha256(key).hexdigest() == expected and access in {
@@ -150,7 +149,8 @@ class LiveCallReconnect(LiveCallBase):
                 if valid and self.path == "/api/events":
                     if access == "Bearer first-access":
                         initial.set()
-                    elif b"post-restart probe" in body:
+                    elif access == "Bearer fresh-access":
+                        # The restarted page server's first push, with the reused key.
                         probe.set()
 
             def log_message(self, *args):
@@ -177,10 +177,7 @@ class LiveCallReconnect(LiveCallBase):
                 resumed = connect(bearer_token="fresh-access")
                 self.assertEqual(resumed["write_key_source"], "reused")
                 self.assertEqual(resumed["write_key_sha256"], expected)
-                note = self.root / "note.json"
-                note.write_text(json.dumps({"message": "post-restart probe"}))
-                cli("live", "message", str(note))
-                self.assertTrue(probe.wait(15), "The Site did not accept the post-restart probe")
+                self.assertTrue(probe.wait(15), "The Site did not accept the post-restart push")
             finally:
                 server.shutdown()
 
@@ -350,14 +347,12 @@ class LiveCallReconnect(LiveCallBase):
         self.assert_one_held_comparison()
         self.assertEqual(proxy.seen.count("lookup"), 1)
 
-    def test_a_message_whose_reply_is_lost_is_resent_and_shown_once(self):
-        proxy = self.proxy(message=["reply"])
-        note = self.root / "note.json"
-        note.write_text(json.dumps({"message": "Sent once"}))
-        reply, code, stderr = self.golf("live", "message", str(note))
+    def test_a_begin_whose_reply_is_lost_is_resent_and_recorded_once(self):
+        proxy = self.proxy(begin=["reply"])
+        reply, code, stderr = self.golf("build")
         self.assertEqual(code, 0, (reply, stderr))
-        self.assertEqual(proxy.seen.count("message"), 2)
-        self.assertEqual(json.dumps(self.state()).count("Sent once"), 1, self.state())
+        self.assertEqual(proxy.seen.count("begin"), 2)
+        self.assertEqual(self.activity(), ["build"])
 
     @opens_own_live
     def test_a_reconnect_within_five_seconds_keeps_the_call(self):
@@ -383,7 +378,7 @@ class LiveCallReconnect(LiveCallBase):
         run.communicate()
         deadline = time.monotonic() + 30
         while True:
-            entries = [a for t in self.state()["threads"] for a in t["activity"]]
+            entries = self.state()["activities"]
             if entries and entries[0]["finished"]:
                 break
             self.assertLess(time.monotonic(), deadline, "the call was not cancelled")
@@ -406,64 +401,6 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(error["kind"], "outcome_unknown")
         self.assertIn("(call ", error["message"])
         self.assertIn("live activity", error["message"])
-
-    @opens_own_live
-    def test_feature_link_uses_saved_geometry_while_the_worker_is_busy(self):
-        args, env, gate = self.gated_comparison()
-        compare = self.start(*args, env=env)
-        self.wait_for(gate / "started", compare)
-        self.write(
-            "drill.py",
-            "import golf_py as g\ndef build(width=30):\n"
-            "    plate = g.Part.cuboid(width, 30, 5)\n"
-            "    plate.hole([g.Location.translation(0, 0, 2.5)], 2)\n"
-            "    plate.set_name('plate')\n    return plate\n",
-        )
-        try:
-            built, code, err = self.golf("build", "drill.py:build", "--out", "build/drilled")
-            self.assertEqual(code, 0, err)
-            features, code, err = self.golf("features", "plate", "--model", built["model"])
-            self.assertEqual(code, 0, err)
-            note = self.root / "note.json"
-            note.write_text(
-                json.dumps(
-                    {
-                        "message": "A [hole](geometry:hole).",
-                        "links": {
-                            "hole": {
-                                "artifact": built["artifact"],
-                                "fingerprint": built["fingerprint"],
-                                "show_features": [{"part": "plate", "id": features["holes"][0]["id"]}],
-                            }
-                        },
-                    }
-                )
-            )
-            sent, code, err = self.golf("live", "message", str(note), "--renderer", "cpu")
-            self.assertEqual(code, 0, err)
-            self.assertIsNone(compare.poll())
-            notes = [a for t in self.state()["threads"] for a in t["activity"] if a["tool"] == "note"]
-            self.assertEqual(len(notes), 1, sent)
-            link = notes[0]["arguments"]["links"]["hole"]
-            self.assertEqual((link["artifact"], link["fingerprint"]), (built["artifact"], built["fingerprint"]))
-            self.assertEqual(len(link["resolved_view"]), 3)
-            self.assertTrue(link["highlights"]["plate"])
-            changed, code, err = self.golf("build", "drill.py:build", "--param", "width=40", "--out", "build/drilled")
-            self.assertEqual(code, 0, err)
-            self.assertNotEqual(changed["fingerprint"], built["fingerprint"])
-            stale = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "message", str(note), "--renderer", "cpu"],
-                env=HELD,
-                text=True,
-                capture_output=True,
-                timeout=60,
-            )
-            self.assertNotEqual(stale.returncode, 0)
-            self.assertEqual(sum(a["tool"] == "note" for t in self.state()["threads"] for a in t["activity"]), 1)
-        finally:
-            (gate / "release").touch()
-        out, err = compare.communicate(timeout=60)
-        self.assertEqual(compare.returncode, 0, out + err)
 
     def test_native_render_finishes_while_a_comparison_owns_the_held_worker(self):
         built, code, err = self.golf("build")

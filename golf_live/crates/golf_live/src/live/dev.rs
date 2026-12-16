@@ -19,7 +19,7 @@ pub(super) struct Assets {
 impl Assets {
     pub(super) fn new(folder: &Path) -> io::Result<Self> {
         let folder = folder.canonicalize()?;
-        fs::read(confined(&folder, "live.html")?)?;
+        fs::read(confined(&folder, "stage.html")?)?;
         Ok(Self {
             folder: Some(folder),
         })
@@ -28,7 +28,7 @@ impl Assets {
     pub(super) fn file(&self, bundled: &Path, name: &str) -> io::Result<PathBuf> {
         if let Some(folder) = &self.folder
             && (super::PAGE_FILES.contains(&name)
-                || ["live.html", "stage.html", "stage.js", "golf-feed.js"].contains(&name))
+                || ["stage.html", "stage.js", "golf-feed.js"].contains(&name))
         {
             match confined(folder, name) {
                 Ok(file) => return Ok(file),
@@ -41,7 +41,7 @@ impl Assets {
 
     pub(super) fn revision(&self, bundled: &Path) -> io::Result<String> {
         let mut hash = Sha256::new();
-        ["live.html", "stage.html", "stage.js", "golf-feed.js"]
+        ["stage.html", "stage.js", "golf-feed.js"]
             .into_iter()
             .chain(super::PAGE_FILES)
             .try_for_each(|name| -> io::Result<()> {
@@ -220,36 +220,37 @@ mod tests {
     fn edits_and_removals_change_revision_with_bundled_fallback() {
         let source = tempfile::tempdir().expect("source folder");
         let bundled = tempfile::tempdir().expect("bundled folder");
-        ["live.html", "stage.html", "stage.js", "golf-feed.js"]
+        ["stage.html", "stage.js", "golf-feed.js"]
             .into_iter()
             .chain(crate::live::PAGE_FILES)
             .for_each(|name| fs::write(bundled.path().join(name), name).expect("bundled asset"));
         let defaults = Assets::default();
         let original = defaults.revision(bundled.path()).expect("bundled revision");
-        fs::write(bundled.path().join("live.css"), "edited CSS").expect("edit bundled CSS");
+        fs::write(bundled.path().join("history.js"), "edited history")
+            .expect("edit bundled history");
         assert_ne!(
             defaults
                 .revision(bundled.path())
                 .expect("updated bundled revision"),
             original
         );
-        fs::write(source.path().join("live.html"), "<head></head>").expect("source page");
+        fs::write(source.path().join("stage.html"), "<head></head>").expect("source page");
         let assets = Assets::new(source.path()).expect("development assets");
         let initial = assets.revision(bundled.path()).expect("initial revision");
         assert_eq!(
-            assets.file(bundled.path(), "live.js").expect("fallback"),
-            bundled.path().join("live.js")
+            assets.file(bundled.path(), "follow.js").expect("fallback"),
+            bundled.path().join("follow.js")
         );
-        fs::write(source.path().join("live.js"), "edited").expect("edit source");
+        fs::write(source.path().join("follow.js"), "edited").expect("edit source");
         assert_eq!(
-            assets.file(bundled.path(), "live.js").expect("override"),
-            source.path().join("live.js")
+            assets.file(bundled.path(), "follow.js").expect("override"),
+            source.path().join("follow.js")
         );
         assert_ne!(
             assets.revision(bundled.path()).expect("edited revision"),
             initial
         );
-        fs::remove_file(source.path().join("live.js")).expect("remove override");
+        fs::remove_file(source.path().join("follow.js")).expect("remove override");
         assert_eq!(
             assets.revision(bundled.path()).expect("restored revision"),
             initial

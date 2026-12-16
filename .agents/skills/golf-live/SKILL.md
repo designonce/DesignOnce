@@ -46,7 +46,7 @@ cd ~/.cache/golf-try/stand
 - Read the CLI JSON on stdout. Diagnostics go to stderr. `golf context` lists built models and reports.
 - Build outputs go under `build/`. Edit Python under `src/` and the homepage under `pages/`.
 - Inspect, render, export and analyse open a saved build. Use `--model <directory>` for a variant.
-- Use `golf live open` for the tracked homepage. Use `golf live open --full` for the full UI.
+- Use `golf live open` for the stage, the only live page.
 - Edit plugin guidance under `golf_live/plugins/design-once/skills/` and page components under
   `golf_live/crates/golf_guidance/templates/`.
 

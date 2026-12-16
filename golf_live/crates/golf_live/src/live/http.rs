@@ -37,6 +37,7 @@ use serde_json::json;
 use super::Live;
 use super::calls::CallsError;
 use super::invalid;
+use super::public_url::PublicUrl;
 use super::stream::Stream;
 
 const MAX_REQUEST: usize = 32 * 1024 * 1024;
@@ -122,6 +123,8 @@ pub(crate) struct Endpoint {
 
 pub(crate) const ENDPOINT_FILE: &str = "live-endpoint.json";
 pub(crate) const STATUS_FILE: &str = "live-status.json";
+/// The `page_access` of a page that also takes requests for its public URL.
+const PUBLIC_ACCESS: &str = "local-and-public-url";
 const MAX_STATUS: u64 = 4096;
 
 /// The routes and page a live process publishes.
@@ -132,7 +135,11 @@ pub(crate) struct Status {
     pub format: u32,
     pub generation: String,
     pub routes: Routes,
+    /// The page on 127.0.0.1.
     pub url: Option<String>,
+    /// The address the user's browser uses, given with `golf live open --public-url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<PublicUrl>,
     pub page_access: String,
     pub page_error: Option<String>,
     pub worker: bool,
@@ -187,7 +194,9 @@ impl Status {
                     !p.is_absolute() || p.as_os_str().len() > 4096
                 }
             })
-            || !["unknown", "local-only", "unavailable"].contains(&status.page_access.as_str())
+            || !["unknown", "local-only", PUBLIC_ACCESS, "unavailable"]
+                .contains(&status.page_access.as_str())
+            || (status.public_url.is_some() && status.url.is_none())
             || status
                 .url
                 .as_ref()
@@ -201,6 +210,20 @@ impl Status {
         }
         Some(status)
     }
+}
+
+/// Publishes `url` with the routes of the live process `generation`. Does nothing before that
+/// process has published its routes, which then include it.
+pub(super) fn publish_public_url(out: &Path, generation: &str, url: PublicUrl) -> io::Result<()> {
+    let Some(mut status) = Status::read(out).filter(|s| s.generation == generation) else {
+        return Ok(());
+    };
+    if status.url.is_none() {
+        return Ok(());
+    }
+    status.public_url = Some(url);
+    status.page_access = PUBLIC_ACCESS.into();
+    write_private(out, STATUS_FILE, &serde_json::to_vec(&status)?)
 }
 
 impl Endpoint {
@@ -434,6 +457,19 @@ fn acquire_lock(lock: &fs::File, mut wait: impl FnMut(Duration)) -> io::Result<(
     }
 }
 
+/// The page's error where golf live open cannot listen on 127.0.0.1, with the error it got.
+fn no_listener(error: Option<&io::Error>) -> String {
+    match error {
+        Some(error) if error.kind() == io::ErrorKind::PermissionDenied => format!(
+            "this process may not listen on 127.0.0.1 ({error}), as in a sandbox, so the page is \
+             unavailable; command routes still work. Stop it with golf live stop and run golf live \
+             open outside the sandbox: in Codex, as an escalated command"
+        ),
+        _ => "cannot listen on 127.0.0.1; the page is unavailable, but command routes still work"
+            .into(),
+    }
+}
+
 #[cfg(unix)]
 fn socket_path(root: &Path, out: &Path) -> Option<PathBuf> {
     let bases = [
@@ -588,13 +624,18 @@ fn start_with_socket_path_locked(
         None => return Err(io::Error::other("live page lock missing")),
     };
     let previous = Endpoint::read(&out);
+    let mut bind_error = None;
     let listener = if std::env::var_os("GOLF_LIVE_TEST_NO_TCP").is_some() {
         None
     } else {
         previous
             .as_ref()
             .and_then(|e| TcpListener::bind(("127.0.0.1", e.port)).ok())
-            .or_else(|| TcpListener::bind(("127.0.0.1", 0)).ok())
+            .or_else(|| {
+                TcpListener::bind(("127.0.0.1", 0))
+                    .map_err(|error| bind_error = Some(error))
+                    .ok()
+            })
     };
     if let Some(listener) = &listener {
         listener.set_nonblocking(true)?;
@@ -633,8 +674,7 @@ fn start_with_socket_path_locked(
             .ok()
             .map(|listener| (path.clone(), listener))
     });
-    // Only Unix serves the queue, so only Unix lists it.
-    let queue = cfg!(unix) && super::queue::prepare(&out).is_ok();
+    let queue = super::queue::prepare(&out).is_ok();
     #[cfg(unix)]
     let has_unix = unix.is_some();
     #[cfg(not(unix))]
@@ -684,8 +724,14 @@ fn start_with_socket_path_locked(
             },
         },
         url: url.clone(),
-        page_access: if url.is_some() { "local-only" } else { "unavailable" }.into(),
-        page_error: page_error.or_else(|| port.is_none().then(|| "cannot listen on 127.0.0.1; the page is unavailable, but command routes still work".into())),
+        public_url: url.as_ref().and(live.public_url()),
+        page_access: match (&url, live.public_url()) {
+            (Some(_), Some(_)) => PUBLIC_ACCESS,
+            (Some(_), None) => "local-only",
+            (None, _) => "unavailable",
+        }
+        .into(),
+        page_error: page_error.or_else(|| port.is_none().then(|| no_listener(bind_error.as_ref()))),
         worker: live.held.get().is_some(),
     };
     write_private(&out, STATUS_FILE, &serde_json::to_vec(&status)?)?;
@@ -764,6 +810,9 @@ fn start_with_socket_path_locked(
             while !owner.stopped.load(Ordering::SeqCst) {
                 std::thread::sleep(ACCEPT_POLL);
             }
+            // The parts' comparisons stop, and their children are killed, with the server.
+            owner.diffs.stop();
+            owner.diffs.wait(super::part_diff::STOP_WAIT);
             if let Some(status) = Status::read(&out).filter(|s| s.generation == generation) {
                 #[cfg(unix)]
                 if let Some(path) = status.routes.unix {
@@ -1023,6 +1072,23 @@ impl Read for DeadlineReader<'_> {
     }
 }
 
+/// Whether a request's Host and Origin name this page: on 127.0.0.1 at `authority`, or at the
+/// public URL a forwarder passes on, which may keep the browser's Host or give its own. A request
+/// with no Origin comes from no web page.
+fn page_host_and_origin(
+    host: &str,
+    origin: Option<&str>,
+    authority: &str,
+    public: Option<&PublicUrl>,
+) -> bool {
+    let host_ok = host == authority || public.is_some_and(|public| public.is_host(host));
+    let origin_ok = origin.is_none_or(|origin| {
+        origin.strip_prefix("http://") == Some(authority)
+            || public.is_some_and(|public| public.is_origin(origin))
+    });
+    host_ok && origin_ok
+}
+
 fn request(
     stream: &mut Stream,
     slots: &mut RequestSlots,
@@ -1121,11 +1187,12 @@ fn request(
         .get_mut()
         .stream
         .set_read_timeout(Some(REQUEST_TIMEOUT))?;
-    if host != authority
-        || origin
-            .as_ref()
-            .is_some_and(|o| o != &format!("http://{authority}"))
-    {
+    if !page_host_and_origin(
+        &host,
+        origin.as_deref(),
+        authority,
+        live.public_url().as_ref(),
+    ) {
         return Err(invalid("foreign origin"));
     }
     if method == "POST" && ["event", "agent"].contains(&path) {
@@ -1229,14 +1296,14 @@ fn request(
     if path == "state" {
         return Ok(Answer::Whole(
             "application/json",
-            serde_json::to_vec(&live.snapshot())?,
+            serde_json::to_vec(&live.page_snapshot())?,
         ));
     }
     if let Some(sha) = path.strip_prefix("files/") {
         if !crate::page::valid_sha(sha) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "unknown file"));
         }
-        let file = confined(&live.project.out(), &format!("files/{sha}"))
+        let file = stored_file(&live.project.out(), sha)
             .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "unknown file"))?;
         return Ok(Answer::File(fs::File::open(file)?));
     }
@@ -1274,12 +1341,7 @@ fn request(
     } else {
         path
     };
-    let authored = if name == "live.html" {
-        None
-    } else {
-        super::dev::authored(&live.project.root, name)?
-    };
-    let file = match authored {
+    let file = match super::dev::authored(&live.project.root, name)? {
         Some(file) => file,
         None => page_assets.file(
             assets,
@@ -1324,6 +1386,12 @@ fn invalid_parse(e: std::num::ParseIntError) -> io::Error {
     invalid(e.to_string())
 }
 
+/// The file `sha` in the live page's folder `out`: a posted file, else a placed part's transfer.
+pub(crate) fn stored_file(out: &Path, sha: &str) -> io::Result<PathBuf> {
+    confined(out, &format!("files/{sha}"))
+        .or_else(|_| confined(out, &format!("{}/{sha}", super::PARTS)))
+}
+
 pub(crate) fn confined(root: &Path, relative: &str) -> io::Result<PathBuf> {
     if relative.contains(['\\', '%', '?', '#'])
         || !Path::new(relative)
@@ -1345,6 +1413,15 @@ mod tests {
     use std::net::TcpStream;
 
     use super::*;
+
+    #[test]
+    fn a_sandbox_that_refuses_the_listener_says_where_to_run_golf_live_open() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(no_listener(Some(&denied)).contains("outside the sandbox"));
+        let used = io::Error::from(io::ErrorKind::AddrInUse);
+        assert!(no_listener(Some(&used)).starts_with("cannot listen on 127.0.0.1"));
+        assert!(no_listener(None).starts_with("cannot listen on 127.0.0.1"));
+    }
 
     #[test]
     fn random_hex_gives_the_bytes_asked_for_and_differs_each_time() {
@@ -1428,6 +1505,12 @@ mod tests {
         let good = send("GET", &format!("files/{sha}"), "");
         assert!(good.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"));
         assert!(good.ends_with("\r\n\r\nrecording"));
+        // A placed part's transfer is read at the same route.
+        let parts = live.project.out().join(super::super::PARTS);
+        fs::create_dir_all(&parts).expect("parts folder");
+        let part = super::super::site_push::sha256_hex(b"part");
+        fs::write(parts.join(&part), b"part").expect("transfer");
+        assert!(send("GET", &format!("files/{part}"), "").ends_with("\r\n\r\npart"));
         for bad in [
             format!("files/{}", sha.to_uppercase()),
             format!("files/{sha}/extra"),
@@ -1450,6 +1533,7 @@ mod tests {
         let (_, body) = state.split_once("\r\n\r\n").expect("state body");
         let state: Value = serde_json::from_str(body).expect("viewer state");
         assert_eq!(state["last_displayed_models"], shown);
+        assert_eq!(state["parts_shown"], json!([]), "no build runs");
         assert!(send("POST", "event", r#"{"action":"ready"}"#).starts_with("HTTP/1.1 200 OK\r\n"));
         let cursor = super::super::calls::lock(&live.log).id();
         let state = live.state();
@@ -1460,6 +1544,133 @@ mod tests {
         let events = send("GET", &format!("events?after={cursor}"), "");
         assert!(events.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"));
         assert!(events.contains("\"type\":\"future_record\""));
+        // Pages read records of the page format, whatever the log's format is.
+        let record = events
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("data: ")
+                    .filter(|data| data.contains("future_record"))
+            })
+            .expect("the record");
+        let record: Value = serde_json::from_str(record).expect("record JSON");
+        assert_eq!(record["schema"], json!(super::super::progress::PAGE_FORMAT));
+        assert_eq!(record["type"], "future_record");
+    }
+
+    #[test]
+    fn host_and_origin_must_name_the_local_page_or_its_public_url() {
+        let local = "127.0.0.1:1234";
+        let public = PublicUrl::parse("https://xyz.preview.example/").expect("public URL");
+        let accepted = [
+            (local, None),
+            (local, Some("http://127.0.0.1:1234")),
+            // A forwarder that gives its own Host keeps the browser's Origin.
+            (local, Some("https://xyz.preview.example")),
+            ("xyz.preview.example", Some("https://xyz.preview.example")),
+            ("xyz.preview.example", None),
+        ];
+        for (host, origin) in accepted {
+            assert!(
+                page_host_and_origin(host, origin, local, Some(&public)),
+                "{host} {origin:?}"
+            );
+        }
+        let refused = [
+            ("evil.example", Some("https://xyz.preview.example")),
+            ("xyz.preview.example", Some("https://evil.example")),
+            ("xyz.preview.example", Some("http://xyz.preview.example")),
+            (local, Some("https://evil.example")),
+            ("localhost:1234", None),
+        ];
+        for (host, origin) in refused {
+            assert!(
+                !page_host_and_origin(host, origin, local, Some(&public)),
+                "{host} {origin:?}"
+            );
+        }
+        assert!(!page_host_and_origin(
+            "xyz.preview.example",
+            Some("https://xyz.preview.example"),
+            local,
+            None
+        ));
+    }
+
+    #[test]
+    fn a_public_url_admits_its_browser_but_no_other_and_never_to_agent_routes() {
+        let dir = tempfile::tempdir().expect("project");
+        let live = Live::new(crate::project::Project::new(dir.path()));
+        live.serve_commands();
+        live.set_public_url(PublicUrl::parse("https://xyz.preview.example/").expect("URL"))
+            .expect("public URL");
+        let send = |method: &str, path: &str, host: &str, origin: &str, body: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+            let mut client =
+                TcpStream::connect(listener.local_addr().expect("address")).expect("client");
+            let (server, _) = listener.accept().expect("server");
+            let live = live.clone();
+            let worker = std::thread::spawn(move || {
+                let limits = Limits::default();
+                let line =
+                    Permit::take(&limits.request_lines, MAX_REQUEST_LINES).expect("request slot");
+                serve(
+                    Stream::Tcp(server),
+                    RequestSlots::new(line, Instant::now() + HEADER_TIMEOUT),
+                    &live,
+                    &None,
+                    "127.0.0.1:1234",
+                    "test-token",
+                    &limits,
+                )
+            });
+            write!(
+                client,
+                "{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("request");
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).expect("response");
+            worker.join().expect("worker").expect("serve");
+            reply
+        };
+        let public = "https://xyz.preview.example";
+        for host in ["xyz.preview.example", "127.0.0.1:1234"] {
+            assert!(send("GET", "state", host, public, "").starts_with("HTTP/1.1 200 OK"));
+            assert!(
+                send("POST", "event", host, public, r#"{"action":"ready"}"#)
+                    .starts_with("HTTP/1.1 200 OK")
+            );
+        }
+        // The server refuses a foreign Host or Origin before it reads a body, so those requests
+        // send none: an unread body would reset the connection before the client reads the reply.
+        // Agent requests are read whole, then refused for their Origin.
+        let status = r#"{"request":"status","session":null}"#;
+        for (method, path, host, origin, body) in [
+            (
+                "GET",
+                "state",
+                "xyz.preview.example",
+                "https://evil.example",
+                "",
+            ),
+            ("GET", "state", "evil.example", public, ""),
+            (
+                "POST",
+                "event",
+                "xyz.preview.example",
+                "http://xyz.preview.example",
+                "",
+            ),
+            ("POST", "agent", "xyz.preview.example", public, status),
+            ("POST", "agent", "127.0.0.1:1234", public, status),
+        ] {
+            let reply = send(method, path, host, origin, body);
+            assert!(
+                reply.starts_with("HTTP/1.1 400 Bad Request") && reply.contains("foreign origin"),
+                "{method} {path} {host} {origin}: {reply}"
+            );
+        }
     }
 
     #[test]
@@ -1554,6 +1765,7 @@ mod tests {
                 queue: None,
             },
             url: None,
+            public_url: None,
             page_access: "unavailable".into(),
             page_error: None,
             worker: false,
@@ -1909,6 +2121,7 @@ mod tests {
                 queue: None,
             },
             url: None,
+            public_url: None,
             page_access: "unavailable".into(),
             page_error: None,
             worker: false,
@@ -1993,6 +2206,7 @@ mod tests {
                 queue: None,
             },
             url: None,
+            public_url: None,
             page_access: "unavailable".into(),
             page_error: None,
             worker: false,
@@ -2161,8 +2375,8 @@ mod tests {
                 std::thread::spawn(move || {
                     let route = n % 3;
                     let id = format!("{:032x}", route + 1);
-                    let mut body = json!({"request":"message", "session":null,
-                        "arguments":{"message":format!("route-{route}")},
+                    let mut body = json!({"request":"begin", "tool":"export",
+                        "arguments":{"label":format!("route-{route}")},
                         "request_id":id});
                     if route == 1 {
                         body["token"] = json!(agent_token);
@@ -2200,28 +2414,19 @@ mod tests {
             assert_eq!(replies[route], replies[route + 3]);
         }
         let snapshot = live.snapshot();
-        let threads = snapshot["threads"].as_array().expect("threads");
-        assert_eq!(threads.len(), 1);
-        let mut messages = vec![
-            threads[0]["message"]
-                .as_str()
-                .expect("first message")
-                .to_owned(),
-        ];
-        messages.extend(
-            threads[0]["activity"]
-                .as_array()
-                .expect("notes")
-                .iter()
-                .map(|note| {
-                    note["arguments"]["message"]
-                        .as_str()
-                        .expect("note message")
-                        .to_owned()
-                }),
-        );
-        messages.sort();
-        assert_eq!(messages, ["route-0", "route-1", "route-2"]);
+        let mut labels: Vec<_> = snapshot["activities"]
+            .as_array()
+            .expect("activities")
+            .iter()
+            .map(|item| {
+                item["arguments"]["label"]
+                    .as_str()
+                    .expect("label")
+                    .to_owned()
+            })
+            .collect();
+        labels.sort();
+        assert_eq!(labels, ["route-0", "route-1", "route-2"]);
         drop(browsers);
         live.stopped.store(true, Ordering::SeqCst);
         fs::remove_dir_all(root).expect("remove test project");

@@ -4,8 +4,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! The page server `golf live` runs: the page's events for the agent, how they reach it, and the
 //! requests of the other `golf live` commands and of CAD commands.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::io;
@@ -28,9 +26,7 @@ use serde_json::json;
 use super::Activity;
 use super::Live;
 use super::MAX_TEXT;
-use super::PageAnswer;
 use super::State;
-use super::Thread;
 use super::WAIT_POLL;
 use super::calls;
 use super::codex;
@@ -50,7 +46,7 @@ const CONFIRM_WINDOW: u64 = 300_000;
 /// Hex digits of the code a delivery carries.
 const CODE_BYTES: usize = 3;
 /// The text of the test event.
-const OPENED: &str = "The user opened the golf live page. Reply with a short greeting so the page shows it reaches you.";
+const OPENED: &str = "The user opened the golf live page. Run reply_with with a short greeting: it confirms the page reaches this session.";
 
 /// An agent session, as its harness names it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -90,6 +86,10 @@ pub(crate) struct Agent {
     /// page over.
     #[serde(default)]
     pub process: Option<String>,
+    /// Codex's folder, where this command's sandbox refused Codex's sockets: the live process, which
+    /// runs outside the sandbox, looks for the route itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -111,40 +111,28 @@ pub(crate) struct Reply {
     pub session: Option<String>,
 }
 
-/// Something the user did on the page that starts a turn for the agent.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Something on the page that starts a turn for the agent: `viewer_opened`, the test event the
+/// page sends when the user opens it while the wake is not yet confirmed.
+#[derive(Clone, Debug)]
 pub(crate) struct PageEvent {
     pub id: String,
-    /// `message`, `answer`, or `viewer_opened` while the page is not yet confirmed.
     pub kind: String,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub option: Option<String>,
     /// The session the event is for.
     pub session: Option<String>,
     /// Milliseconds since 1970, as are the other times.
     pub sent: u64,
     pub delivered: Option<u64>,
     /// Whether the hook said it took the event; a Codex delivery is taken when it is accepted.
-    #[serde(default)]
     pub taken: bool,
     /// How it was delivered: a route's name.
     pub route: Option<String>,
     /// Why it could not be delivered.
     pub error: Option<String>,
     pub reply: Option<Reply>,
-    /// The code the delivery carried; only an answer with it confirms the wake. Kept by this
-    /// server only.
-    #[serde(skip)]
+    /// The code the delivery carried; only an answer with it confirms the wake.
     code: Option<String>,
     /// Whether a Codex delivery of it is in progress.
-    #[serde(skip)]
     sending: bool,
 }
 
@@ -155,26 +143,12 @@ impl PageEvent {
             Some(code) => format!("{}.{code}", self.id),
             None => self.id.clone(),
         };
-        let mut value = json!({
+        json!({
             "id": id,
             "kind": self.kind,
             "text": self.text,
             "reply_with": format!("golf live reply {id} TEXT"),
-        });
-        let fields = [
-            ("thread", self.thread.map(Value::from)),
-            ("question", self.question.map(Value::from)),
-            ("question_text", self.question_text.clone().map(Value::from)),
-            ("option", self.option.clone().map(Value::from)),
-        ];
-        if let Some(object) = value.as_object_mut() {
-            object.extend(
-                fields
-                    .into_iter()
-                    .filter_map(|(key, field)| Some((key.to_owned(), field?))),
-            );
-        }
-        value
+        })
     }
 
     /// Records a delivery through `route` now, with a new code, and gives what the agent is given.
@@ -268,15 +242,6 @@ impl Wake {
         })
     }
 
-    fn progress_status(&self) -> Value {
-        let Some(agent) = &self.agent else {
-            return json!({"attached":false});
-        };
-        json!({"attached":true,"harness":agent.session.harness,
-            "session":agent.session.id,"route":agent.route.as_ref().map(Route::name),
-            "waiting":self.waiting(),"confirmed":self.confirmed_session().is_some()})
-    }
-
     fn owner(&self) -> Option<&Session> {
         self.agent.as_ref().map(|a| &a.session)
     }
@@ -291,10 +256,6 @@ impl Wake {
             ),
             kind: kind.to_owned(),
             text: text.to_owned(),
-            thread: None,
-            question: None,
-            question_text: None,
-            option: None,
             session: self.owner().map(|s| s.id.clone()),
             sent: now_ms(),
             delivered: None,
@@ -309,20 +270,8 @@ impl Wake {
     }
 }
 
-/// The threads with a question not yet answered.
-fn open_threads(state: &State) -> BTreeSet<usize> {
-    state
-        .threads
-        .iter()
-        .filter(|t| t.questions.iter().any(|q| q.answer.is_none()))
-        .map(|t| t.id)
-        .collect()
-}
-
-/// The indexes of the events to give the agent now: an answer waits until its thread's other
-/// questions are answered, so they reach the agent together.
+/// The indexes of the events to give the agent now.
 fn due(state: &State) -> Vec<usize> {
-    let open = open_threads(state);
     let Some(wake) = &state.wake else {
         return Vec::new();
     };
@@ -334,7 +283,6 @@ fn due(state: &State) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, e)| e.due(&owner.id, at))
-        .filter(|(_, e)| e.kind != "answer" || e.thread.is_none_or(|t| !open.contains(&t)))
         .map(|(index, _)| index)
         .collect()
 }
@@ -408,63 +356,9 @@ pub(super) fn viewer_opened(state: &mut State) -> bool {
     !waiting
 }
 
-pub(super) fn message(state: &mut State, text: &str) -> io::Result<()> {
-    let wake = state
-        .wake
-        .as_mut()
-        .ok_or_else(|| invalid("messages to the agent need the page `golf live` serves"))?;
-    wake.push("message", text);
-    Ok(())
-}
-
-pub(super) fn answer(state: &mut State, answer: &PageAnswer) -> bool {
-    let Some(wake) = state.wake.as_mut() else {
-        return false;
-    };
-    let event = wake.push("answer", &answer.answer);
-    event.thread = Some(answer.thread);
-    event.question = Some(answer.question);
-    event.question_text = Some(answer.question_text.clone());
-    event.option.clone_from(&answer.option);
-    true
-}
-
 /// The id of the agent session the page belongs to.
 pub(super) fn owner_id(state: &State) -> Option<String> {
     Some(state.wake.as_ref()?.owner()?.id.clone())
-}
-
-/// The title and message of the thread golf opens by itself. Later commands of any kind are added
-/// to it, so it is not named after the first.
-const COMMANDS_TITLE: &str = "Commands";
-const COMMANDS_MESSAGE: &str = "A command ran before a thread was named.";
-
-/// Opens a thread for a CAD command when none is open, so the command shows on the page.
-pub(super) fn ensure_thread(state: &mut State) {
-    if state.active.is_some() {
-        return;
-    }
-    let id = state.threads.len();
-    let session = owner_id(state);
-    state.threads.push(Thread {
-        id,
-        session,
-        title: Some(COMMANDS_TITLE.to_owned()),
-        auto_opened: true,
-        history_summary: None,
-        message: COMMANDS_MESSAGE.to_owned(),
-        ask_in_chat: false,
-        links: BTreeMap::new(),
-        closing_links: BTreeMap::new(),
-        started: now(),
-        closed: None,
-        presentation: None,
-        summary: None,
-        closing_presentation: None,
-        questions: vec![],
-        activity: Vec::<Activity>::new(),
-    });
-    state.active = Some(id);
 }
 
 /// At most this many completed requests are retained; running requests are never evicted.
@@ -593,10 +487,6 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-/// The error for a feature link a golf command sent unresolved.
-const UNRESOLVED: &str = "this golf live page takes feature links only as the golf command that \
-                          sends them shows them: update golf";
-
 #[derive(Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -609,14 +499,6 @@ enum Request {
     Selection {
         session: Option<Session>,
         mark: bool,
-    },
-    Message {
-        session: Option<Session>,
-        arguments: Value,
-    },
-    Close {
-        session: Option<Session>,
-        arguments: Value,
     },
     Post {
         data: Value,
@@ -635,6 +517,9 @@ enum Request {
     Begin {
         tool: String,
         arguments: Value,
+        /// The module docstring of the script the command runs.
+        #[serde(default)]
+        about: Option<String>,
         #[serde(default)]
         session: Option<Session>,
         /// The process that runs the command, which keeps the page up until it ends.
@@ -642,9 +527,23 @@ enum Request {
         caller: Option<u32>,
     },
     Finish {
-        entry: Option<(usize, usize)>,
+        entry: Option<usize>,
         outcome: Outcome,
     },
+    /// A phase of a command that runs in its own process starts.
+    Phase {
+        entry: usize,
+        phase: String,
+    },
+    /// Targets of a build or analysis that runs in its own process changed state.
+    Targets {
+        entry: usize,
+        targets: Vec<super::TargetChange>,
+    },
+    /// A command that runs in its own process placed a part, while a page watched.
+    PartShown(super::PartShown),
+    /// A command that runs in its own process made a geometry query, while a page watched.
+    Query(super::Query),
     /// The hook waits; with no number, the server gives it one, newer than any before.
     Wait {
         session: Session,
@@ -654,6 +553,10 @@ enum Request {
     Taken {
         session: Session,
         ids: Vec<String>,
+    },
+    /// The page also takes browser requests for this address, which a forwarder passes on.
+    PublicUrl {
+        url: super::public_url::PublicUrl,
     },
     /// Connects this live process to the project's private ChatGPT Site so progress events and
     /// transfer blobs are pushed automatically.
@@ -724,6 +627,10 @@ impl Live {
                 self.status_with_site(None)
             }
             Request::Status { session } => self.status_with_site(session.as_ref()),
+            Request::PublicUrl { url } => {
+                self.set_public_url(url)?;
+                self.status_with_site(None)
+            }
             Request::Selection { session, mark } => {
                 let mut state = self.state();
                 let revision = state.selection_revision;
@@ -789,12 +696,6 @@ impl Live {
                     None => Ok(json!({"golf_selection": local, "local_at": local_at})),
                 }
             }
-            Request::Message { session, arguments } => {
-                self.message_or_close(session.as_ref(), "live_message", arguments)
-            }
-            Request::Close { session, arguments } => {
-                self.message_or_close(session.as_ref(), "live_close", arguments)
-            }
             Request::Post { data } => self.post(data),
             Request::Reply { session, id, text } => self.reply(session.as_ref(), &id, &text),
             Request::Stop { session, force } => {
@@ -808,40 +709,56 @@ impl Live {
             Request::Begin {
                 tool,
                 arguments,
+                about,
                 session,
                 caller,
             } => {
-                let begun = self.begin(&tool, &arguments, session.as_ref())?;
+                let begun = self.begin(&tool, &arguments, about.as_deref(), session.as_ref())?;
                 if let Some(pid) = caller {
                     self.begun_by(pid);
                 }
-                Ok(json!({"entry": begun.entry, "note": begun.note}))
+                // A build or analysis sends its parts and queries only while someone has a page
+                // open: a local one, or one of the connected Site. The Site is asked only for
+                // these commands when no local page is open, and never with the state locked.
+                let streams = begun.entry.is_some() && matches!(tool.as_str(), "build" | "analyse");
+                let watching = streams && (self.state().connected() || self.site_push.page_open());
+                // A watched run's changed parts are compared with the saved models before it.
+                if let (true, Some(entry)) = (watching, begun.entry) {
+                    self.keep_models(entry);
+                }
+                Ok(json!({"entry": begun.entry, "note": begun.note, "watching": watching}))
             }
             Request::Finish { entry, mut outcome } => {
-                let known = entry.is_none_or(|(thread, activity)| {
-                    self.state()
-                        .threads
-                        .get(thread)
-                        .is_some_and(|t| activity < t.activity.len())
-                });
+                let known = entry.is_none_or(|activity| activity < self.state().activities.len());
                 if !known {
                     return Err(invalid("the page has no such command"));
                 }
                 self.after(entry, &mut outcome, &AtomicBool::new(false));
                 Ok(serde_json::to_value(outcome)?)
             }
+            Request::Phase { entry, phase } => {
+                self.publish_phase(entry, &phase);
+                Ok(json!({}))
+            }
+            Request::Targets { entry, targets } => {
+                self.publish_targets(entry, &targets);
+                Ok(json!({}))
+            }
+            Request::PartShown(shown) => {
+                self.part_shown(shown)?;
+                Ok(json!({}))
+            }
+            Request::Query(query) => {
+                self.query(query)?;
+                Ok(json!({}))
+            }
             Request::Wait { session, waiter } => Ok(self.wait(&session, waiter)),
             Request::Taken { session, ids } => {
-                let mut state = self.state();
-                let previous = state.clone();
-                if let Some(wake) = state.wake.as_mut() {
+                if let Some(wake) = self.state().wake.as_mut() {
                     wake.events
                         .iter_mut()
                         .filter(|e| ids.contains(&e.id) && e.session.as_ref() == Some(&session.id))
                         .for_each(|e| e.taken = true);
-                }
-                if let Err(error) = self.save_events(&previous, &state, Vec::new()) {
-                    eprintln!("golf live: recording taken events: {error}");
                 }
                 Ok(json!({}))
             }
@@ -864,7 +781,6 @@ impl Live {
     /// given to the agent.
     pub(crate) fn attach(&self, agent: Agent) -> io::Result<()> {
         let mut state = self.state();
-        let previous = state.clone();
         let wake = state
             .wake
             .as_mut()
@@ -888,14 +804,9 @@ impl Live {
             .filter(|e| e.delivered.is_none() && e.reply.is_none() && e.error.is_none())
             .filter(|e| e.session.as_ref() != Some(&id))
         {
-            match event.kind.as_str() {
-                "viewer_opened" => event.error = Some("for an earlier session".into()),
-                _ => event.session = Some(id.clone()),
-            }
+            event.error = Some("for an earlier session".into());
         }
         wake.agent = Some(agent);
-        let status = wake.progress_status();
-        self.save_events(&previous, &state, vec![("agent_status", json!({"agent":status,"confirmed":state.wake.as_ref().map(|w| &w.confirmed).unwrap_or(&Vec::new())}))])?;
         drop(state);
         self.changed.notify_all();
         Ok(())
@@ -916,24 +827,6 @@ impl Live {
             ))),
             _ => Ok(()),
         }
-    }
-
-    pub(super) fn message_or_close(
-        self: &Arc<Self>,
-        session: Option<&Session>,
-        tool: &str,
-        arguments: Value,
-    ) -> io::Result<Value> {
-        self.owner(session)?;
-        self.resolved_command(tool, arguments)
-    }
-
-    fn resolved_command(self: &Arc<Self>, tool: &str, arguments: Value) -> io::Result<Value> {
-        // The golf command that sends a message shows its features in its own process and
-        // sandbox; the live process runs nothing for them.
-        self.command_with_resolver(tool, arguments, &AtomicBool::new(false), &mut |_| {
-            Err(invalid(UNRESOLVED))
-        })
     }
 
     fn status_with_site(&self, session: Option<&Session>) -> io::Result<Value> {
@@ -980,9 +873,11 @@ impl Live {
             "build": crate::build_id::own(),
             "runtime_id": super::client::runtime_id(),
             "call": self.call_build().map(|build| json!({"build": build})),
-            "takes": ["caller", "force", "request_id"],
+            "takes": ["caller", "force", "request_id", "public_url"],
             "project": snapshot["project"],
             "url": snapshot["url"],
+            "local_url": snapshot["local_url"],
+            "public_url": snapshot["public_url"],
             "site_push": self.site_push.snapshot(),
             "viewer_connected": snapshot["viewer_connected"],
             "agent": snapshot["agent"],
@@ -990,8 +885,6 @@ impl Live {
                 (Some(owner), Some(session)) => json!(owner == session),
                 _ => Value::Null,
             },
-            "active_thread": snapshot["active_thread"],
-            "presentations": snapshot["presentations"],
             "last_displayed_models": snapshot["last_displayed_models"],
             "renderer_stage": snapshot["renderer_stage"],
             "undelivered": undelivered.iter().map(|e| e.for_agent(None)).collect::<Vec<_>>(),
@@ -1014,7 +907,6 @@ impl Live {
             None => (id, None),
         };
         let mut state = self.state();
-        let previous = state.clone();
         let event = state
             .wake
             .as_mut()
@@ -1041,14 +933,9 @@ impl Live {
             .wake
             .as_ref()
             .is_some_and(|w| w.confirmed_session().is_some());
-        let status = state.wake.as_ref().map(Wake::progress_status);
-        if let Err(error) = self.save_events(&previous, &state, vec![("agent_status", json!({"agent":status,"confirmed":state.wake.as_ref().map(|w| &w.confirmed).unwrap_or(&Vec::new())}))]) {
-            *state = previous;
-            return Err(error);
-        }
         drop(state);
         self.changed.notify_all();
-        Ok(json!({"shown": true, "confirmed": is_confirmed, "newly_confirmed": newly}))
+        Ok(json!({"confirmed": is_confirmed, "newly_confirmed": newly}))
     }
 
     /// Holds the hook's request until events for its session are due, a newer hook starts, or
@@ -1085,15 +972,11 @@ impl Live {
             }
             let due = due(&state);
             if !due.is_empty() {
-                let previous = state.clone();
                 let wake = state.wake.as_mut().expect("wake exists for due events");
                 let events = due
                     .iter()
                     .map(|&index| wake.events[index].deliver(Route::ClaudeHook.name()))
                     .collect::<Vec<_>>();
-                if let Err(error) = self.save_events(&previous, &state, Vec::new()) {
-                    eprintln!("golf live: recording delivered events: {error}");
-                }
                 break json!({"events": events, "waiter": waiter});
             }
             if Instant::now() >= until || self.stopped.load(Ordering::SeqCst) {
@@ -1121,7 +1004,6 @@ impl Live {
         let (route, events) = {
             let mut state = self.state();
             let due = due(&state);
-            let previous = state.clone();
             let Some(wake) = state.wake.as_mut() else {
                 return;
             };
@@ -1140,9 +1022,6 @@ impl Live {
                     (event.id.clone(), event.deliver(route.name()))
                 })
                 .collect::<Vec<_>>();
-            if let Err(error) = self.save_events(&previous, &state, Vec::new()) {
-                eprintln!("golf live: recording delivered events: {error}");
-            }
             (route, events)
         };
         let live = self.clone();
@@ -1152,7 +1031,6 @@ impl Live {
                 let (ids, values): (Vec<_>, Vec<_>) = events.into_iter().unzip();
                 let result = route.deliver(&json!({"events": values}));
                 let mut state = live.state();
-                let previous = state.clone();
                 if let Some(wake) = state.wake.as_mut() {
                     let error = result.err().map(|e| e.to_string());
                     for event in wake.events.iter_mut().filter(|e| ids.contains(&e.id)) {
@@ -1170,10 +1048,6 @@ impl Live {
                         agent.reason = Some(format!("delivering to Codex failed: {error}"));
                     }
                 }
-                let status = state.wake.as_ref().map(Wake::progress_status);
-                if let Err(error) = live.save_events(&previous, &state, vec![("agent_status", json!({"agent":status,"confirmed":state.wake.as_ref().map(|w| &w.confirmed).unwrap_or(&Vec::new())}))]) {
-                    eprintln!("golf live: recording a delivered event: {error}");
-                }
                 drop(state);
                 live.changed.notify_all();
             });
@@ -1187,50 +1061,51 @@ impl Live {
         mut state: MutexGuard<'_, State>,
         tool: &str,
         arguments: &Value,
-    ) -> io::Result<(usize, usize)> {
+        about: Option<&str>,
+    ) -> io::Result<usize> {
         let previous = state.clone();
-        ensure_thread(&mut state);
-        let thread = state.active.ok_or_else(|| invalid("no active thread"))?;
-        let activity = state.threads[thread].activity.len();
-        state.threads[thread].activity.push(Activity {
+        let activity = state.activities.len();
+        state.activities.push(Activity {
             id: activity,
             tool: tool.to_owned(),
             started: now(),
             finished: None,
             phase: None,
+            about: about.and_then(super::about),
+            asks: about.is_some_and(super::asks),
             arguments: arguments.clone(),
             result: None,
             error: false,
             presentation: super::Presentation::default(),
+            targets: Vec::new(),
             awaits_capture: false,
             headless_capture: false,
         });
-        let mut events = Vec::new();
-        if previous.active.is_none() {
-            events.push(("thread_opened", json!(&state.threads[thread])));
-        }
-        events.push(super::progress::activity(
-            "activity_started",
-            thread,
-            &state.threads[thread].activity[activity],
-        ));
-        if let Err(error) = self.save_events(&previous, &state, events) {
+        let event = super::progress::activity("activity_started", &state.activities[activity]);
+        if let Err(error) = self.save_events(&previous, &state, vec![event]) {
             *state = previous;
             return Err(error);
         }
         drop(state);
         self.changed.notify_all();
-        Ok((thread, activity))
+        Ok(activity)
     }
 }
 
 /// `agent` with its Codex route found again by this process: the command that asked may run in a
 /// sandbox this server does not, and the server uses the route.
 fn probed_here(mut agent: Agent) -> Agent {
-    if let Some(Route::Codex(route)) = &agent.route {
-        let home: PathBuf = route.home.clone();
+    let home = match &agent.route {
+        Some(Route::Codex(route)) => Some(route.home.clone()),
+        Some(Route::ClaudeHook) => None,
+        None => agent.codex_home.clone(),
+    };
+    if let Some(home) = home {
         match codex::probe(&home, &agent.session.id) {
-            Ok(route) => agent.route = Some(Route::Codex(route)),
+            Ok(route) => {
+                agent.route = Some(Route::Codex(route));
+                agent.reason = None;
+            }
             Err(e) => {
                 agent.route = None;
                 agent.reason = Some(e.to_string());
@@ -1243,6 +1118,8 @@ fn probed_here(mut agent: Agent) -> Agent {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::BufRead;
+    use std::io::Write;
     use std::path::Path;
 
     use super::*;
@@ -1330,10 +1207,17 @@ mod tests {
                 .expect("the viewer opens");
         }
 
+        /// An event for the agent with `text`, as the page's test event is given: the hook or
+        /// Codex delivers it.
         fn write(&self, text: &str) {
             self.live
-                .browser(json!({"action": "message", "text": text}))
-                .expect("the user writes");
+                .state()
+                .wake
+                .as_mut()
+                .expect("golf live")
+                .push("test", text);
+            self.live.changed.notify_all();
+            self.live.deliver();
         }
 
         fn status(&self) -> Value {
@@ -1359,11 +1243,8 @@ mod tests {
             .request(json!({"request":"begin", "tool":"build", "arguments":{},
                 "request_id": "f".repeat(32)}))
             .expect("another begin");
-        assert_eq!(
-            (&first["entry"], &other["entry"]),
-            (&json!([0, 0]), &json!([0, 1]))
-        );
-        let finish = json!({"request":"finish", "entry":[9, 9], "outcome":{"value":{}, "images":[], "error":false},
+        assert_eq!((&first["entry"], &other["entry"]), (&json!(0), &json!(1)));
+        let finish = json!({"request":"finish", "entry":9, "outcome":{"value":{}, "images":[], "error":false},
             "request_id": "e".repeat(32)});
         let refused = page.request(finish.clone()).expect_err("no such command");
         assert_eq!(
@@ -1460,20 +1341,25 @@ mod tests {
     }
 
     #[test]
-    fn commands_run_with_no_viewer_and_with_an_unanswered_question() {
+    fn commands_run_with_no_viewer_and_message_and_close_are_gone() {
         let page = Page::new("unblocked", false);
         let first = page
             .request(json!({"request":"begin", "tool":"build", "arguments":{}}))
             .expect("start a command with no viewer");
-        assert_eq!(first["entry"], json!([0, 0]));
-        page.request(json!({"request":"close", "arguments":{
-            "summary":"Plate done", "questions":[{"text":"Keep it?"}]
-        }}))
-        .expect("close with a question");
+        assert_eq!(first["entry"], json!(0));
+        for request in ["message", "close"] {
+            page.request(json!({"request": request, "session": null, "arguments": {}}))
+                .expect_err("no such request");
+        }
+        for action in ["message", "answer", "ack"] {
+            page.live
+                .browser(json!({"action": action, "text": "Hi", "question": 0}))
+                .expect_err("no such page action");
+        }
         let second = page
             .request(json!({"request":"begin", "tool":"build", "arguments":{}}))
-            .expect("start a command with a pending question");
-        assert_eq!(second["entry"], json!([1, 0]));
+            .expect("start a second command");
+        assert_eq!(second["entry"], json!(1));
     }
 
     fn claude(id: &str, process: &str) -> Agent {
@@ -1485,6 +1371,7 @@ mod tests {
             route: Some(Route::ClaudeHook),
             reason: None,
             process: Some(process.into()),
+            codex_home: None,
         }
     }
 
@@ -1760,31 +1647,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_feature_link_from_a_golf_command_is_refused() {
-        let page = Page::new("unresolved", false);
-        *page.live.endpoint.lock().expect("the endpoint") = Some("http://test".into());
-        let settings =
-            crate::settings::Settings::resolve(&Default::default(), &|_| None, &Default::default())
-                .expect("the default settings");
-        page.live
-            .hold(crate::server::Server::new(
-                page.live.project.clone(),
-                settings,
-            ))
-            .expect("hold a worker");
-        let link =
-            json!({"show_features": [{"part": "plate", "id": "Hole(1v1)"}], "artifact": "plate"});
-        for request in ["message", "close"] {
-            let refused = page
-                .request(json!({"request": request, "session": null,
-                    "arguments": {"message": "A hole", "summary": "A hole", "links": {"hole": link}}}))
-                .expect_err("an unresolved link is refused");
-            assert_eq!(refused.to_string(), UNRESOLVED);
-        }
-        let _ = fs::remove_file(page.live.project.out().join(super::super::call::TOKEN_FILE));
-    }
-
-    #[test]
     fn a_page_belongs_to_one_agent_session_or_a_later_one_of_the_same_process() {
         let page = Page::new("one", false);
         page.request(json!({"request": "attach", "agent": claude("a", "10")}))
@@ -1799,28 +1661,544 @@ mod tests {
             "{refused}"
         );
         for from in [session("b"), Value::Null] {
-            let message =
-                json!({"request": "message", "session": from, "arguments": {"message": "Hi"}});
-            assert!(page.request(message).is_err());
+            let stop = json!({"request": "stop", "session": from});
+            assert!(page.request(stop).is_err());
         }
-        page.write("Hello");
+        page.ready();
         let id = page.status()["undelivered"][0]["id"].clone();
+        assert_eq!(page.status()["undelivered"][0]["kind"], "viewer_opened");
         let reply = json!({"request": "reply", "session": null, "id": id, "text": "Seen"});
         assert!(page.request(reply).is_err());
         page.request(json!({"request": "attach", "agent": null}))
             .expect("a command outside an agent changes nothing");
         assert_eq!(page.status()["agent"]["session"], "a");
-        // After /clear, a new session of the same Claude Code process takes the page and its
-        // message.
+        // After /clear, a new session of the same Claude Code process takes the page; the test
+        // event was for the earlier session.
         page.request(json!({"request": "attach", "agent": claude("c", "10")}))
             .expect("the same process takes over");
         let status = page.status();
         assert_eq!(status["agent"]["session"], "c");
-        assert_eq!(status["undelivered"][0]["id"], id);
+        assert_eq!(status["undelivered"], json!([]));
+    }
+
+    /// A Site Worker that answers each `GET api/presence` with `body`, after checking the write
+    /// key.
+    struct PresenceSite {
+        url: String,
+        address: std::net::SocketAddr,
+        worker: std::thread::JoinHandle<usize>,
+    }
+
+    impl PresenceSite {
+        fn new(body: Value) -> Self {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind the Site");
+            let address = listener.local_addr().expect("Site address");
+            let worker = std::thread::spawn(move || {
+                let mut asked = 0;
+                for stream in listener.incoming() {
+                    let mut stream = stream.expect("a request");
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .expect("read timeout");
+                    let mut reader = io::BufReader::new(stream.try_clone().expect("clone"));
+                    let mut route = String::new();
+                    // `asked` connects and sends nothing, to stop the Site.
+                    if reader.read_line(&mut route).expect("request line") == 0 {
+                        break;
+                    }
+                    assert_eq!(route.trim(), "GET /api/presence HTTP/1.1");
+                    let mut key = None;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).expect("header line");
+                        let Some((name, value)) = line.trim().split_once(':') else {
+                            break;
+                        };
+                        if name.eq_ignore_ascii_case("x-golf-write-key") {
+                            key = Some(value.trim().to_owned());
+                        }
+                    }
+                    assert_eq!(key.as_deref(), Some("test-key"));
+                    let body = body.to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .expect("reply");
+                    asked += 1;
+                }
+                asked
+            });
+            Self {
+                url: format!("http://{address}"),
+                address,
+                worker,
+            }
+        }
+
+        /// Stops the Site and gives how many times golf live asked it.
+        fn asked(self) -> usize {
+            drop(std::net::TcpStream::connect(self.address).expect("stop the Site"));
+            self.worker.join().expect("the Site answered")
+        }
+    }
+
+    fn begin(page: &Page, tool: &str) -> Value {
+        page.request(json!({"request": "begin", "tool": tool, "arguments": {}}))
+            .expect("begin a command")
+    }
+
+    fn begin_build(page: &Page) -> Value {
+        begin(page, "build")
     }
 
     #[test]
-    fn a_cad_command_with_no_viewer_runs_and_is_shown_in_a_thread() {
+    fn an_open_site_page_watches_a_build_without_a_local_page() {
+        let page = Page::new("site-open", false);
+        let site = PresenceSite::new(json!({"page_seen_at": 100_000, "at": 102_000}));
+        page.live.site_push.connect_for_test(site.url.clone());
+        assert_eq!(begin_build(&page)["watching"], true);
+        assert_eq!(site.asked(), 1);
+    }
+
+    #[test]
+    fn only_builds_and_analyses_ask_the_site_and_an_open_page_is_not_asked_again_at_once() {
+        let page = Page::new("site-asked", false);
+        let site = PresenceSite::new(json!({"page_seen_at": 100_000, "at": 101_000}));
+        page.live.site_push.connect_for_test(site.url.clone());
+        for tool in ["inspect", "render", "export", "contacts"] {
+            assert_eq!(begin(&page, tool)["watching"], false, "{tool}");
+        }
+        // The page was seen 1 s before the Site answered, so it counts as open for 4 s more.
+        assert_eq!(begin(&page, "analyse")["watching"], true);
+        assert_eq!(begin_build(&page)["watching"], true);
+        assert_eq!(site.asked(), 1);
+    }
+
+    #[test]
+    fn a_site_page_seen_too_long_ago_does_not_watch() {
+        for body in [
+            json!({"page_seen_at": 100_000, "at": 106_000}),
+            json!({"page_seen_at": 100_000, "at": 105_000}),
+            json!({"page_seen_at": null, "at": 106_000}),
+        ] {
+            let page = Page::new("site-closed", false);
+            let site = PresenceSite::new(body);
+            page.live.site_push.connect_for_test(site.url.clone());
+            assert_eq!(begin_build(&page)["watching"], false);
+            // A page that is not open is not remembered: the next build asks again.
+            assert_eq!(begin_build(&page)["watching"], false);
+            assert_eq!(site.asked(), 2);
+        }
+    }
+
+    #[test]
+    fn a_local_page_watches_without_asking_the_site() {
+        let page = Page::new("site-local", false);
+        // Nothing listens here: asking would fail, so the local page alone decides.
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let url = format!("http://{}", closed.local_addr().expect("address"));
+        drop(closed);
+        page.live.site_push.connect_for_test(url);
+        page.ready();
+        assert_eq!(begin_build(&page)["watching"], true);
+    }
+
+    #[test]
+    fn an_unreachable_site_does_not_watch_and_does_not_hold_up_the_build() {
+        let page = Page::new("site-unreachable", false);
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let refused = format!("http://{}", closed.local_addr().expect("address"));
+        drop(closed);
+        page.live.site_push.connect_for_test(refused);
+        assert_eq!(begin_build(&page)["watching"], false);
+        // A Site that accepts the connection and never answers.
+        let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        page.live
+            .site_push
+            .connect_for_test(format!("http://{}", silent.local_addr().expect("address")));
+        let started = Instant::now();
+        assert_eq!(begin_build(&page)["watching"], false);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(silent);
+    }
+
+    /// The column-major matrix of a move by `x` along the x axis.
+    fn moved_by(x: f64) -> Value {
+        json!([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 0.0, 0.0, 1.0
+        ])
+    }
+
+    #[test]
+    fn a_watched_build_records_its_phases_and_placed_parts() {
+        let page = Page::new("parts", false);
+        let begin = json!({"request": "begin", "tool": "build", "arguments": {}});
+        let unwatched = page.request(begin.clone()).expect("begin without a page");
+        assert_eq!(unwatched["watching"], false);
+        page.ready();
+        let begun = page.request(begin).expect("begin with a page");
+        assert_eq!(begun["watching"], true);
+        assert_eq!(begun["entry"], json!(1));
+        page.request(json!({"request": "phase", "entry": 1, "phase": "script"}))
+            .expect("the phase is recorded");
+        assert_eq!(page.live.snapshot()["activities"][1]["phase"], "script");
+
+        let parts = page.live.project.out().join(crate::live::PARTS);
+        fs::create_dir_all(&parts).expect("parts folder");
+        let transfer = b"transfer";
+        let sha = crate::live::site_push::sha256_hex(transfer);
+        let part = |blob: &str, bytes: usize| {
+            json!({"request": "part_shown", "entry": 1, "target": "machine",
+                "part": "machine.frame", "index": 0, "bytes": bytes, "blob": blob,
+                "location": moved_by(5.0)})
+        };
+        page.request(part(&sha, transfer.len()))
+            .expect_err("a part whose transfer is missing is refused");
+        fs::write(parts.join(&sha), transfer).expect("store the transfer");
+        page.request(part(&sha, transfer.len() + 1))
+            .expect_err("a part of another size is refused");
+        page.request(part("not a digest", transfer.len()))
+            .expect_err("a part with an invalid digest is refused");
+        let mut short = part(&sha, transfer.len());
+        short["location"] = json!([1, 0, 0]);
+        page.request(short)
+            .expect_err("a part whose location is not 16 numbers is refused");
+        let mut unknown = part(&sha, transfer.len());
+        unknown["colour"] = json!("red");
+        page.request(unknown)
+            .expect_err("a part with an unknown field is refused");
+        page.request(part(&sha, transfer.len()))
+            .expect("the part is recorded");
+        page.request(
+            json!({"request": "part_shown", "entry": 1, "target": "machine",
+            "part": "machine.wheel", "index": 1, "bytes": 13 << 20, "skipped": "too large",
+            "location": moved_by(0.0)}),
+        )
+        .expect("a skipped part is recorded");
+        page.request(
+            json!({"request": "part_shown", "entry": 1, "target": "machine",
+            "part": "machine.wheel", "index": 2, "bytes": 1, "location": moved_by(0.0)}),
+        )
+        .expect_err("a part with neither a blob nor a reason is refused");
+        let mut nested = part(&sha, transfer.len());
+        nested["part"] = json!("machine.gantry.frame");
+        nested["replaces"] = json!("gantry.frame");
+        nested["index"] = json!(3);
+        page.request(nested)
+            .expect("a part sent again inside another assembly is recorded");
+        let mut placed = part(&sha, transfer.len());
+        placed["part"] = json!("machine.wheel_1");
+        placed["input"] = json!("wheel");
+        placed["index"] = json!(4);
+        page.request(placed)
+            .expect("a part an input target gave is recorded");
+
+        let log = fs::read_to_string(page.live.project.out().join("live.jsonl")).expect("log");
+        let shown = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .filter(|record| record["type"] == "part_shown")
+            .map(|record| record["data"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(shown.len(), 4, "{log}");
+        assert_eq!(
+            shown[0],
+            json!({"activity": 1, "target": "machine", "part": "machine.frame",
+                "index": 0, "bytes": transfer.len(), "blob": sha, "location": moved_by(5.0)})
+        );
+        assert_eq!(shown[1]["skipped"], "too large");
+        assert!(shown[1].get("blob").is_none());
+        assert_eq!(shown[2]["replaces"], "gantry.frame");
+        assert_eq!(shown[2]["part"], "machine.gantry.frame");
+        assert!(shown[2].get("input").is_none());
+        assert_eq!(shown[3]["input"], "wheel");
+
+        // The log replays with the new records.
+        let replayed = Live::new(Project::new(&page.folder));
+        replayed.load_log().expect("the log replays");
+
+        let outcome = Outcome {
+            value: json!({"artifact": "machine", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        page.request(json!({"request": "finish", "entry": 1, "outcome": outcome}))
+            .expect("finish");
+        page.request(part(&sha, transfer.len()))
+            .expect("a part after the end is ignored");
+        let log = fs::read_to_string(page.live.project.out().join("live.jsonl")).expect("log");
+        assert_eq!(log.matches("\"part_shown\"").count(), 4);
+        // The transfer stays until the next command begins.
+        assert!(parts.join(&sha).is_file());
+        page.request(json!({"request": "begin", "tool": "inspect", "arguments": {}}))
+            .expect("an inspection");
+        assert!(
+            !parts.join(&sha).exists(),
+            "the finished build's transfer is removed"
+        );
+        fs::write(parts.join(&sha), transfer).expect("store the transfer");
+        page.request(
+            json!({"request": "part_shown", "entry": 2, "target": "machine",
+            "part": "machine.frame", "index": 0, "bytes": transfer.len(), "blob": sha,
+            "location": moved_by(0.0)}),
+        )
+        .expect_err("only builds and analyses show parts");
+    }
+
+    #[test]
+    fn a_running_build_keeps_its_transfers_and_sends_at_most_the_limit() {
+        let page = Page::new("part-limit", false);
+        page.ready();
+        let begin = json!({"request": "begin", "tool": "build", "arguments": {}});
+        assert_eq!(
+            page.request(begin.clone()).expect("first")["entry"],
+            json!(0)
+        );
+        let parts = page.live.project.out().join(crate::live::PARTS);
+        fs::create_dir_all(&parts).expect("parts folder");
+        let shared = b"shared";
+        let sha = crate::live::site_push::sha256_hex(shared);
+        fs::write(parts.join(&sha), shared).expect("store the transfer");
+        let part = |entry: Value, index: usize| {
+            json!({"request": "part_shown", "entry": entry, "target": "machine",
+                "part": format!("machine.bolt{index}"), "index": index, "bytes": shared.len(),
+                "blob": sha, "location": moved_by(index as f64)})
+        };
+        for index in 0..crate::live::MAX_PARTS {
+            page.request(part(json!(0), index))
+                .expect("a part within the limit");
+        }
+        page.request(part(json!(0), crate::live::MAX_PARTS))
+            .expect_err("a part past the limit is refused");
+
+        // A second build sends the same transfer; the first finishes, and a third begins.
+        assert_eq!(
+            page.request(begin.clone()).expect("second")["entry"],
+            json!(1)
+        );
+        page.request(part(json!(1), 0))
+            .expect("the second build's part");
+        let outcome = Outcome {
+            value: json!({"artifact": "machine", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        page.request(json!({"request": "finish", "entry": 0, "outcome": outcome}))
+            .expect("finish");
+        page.request(begin).expect("third");
+        assert!(
+            parts.join(&sha).is_file(),
+            "a transfer the running build sent stays"
+        );
+    }
+
+    #[test]
+    fn a_page_opened_during_a_build_gets_the_latest_of_each_part_it_showed() {
+        let page = Page::new("parts-so-far", false);
+        page.ready();
+        page.request(json!({"request": "begin", "tool": "build", "arguments": {}}))
+            .expect("begin");
+        let parts = page.live.project.out().join(crate::live::PARTS);
+        fs::create_dir_all(&parts).expect("parts folder");
+        let transfer = b"transfer";
+        let sha = crate::live::site_push::sha256_hex(transfer);
+        fs::write(parts.join(&sha), transfer).expect("store the transfer");
+        let part = |path: &str, index: usize, replaces: Option<&str>| {
+            let mut request = json!({"request": "part_shown", "entry": 0,
+                "target": "machine", "part": path, "index": index, "bytes": transfer.len(),
+                "blob": sha, "location": moved_by(index as f64)});
+            if let Some(replaces) = replaces {
+                request["replaces"] = json!(replaces);
+            }
+            request
+        };
+        page.request(part("gantry.frame", 0, None)).expect("a part");
+        page.request(part("gantry.frame", 1, None))
+            .expect("the same part again");
+        page.request(part("base", 2, None)).expect("another part");
+        page.request(part("machine.gantry.frame", 3, Some("gantry.frame")))
+            .expect("the part inside a larger assembly");
+        let shown = page.live.parts_shown();
+        assert_eq!(
+            shown
+                .iter()
+                .map(|record| (record["part"].as_str(), record["index"].as_u64()))
+                .collect::<Vec<_>>(),
+            [
+                (Some("base"), Some(2)),
+                (Some("machine.gantry.frame"), Some(3))
+            ]
+        );
+        assert!(shown[0].get("thread").is_none());
+        assert_eq!(shown[0]["activity"], 0);
+
+        let outcome = Outcome {
+            value: json!({"artifact": "machine", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        page.request(json!({"request": "finish", "entry": 0, "outcome": outcome}))
+            .expect("finish");
+        assert!(
+            page.live.parts_shown().is_empty(),
+            "a finished build gives no parts"
+        );
+        // The history counts the latest record of each part, after a reload too.
+        let result = page.live.state().activities[0].result.clone();
+        assert_eq!(
+            result.expect("result")["streamed"],
+            json!({"parts": 2, "queries": 0})
+        );
+    }
+
+    #[test]
+    fn a_watched_build_records_its_queries_and_refuses_invalid_ones() {
+        let page = Page::new("queries", false);
+        page.ready();
+        let begun = page
+            .request(json!({"request": "begin", "tool": "build", "arguments": {}}))
+            .expect("begin with a page");
+        assert_eq!(begun["entry"], json!(0));
+        let query = |index: usize| {
+            json!({"request": "query", "entry": 0, "target": "machine",
+                "part": "machine.frame", "faces": ["Face(3v1)"], "call": "FaceList.highest",
+                "line": "model.py:6", "index": index})
+        };
+        page.request(query(0)).expect("the query is recorded");
+        let mut loose = query(1);
+        loose["part"] = Value::Null;
+        loose["faces"] = json!([]);
+        page.request(loose)
+            .expect("a query of a part never placed is recorded");
+
+        let mut refused = Vec::new();
+        for (field, value) in [
+            ("call", json!("")),
+            ("call", json!("c".repeat(65))),
+            ("line", json!("l".repeat(513))),
+            ("part", json!("p".repeat(513))),
+            ("faces", json!(vec!["Face(1v1)"; 257])),
+            ("faces", json!([""])),
+            ("faces", json!(["f".repeat(129)])),
+            ("faces", json!([1])),
+            ("entry", json!(9)),
+        ] {
+            let mut request = query(2);
+            request[field] = value;
+            refused.push(request);
+        }
+        let mut missing = query(2);
+        missing.as_object_mut().expect("object").remove("line");
+        refused.push(missing);
+        for request in refused {
+            page.request(request.clone())
+                .expect_err(&format!("an invalid query is refused: {request}"));
+        }
+
+        let log = fs::read_to_string(page.live.project.out().join("live.jsonl")).expect("log");
+        let queries = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .filter(|record| record["type"] == "query")
+            .map(|record| record["data"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            queries,
+            [
+                json!({"activity": 0, "target": "machine", "part": "machine.frame",
+                    "faces": ["Face(3v1)"], "call": "FaceList.highest", "line": "model.py:6",
+                    "index": 0}),
+                json!({"activity": 0, "target": "machine", "part": null,
+                    "faces": [], "call": "FaceList.highest", "line": "model.py:6", "index": 1}),
+            ],
+            "{log}"
+        );
+        Live::new(Project::new(&page.folder))
+            .load_log()
+            .expect("the log replays");
+
+        let outcome = Outcome {
+            value: json!({"artifact": "machine", "fingerprint": "f"}),
+            images: vec![],
+            error: false,
+        };
+        page.request(json!({"request": "finish", "entry": 0, "outcome": outcome}))
+            .expect("finish");
+        let result = page.live.state().activities[0].result.clone();
+        assert_eq!(
+            result.expect("result")["streamed"],
+            json!({"parts": 0, "queries": 2}),
+            "the history counts the run's queries"
+        );
+        page.request(query(3))
+            .expect("a query after the end is ignored");
+        page.request(json!({"request": "begin", "tool": "inspect", "arguments": {}}))
+            .expect("an inspection");
+        let mut inspect = query(0);
+        inspect["entry"] = json!(1);
+        page.request(inspect)
+            .expect_err("only builds and analyses send queries");
+        let log = fs::read_to_string(page.live.project.out().join("live.jsonl")).expect("log");
+        assert_eq!(log.matches("\"query\"").count(), 2);
+    }
+
+    #[test]
+    fn a_begin_records_its_scripts_docstring_trimmed_to_two_lines() {
+        let page = Page::new("about", false);
+        page.request(json!({"request": "attach", "agent": claude("a", "10")}))
+            .expect("attach");
+        page.request(json!({"request": "begin", "tool": "build", "arguments": {},
+            "about": "  Builds the bracket.\n  Two holes for M5 bolts.\n  Third line.\n",
+            "session": session("a")}))
+            .expect("a build with a docstring");
+        page.request(json!({"request": "begin", "tool": "build", "arguments": {},
+            "about": " \n ", "session": session("a")}))
+            .expect("a build with an empty docstring");
+        page.request(
+            json!({"request": "begin", "tool": "inspect", "arguments": {},
+            "session": session("a")}),
+        )
+        .expect("an inspection");
+        let state = page.live.state();
+        let abouts = state
+            .activities
+            .iter()
+            .map(|item| item.about.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            abouts,
+            [
+                Some("Builds the bracket.\nTwo holes for M5 bolts."),
+                None,
+                None
+            ]
+        );
+        drop(state);
+        let log = fs::read_to_string(page.live.project.out().join("live.jsonl")).expect("log");
+        let started = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("a record"))
+            .filter(|record| record["type"] == "activity_started")
+            .map(|record| record["data"]["activity"].get("about").cloned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            started,
+            [
+                Some(json!("Builds the bracket.\nTwo holes for M5 bolts.")),
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cad_command_with_no_viewer_runs_and_is_shown() {
         let page = Page::new("cad", false);
         page.request(json!({"request": "attach", "agent": claude("a", "10")}))
             .expect("attach");
@@ -1830,60 +2208,33 @@ mod tests {
                 "session": session("a")}),
             )
             .expect("not refused without a viewer");
-        assert_eq!(begun["entry"], json!([0, 0]));
+        assert_eq!(begun["entry"], json!(0));
         let outcome = Outcome {
             value: json!({"version": 1}),
             images: vec![],
             error: false,
         };
         let finished = page
-            .request(json!({"request": "finish", "entry": [0, 0], "outcome": outcome}))
+            .request(json!({"request": "finish", "entry": 0, "outcome": outcome}))
             .expect("the command is recorded");
         assert_eq!(finished["value"]["version"], 1);
-        assert_eq!(
-            finished["value"]["live"]["message"],
-            "A command ran before a thread was named."
-        );
-        assert!(
-            finished["value"]["live"]["reminder"]
-                .as_str()
-                .is_some_and(|r| r.contains("golf live message") && r.contains("Commands"))
-        );
-        let unknown = json!({"request": "finish", "entry": [5, 0], "outcome": outcome});
+        assert!(finished["value"].get("live").is_none());
+        let unknown = json!({"request": "finish", "entry": 5, "outcome": outcome});
         assert!(page.request(unknown).is_err());
-        // Another kind of command goes into the same thread, which is named after neither.
         let inspected = page
             .request(
                 json!({"request": "begin", "tool": "inspect", "arguments": {},
                 "session": session("a")}),
             )
             .expect("a second command");
-        assert_eq!(inspected["entry"], json!([0, 1]));
+        assert_eq!(inspected["entry"], json!(1));
         let snapshot = page.live.snapshot();
-        let thread = &snapshot["threads"][0];
-        assert_eq!(thread["title"], "Commands");
+        let activities = &snapshot["activities"];
+        assert_eq!(activities[0]["result"]["version"], 1);
         assert_eq!(
-            thread["message"],
-            "A command ran before a thread was named."
-        );
-        assert_eq!(thread["session"], "a");
-        assert_eq!(thread["activity"][0]["result"]["version"], 1);
-        assert_eq!(
-            [
-                &thread["activity"][0]["tool"],
-                &thread["activity"][1]["tool"]
-            ],
+            [&activities[0]["tool"], &activities[1]["tool"]],
             ["build", "inspect"]
         );
-        let note = page
-            .request(json!({"request": "message", "session": session("a"),
-                "arguments": {"message": "Next"}}))
-            .expect("a note in the open thread");
-        assert_eq!(
-            (note["thread"].clone(), note["note"].clone()),
-            (json!(0), json!(true))
-        );
-        assert!(note.get("ready_to_continue").is_none() && note.get("next_action").is_none());
         let other = page
             .request(json!({"request": "begin", "tool": "build", "arguments": {}, "session": session("b")}))
             .expect("another session's command runs");
@@ -1917,7 +2268,7 @@ mod tests {
         let events = waited["events"].as_array().expect("events");
         assert_eq!(
             events.iter().map(|e| e["kind"].clone()).collect::<Vec<_>>(),
-            [json!("viewer_opened"), json!("message")]
+            [json!("viewer_opened"), json!("test")]
         );
         let coded = |index: usize| events[index]["id"].as_str().expect("an id").to_owned();
         assert!(coded(0).starts_with(opened.as_str().expect("an id")) && coded(0).contains('.'));
@@ -2009,46 +2360,11 @@ mod tests {
     }
 
     #[test]
-    fn answers_wait_until_the_thread_has_no_open_question() {
-        let page = Page::new("answers", false);
-        page.request(json!({"request": "attach", "agent": claude("a", "10")}))
-            .expect("attach");
-        page.request(json!({"request": "message", "session": session("a"),
-            "arguments": {"message": "Check the wall"}}))
-            .expect("a thread opens");
-        page.request(
-            json!({"request": "close", "session": session("a"), "arguments": {
-            "summary": "Done", "questions": [{"text": "Thicker?", "options": ["Yes", "No"]},
-                {"text": "Rounder?"}]}}),
-        )
-        .expect("the thread closes with two questions");
-        let answer = |question: usize, text: &str| {
-            page.live
-                .browser(
-                    json!({"action": "answer", "thread": 0, "question": question, "answer": text}),
-                )
-                .expect("the user answers");
-        };
-        answer(0, "Yes");
-        assert_eq!(due(&page.live.state()), Vec::<usize>::new());
-        answer(1, "No");
-        assert_eq!(due(&page.live.state()), [0, 1]);
-        let undelivered = page.status()["undelivered"].clone();
-        assert_eq!(undelivered[0]["option"], "Yes");
-        assert_eq!(undelivered[0]["question_text"], "Thicker?");
-        // A new thread does not wait for answers under golf live.
-        page.request(json!({"request": "message", "session": session("a"),
-            "arguments": {"message": "Next"}}))
-            .expect("a new thread");
-
+    fn a_page_without_a_live_worker_takes_no_agent_requests() {
         let folder = std::env::temp_dir().join(format!("golf-wake-mcp-{}", std::process::id()));
         fs::create_dir_all(&folder).expect("make the test project");
         let mcp = Live::new(Project::new(&folder));
         mcp.state().enabled = true;
-        assert!(
-            mcp.browser(json!({"action": "message", "text": "Hi"}))
-                .is_err()
-        );
         let refused = mcp
             .agent_request(json!({"request": "status", "session": null}))
             .expect_err("a page without a live worker takes no agent requests");
@@ -2097,8 +2413,11 @@ mod tests {
                 harness: "claude-code".into(),
                 id: "a".into(),
             }),
-            "build",
-            &json!({"script": "a.py"}),
+            client::CadCommand {
+                tool: "build",
+                arguments: &json!({"script": "a.py"}),
+                about: Some("Builds a plate."),
+            },
             &crate::settings::Settings::resolve(
                 &Default::default(),
                 &|_| None,
@@ -2106,18 +2425,45 @@ mod tests {
             )
             .expect("the default settings"),
             false,
-            || Outcome {
+            |_| Outcome {
                 value: json!({"version": 1}),
                 images: vec![],
                 error: false,
             },
         );
-        assert_eq!(shown.value["live"]["thread"], 0, "{}", shown.value);
+        assert!(shown.value["live_warning"].is_null(), "{}", shown.value);
+        assert_eq!(page.live.snapshot()["activities"][0]["tool"], "build");
         assert_eq!(
-            page.live.snapshot()["threads"][0]["activity"][0]["tool"],
-            "build"
+            page.live.snapshot()["activities"][0]["about"],
+            "Builds a plate."
         );
         assert!(super::super::http::served(&page.live.project.out()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_live_process_finds_the_codex_route_a_sandboxed_command_could_not() {
+        use crate::live::codex::tests::sockets;
+
+        let page = Page::new("codex-sandboxed", false);
+        let home = sockets::home("sandboxed-attach");
+        let daemon = sockets::fake_daemon(&home, "0.169.1", vec!["idle"]);
+        let sandboxed = Agent {
+            session: Session {
+                harness: "codex".into(),
+                id: "thread-1".into(),
+            },
+            route: None,
+            reason: Some("no route to this Codex thread: Operation not permitted".into()),
+            process: None,
+            codex_home: Some(home.clone()),
+        };
+        page.live.attach(probed_here(sandboxed)).expect("attach");
+        daemon.join().expect("the fake daemon ends");
+        let agent = &page.status()["agent"];
+        assert_eq!(agent["route"], "codex-daemon", "{agent}");
+        assert!(agent["reason"].is_null(), "{agent}");
+        std::fs::remove_dir_all(home).expect("remove the fake home");
     }
 
     #[test]
@@ -2139,6 +2485,7 @@ mod tests {
                 route: Some(Route::Codex(route)),
                 reason: None,
                 process: None,
+                codex_home: None,
             })
             .expect("attach");
         assert_eq!(page.status()["agent"]["waiting"], true);

@@ -14,6 +14,7 @@ import {
   cuts,
   type DisplayRecord,
   drawRender,
+  renderCamera,
 } from '../../src/api/render-request.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
@@ -64,6 +65,32 @@ test('applyModelDisplay applies a model display', async () => {
     look.faintOpacity,
   );
   assert.equal((viewer.shown.find('cap')?.style() as { visible: boolean }).visible, false);
+});
+
+test("a render's clear after its model was removed only takes off the section and hidden edges", async () => {
+  const { viewer } = make();
+  const model = await viewer.load(
+    golf.export_transfer(new golf.Group('').with_part(golf.Part.cuboid(10, 10, 10)), 0.1, 15),
+  );
+  const part = model.children[0] as Instance;
+  const path = part.path;
+  const scene = applyRender(viewer, model, {
+    section: [[1, 0, 0, 0]],
+    show_hidden_edges: true,
+    faint: [part.name],
+  });
+  assert.equal((part.style() as { opacity: number }).opacity, look.faintOpacity);
+  assert.equal(viewer.sections.length, 1);
+  assert.equal(viewer.hiddenEdges, true);
+  await model.remove();
+  scene.clear();
+  assert.equal(viewer.sections.length, 0);
+  assert.equal(viewer.hiddenEdges, false);
+  assert.deepEqual(
+    viewer.styles.own({ model: model.name, path }),
+    {},
+    'no style of the gone model',
+  );
 });
 
 test('applyDisplay restyles once for many styled parts', async () => {
@@ -619,6 +646,30 @@ test('a named frame fits the projected part rather than its bounding sphere', as
   assert.ok(Math.abs(scene.camera('top').height - 83.33333333333333) < 1e-10);
 });
 
+test('renderCamera frames a render as its scene does, and changes nothing in the viewer', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'kept');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(100, 0, 0)), 'cut');
+  const kept = viewer.shown.find('kept') as Instance;
+  const cut = viewer.shown.find('cut') as Instance;
+  // The user's own styles and view, which a render must leave alone.
+  cut.style({ opacity: 0.4 });
+  const before = cameraState(viewer.camera);
+  const request = { hidden: ['cut'], size: [800, 600] };
+  for (const view of ['iso', 'top', [0, 0, -1]] as const) {
+    const camera = renderCamera(viewer, viewer.shown, request, view);
+    const scene = applyRender(viewer, viewer.shown, request);
+    assert.deepEqual(cameraState(camera), cameraState(scene.camera(view)));
+    scene.clear();
+  }
+  cut.style({ opacity: 0.4 });
+  renderCamera(viewer, viewer.shown, { ...request, show_hidden_edges: true, faint: ['kept'] });
+  assert.equal(cut.style()?.opacity, 0.4);
+  assert.equal(cut.style()?.visible, true);
+  assert.equal(kept.style()?.opacity, 1);
+  assert.deepEqual(cameraState(viewer.camera), before);
+});
+
 test('applyModelDisplay leaves a model without display unchanged', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
@@ -703,4 +754,55 @@ test("a render request with the script's styles draws them as the live page send
   scene.clear();
   assert.equal(gone.style()?.visible, true);
   assert.equal(ghost.style()?.opacity, 1);
+});
+
+test("a render request's clear puts back the styles and hidden edges a page had before", async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'kept');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(100, 0, 0)), 'gone');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(200, 0, 0)), 'ghost');
+  const [kept, gone, ghost] = ['kept', 'gone', 'ghost'].map(
+    (name) => viewer.shown.find(name) as Instance,
+  );
+  // The page's own styles: a colour and a hidden part of its own.
+  kept.style({ color: '#123456' });
+  gone.style({ visible: false, pickable: 'hidden' });
+  viewer.setHiddenEdges(true);
+  assert.equal(viewer.hiddenEdges, true);
+  const { min, max } = kept.bounds();
+  const scene = applyRender(viewer, viewer.shown, {
+    hidden: ['gone'],
+    faint: ['ghost'],
+    highlight: { kept: ['Face(1v1)'] },
+    section: [[1, 0, 0, (min[0] + max[0]) / 2]],
+    show_hidden_edges: false,
+  });
+  assert.equal(viewer.hiddenEdges, false);
+  assert.equal(viewer.sections.length, 1);
+  assert.equal(ghost.style()?.opacity, look.faintOpacity);
+  // Other code changes the faint part's opacity while the request shows.
+  ghost.style({ opacity: 0.5 });
+  scene.clear();
+  assert.equal(viewer.hiddenEdges, true, 'the hidden edges are drawn again');
+  assert.equal(viewer.sections.length, 0);
+  assert.equal(kept.style()?.color, '#123456', 'the page’s colour stays');
+  assert.equal(kept.style()?.side, 'front');
+  assert.equal(kept.faces('Face(1v1)').style()?.color, '#123456');
+  assert.equal(gone.style()?.visible, false, 'the part the page hid stays hidden');
+  assert.equal(gone.style()?.pickable, 'hidden');
+  assert.equal(ghost.style()?.opacity, 0.5, 'a change made since stays');
+});
+
+test('a capture puts back only the styles it set, and keeps a change made while it draws', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(100, 0, 0)), 'b');
+  const [a, b] = ['a', 'b'].map((name) => viewer.shown.find(name) as Instance);
+  a.style({ color: '#123456' });
+  const picture = viewer.capture({ style: [{ target: a, style: { color: '#ff0000' } }] });
+  // Other code styles a part while the picture is drawn: its change stays afterwards.
+  b.style({ opacity: 0.5 });
+  await picture;
+  assert.equal(a.style()?.color, '#123456', 'the capture’s colour goes');
+  assert.equal(b.style()?.opacity, 0.5, 'a style set during the capture stays');
 });

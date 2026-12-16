@@ -50,6 +50,7 @@ import { FaceIdPass, type IdDraw } from './face-ids.ts';
 import { GpuContext } from './gpu-context.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
+import { SCAN_KIND, scanUniforms } from './scan.ts';
 import { copySectionClip, sectionClip } from './section-clip.ts';
 import { SectionHandles } from './section-handles.ts';
 import {
@@ -70,6 +71,7 @@ import {
   SurfaceFrames,
 } from './surface-grid.ts';
 import { depthShader, depthSurface, ThicknessTargets } from './thickness.ts';
+import { UnderlayLayer } from './underlay.ts';
 import {
   DEFAULT_RENDER,
   DEPTH_CLEAR_ORDER,
@@ -78,6 +80,7 @@ import {
   renderKey,
   renderOrder,
   seeThroughOf,
+  setUnderlay,
   solidOf,
   surfaceMaterial,
   type ThicknessLook,
@@ -207,6 +210,20 @@ type Body = {
   /** Its materials and table of face surfaces, while the surface grid look is on. */
   grid?: { materials: GridMaterials; frames: SurfaceFrames; tints: GridTints };
   contourRevision: number;
+  /** Whether an inspect scan runs over some of its faces, which its see-through pass draws. */
+  scanThrough?: boolean;
+};
+
+/** What a scan sweeps over in one instance of a body (`Scene.startScan`). */
+export type ScanItem = {
+  model: string;
+  body: string;
+  /** The instance's place in the body's instances. */
+  instance: number;
+  /** The ids of the faces scanned; `null` for every face. */
+  faces: string[] | null;
+  /** The ids of the edges drawn in the band; `null` for every edge. */
+  edges: string[] | null;
 };
 
 const SIDES = { front: FrontSide, back: BackSide, double: DoubleSide } as const;
@@ -293,8 +310,19 @@ export class Scene {
   private depthClear: Mesh | undefined;
   /** Outlines round what shows of the instances that have one (`outlines.ts`). */
   private readonly outlines: Outlines;
+  private readonly underlay = new UnderlayLayer();
   /** The ground grid, drawn in the live view only (`grid.ts`). */
   private readonly grid = new Grid();
+  /** The band of a running scan, which every body's surfaces read (`scan.ts`). */
+  private readonly scan = scanUniforms();
+  /** The running scan's edges: a mesh for each instance scanned, placed as its instance's edges. */
+  private scanEdges: Array<{
+    mesh: EdgeMesh;
+    layer?: EdgeLayer;
+    key: string;
+    body: Body;
+    instance: number;
+  }> = [];
   /** Run before each draw and capture, with the camera and CSS viewport of that picture. */
   readonly beforeDraw: Array<
     (
@@ -442,6 +470,7 @@ export class Scene {
     const ratio = this.renderer.getPixelRatio();
     this.updateContours(this.camera);
     this.setEdgeResolution(this.width * ratio, this.height * ratio, ratio, this.camera);
+    this.scan.scanWidth.value = this.width * ratio;
     const paper = this.paper;
     const transparent = paper === 'transparent';
     if (!transparent) this.clearColor.set(paper);
@@ -453,13 +482,23 @@ export class Scene {
         before(this.camera, this.state, this.width, this.height);
     }
     this.prepareContourDepth(this.camera, bufferSize.x, bufferSize.y);
-    const outlines = this.outlineDraw();
-    if (outlines.groups.size > 0) {
-      const size = this.renderer.getDrawingBufferSize(new Vector2());
-      this.outlines.drawToScreen(this.camera, outlines, size.x, size.y);
-    } else {
-      this.outlines.release();
-      this.renderer.render(this.three, this.camera);
+    const underlaid = this.underlay.prepare(
+      this.renderer,
+      this.three,
+      this.camera,
+      bufferSize.x,
+      bufferSize.y,
+    );
+    try {
+      const outlines = this.outlineDraw();
+      if (outlines.groups.size > 0) {
+        this.outlines.drawToScreen(this.camera, outlines, bufferSize.x, bufferSize.y);
+      } else {
+        this.outlines.release();
+        this.renderer.render(this.three, this.camera);
+      }
+    } finally {
+      underlaid();
     }
     // A capture saves and sets the background colour, so it is always there between draws.
     this.three.background = this.clearColor;
@@ -761,6 +800,18 @@ export class Scene {
         }
       }
     }
+    for (const { mesh, key, body, instance } of this.scanEdges) {
+      // A body taken out, or an instance gone, during the scan draws no scan edges.
+      const placed = this.bodies.get(key) === body ? body.instances[instance] : undefined;
+      mesh.visible = placed?.edges.visible === true;
+      if (!placed) continue;
+      mesh.matrix.copy(placed.edges.matrix);
+      mesh.matrixWorldNeedsUpdate = true;
+      const u = mesh.material.uniforms;
+      u.resolution.value.set(width, height);
+      u.width.value = Math.max(3, 2 * placed.edgeStyle.strokeWidth * ratio);
+      u.depthOffset.value = depthOffset;
+    }
     for (const { mesh, width: px } of this.sections.outlineMeshes()) {
       const u = mesh.material.uniforms;
       u.resolution.value.set(width, height);
@@ -821,6 +872,7 @@ export class Scene {
     if (!body) {
       const buffers = new BodyBuffers();
       const styles = new StyleTexture(() => this.gpu.limits.maxTextureSize);
+      styles.scan = this.scan;
       const material = surfaceMaterial(
         DEFAULT_RENDER,
         () => styles,
@@ -1520,6 +1572,7 @@ export class Scene {
       disposeSurface(body.material);
       this.dropGrid(body);
       body.styles.dispose();
+      body.styles.scanTexture.dispose();
       this.bodies.delete(key);
       this.perspectiveBoundsStale = true;
       this.rebuildSections();
@@ -1563,13 +1616,19 @@ export class Scene {
     this.prepareSections();
     this.updateLookRanges(camera);
     this.updateThickness(camera, width, height);
-    // The grid is a tool of the live view, as the view cube is: not in a picture.
+    // The grid is a tool of the live view, as the view cube is: not in a picture. Nor is a scan.
     const grid = this.grid.mesh.visible;
     this.grid.mesh.visible = false;
     this.updateContours(camera);
     this.setEdgeResolution(width, height, ratio, camera);
     this.prepareContourDepth(camera, width, height);
+    const scanKind = this.scan.scanKind.value;
+    const scanShown = this.scanEdges.map(({ mesh }) => mesh.visible);
+    this.scan.scanKind.value = 0;
+    for (const { mesh } of this.scanEdges) mesh.visible = false;
+    let underlaid = () => {};
     try {
+      underlaid = this.underlay.prepare(this.renderer, this.three, camera, width, height);
       const outlines = this.outlineDraw();
       if (outlines.groups.size === 0) {
         this.renderer.setRenderTarget(target);
@@ -1580,8 +1639,77 @@ export class Scene {
       this.outlines.drawToTarget(camera, outlines, target, width, height, ratio);
       return { picture: target, dispose: () => {} };
     } finally {
+      underlaid();
       this.grid.mesh.visible = grid;
+      this.scan.scanKind.value = scanKind;
+      this.scanEdges.forEach(({ mesh }, i) => {
+        mesh.visible = scanShown[i];
+      });
     }
+  }
+
+  /**
+   * Starts a scan (`viewer.scan`) over these instances' faces and edges, its line at the view's
+   * left side; a running scan ends first. `edgeColor` is the colour of the edges in its band.
+   */
+  startScan(kind: keyof typeof SCAN_KIND, items: readonly ScanItem[], edgeColor: string): void {
+    this.endScan();
+    const rows = new Map<Body, Map<number, Set<number> | 'all'>>();
+    for (const item of items) {
+      const key = bodyKey(item.model, item.body);
+      const body = this.bodies.get(key);
+      if (!body?.instances[item.instance]) continue;
+      const faces = body.buffers.faces();
+      const bodyRows = rows.get(body) ?? new Map<number, Set<number> | 'all'>();
+      rows.set(body, bodyRows);
+      const had = bodyRows.get(item.instance);
+      if (item.faces === null || had === 'all') bodyRows.set(item.instance, 'all');
+      else {
+        const set = had ?? new Set<number>();
+        for (const id of item.faces) if (faces.has(id)) set.add(body.buffers.faceIndexOf(id));
+        bodyRows.set(item.instance, set);
+      }
+      const layer = item.edges === null ? undefined : body.edges.subset(new Set(item.edges));
+      const mesh = (layer ?? body.edges).scanMesh(this.scan, edgeColor, kind === 'inspect');
+      const clip = this.sections.edgeClip(body.model);
+      sectionClip(mesh.material, clip);
+      mesh.material.visible = !this.sections.hides(body.model);
+      this.scanEdges.push({ mesh, layer, key, body, instance: item.instance });
+      this.three.add(mesh);
+    }
+    for (const [body, bodyRows] of rows) {
+      body.styles.setScan(bodyRows);
+      body.scanThrough = kind === 'inspect';
+      this.updateTransparency(body);
+    }
+    this.scan.scanKind.value = SCAN_KIND[kind];
+    this.scan.scanPosition.value = 0;
+    this.redraw();
+  }
+
+  /** Moves the running scan's line, as a share of the view's width from its left side. */
+  moveScan(position: number): void {
+    this.scan.scanPosition.value = position;
+    this.redraw();
+  }
+
+  /** Ends the running scan, if any, and draws everything as it was. */
+  endScan(): void {
+    this.scan.scanKind.value = 0;
+    const scanned = new Map(this.scanEdges.map((e) => [e.body, e.key]));
+    for (const [body, key] of scanned) {
+      body.scanThrough = false;
+      if (this.bodies.get(key) !== body) continue;
+      body.styles.setScan(null);
+      this.updateTransparency(body);
+    }
+    for (const { mesh, layer } of this.scanEdges) {
+      this.three.remove(mesh);
+      mesh.material.dispose();
+      layer?.dispose();
+    }
+    this.scanEdges = [];
+    this.redraw();
   }
 
   /** The meshes to outline by colour, and the bodies' surfaces, which alone can hide an outline. */
@@ -1863,9 +1991,11 @@ export class Scene {
 
   /** Stops drawing and frees the GPU's memory. */
   dispose(): void {
+    this.endScan();
     cancelAnimationFrame(this.frame);
     this.observer?.disconnect();
     this.sections.dispose();
+    this.underlay.dispose();
     this.contourIds.dispose();
     this.outlines.dispose();
     this.grid.dispose();
@@ -2003,6 +2133,9 @@ export class Scene {
         draw.mesh.material.transparent = draw.preview || depth !== 'normal';
         draw.mesh.material.depthWrite = !draw.preview && depth !== 'xray';
         draw.hidden.material.depthTest = true;
+        // An underlay's contours draw under everything, as its surface does.
+        for (const mesh of [draw.mesh, draw.hidden])
+          setUnderlay(mesh.material, depth === 'underlay' && !draw.preview);
       }
       for (const [mesh, order] of lines) {
         const hidden = mesh === instance.hiddenEdges;
@@ -2022,6 +2155,8 @@ export class Scene {
         mesh.material.depthTest = tube
           ? depth !== 'xray' && !style.showThrough
           : depth !== 'xray' || hidden;
+        // An underlay's edges draw under everything, as its surface does.
+        setUnderlay(mesh.material, depth === 'underlay');
       }
     }
   }
@@ -2249,7 +2384,7 @@ export class Scene {
    * faces draw (`StyleTexture.sides`); the shader leaves out the side each face does not.
    */
   private updateTransparency(body: Body): void {
-    const split = body.styles.transparent;
+    const split = body.styles.transparent || body.scanThrough === true;
     const side = SIDES[body.styles.sides];
     for (const [object, solid] of [
       [body.object, body.base] as const,

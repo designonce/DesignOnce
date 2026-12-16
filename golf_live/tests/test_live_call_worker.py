@@ -64,77 +64,40 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(context["catalog"]["models"], {})
         self.assertNotIn("current", context)
 
-    def test_message_and_close_help_name_their_json_fields(self):
-        fields = {
-            "message": ("message", "title", "presentation", "links"),
-            "close": ("summary", "history_summary", "presentation", "links", "questions", "text", "options"),
-        }
-        for command, names in fields.items():
+    def test_message_and_close_are_not_commands(self):
+        for command in ("message", "close"):
             with self.subTest(command=command):
                 done = subprocess.run([GOLF, "live", command, "--help"], capture_output=True, text=True, timeout=30)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                for name in names:
-                    self.assertIn(name, done.stdout)
-                self.assertIn("Example:", done.stdout)
-                if command == "message":
-                    self.assertIn("Commands", done.stdout)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
 
-    def test_title_on_an_open_thread_is_reported_by_message(self):
-        note = self.root / "note.json"
-        note.write_text(json.dumps({"message": "First", "title": "Original"}))
-        opened, code, stderr = self.golf("live", "message", str(note))
-        self.assertEqual(code, 0, (opened, stderr))
-        self.assertEqual(opened, {"thread": 0, "note": False, "viewer_connected": False})
-        note.write_text(json.dumps({"message": "Next", "title": "Replacement"}))
-        reply, code, stderr = self.golf("live", "message", str(note))
-        self.assertEqual(code, 0, (reply, stderr))
-        self.assertEqual(reply["warnings"], ["the thread is already open; title ignored"])
-        self.assertEqual(self.state()["threads"][0]["title"], "Original")
-
-    def test_first_title_after_a_command_names_the_thread_on_the_page(self):
+    def test_a_command_is_one_activity_with_no_thread(self):
         outcome, code, stderr = self.golf("build")
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(outcome["live"]["thread"], 0)
-        self.assertIn("golf live message", outcome["live"]["reminder"])
-        self.assertIn("Commands", outcome["live"]["reminder"])
-        self.assertEqual(self.state()["threads"][0]["title"], "Commands")
-        note = self.root / "note.json"
-        note.write_text(json.dumps({"message": "Checking the plate", "title": "Plate"}))
-        reply, code, stderr = self.golf("live", "message", str(note))
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(reply, {"thread": 0, "note": True})
-        thread = self.state()["threads"][0]
-        self.assertEqual(thread["title"], "Plate")
-        self.assertEqual(thread["activity"][0]["tool"], "build")
-        self.assertEqual(thread["activity"][1]["arguments"]["message"], "Checking the plate")
-        self.assertIn("thread_updated", [event.get("type") for event in self.progress()])
-        note.write_text(json.dumps({"message": "Again", "title": "Ignored"}))
-        reply, code, stderr = self.golf("live", "message", str(note))
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(reply["warnings"], ["the thread is already open; title ignored"])
-
-    def test_close_reply_does_not_include_run_history(self):
-        outcome, code, stderr = self.golf("build")
-        self.assertEqual(code, 0, stderr)
-        summary = self.root / "close.json"
-        summary.write_text(json.dumps({"summary": "Done", "questions": [{"text": "Keep it?"}]}))
-        reply, code, stderr = self.golf("live", "close", str(summary))
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(reply, {"thread": 0, "questions": [0], "viewer_connected": False, "warnings": []})
-        self.assertEqual(self.state()["threads"][0]["activity"][0]["tool"], "build")
+        self.assertNotIn("live", outcome)
+        state = self.state()
+        self.assertNotIn("threads", state)
+        self.assertEqual([(a["id"], a["tool"]) for a in state["activities"]], [(0, "build")])
+        kinds = {event.get("type") for event in self.progress()}
+        self.assertFalse(kinds & {"thread_opened", "thread_updated", "note_added", "agent_status"}, kinds)
 
     def test_page_uses_the_root_url_and_keeps_existing_links(self):
         endpoint = self.endpoint()
         authority = f"127.0.0.1:{endpoint['port']}"
         self.assertEqual(self.opened["url"], f"http://{authority}/")
-        self.assertEqual(self.opened["full_page_url"], f"http://{authority}/live.html")
-        for path in ("/", "/live.html", f"/{endpoint['token']}/live.html"):
+        self.assertNotIn("full_page_url", self.opened)
+        for path in ("/", f"/{endpoint['token']}/"):
             with closing(http.client.HTTPConnection("127.0.0.1", endpoint["port"], timeout=5)) as connection:
                 connection.request("GET", path)
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200, path)
-                self.assertIn(b"stage.js" if path == "/" else b'src="live.js"', response.read())
-        for path in ("/live.js", "/live.css", "/golf-feed.js", "/state"):
+                self.assertIn(b"stage.js", response.read())
+        # The stage is the only page.
+        with closing(http.client.HTTPConnection("127.0.0.1", endpoint["port"], timeout=5)) as connection:
+            connection.request("GET", "/live.html")
+            response = connection.getresponse()
+            response.read()
+            self.assertEqual(response.status, 404)
+        for path in ("/history.js", "/follow.js", "/golf-feed.js", "/state"):
             with closing(http.client.HTTPConnection("127.0.0.1", endpoint["port"], timeout=5)) as connection:
                 connection.request("GET", path)
                 response = connection.getresponse()
@@ -175,10 +138,8 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(inspected["model_fingerprint"], built["fingerprint"])
 
-        self.assertIn("live", inspected, inspected)
-        thread = self.state()["threads"][inspected["live"]["thread"]]
-        entry = thread["activity"][-1]
-        self.assertEqual(entry["tool"], "inspect", thread)
+        entry = self.state()["activities"][-1]
+        self.assertEqual(entry["tool"], "inspect", entry)
         self.assertEqual(
             entry["result"],
             {
@@ -195,7 +156,7 @@ class LiveCallWorker(LiveCallBase):
         exported, code, stderr = self.golf("export", "step", "--model", built["model"], "--out", str(output))
         self.assertEqual(code, 0, stderr)
         self.assertTrue(output.is_file())
-        entry = self.state()["threads"][exported["live"]["thread"]]["activity"][-1]
+        entry = self.state()["activities"][-1]
         self.assertEqual(entry["tool"], "export")
         self.assertEqual(entry["result"], {"artifact": built["artifact"], "fingerprint": built["fingerprint"]})
         self.assertEqual(entry["arguments"]["format"], "step")
@@ -219,7 +180,7 @@ class LiveCallWorker(LiveCallBase):
             timeout=60,
         )
         self.assertNotEqual(missing.returncode, 0)
-        renders = [a for t in self.state()["threads"] for a in t["activity"] if a["tool"] == "render"]
+        renders = [a for a in self.state()["activities"] if a["tool"] == "render"]
         self.assertEqual([a["error"] for a in renders], [False, True])
         self.assertEqual(
             renders[0]["result"],
@@ -292,7 +253,7 @@ class LiveCallWorker(LiveCallBase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("missing", missing.stderr)
             self.assert_saved_model(built)
-        entries = [entry for thread in self.state()["threads"] for entry in thread["activity"]]
+        entries = self.state()["activities"]
         self.assertEqual(
             [(e["tool"], e["error"]) for e in entries], [("build", False), ("build", True), ("build", True)]
         )
@@ -557,7 +518,7 @@ class LiveCallWorker(LiveCallBase):
             paths.append(Path(reply["report"]))
             self.assertEqual(json.loads(paths[-1].read_bytes()), {"note": note, "material": "aluminium"})
         self.assertEqual(paths[0], paths[1])
-        entries = [a for t in self.state()["threads"] for a in t["activity"] if a["tool"] == "analyse"]
+        entries = [a for a in self.state()["activities"] if a["tool"] == "analyse"]
         self.assertEqual([a["result"] for a in entries], [{"inputs": {"model": built["fingerprint"]}}] * 2)
 
     def test_named_models_remain_independently_readable_after_rebuild_and_restart(self):

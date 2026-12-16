@@ -8,20 +8,12 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { openFeed, UnavailableSiteAsset } from '../../examples/golf-feed.js';
 
-const version = {
-  version: 2,
-  label: 'Bracket',
-  status: 'ok',
-  parameters: { width: { from: 2, to: 3 } },
-  parts: [{ name: 'plate', volume: { from: 4, to: 5 }, size: { from: [1, 2, 3], to: [2, 2, 3] } }],
-  diff: { added: 2, removed: 1, common: 3, net: 1 },
-};
-const thread = { id: 1, message: 'Built a bracket', activity: [], questions: [] };
+const item = { id: 0, tool: 'build', started: 1, about: 'Built a bracket' };
 const record = (id: number, type: string, data: object) => ({ id, schema: 1, type, data });
 const records = [
-  record(1, 'state_changed', { threads: [], current_version: null }),
-  record(2, 'thread_opened', thread),
-  record(3, 'version_changed', version),
+  record(1, 'state_changed', { activities: [] }),
+  record(2, 'activity_started', { activity: item }),
+  record(3, 'activity_phase', { activity: 0, phase: 'script' }),
   record(4, 'content_posted', { name: 'findings', version: 2, value: { text: 'Fits' } }),
 ];
 const json = (value: object) =>
@@ -83,9 +75,8 @@ test('feed_gives_same_state_on_three_hosts and feed_applies_posts', async () => 
     };
     globalThis.fetch = async (input) => {
       const url = String(input);
-      if (url.endsWith('/state'))
-        return json({ threads: [], progress_id: 0, current_version: null });
-      if (url.endsWith('/api/events?from=latest_snapshot'))
+      if (url.endsWith('/state')) return json({ activities: [], progress_id: 0 });
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
         return json({
           events: records.map((r, i) => ({ ...r, id: `run:p:${r.id}`, cursor: i + 1 })),
           has_more: false,
@@ -102,9 +93,8 @@ test('feed_gives_same_state_on_three_hosts and feed_applies_posts', async () => 
     for (const feed of [local, site, artifact]) {
       if (feed === local)
         for (const r of records) stream.listeners.get('progress')({ data: JSON.stringify(r) });
-      assert.equal(feed.state.current_version, 2);
-      assert.deepEqual(feed.state.versions[0], version);
-      assert.equal(feed.state.threads[0].message, 'Built a bracket');
+      assert.equal(feed.state.activities[0].about, 'Built a bracket');
+      assert.equal(feed.state.activities[0].phase, 'script');
       assert.deepEqual(feed.state.posts.get('findings:2'), { value: { text: 'Fits' }, version: 2 });
       feed.close();
     }
@@ -123,7 +113,7 @@ test('unknown_record_type_is_ignored, gap_sets_missing, and feed_applies_posts c
   try {
     globalThis.fetch = async () => {
       requests++;
-      return json({ threads: [], progress_id: 0 });
+      return json({ activities: [], progress_id: 0 });
     };
     (globalThis as any).EventSource = class {
       static OPEN = 1;
@@ -144,7 +134,7 @@ test('unknown_record_type_is_ignored, gap_sets_missing, and feed_applies_posts c
     assert.equal(requests, 1, 'unknown records do not reload the snapshot');
     send(record(3, 'content_posted', { name: 'note', cleared: true }));
     assert.equal(feed.state.posts.size, 0);
-    send(record(5, 'version_changed', version));
+    send(record(5, 'activity_started', { activity: item }));
     assert.equal(feed.status.missing, true);
     feed.close();
   } finally {
@@ -160,17 +150,17 @@ test('a saved Site snapshot stays visible until the Worker catches up', async ()
     globalThis.fetch = async (input) => {
       const url = String(input);
       if (url.endsWith('/state.json'))
-        return json({ threads: [{ ...thread, message: 'Saved' }], progress_id: 5 });
+        return json({ activities: [{ ...item, about: 'Saved' }], progress_id: 5 });
       if (url.includes('/api/events?from=latest_snapshot'))
         return json({
           events: [
             {
-              ...record(1, 'state_changed', { threads: [], progress_id: 1 }),
+              ...record(1, 'state_changed', { activities: [], progress_id: 1 }),
               id: 'run:p:1',
               cursor: 1,
             },
             {
-              ...record(2, 'thread_opened', { ...thread, message: 'Old' }),
+              ...record(2, 'activity_started', { activity: { ...item, about: 'Old' } }),
               id: 'run:p:2',
               cursor: 2,
             },
@@ -182,7 +172,7 @@ test('a saved Site snapshot stays visible until the Worker catches up', async ()
           events: latest
             ? [
                 {
-                  ...record(6, 'thread_updated', { ...thread, message: 'New' }),
+                  ...record(6, 'activity_updated', { activity: { ...item, about: 'New' } }),
                   id: 'run:p:6',
                   cursor: 3,
                 },
@@ -193,14 +183,14 @@ test('a saved Site snapshot stays visible until the Worker catches up', async ()
       throw Error(`unexpected URL ${url}`);
     };
     const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
-    assert.equal(feed.state.threads[0].message, 'Saved');
+    assert.equal(feed.state.activities[0].about, 'Saved');
     assert.equal(feed.status.kind, 'not-live');
     latest = true;
     // A missing record requires a fresh checkpoint, not a claim that the Worker is current.
     await (feed as any).sitePoll();
     assert.equal(feed.status.missing, true);
     assert.equal(feed.status.kind, 'catching-up');
-    assert.equal(feed.state.threads[0].message, 'Saved');
+    assert.equal(feed.state.activities[0].about, 'Saved');
     feed.close();
   } finally {
     globalThis.fetch = oldFetch;
@@ -222,7 +212,7 @@ test('Site seed from a new generation replaces old state', async () => {
               id: 'old:seed:1',
               schema: 1,
               type: 'state_changed',
-              data: { threads: [thread], progress_id: 1 },
+              data: { activities: [item], progress_id: 1 },
             },
           ],
           has_more: false,
@@ -236,7 +226,7 @@ test('Site seed from a new generation replaces old state', async () => {
                   id: 'new:seed:1',
                   schema: 1,
                   type: 'state_changed',
-                  data: { threads: [{ ...thread, message: 'New run' }], progress_id: 1 },
+                  data: { activities: [{ ...item, about: 'New run' }], progress_id: 1 },
                 },
               ]
             : [],
@@ -248,8 +238,8 @@ test('Site seed from a new generation replaces old state', async () => {
     next = true;
     await (feed as any).sitePoll();
     assert.equal(feed.state.generation, 'new');
-    assert.equal(feed.state.threads.length, 1);
-    assert.equal(feed.state.threads[0].message, 'New run');
+    assert.equal(feed.state.activities.length, 1);
+    assert.equal(feed.state.activities[0].about, 'New run');
     feed.close();
   } finally {
     globalThis.fetch = oldFetch;
@@ -266,7 +256,7 @@ test('site_subfolder_finds_endpoints', async () => {
     };
     const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
     await wait(() => urls.some((url) => url.includes('/api/events')));
-    assert.ok(urls.includes('https://example.test/api/events?from=latest_snapshot'));
+    assert.ok(urls.includes('https://example.test/api/events?from=latest_snapshot&page=1'));
     assert.ok(!urls.some((url) => url.includes('/parts/review/api/')));
     feed.close();
   } finally {
@@ -338,7 +328,7 @@ test('Site model checks the content-addressed blob digest', async () => {
                 id: 'run:seed:1',
                 schema: 1,
                 type: 'state_changed',
-                data: { threads: [], progress_id: 1, blobs: { models: { 1: digest } } },
+                data: { activities: [], progress_id: 1, blobs: { models: { 1: digest } } },
               },
             ],
             has_more: false,
@@ -368,7 +358,7 @@ test('Site model asset failures can be retried without another event', async () 
         events: [
           {
             ...artifactRecord(1, 'state_changed', {
-              threads: [],
+              activities: [],
               blobs: { models: { 1: digest } },
             }),
             cursor: 1,
@@ -399,15 +389,15 @@ test('signed_out_status_and_snapshot', async () => {
     (globalThis as any).claude = { use: async () => null };
     globalThis.fetch = async () =>
       json({
-        threads: [{ ...thread, title: 'Offline', activity: [{ id: 1, tool: 'run', finished: 1 }] }],
+        activities: [{ ...item, about: 'Offline', finished: 2 }],
         progress_id: 1,
         made: 42,
       });
     const feed = await openFeed({ host: 'artifact', base: 'https://example.test/' });
     assert.equal(feed.status.kind, 'signed-out');
     assert.equal(feed.status.snapshotMadeAt, 42);
-    assert.equal(feed.state.threads[0].title, 'Offline');
-    assert.equal(feed.state.threads[0].activity.length, 1);
+    assert.equal(feed.state.activities[0].about, 'Offline');
+    assert.equal(feed.state.activities.length, 1);
     await assert.rejects(feed.model(1), /not available/);
     feed.close();
   } finally {
@@ -492,39 +482,39 @@ test('artifact records apply once, report gaps and missing updates, then replace
       if (change.type !== 'status') changes++;
     });
     const first = artifactDoc('1', [
-      artifactRecord(1, 'state_changed', { threads: [], current_version: null }),
-      artifactRecord(2, 'thread_opened', { id: 1, title: 'Old', activity: [], questions: [] }),
-      artifactRecord(3, 'activity_finished', { thread: 1, activity: { id: 1, finished: 1 } }),
+      artifactRecord(1, 'state_changed', { activities: [] }),
+      artifactRecord(2, 'activity_started', { activity: { id: 0, about: 'Old' } }),
+      artifactRecord(3, 'activity_finished', { activity: { id: 1, finished: 1 } }),
     ]);
     await send(first);
-    assert.equal(feed.state.threads[0].activity.length, 1);
+    assert.equal(feed.state.activities.length, 2);
     const applied = changes;
     await send(
       first,
       artifactDoc('2', [
-        artifactRecord(3, 'activity_finished', { thread: 1, activity: { id: 1, finished: 1 } }),
+        artifactRecord(3, 'activity_finished', { activity: { id: 1, finished: 1 } }),
       ]),
     );
     assert.equal(changes, applied, 'a duplicate send cannot replay progress');
-    assert.equal(feed.state.threads[0].activity.length, 1);
-    const gap = artifactDoc('3', [artifactRecord(7, 'version_changed', { version: 1 })]);
+    assert.equal(feed.state.activities.length, 2);
+    const gap = artifactDoc('3', [
+      artifactRecord(7, 'activity_phase', { activity: 0, phase: 'script' }),
+    ]);
     await send(first, gap);
     assert.equal(feed.status.missing, true);
-    const checkpoint = artifactDoc('4', [
-      artifactRecord(8, 'state_changed', { threads: [], current_version: null }),
-    ]);
+    const checkpoint = artifactDoc('4', [artifactRecord(8, 'state_changed', { activities: [] })]);
     await send(first, gap, checkpoint);
     assert.equal(feed.status.missing, false);
     const omitted = artifactDoc('4a', [
       artifactRecord(9, 'record_omitted', {
-        original_type: 'note_added',
+        original_type: 'activity_started',
         reason: 'too large',
       }),
     ]);
     await send(first, gap, checkpoint, omitted);
     assert.equal(feed.status.missing, true);
     const truncated = artifactDoc('4b', [
-      artifactRecord(10, 'state_changed', { threads: [], current_version: null, truncated: true }),
+      artifactRecord(10, 'state_changed', { activities: [], truncated: true }),
     ]);
     await send(first, gap, checkpoint, omitted, truncated);
     assert.equal(feed.status.missing, true);
@@ -532,21 +522,11 @@ test('artifact records apply once, report gaps and missing updates, then replace
       first,
       artifactDoc(
         '5',
-        [
-          artifactRecord(
-            1,
-            'state_changed',
-            {
-              threads: [{ id: 1, title: 'New', activity: [], questions: [] }],
-              current_version: 1,
-            },
-            'h',
-          ),
-        ],
+        [artifactRecord(1, 'state_changed', { activities: [{ id: 0, about: 'New' }] }, 'h')],
         'h',
       ),
     );
-    assert.equal(feed.state.threads[0].title, 'New');
+    assert.equal(feed.state.activities[0].about, 'New');
     assert.equal(feed.state.progress_id, 1);
     assert.equal(feed.status.missing, false);
     assert.equal((feed as any).previous, true);
@@ -556,24 +536,16 @@ test('artifact records apply once, report gaps and missing updates, then replace
 test('a late frozen checkpoint is replayed before later artifact progress', async () => {
   await withArtifact(async (feed, send) => {
     const later = artifactDoc('2', [
-      artifactRecord(3, 'thread_opened', {
-        id: 2,
-        title: 'New',
-        activity: [],
-        questions: [],
-      }),
+      artifactRecord(3, 'activity_started', { activity: { id: 1, about: 'New' } }),
     ]);
     await send(later);
     assert.equal(feed.status.missing, true);
     const checkpoint = artifactDoc('1', [
-      artifactRecord(2, 'state_changed', {
-        threads: [{ id: 1, title: 'Old', activity: [], questions: [] }],
-        current_version: null,
-      }),
+      artifactRecord(2, 'state_changed', { activities: [{ id: 0, about: 'Old' }] }),
     ]);
     await send(later, checkpoint);
     assert.deepEqual(
-      feed.state.threads.map((item: any) => item.title),
+      feed.state.activities.map((item: any) => item.about),
       ['Old', 'New'],
     );
     assert.equal(feed.state.progress_id, 3);
@@ -581,51 +553,43 @@ test('a late frozen checkpoint is replayed before later artifact progress', asyn
   });
 });
 
-test('a late frozen thread opening replays an earlier rejected activity only once', async () => {
+test('a late frozen activity start replays an earlier rejected phase only once', async () => {
   await withArtifact(async (feed, send) => {
-    const activity = artifactDoc('2', [
-      artifactRecord(2, 'activity_finished', {
-        thread: 1,
-        activity: { id: 5, finished: 1 },
-      }),
+    const phase = artifactDoc('2', [
+      artifactRecord(2, 'activity_phase', { activity: 5, phase: 'script' }),
     ]);
-    await send(activity);
-    const thread = artifactDoc('1', [
-      artifactRecord(1, 'thread_opened', {
-        id: 1,
-        title: 'Ready',
-        activity: [],
-        questions: [],
-      }),
+    await send(phase);
+    const started = artifactDoc('1', [
+      artifactRecord(1, 'activity_started', { activity: { id: 5, about: 'Ready' } }),
     ]);
-    await send(activity, thread);
-    assert.equal(feed.state.threads[0].activity[0].id, 5);
+    await send(phase, started);
+    assert.equal(feed.state.activities[0].phase, 'script');
     let changes = 0;
     feed.subscribe(() => changes++);
-    await send(activity, thread);
+    await send(phase, started);
     assert.equal(changes, 1, 'unchanged snapshots only notify status, not progress');
-    assert.equal(feed.state.threads[0].activity.length, 1);
+    assert.equal(feed.state.activities.length, 1);
   });
 });
 
 test('a corrected frozen asset retries without replaying progress', async () => {
   await withArtifact(async (feed, send) => {
     const entries = (asset: string) => [
-      artifactRecord(1, 'thread_opened', { id: 1, title: 'Once', activity: [], questions: [] }),
+      artifactRecord(1, 'activity_started', { activity: { id: 0, about: 'Once' } }),
       artifactRecord(2, 'blob_registered', { kind: 'model', version: 3, asset }),
     ];
     await send(artifactDoc('1', entries('@upload:0')));
     let progress = 0;
     const retried: unknown[] = [];
     feed.subscribe((_, change) => {
-      if (change.type === 'thread_opened') progress++;
+      if (change.type === 'activity_started') progress++;
       if (change.type === 'blob_registered') retried.push(change.data?.version);
     });
     await send(artifactDoc('1', entries('asset-3')));
     assert.equal((feed as any).blobs.models.get('3').asset, 'asset-3');
     assert.deepEqual(retried, [3]);
     assert.equal(progress, 0);
-    assert.equal(feed.state.threads.length, 1);
+    assert.equal(feed.state.activities.length, 1);
   });
 });
 
@@ -671,32 +635,26 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
   let recovery = false;
   let failure = true;
   const requests: string[] = [];
-  const digest = sha(new TextEncoder().encode(JSON.stringify({ version: 3 })));
+  const digest = sha(new TextEncoder().encode(JSON.stringify({ activity: 0, phase: 'solve' })));
   try {
     (globalThis as any).__liveClock = { setTimeout: () => 1, clearTimeout() {} };
     globalThis.fetch = async (input) => {
       const url = String(input);
       requests.push(url);
       if (url.endsWith('/state.json'))
-        return json({ threads: [{ ...thread, title: 'Snapshot' }], progress_id: 5 });
-      if (url.endsWith('/api/events?from=latest_snapshot'))
+        return json({ activities: [{ ...item, about: 'Snapshot' }], progress_id: 5 });
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
         return json({
           events: [
             {
-              ...artifactRecord(1, 'state_changed', {
-                threads: [],
-                current_version: null,
-              }),
+              ...artifactRecord(1, 'state_changed', { activities: [] }),
               cursor: 1,
             },
             {
-              ...artifactRecord(2, 'thread_opened', {
-                ...thread,
-                title: 'Plate',
-              }),
+              ...artifactRecord(2, 'activity_started', { activity: { ...item, about: 'Plate' } }),
               cursor: 2,
             },
-            { ...artifactRecord(3, 'version_changed', { version: 2 }), cursor: 3 },
+            { ...artifactRecord(3, 'activity_phase', { activity: 0, phase: 'script' }), cursor: 3 },
             {
               ...artifactRecord(4, 'content_posted', {
                 name: 'note',
@@ -707,12 +665,12 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
           ],
           has_more: false,
         });
-      if (url.endsWith('/api/events?after=4'))
+      if (url.endsWith('/api/events?after=4&page=1'))
         return json({
           events: recovery
             ? [
                 {
-                  ...artifactRecord(5, 'version_changed', { event_data_sha256: digest }),
+                  ...artifactRecord(5, 'activity_phase', { event_data_sha256: digest }),
                   cursor: 5,
                 },
               ]
@@ -721,27 +679,27 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
         });
       if (url.endsWith(`/api/blobs/${digest}`)) {
         if (failure) return new Response('', { status: 503 });
-        return json({ version: 3 });
+        return json({ activity: 0, phase: 'solve' });
       }
       throw Error(`unexpected URL ${url}`);
     };
     const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
     try {
-      assert.equal(feed.state.threads[0].title, 'Snapshot');
+      assert.equal(feed.state.activities[0].about, 'Snapshot');
       assert.equal(feed.status.kind, 'not-live');
       recovery = true;
       await assert.rejects((feed as any).sitePoll(), /503/);
       assert.equal((feed as any).cursor, 4);
       failure = false;
       await (feed as any).sitePoll();
-      assert.equal(feed.state.threads[0].title, 'Plate');
-      assert.equal(feed.state.current_version, 3);
+      assert.equal(feed.state.activities[0].about, 'Plate');
+      assert.equal(feed.state.activities[0].phase, 'solve');
       assert.equal(feed.state.posts.get('note')?.value, 'live');
       assert.equal(feed.status.kind, 'live');
       const before = feed.state.progress_id;
       await (feed as any).siteSnapshot();
       assert.equal(feed.state.progress_id, before);
-      assert.equal(requests.filter((url) => url.endsWith('/api/events?after=4')).length, 2);
+      assert.equal(requests.filter((url) => url.endsWith('/api/events?after=4&page=1')).length, 2);
     } finally {
       feed.close();
     }
@@ -751,7 +709,7 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
   }
 });
 
-test('local feed applies numbered activity and answers once; gaps and resets reload the snapshot', async () => {
+test('local feed applies numbered activity once; gaps and resets reload the snapshot', async () => {
   const oldFetch = globalThis.fetch;
   const oldEventSource = (globalThis as any).EventSource;
   const streams: any[] = [];
@@ -761,8 +719,7 @@ test('local feed applies numbered activity and answers once; gaps and resets rel
       reloads++;
       return json({
         progress_id: reloads === 1 ? 10 : 20,
-        threads: [{ id: 1, activity: [], questions: [{ answer: null }] }],
-        events: [],
+        activities: [],
       });
     };
     (globalThis as any).EventSource = class {
@@ -788,30 +745,34 @@ test('local feed applies numbered activity and answers once; gaps and resets rel
     try {
       const progress = (id: number, type: string, data: object) =>
         streams.at(-1).send('progress', record(id, type, data));
-      progress(11, 'activity_started', { thread: 1, activity: { id: 2 } });
-      progress(12, 'activity_phase', { thread: 1, activity: 2, phase: 'Solving' });
-      progress(12, 'activity_phase', { thread: 1, activity: 2, phase: 'duplicate' });
-      assert.equal(feed.state.threads[0].activity[0].phase, 'Solving');
-      progress(13, 'activity_finished', { thread: 1, activity: { id: 2, finished: 1 } });
-      progress(14, 'activity_updated', { thread: 1, activity: { id: 2, finished: 2 } });
-      assert.equal(feed.state.threads[0].activity.length, 1);
-      assert.equal(feed.state.threads[0].activity[0].phase, null);
-      progress(15, 'agent_event_changed', { id: 'ev-1', text: 'sent' });
-      progress(16, 'agent_event_changed', { id: 'ev-1', text: 'read' });
-      assert.equal(feed.state.events.length, 1);
-      assert.equal(feed.state.events[0].text, 'read');
-      progress(17, 'question_answered', { thread: 1, question: 0, answer: 'yes' });
-      assert.equal(feed.state.threads[0].questions[0].answer, 'yes');
-      progress(18, 'thread_closed', {
-        id: 1,
-        activity: feed.state.threads[0].activity,
-        questions: [{ answer: 'yes' }],
+      progress(11, 'activity_started', { activity: { id: 2 } });
+      progress(12, 'activity_phase', { activity: 2, phase: 'Solving' });
+      progress(12, 'activity_phase', { activity: 2, phase: 'duplicate' });
+      assert.equal(feed.state.activities[0].phase, 'Solving');
+      // A step sends only the targets that changed; each replaces the one of its name.
+      const queued = { target: 'leg', state: 'queued' };
+      progress(13, 'activity_targets', {
+        activity: 2,
+        targets: [queued, { ...queued, target: 'top' }],
       });
-      assert.equal(feed.state.threads.length, 1);
+      progress(14, 'activity_targets', {
+        activity: 2,
+        targets: [{ target: 'top', state: 'built' }],
+      });
+      assert.deepEqual(
+        feed.state.activities[0].targets?.map((t: any) => `${t.target} ${t.state}`),
+        ['leg queued', 'top built'],
+      );
+      progress(15, 'activity_finished', { activity: { id: 2, finished: 1 } });
+      progress(16, 'activity_updated', { activity: { id: 2, finished: 2 } });
+      assert.equal(feed.state.activities.length, 1);
+      assert.equal(feed.state.activities[0].phase, null);
+      progress(17, 'activity_targets', { activity: 2, targets: [queued] });
+      assert.equal(feed.state.activities[0].targets, undefined, 'a finished run keeps its record');
       streams.at(-1).send('progress', { type: 'viewer_status', data: { viewer_connected: false } });
       assert.equal(feed.state.viewer_connected, false);
       assert.equal(reloads, 1);
-      progress(20, 'version_changed', { version: 4 });
+      progress(20, 'activity_started', { activity: { id: 3 } });
       await wait(() => reloads === 2 && streams.length === 2);
       assert.equal(feed.state.progress_id, 20);
       streams.at(-1).send('reset');
@@ -836,7 +797,7 @@ test('feed.file reads and verifies local posts, including versioned posts and un
   try {
     globalThis.fetch = async (input) => {
       urls.push(String(input));
-      if (String(input).endsWith('/state')) return json({ threads: [], progress_id: 0 });
+      if (String(input).endsWith('/state')) return json({ activities: [], progress_id: 0 });
       return new Response(bytes);
     };
     (globalThis as any).EventSource = class {
@@ -895,7 +856,7 @@ test('feed.file uses Site live blobs and static snapshot paths', async () => {
         if (url.endsWith('/state.json'))
           return saved
             ? json({
-                threads: [],
+                activities: [],
                 progress_id: 2,
                 posts: [post],
                 blobs: [{ kind: 'file', sha256: digest, bytes: 3, path: `files/${digest}` }],
@@ -906,7 +867,7 @@ test('feed.file uses Site live blobs and static snapshot paths', async () => {
             events: saved
               ? []
               : [
-                  { ...artifactRecord(1, 'state_changed', { threads: [] }), cursor: 1 },
+                  { ...artifactRecord(1, 'state_changed', { activities: [] }), cursor: 1 },
                   { ...artifactRecord(2, 'content_posted', post), cursor: 2 },
                 ],
             has_more: false,
@@ -943,7 +904,7 @@ test('Site reset restores file blobs from the saved snapshot', async () => {
       if (url.endsWith('/state.json'))
         return json({
           generation: 'saved',
-          threads: [],
+          activities: [],
           progress_id: 4,
           posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 2 } } }],
           blobs: [{ kind: 'file', sha256: digest, bytes: 2, path: `files/${digest}` }],
@@ -978,7 +939,7 @@ test('Site accepts a newer generation snapshot even with smaller progress', asyn
       if (url.endsWith('/state.json'))
         return json({
           generation: newer ? 'new' : 'old',
-          threads: [],
+          activities: [],
           progress_id: newer ? 1 : 100,
           posts: [{ name: newer ? 'new' : 'old', value: { file: { sha256: digest, bytes: 1 } } }],
           blobs: [{ kind: 'file', sha256: digest, bytes: 1, path: `files/${digest}` }],
@@ -1032,7 +993,7 @@ test('artifact checkpoints keep file registrations, even when a blob ID repeats'
         artifactDoc('1', [blob('asset'), post]),
         artifactDoc('2', [
           artifactRecord(2, 'state_changed', {
-            threads: [],
+            activities: [],
             posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 1 } } }],
           }),
         ]),
@@ -1043,7 +1004,7 @@ test('artifact checkpoints keep file registrations, even when a blob ID repeats'
         artifactDoc('1', [blob('asset'), post]),
         artifactDoc('2', [
           artifactRecord(2, 'state_changed', {
-            threads: [],
+            activities: [],
             posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 1 } } }],
           }),
         ]),
@@ -1233,7 +1194,7 @@ test('artifact file loads stop and file registrations disappear on a new generat
       await send(
         doc,
         blob,
-        artifactDoc('3', [artifactRecord(1, 'state_changed', { threads: [] }, 'h')], 'h'),
+        artifactDoc('3', [artifactRecord(1, 'state_changed', { activities: [] }, 'h')], 'h'),
       );
       assert.equal((feed as any).blobs.files.size, 0);
       resolveFetch(new Response(Buffer.from(bytes).toString('base64')));
@@ -1278,7 +1239,7 @@ test('local stream failure refreshes after five seconds and stops polling when o
   };
   try {
     (globalThis as any).__liveClock = clock;
-    globalThis.fetch = async () => json({ progress_id: ++polls, threads: [], events: [] });
+    globalThis.fetch = async () => json({ progress_id: ++polls, activities: [], events: [] });
     (globalThis as any).EventSource = class {
       static OPEN = 1;
       readyState = 0;
@@ -1326,5 +1287,507 @@ test('local stream failure refreshes after five seconds and stops polling when o
     globalThis.fetch = oldFetch;
     (globalThis as any).EventSource = oldEventSource;
     (globalThis as any).__liveClock = oldClock;
+  }
+});
+
+test('part_shown keeps the latest of each part until its run finishes, and its blob is checked', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  const bytes = new Uint8Array([1, 2, 3]);
+  const urls: string[] = [];
+  try {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes('/files/')) return new Response(bytes);
+      return json({ activities: [], progress_id: 0 });
+    }) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    const activity = {
+      id: 0,
+      tool: 'build',
+      started: 1,
+      finished: null,
+      arguments: {},
+      error: false,
+    };
+    const shown = (id: number, blob: string) =>
+      record(id, 'part_shown', {
+        activity: 0,
+        target: 'frame',
+        part: 'frame.web',
+        index: id,
+        blob,
+        bytes: 3,
+      });
+    send(record(1, 'activity_started', { activity }));
+    send(shown(2, 'a'.repeat(64)));
+    send(shown(3, sha(bytes)));
+    assert.equal(feed.state.progress_id, 3);
+    assert.deepEqual(
+      (feed.state as any).parts_shown.map((item: any) => item.blob),
+      [sha(bytes)],
+    );
+    assert.deepEqual(await (feed as any).partBlob(sha(bytes)), bytes);
+    assert.ok(urls.at(-1)?.endsWith(`/files/${sha(bytes)}`));
+    await assert.rejects((feed as any).partBlob('b'.repeat(64)), /SHA-256 does not match/);
+    send(record(4, 'activity_finished', { activity: { ...activity, finished: 2 } }));
+    assert.deepEqual((feed.state as any).parts_shown, []);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('query keeps the latest query of each run until its run finishes', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  try {
+    globalThis.fetch = (async () => json({ activities: [], progress_id: 0 })) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    const changes: string[] = [];
+    feed.subscribe((_source: unknown, change: any) => changes.push(change.type));
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    const activity = {
+      id: 0,
+      tool: 'build',
+      started: 1,
+      finished: null,
+      arguments: {},
+      error: false,
+    };
+    const query = (id: number, faces: string[]) =>
+      record(id, 'query', {
+        activity: 0,
+        target: 'frame',
+        part: 'frame.web',
+        faces,
+        call: 'FaceList.highest',
+        line: 'model.py:12',
+        index: id,
+      });
+    send(record(1, 'activity_started', { activity }));
+    send(query(2, ['Face(1v1)']));
+    send(query(3, []));
+    assert.deepEqual(
+      (feed.state as any).queries.map((item: any) => item.index),
+      [3],
+    );
+    assert.equal(changes.filter((type) => type === 'query').length, 2);
+    send(record(4, 'activity_finished', { activity: { ...activity, finished: 2 } }));
+    assert.deepEqual((feed.state as any).queries, []);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('records from before the page opened are marked replay; later ones are not', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  let notify: any;
+  const activity = {
+    id: 0,
+    tool: 'render',
+    started: 1,
+    finished: null,
+    arguments: {},
+    error: false,
+  };
+  const doc = (id: string, order: string, items: object[]) => ({
+    id,
+    data: () => ({
+      generation: 'run',
+      order,
+      records: items.map((r: any) => ({
+        ...r,
+        id: `run:p:${r.id}`,
+        data: { ...r.data, progress_id: r.id },
+      })),
+    }),
+  });
+  const first = doc('send-1', '001', [
+    record(1, 'content_posted', { name: 'note', value: 1 }),
+    record(2, 'activity_started', { activity }),
+    record(3, 'activity_finished', { activity: { ...activity, finished: 2 } }),
+  ]);
+  const second = doc('send-2', '002', [
+    record(4, 'activity_started', { activity: { ...activity, id: 1 } }),
+  ]);
+  try {
+    globalThis.fetch = (async () => new Response('', { status: 404 })) as any;
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({
+          orderBy: () => ({
+            onSnapshot: (fn: any) => {
+              notify = fn;
+              return () => {};
+            },
+          }),
+        }),
+      }),
+    };
+    const feed = await openFeed({ host: 'artifact', base: 'https://example.test/viewer/' });
+    const changes: Array<[string, boolean]> = [];
+    feed.subscribe((_source: unknown, change: any) =>
+      changes.push([change.type, change.replay === true]),
+    );
+    notify({ docs: [first] });
+    await wait(() => feed.state.progress_id === 3);
+    await wait(() => changes.some(([type]) => type === 'status'));
+    const records = changes.filter(
+      ([type]) => type.startsWith('activity_') || type === 'content_posted',
+    );
+    assert.deepEqual(records, [
+      ['content_posted', true],
+      ['activity_started', true],
+      ['activity_finished', true],
+    ]);
+    assert.deepEqual(changes.at(-1), ['status', false], 'the feed says when it has caught up');
+    changes.length = 0;
+    notify({ docs: [first, second] });
+    await wait(() => feed.state.progress_id === 4);
+    assert.deepEqual(
+      changes.filter(([type]) => type === 'activity_started'),
+      [['activity_started', false]],
+      'a document sent while the page is open is news',
+    );
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('a Site page replays the records since the snapshot, then plays new ones', async () => {
+  const oldFetch = globalThis.fetch;
+  let next = false;
+  const event = (cursor: number, r: any) => ({ ...r, id: `run:p:${r.id}`, cursor });
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json')) return new Response('', { status: 404 });
+      if (url.includes('/api/events?from=latest_snapshot'))
+        return json({
+          events: [event(1, record(1, 'activity_started', { activity: item }))],
+          has_more: false,
+        });
+      if (url.includes('/api/events?after=1'))
+        return json({
+          events: next
+            ? [event(2, record(2, 'activity_updated', { activity: { ...item, about: 'Later' } }))]
+            : [],
+          has_more: false,
+        });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const changes: Array<[string, boolean]> = [];
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    feed.subscribe((_source: unknown, change: any) =>
+      changes.push([change.type, change.replay === true]),
+    );
+    // The first poll ran before this listener; a reset reads from the snapshot again.
+    (feed as any).siteReset();
+    await (feed as any).sitePoll();
+    assert.deepEqual(
+      changes.filter(([type]) => type === 'activity_started'),
+      [['activity_started', true]],
+    );
+    next = true;
+    await (feed as any).sitePoll();
+    assert.deepEqual(
+      changes.filter(([type]) => type === 'activity_updated'),
+      [['activity_updated', false]],
+    );
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('a part_shown record that replaces another drops the one it replaces', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  try {
+    globalThis.fetch = (async () => json({ activities: [], progress_id: 0 })) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    const shown = (id: number, part: string, extra = {}) =>
+      record(id, 'part_shown', {
+        activity: 0,
+        target: 'frame',
+        part,
+        index: id,
+        blob: 'a'.repeat(64),
+        bytes: 3,
+        ...extra,
+      });
+    send(shown(1, 'side.bolt'));
+    send(shown(2, 'side.nut'));
+    send(shown(3, 'frame.side.bolt', { replaces: 'side.bolt', location: Array(16).fill(0) }));
+    assert.deepEqual(
+      (feed.state as any).parts_shown.map((item: any) => item.part),
+      ['side.nut', 'frame.side.bolt'],
+    );
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('a local page opened during a build gets the parts it showed so far', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  const part = {
+    activity: 0,
+    target: 'frame',
+    part: 'frame.web',
+    index: 0,
+    blob: 'a'.repeat(64),
+    bytes: 3,
+  };
+  try {
+    const parts = [part, { part: 'no target' }];
+    globalThis.fetch = (async () =>
+      json({ activities: [], progress_id: 2, parts_shown: parts })) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    assert.deepEqual((feed.state as any).parts_shown, [part], 'invalid records are left out');
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    send(record(3, 'part_shown', { ...part, index: 1 }));
+    assert.deepEqual(
+      (feed.state as any).parts_shown.map((item: any) => item.index),
+      [1],
+      'a later record for the part replaces the one the page opened with',
+    );
+    // A checkpoint without parts keeps them.
+    send(record(4, 'state_changed', { activities: [] }));
+    assert.equal((feed.state as any).parts_shown.length, 1);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('a local page opened after a build gets the changes golf live found', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  const change = {
+    activity: 4,
+    target: 'frame',
+    part: 'frame.web',
+    change: 'changed',
+    blob: 'b'.repeat(64),
+    bytes: 3,
+  };
+  try {
+    const changes = [change, { target: 'frame', part: 'frame.rail' }];
+    globalThis.fetch = (async () =>
+      json({ activities: [], progress_id: 9, part_changes: changes })) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    assert.deepEqual((feed.state as any).part_changes, [change], 'invalid records are left out');
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    const rail = { ...change, part: 'frame.rail', change: 'same', blob: undefined };
+    send(record(10, 'part_change', rail));
+    assert.deepEqual(
+      (feed.state as any).part_changes.map((item: any) => item.part),
+      ['frame.web', 'frame.rail'],
+      'a change of another part of the same run is added',
+    );
+    send(record(11, 'part_change', { ...change, activity: 7, change: 'moved' }));
+    assert.deepEqual(
+      (feed.state as any).part_changes.map((item: any) => [item.activity, item.change]),
+      [[7, 'moved']],
+      "a later run's change replaces those of the run before",
+    );
+    // A checkpoint without changes keeps them.
+    send(record(12, 'state_changed', { activities: [] }));
+    assert.equal((feed.state as any).part_changes.length, 1);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('a Site page opened during a build gets the parts its checkpoint gives', async () => {
+  const oldFetch = globalThis.fetch;
+  const part = {
+    activity: 0,
+    target: 'frame',
+    part: 'frame.web',
+    index: 0,
+    blob: 'a'.repeat(64),
+    bytes: 3,
+  };
+  const later = { ...part, part: 'frame.flange', index: 1, blob: 'b'.repeat(64) };
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json')) return new Response('', { status: 404 });
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
+        return json({
+          events: [
+            {
+              ...record(1, 'state_changed', {
+                activities: [],
+                progress_id: 2,
+                parts_shown: [part, { part: 'no target' }],
+              }),
+              id: 'run:seed:2:0',
+              cursor: 1,
+            },
+            {
+              ...record(3, 'part_shown', { ...later, progress_id: 3 }),
+              id: 'run:p:3',
+              cursor: 2,
+            },
+          ],
+          has_more: false,
+        });
+      if (url.includes('/api/events?after=2')) return json({ events: [], has_more: false });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    await wait(() => (feed.state as any).parts_shown?.length === 2);
+    assert.deepEqual(
+      (feed.state as any).parts_shown.map((item: any) => item.part),
+      ['frame.web', 'frame.flange'],
+      'the checkpoint parts, without invalid ones, then those recorded after it',
+    );
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('a saved Site snapshot is history: its change is marked replay', async () => {
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json')) return json({ activities: [], progress_id: 5 });
+      if (url.includes('/api/events')) return json({ events: [], has_more: false });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    const changes: Array<[string, boolean]> = [];
+    feed.subscribe((_source: unknown, change: any) =>
+      changes.push([change.type, change.replay === true]),
+    );
+    (feed as any).state = { ...feed.state, generation: 'other' };
+    await (feed as any).siteSnapshot();
+    assert.deepEqual(changes, [
+      ['snapshot', true],
+      ['status', false],
+    ]);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('model_state keeps the latest state of each model that is not current', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  const edited = { model: 'plate', state: 'editing', fingerprint: 'b', files: ['src/plate.py'] };
+  try {
+    globalThis.fetch = (async () =>
+      json({
+        activities: [item],
+        progress_id: 2,
+        model_states: [edited, { model: 'frame', state: 'current' }, { state: 'editing' }],
+      })) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    assert.deepEqual((feed.state as any).model_states, [edited], 'a page opened later gets it');
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    const stale = { model: 'plate', state: 'out_of_date', fingerprint: 'b', reason: 'x' };
+    send(record(3, 'model_state', stale));
+    send(record(4, 'model_state', { model: 'frame', state: 'maybe_out_of_date' }));
+    assert.deepEqual(
+      (feed.state as any).model_states.map((item: any) => [item.model, item.state]),
+      [
+        ['plate', 'out_of_date'],
+        ['frame', 'maybe_out_of_date'],
+      ],
+    );
+    // A checkpoint without states keeps them; a current record drops the model.
+    send(record(5, 'state_changed', { activities: [item] }));
+    send(record(6, 'model_state', { model: 'frame', state: 'current', fingerprint: null }));
+    assert.deepEqual((feed.state as any).model_states, [stale]);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
   }
 });

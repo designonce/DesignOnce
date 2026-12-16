@@ -19,6 +19,7 @@ import {
   snapAt,
 } from '../render/pick.ts';
 import { pickReference, type ReferenceGizmo } from '../render/reference-gizmos.ts';
+import type { ScanItem } from '../render/scene.ts';
 import type { SectionDraw } from '../render/sections.ts';
 import type { HandleClaim } from '../render/transform-input.ts';
 import { type DisplayRow, displayStyles } from './display-layer.ts';
@@ -28,6 +29,7 @@ import type {
   InstanceStyle,
   PortInput,
   RenderPort,
+  ScanLabel,
   ViewerControls,
 } from './port.ts';
 
@@ -386,6 +388,26 @@ export class FakeRenderer implements RenderPort {
         metaKey: input.metaKey ?? false,
       });
     return this.input(input);
+  }
+  startScan(
+    kind: 'capture' | 'inspect',
+    items: readonly ScanItem[],
+    edgeColor: string,
+    label: ScanLabel | null,
+  ): void {
+    this.record('startScan', kind, items, edgeColor, label);
+  }
+  moveScan(position: number): void {
+    this.record('moveScan', position);
+  }
+  endScan(): void {
+    this.record('endScan');
+  }
+  showScanLabel(kind: 'capture' | 'inspect', label: ScanLabel | null): void {
+    this.record('showScanLabel', kind, label);
+  }
+  showStatusLabel(label: ScanLabel | null): void {
+    this.record('showStatusLabel', label);
   }
   /** The animation steps asked for; `tick` runs them. */
   readonly steps: Array<(now: number) => boolean> = [];

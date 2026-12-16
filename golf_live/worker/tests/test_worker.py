@@ -426,6 +426,410 @@ class ProjectCadImports(unittest.TestCase):
         self.assertEqual(self.manifest.read_bytes(), before)
 
 
+class PlacedPartStream(unittest.TestCase):
+    """A build sends each part it places to golf-live only while golf-live asks for them."""
+
+    SOURCE = (
+        "import golf_py as g\n"
+        "def build():\n"
+        "    machine = g.Assembly('machine')\n"
+        "    machine.place(g.Part.cuboid(1, 2, 3), 'frame', g.Location.translation(5, 0, 0), (1, 0, 0))\n"
+        "    carrier = g.Assembly()\n"
+        "    carrier.place(g.Part.cuboid(2, 2, 2), 'bracket')\n"
+        "    machine.place(carrier, name='carrier')\n"
+        "    return machine\n"
+    )
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "pyproject.toml").write_text(
+            "[tool.golf]\ndefault='model.py:build'\n[tool.golf.models]\nmachine='build/model'\n"
+            "'model.py:build'='build/model'\n"
+        )
+        (self.root / "model.py").write_text(self.SOURCE)
+        self.files = self.root / ".golf/live/files"
+
+    def build(self, stream):
+        environment = dict(os.environ)
+        environment.pop("GOLF_LIVE_STREAM", None)
+        if stream:
+            environment["GOLF_LIVE_STREAM"] = str(self.files)
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, golf_live_worker.project as p\n"
+                "p._send = lambda message: print(json.dumps(message), flush=True)\n"
+                "p.execute(p.Project('.'), 'build', None, [], [], None)\n",
+            ],
+            cwd=self.root,
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [json.loads(line) for line in run.stdout.splitlines()]
+
+    def test_each_placed_part_is_sent_in_order_with_its_transfer(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        lines = self.build(stream=True)
+        self.assertEqual([line["progress"] for line in lines if "progress" in line], ["prepare", "script", "export"])
+        parts = [line["part"] for line in lines if "part" in line]
+        self.assertEqual(
+            [(part["path"], part.get("replaces")) for part in parts],
+            [("machine.frame", None), ("bracket", None), ("machine.carrier.bracket", "bracket")],
+        )
+        self.assertEqual({part["target"] for part in parts}, {"machine"})
+        self.assertEqual(parts[0]["location"], stream.matrix(g.Location.translation(5, 0, 0)))
+        self.assertEqual(parts[0]["location"][12:], [5, 0, 0, 1])
+        # Sent again inside `machine`, the bracket keeps its transfer.
+        self.assertEqual(parts[2]["blob"], parts[1]["blob"])
+        for part in parts:
+            data = (self.files / part["blob"]).read_bytes()
+            self.assertEqual(len(data), part["bytes"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), part["blob"])
+        # The transfer holds the part without its placement.
+        frame = g.import_transfer((self.files / parts[0]["blob"]).read_bytes())
+        (placed,) = frame.assembly.iter_placed_parts()
+        self.assertAlmostEqual(placed.part.volume(), 6)
+        self.assertEqual(placed.location.point((0, 0, 0)), (0, 0, 0))
+        self.assertEqual(len(list(self.files.iterdir())), 2)
+        # Each build makes its parts with ids of its own, so their transfers differ; a second build
+        # sends the same parts again.
+        again = [line["part"] for line in self.build(stream=True) if "part" in line]
+        self.assertEqual([part["path"] for part in again], [part["path"] for part in parts])
+
+    def test_a_nested_assembly_sends_its_parts_again_with_the_whole_path_and_location(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        sent = []
+        with stream.streaming(self.files, "machine", sent.append):
+            bolt = g.Part.cuboid(1, 1, 4)
+            head = g.Assembly("head")
+            head.place(bolt, "bolt", g.Location.translation(0, 0, 1))
+            gantry = g.Assembly("gantry")
+            gantry.place(head, "head", g.Location.translation(10, 0, 0))
+            machine = g.Assembly("machine")
+            machine.place(gantry, "gantry", g.Location.translation(0, 20, 0))
+            # A part placed into an assembly already inside another gets the whole path at once.
+            head.place(bolt, "spare", g.Location.translation(0, 0, 2))
+        parts = [line["part"] for line in sent]
+        self.assertEqual(
+            [(part["path"], part.get("replaces")) for part in parts],
+            [
+                ("head.bolt", None),
+                ("gantry.head.bolt", "head.bolt"),
+                ("machine.gantry.head.bolt", "gantry.head.bolt"),
+                ("machine.gantry.head.spare", None),
+            ],
+        )
+        self.assertEqual([part["location"][12:15] for part in parts], [[0, 0, 1], [10, 0, 1], [10, 20, 1], [10, 20, 2]])
+        self.assertEqual(len({part["blob"] for part in parts}), 1)
+
+    def test_one_part_placed_many_times_has_one_transfer(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        sent = []
+        written = []
+        export = g.export_transfer
+        with (
+            patch.object(g, "export_transfer", lambda *args: written.append(1) or export(*args)),
+            stream.streaming(self.files, "machine", sent.append),
+        ):
+            bolt = g.Part.cuboid(1, 1, 4)
+            machine = g.Assembly("machine")
+            for index in range(5):
+                machine.place(bolt, f"bolt{index}", g.Location.translation(index, 0, 0))
+        parts = [line["part"] for line in sent]
+        self.assertEqual(len(parts), 5)
+        self.assertEqual(len(written), 1)
+        self.assertEqual(len({part["blob"] for part in parts}), 1)
+        self.assertEqual([part["location"][12] for part in parts], [0, 1, 2, 3, 4])
+        self.assertEqual(len(list(self.files.iterdir())), 1)
+
+    def test_parts_stop_at_the_limit(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        sent = []
+        with patch.object(stream, "MAX_PARTS", 3), stream.streaming(self.files, "machine", sent.append):
+            bolt = g.Part.cuboid(1, 1, 1)
+            machine = g.Assembly("machine")
+            for index in range(5):
+                machine.place(bolt, f"bolt{index}")
+        self.assertEqual([line["part"]["path"] for line in sent], ["machine.bolt0", "machine.bolt1", "machine.bolt2"])
+
+    def test_threads_placing_parts_at_once_write_whole_lines(self):
+        import threading
+        import golf_py as g
+        from golf_live_worker import project, stream
+
+        reply = io.StringIO()
+        write = project.line_writer(reply)
+        threads = 8
+        each = 6
+        barrier = threading.Barrier(threads)
+
+        def place(index):
+            barrier.wait()
+            assembly = g.Assembly(f"a{index}")
+            for part in range(each):
+                box = g.Part.cuboid(1 + index, 1 + part, 1)
+                box.volume()
+                assembly.place(box, f"p{part}")
+
+        with stream.streaming(self.files, "machine", write, self.root):
+            workers = [threading.Thread(target=place, args=(index,)) for index in range(threads)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+        lines = [json.loads(line) for line in reply.getvalue().splitlines()]
+        parts = [line["part"]["path"] for line in lines if "part" in line]
+        self.assertEqual(sorted(parts), sorted(f"a{i}.p{p}" for i in range(threads) for p in range(each)))
+        queries = [line["query"] for line in lines if "query" in line]
+        self.assertEqual(len(queries), threads * each)
+        # A query follows the part it is about.
+        for index, line in enumerate(lines):
+            if "query" in line:
+                path = line["query"]["part"]
+                self.assertIn(path, [earlier["part"]["path"] for earlier in lines[:index] if "part" in earlier])
+
+    def test_no_part_is_sent_when_no_page_watches(self):
+        lines = self.build(stream=False)
+        self.assertEqual(lines, [])
+        self.assertFalse(self.files.exists())
+
+    def test_a_part_over_the_limit_is_skipped_without_its_transfer(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        original = g.Assembly.place
+        with patch.object(stream, "MAX_BYTES", 10):
+            sent = []
+            with stream.streaming(self.files, "machine", sent.append):
+                g.Assembly("machine").place(g.Part.cuboid(1, 1, 1), "frame")
+            ((_, part),) = [next(iter(message.items())) for message in sent]
+        self.assertEqual(part["skipped"], "too large")
+        self.assertNotIn("blob", part)
+        self.assertGreater(part["bytes"], 10)
+        self.assertEqual(len(part["location"]), 16)
+        self.assertFalse(self.files.exists())
+        self.assertEqual(g.Assembly.place, original)
+
+
+class InputPartStream(unittest.TestCase):
+    """A part a build places as an unchanged input target's saved model gave it is sent with that
+    target, so the page draws it as the saved part and does not show it as being built."""
+
+    SOURCE = PlacedPartStream.SOURCE
+    setUp = PlacedPartStream.setUp
+
+    def test_a_part_an_input_gave_names_its_target_and_one_the_script_made_does_not(self):
+        import golf_py as g
+        from golf_live_worker import stream
+
+        wheel = g.Part.cuboid(1, 1, 1)
+        sent = []
+        with stream.streaming(self.files, "machine", sent.append, sources={id(wheel): "wheel"}):
+            carrier = g.Assembly("carrier")
+            carrier.place(wheel, "wheel_1", g.Location.translation(2, 0, 0))
+            carrier.place(wheel, "wheel_2", g.Location.translation(4, 0, 0))
+            carrier.place(g.Part.cuboid(2, 1, 1), "frame")
+            g.Assembly("machine").place(carrier, "carrier")
+        parts = [message["part"] for message in sent if "part" in message]
+        self.assertEqual(
+            [(part["path"], part.get("input")) for part in parts],
+            [
+                ("carrier.wheel_1", "wheel"),
+                ("carrier.wheel_2", "wheel"),
+                ("carrier.frame", None),
+                # Sent again inside `machine`, each keeps the target that gave it.
+                ("machine.carrier.wheel_1", "wheel"),
+                ("machine.carrier.wheel_2", "wheel"),
+                ("machine.carrier.frame", None),
+            ],
+        )
+
+    def test_a_build_job_sends_the_input_targets_of_the_parts_it_places(self):
+        (self.root / "pyproject.toml").write_text(
+            "[tool.golf]\ndefault='machine'\n[tool.golf.models]\nwheel='build/wheel'\nmachine='build/machine'\n"
+        )
+        (self.root / "model.py").write_text(
+            "import golf_py as g\n"
+            "def wheel():\n"
+            "    return g.Part.cuboid(1, 1, 1)\n"
+            "def machine(wheel):\n"
+            "    m = g.Assembly('machine')\n"
+            "    m.place(wheel, 'wheel_1', g.Location.translation(2, 0, 0))\n"
+            "    m.place(g.Part.cuboid(2, 1, 1), 'frame')\n"
+            "    return m\n"
+        )
+        environment = dict(os.environ, GOLF_LIVE_STREAM=str(self.files))
+        job = {
+            "operation": "build",
+            "entry": "model.py:machine",
+            "models": ["wheel=build/wheel"],
+            "params": [],
+            "output": "build/machine",
+            "command": "golf build machine",
+            "input_paths": {"wheel": "build/wheel"},
+            "unchanged_inputs": {"wheel": "wheel"},
+            "target": "machine",
+            "observed": {"root": ".", "sources": {}, "assets": {}, "load_seconds": {}},
+        }
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, sys, golf_live_worker.project as p\n"
+                "p.execute(p.Project('.'), 'build', 'model.py:wheel', [], [], 'build/wheel')\n"
+                "p._send = lambda message: print(json.dumps(message), flush=True)\n"
+                "job = json.loads(sys.argv[1])\n"
+                "p.execute(p.Project('.'), 'build', job['entry'], job['models'], [], job['output'], job=job)\n",
+                json.dumps(job),
+            ],
+            cwd=self.root,
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = [json.loads(line) for line in run.stdout.splitlines()]
+        parts = [line["part"] for line in lines if "part" in line]
+        self.assertEqual(
+            [(part["path"], part.get("input")) for part in parts],
+            [("machine.wheel_1", "wheel"), ("machine.frame", None)],
+        )
+
+
+class QueryStream(unittest.TestCase):
+    """A watched build sends its geometry queries, one record per script line, after the part
+    they are about is placed."""
+
+    setUp = PlacedPartStream.setUp
+    build = PlacedPartStream.build
+
+    SOURCE = (
+        "import golf_py as g\n"
+        "def build():\n"
+        "    machine = g.Assembly('machine')\n"
+        "    box = g.Part.cuboid(1, 2, 3)\n"
+        "    box.volume()\n"
+        "    top = box.faces().of_kind(box, g.SurfaceKind.Plane).highest(box, g.Axis.Z)\n"
+        "    for face in top:\n"
+        "        face.area(box); face.centre(box)\n"
+        "    machine.place(box, 'frame')\n"
+        "    loose = g.Part.cuboid(1, 1, 1)\n"
+        "    loose.set_name('loose')\n"
+        "    loose.area()\n"
+        "    return machine\n"
+    )
+
+    def test_queries_are_sent_in_order_one_per_line(self):
+        import golf_py as g
+
+        box = g.Part.cuboid(1, 2, 3)
+        (top,) = [key.text() for key in box.faces().highest(box, g.Axis.Z).debug_record_keys()]
+        lines = [next(iter(line)) + ":" + str(line.get("query", {}).get("line")) for line in self.build(stream=True)]
+        self.assertEqual(
+            [line for line in lines if not line.startswith("progress")],
+            [
+                "part:None",
+                "query:model.py:5",
+                "query:model.py:6",
+                "query:model.py:8",
+                "query:model.py:12",
+            ],
+        )
+        queries = [line["query"] for line in self.build(stream=True) if "query" in line]
+        self.assertEqual(
+            queries,
+            [
+                {
+                    "target": "machine",
+                    "part": "machine.frame",
+                    "faces": [],
+                    "call": "Part.volume",
+                    "line": "model.py:5",
+                },
+                {
+                    "target": "machine",
+                    "part": "machine.frame",
+                    "faces": [top],
+                    "call": "FaceList.highest",
+                    "line": "model.py:6",
+                },
+                {
+                    "target": "machine",
+                    "part": "machine.frame",
+                    "faces": [top],
+                    "call": "Face.centre",
+                    "line": "model.py:8",
+                },
+                {"target": "machine", "part": "loose", "faces": [], "call": "Part.area", "line": "model.py:12"},
+            ],
+        )
+
+    def test_no_query_is_sent_when_no_page_watches(self):
+        self.assertEqual(self.build(stream=False), [])
+
+    def test_records_stop_at_the_limit_and_the_methods_are_restored(self):
+        import golf_py as g
+        from golf_live_worker import queries, stream
+
+        volume = g.Part.volume
+        script = self.root / "limit.py"
+        script.write_text("def run(part):\n    part.volume()\n    part.area()\n    part.centre()\n")
+        code = compile(script.read_text(), str(script), "exec")
+        scope = {}
+        exec(code, scope)
+        sent = []
+        with patch.object(queries, "MAX_RECORDS", 2):
+            with stream.streaming(self.files, "machine", sent.append, self.root):
+                scope["run"](g.Part.cuboid(1, 1, 1))
+        self.assertEqual(
+            [(line["query"]["call"], line["query"]["line"]) for line in sent],
+            [("Part.volume", "limit.py:2"), ("Part.area", "limit.py:3")],
+        )
+        self.assertEqual(g.Part.volume, volume)
+        self.assertNotIn("recorded", repr(g.FaceList.highest))
+
+    def test_the_last_record_at_the_limit_still_narrows(self):
+        import golf_py as g
+        from golf_live_worker import queries, stream
+
+        box = g.Part.cuboid(1, 2, 3)
+        (top,) = [key.text() for key in box.faces().highest(box, g.Axis.Z).debug_record_keys()]
+        script = self.root / "narrow.py"
+        script.write_text(
+            "import golf_py as g\n"
+            "def run(part):\n"
+            "    part.volume()\n"
+            "    part.faces().of_kind(part, g.SurfaceKind.Plane).highest(part, g.Axis.Z)\n"
+            "    part.area()\n"
+        )
+        code = compile(script.read_text(), str(script), "exec")
+        scope = {}
+        exec(code, scope)
+        sent = []
+        with patch.object(queries, "MAX_RECORDS", 2):
+            with stream.streaming(self.files, "machine", sent.append, self.root):
+                scope["run"](box)
+        self.assertEqual(
+            [(line["query"]["call"], line["query"]["line"], line["query"]["faces"]) for line in sent],
+            [("Part.volume", "narrow.py:3", []), ("FaceList.highest", "narrow.py:4", [top])],
+        )
+
+
 class SavedModelWorker(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -802,6 +1206,16 @@ class ScaffoldIndexTest(unittest.TestCase):
         self.assertEqual(models["other"]["params"], {"occlusion": True})
         self.assertNotIn("params", models["model"])
 
+    def test_a_step_module_names_its_asset_in_its_docstring_whatever_the_name(self):
+        import ast
+
+        step_module = self.scaffold().step_module
+        for asset in ("frame.step", 'a """quoted\\ name.stp', "é'.step"):
+            with self.subTest(asset=asset):
+                source, _ = step_module(asset)
+                docstring = ast.get_docstring(ast.parse(source))
+                self.assertEqual(docstring, f"Reads the STEP file {asset} and recognises the features of its parts.")
+
     def test_old_beta_source_is_removed_without_changing_other_sources(self):
         remove_old_beta_index = self.scaffold().remove_old_beta_index
         import tomllib
@@ -826,6 +1240,93 @@ class ScaffoldIndexTest(unittest.TestCase):
                     remove_old_beta_index(original.replace(f"/{channel}/", "/branch-test/")),
                     original.replace(f"/{channel}/", "/branch-test/"),
                 )
+
+
+class ScriptAbout(unittest.TestCase):
+    """golf_live_worker.about finds an entry's file and reads its docstring without running it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "src/parts").mkdir(parents=True)
+
+    def about(self, entry=None):
+        reply = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "golf_live_worker.about",
+                "--project",
+                str(self.root / "src"),
+                *filter(None, [entry]),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(reply.stdout)
+
+    def test_named_targets_modules_and_files(self):
+        (self.root / "pyproject.toml").write_text(
+            "[tool.golf]\nschema=2\ndefault='plate'\n"
+            "[tool.golf.models.plate]\nentry='parts.plate:build'\n"
+            "[tool.golf.analyses.mass]\nentry='checks.py:mass'\n"
+        )
+        (self.root / "src/parts/__init__.py").write_text("")
+        (self.root / "src/parts/plate.py").write_text(
+            '#!/usr/bin/env python\n# A comment.\n"""\n    A plate with four holes.\n\n    Details.\n    """\n'
+            "raise SystemExit('the script ran')\n"
+        )
+        (self.root / "checks.py").write_text("import golf\n\ndef mass(model):\n    return 1\n")
+        written = {
+            "path": "src/parts/plate.py",
+            "about": "A plate with four holes.\n\nDetails.",
+            "parsed": True,
+            "string": None,
+        }
+        self.assertEqual(self.about(), written)
+        self.assertEqual(self.about("plate"), written)
+        self.assertEqual(self.about("parts.plate:build"), written)
+        self.assertEqual(self.about("mass"), {"path": "checks.py", "about": None, "parsed": True, "string": None})
+        self.assertIsNone(self.about("missing"))
+        self.assertIsNone(self.about("parts.absent:build"))
+
+    def test_a_file_outside_the_project_is_not_read(self):
+        (self.root / "pyproject.toml").write_text("[tool.golf]\n")
+        outside = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(outside.cleanup)
+        script = Path(outside.name) / "outside.py"
+        script.write_text('"""Not in the project."""\n')
+        (self.root / "linked.py").symlink_to(script)
+        self.assertIsNone(self.about(f"{os.path.relpath(script, self.root)}:build"))
+        self.assertIsNone(self.about("linked.py:build"), "a link out of the project is not followed")
+
+    def test_only_the_first_statement_is_read(self):
+        (self.root / "pyproject.toml").write_text("[tool.golf]\ndefault='long.py:build'\n")
+        long = "\n".join(f"Line {n} " + "word " * 60 for n in range(5))
+        (self.root / "long.py").write_text(f'"""{long}"""\n')
+        # A syntax error after the docstring does not hide it.
+        (self.root / "broken.py").write_text('"""A docstring."""\ndef build(:\n')
+        (self.root / "unclosed.py").write_text('"""A docstring\ndef build():\n')
+        (self.root / "empty.py").write_text('"""   """\nx = 1\n')
+        (self.root / "code.py").write_text('import golf\n"""Too late to be a docstring."""\n')
+        (self.root / "formatted.py").write_text('f"""Builds {1} plate."""\n')
+        (self.root / "data.py").write_text('b"""Builds a plate."""\n')
+
+        def read(name, about=None, parsed=True, string=None):
+            return {"path": name, "about": about, "parsed": parsed, "string": string}
+
+        self.assertEqual(self.about(), read("long.py", long.strip()))
+        self.assertEqual(self.about("broken.py:build"), read("broken.py", "A docstring."))
+        self.assertEqual(self.about("unclosed.py:build"), read("unclosed.py", parsed=False))
+        self.assertEqual(self.about("empty.py:build"), read("empty.py"))
+        self.assertEqual(self.about("code.py:build"), read("code.py"))
+        self.assertEqual(self.about("formatted.py:build"), read("formatted.py", string="f-string"))
+        self.assertEqual(self.about("data.py:build"), read("data.py", string="bytes"))
+
+    def test_no_project_gives_null(self):
+        self.assertIsNone(self.about("model.py:build"))
 
 
 if __name__ == "__main__":

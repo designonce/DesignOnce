@@ -18,7 +18,7 @@ user's choice. When given a model, the agent shows it in the renderer before rev
 
 | Session                                          | What golf gives                                            |
 | ------------------------------------------------ | ---------------------------------------------------------- |
-| Local Claude Code (desktop or CLI)               | Local live page; opens on the renderer stage               |
+| Local Claude Code (desktop or CLI)               | Local live page: the stage, with a history of the commands |
 | Remote Claude (Claude app or remote Claude Code) | Artifact page; chat and Cowork use the same route          |
 | Codex on the user's computer (app or CLI)        | Local live page on Linux                                   |
 | Codex on a remote workspace                      | A Site after user approval, or rendered images in chat     |
@@ -146,13 +146,14 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   resolves the request and names the images (the renderer `none`, which gives `resolved_render` and
   no PNG). Where the images come from, in order (`renderer.source`):
 
-  1. `live page`: a page the user has open and in front, the stage (`pages/index.html`, which runs
-     `stage.js`) or the full page (`live.html`). It reads the render's model from the server
-     (`render-models/<thread>-<activity>.golf-transfer`) while the render waits, `--model` included,
-     and draws it in a second viewer out of sight; the user's view does not change. A page counts as
-     open while it says so every 2 seconds. It must say it draws the render within 3 seconds and
-     send the images within 25; if it does not, closes, is hidden or fails, the render goes on to
-     the next source with no error.
+  1. `live page`: a page the user has open and in front: the stage (`pages/index.html`, which runs
+     `stage.js`). It reads the render's model from the server
+     (`render-models/<activity>.golf-transfer`) while the render waits, `--model` included, and
+     draws it in a second viewer out of sight. (While the page follows the agent, its visible camera
+     also moves to the render's view; see `cinema_js/examples/follow.js`.) A page counts as open
+     while it says so every 2 seconds. It must say it draws the render within 3 seconds and send the
+     images within 25; if it does not, closes, is hidden or fails, the render goes on to the next
+     source with no error.
   2. `headless live page`: a page in a headless or automated browser (`navigator.webdriver`, or
      `HeadlessChrome` in its user agent). `golf live open` starts one in the background on its own
      page (`golf-headless.html`), unless `--no-browser` is given, and starts it once more if it
@@ -232,39 +233,57 @@ existing server before selecting a different folder. Missing page files come fro
 assets. Rust and compiled viewer changes still require a rebuild.
 
 After `golf build`, start `golf live open` (or bare `golf live`) in the project as a background
-command. It serves `pages/index.html` at the URL it prints. Use `golf live open --full` for the full
-UI. It starts Unix, TCP and file-queue command routes where available, then offers the page if TCP
-and its assets work. It prints `command_routes`, `page_access`, `wake`, `worker`, and `url`
-(possibly null); a second open attaches to the same process. Commands choose an available route. The
-homepage opens at `http://127.0.0.1:PORT/`. The full UI opens at `http://127.0.0.1:PORT/live.html`.
-Old token URLs still work. The server accepts only its own Host and Origin. The private token in
-`.golf/live/live-call-token` authorizes TCP agent commands. Unix socket and file-queue commands use
-private folders instead. The file queue needs write access to `.golf/live/`. If golf reports a live
-process from a different golf, stop that process outside golf: `golf live stop --force` cannot stop
-it. Then start `golf live open` again. If the token file is missing and only TCP is available, stop
-the process outside golf and open again. A container or private network may serve a page the user's
+command. It serves `pages/index.html` at the URL it prints: the stage, golf live's only page. It
+starts Unix, TCP and file-queue command routes where available, then offers the page if TCP and its
+assets work. It prints `command_routes`, `page_access`, `wake`, `worker`, and `url` (possibly null);
+a second open attaches to the same process. Commands choose an available route. The homepage opens
+at `http://127.0.0.1:PORT/`. Old token URLs still work. The server accepts only its own Host and
+Origin. Where a forwarder gives the user another address, `golf live open --public-url URL` makes it
+also accept that URL's host and origin (an http or https URL at the root of its host); run it again
+on a running process to change the address, which lasts until the process stops. Then `url` is that
+address, `local_url` the loopback one, `page_access` is `local-and-public-url`, and
+`browser_reachable` is `null`: golf cannot check the forwarded address. Agent commands never accept
+a browser Origin. The private token in `.golf/live/live-call-token` authorizes TCP agent commands.
+Unix socket and file-queue commands use private folders instead. The file queue needs write access
+to `.golf/live/`; it works on Linux and Windows, and carries commands that a sandbox refuses
+sockets, as Codex's does, with a `route_note` that says so. From such a command `browser_reachable`
+is `null`: golf could not check the page. `golf live open` itself must run outside the sandbox to
+serve the page; `page_error` says so where the sandbox refused it. If golf reports a live process
+from a different golf, stop that process outside golf: `golf live stop --force` cannot stop it. Then
+start `golf live open` again. If the token file is missing and only TCP is available, stop the
+process outside golf and open again. A container or private network may serve a page the user's
 browser cannot reach: check `browser_reachable` and have the user confirm access before giving a
 local URL. Use `golf live status` to read command route, page and wake separately, and show rendered
 images in chat if the page does not load. A local-only URL can work on the same computer. If the
 background process stops between turns, restart it.
 
-The stage starts with only the viewer; use the full live UI for progress and visual discussion when
-requested. Send a message with `ask_in_chat: true` and a `presentation` to show the geometry for one
-decision. Ask the question in the main chat. After the user replies there, continue in the same
-thread. Publish requested in-depth analyses on named project pages linked from the root.
+The stage shows the model and, beside it, a history of the commands the agent ran, and nothing else:
+no text the agent writes. golf records the history by itself. It lists each build and analysis with
+its script's docstring, outcome, the parts and queries it sent and the other targets it reused or
+built, each render, and each query. Only the newest render has a small picture, and the page keeps
+at most 20 renders. A run whose script's whole module docstring ends with `?` is marked "Answer in
+chat" (`asks: true`). To ask the user about geometry, the agent runs a script that shows only the
+subject, with the question as its docstring, and asks the same question in the main chat; the user
+answers there. Publish requested in-depth analyses on named project pages linked from the root.
 
-- `golf live message` and `golf live close` take JSON arguments from a file or standard input. CAD
-  commands are shown on the page in the open thread, or in a new one titled "Commands"; they are not
-  held while the viewer is closed or questions wait.
-- On a locally connected page, answers to saved question cards and the viewer opening (until the
-  wake is confirmed) are events with ids. They start the agent's next turn: in Claude Code through a
-  Stop hook with `asyncRewake` that runs `golf live hook` (installed after `golf live open`, or by
-  `golf live hook --install`, to `.claude/settings.local.json` of the folder Claude Code started in,
-  in exec form); in Codex on Linux through `turn/start` to the app server daemon, or to the thread's
-  owner over Codex's IPC socket (experimental: it uses Codex's internal protocols). A Codex version
-  the route was not tested with is used where its probe passes; `golf setup` and `golf live check`
-  say that it was not tested. The agent answers each with `golf live reply ID TEXT`, which the page
-  shows.
+- `.golf/live/live.jsonl` is format 2: a flat list of activities, one for each command. golf sets a
+  log written by an older golf aside (renamed `live.jsonl.<time>.<n>.set-aside`) with an error that
+  says so; nothing converts it. Records name their run by `activity` id. An `activity_targets`
+  record carries the targets of a run that changed state. Its checkpoints, the page's state and a
+  Site's or artifact page's checkpoint keep `part_changes`: the latest `part_change` record of each
+  part of each target's latest run, until a newer run builds that target. Their change transfers
+  stay while they are kept.
+- Only a page served by `golf live open`, and a connected Site, get each target's state while a
+  build runs. An artifact page (`golf page send`) gets each run's targets as they ended.
+- On a locally connected page, the only event is the test event the page sends when the user first
+  opens it, until the wake is confirmed. It has an id and starts the agent's next turn: in Claude
+  Code through a Stop hook with `asyncRewake` that runs `golf live hook` (installed after
+  `golf live open`, or by `golf live hook --install`, to `.claude/settings.local.json` of the folder
+  Claude Code started in, in exec form); in Codex on Linux through `turn/start` to the app server
+  daemon, or to the thread's owner over Codex's IPC socket (experimental: it uses Codex's internal
+  protocols). A Codex version the route was not tested with is used where its probe passes;
+  `golf setup` and `golf live check` say that it was not tested. The agent answers it with
+  `golf live reply ID TEXT`, and the page confirms that it reaches the session.
 - One agent session per page; `golf live status` shows `route_used`, `command_routes`, `page_access`
   and `wake` independently, as well as the session and whether a delivered event was answered
   (`confirmed`). `golf live check` reports command transport, page access and wake separately. A
@@ -292,6 +311,10 @@ thread. Publish requested in-depth analyses on named project pages linked from t
 - On Windows, golf cannot tell whether a sandbox is on. The page and the wake through the hook were
   tested by hand once, in the Claude desktop app on Windows 11, with `CLAUDE_CODE_EXECPATH` set by
   hand and the hook in the project folder; reading the process there has only run under Wine.
+- Codex's folder is `CODEX_HOME`, else `.codex` in the home folder: `HOME`, or on Windows
+  `USERPROFILE` (then `HOME`). Where a sandbox refuses Codex's sockets to `golf live open`, the live
+  process, outside the sandbox, looks for the route to the thread itself. The wake route is Linux
+  only; on Windows `golf live status` says so in `agent.reason`.
 - On Linux, golf takes a Codex session with no Codex folder on the machine (`CODEX_HOME`, else
   `~/.codex`) to run on a remote workspace, as ChatGPT Cowork does: Codex runs elsewhere and only
   its commands run there. Both routes to a thread are sockets in that folder, so no route can be
@@ -319,8 +342,11 @@ ID.
   when setup tells you to. Results are kept per project and harness in the user's cache folder
   (`GOLF_SETUP_CACHE`, else `~/.cache/golf/setup/` or `%LOCALAPPDATA%\golf\setup\`). If that folder
   cannot be written, setup uses `.golf/setup/` in the project instead; this keeps setup data with
-  golf's other project output, outside script scans. Setup reads saved results from either place.
-  The local session record includes its profile and build.
+  golf's other project output, outside script scans. The same holds where the diagnostic script may
+  not write its build there (a Python `PermissionError`, such as Windows' `WinError 5`); where
+  neither folder can be written, setup says to run it outside the sandbox and does not report golf
+  as unable to run. Setup reads saved results from either place. The local session record includes
+  its profile and build.
 - On completion, setup reports a confirmed profile; a new session or golf build may need fresh
   checks. `--redo` repeats them; `--check live=failed` moves on from a live page that did not work,
   and in Codex `--check live=remote` from a session whose commands run on a remote workspace.

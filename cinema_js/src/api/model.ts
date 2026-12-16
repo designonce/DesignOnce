@@ -25,6 +25,11 @@ export interface ModelHost {
   /** The tree of a model as the kernel last sent it. */
   nodes(model: string): TreeNodeData[];
   /**
+   * The load of the model shown under a name: a new value each time a model of that name is
+   * loaded, and `undefined` while none is.
+   */
+  loadOf(model: string): unknown;
+  /**
    * Sends the styles of a model to the drawing layer again: of the bodies of the instances at or
    * under `paths`, or of every body when `paths` is left out.
    */
@@ -231,6 +236,8 @@ export type OwnStyles = {
   /** The options saved: each is put back, or removed if it was not set. */
   keys: string[];
   values: Array<{ path: string; entity?: string; style: Partial<StyleOptions> }>;
+  /** The load of the target's model when the styles were read (`ModelHost.loadOf`). */
+  load: unknown;
 };
 
 type StyledInside = Styled & { owner: ModelHost; modelName: string; targets: Styled['targets'] };
@@ -249,20 +256,29 @@ export function ownStyles(target: Styled, keys: string[]): OwnStyles {
         style: Object.fromEntries(keys.filter((k) => k in own).map((k) => [k, own[k]])),
       };
     }),
+    load: t.owner.loadOf(t.modelName),
   };
 }
 
 /**
  * Puts back, at once, the options `ownStyles` read: each as it was then, or removed if it was not
- * set. The target's other options stay as they are now.
+ * set. The target's other options stay as they are now. With `set`, the options the caller set
+ * after reading them, an option is put back only where it still has the value in `set`: a change
+ * made since by other code stays. Throws `NotFound` once the target's model was removed, as any
+ * stale reference does, and does nothing once the model was loaded again since.
  */
-export function restoreOwnStyles(saved: OwnStyles): void {
+export function restoreOwnStyles(saved: OwnStyles, set?: Record<string, unknown>): void {
   const t = saved.target as unknown as StyledInside;
   t.assertCurrent();
+  if (saved.load === undefined || t.owner.loadOf(t.modelName) !== saved.load) return;
+  const ours = set && (readStyle(set, 'set', t.owner.colorNames) as Record<string, unknown>);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   for (const { style, ...at } of saved.values) {
     const where = { model: t.modelName, ...at };
-    const next: Record<string, unknown> = { ...t.owner.styles.own(where) };
+    const now = t.owner.styles.own(where) as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...now };
     for (const k of saved.keys) {
+      if (ours && k in ours && !same(now[k], ours[k])) continue;
       if (k in style) next[k] = (style as Record<string, unknown>)[k];
       else delete next[k];
     }

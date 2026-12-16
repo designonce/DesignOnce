@@ -7,6 +7,7 @@ use std::io::Write;
 use std::io::{self};
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 #[cfg(unix)]
 use rustix::fs::AtFlags;
@@ -20,6 +21,9 @@ use rustix::fs::{self as rfs};
 pub(crate) struct FileStatus {
     pub(crate) regular: bool,
     pub(crate) symlink: bool,
+    pub(crate) modified: Option<SystemTime>,
+    /// Whether this process's user owns the file; always true where the system has no owners.
+    pub(crate) own: bool,
     #[cfg(unix)]
     pub(crate) identity: (u64, u64),
     #[cfg(not(unix))]
@@ -51,11 +55,6 @@ impl Folder {
             file,
             path: path.canonicalize()?,
         })
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn into_file(self) -> fs::File {
-        self.file
     }
 
     pub(crate) fn child(&self, name: &str) -> io::Result<Self> {
@@ -156,6 +155,10 @@ impl Folder {
             Ok(FileStatus {
                 regular: kind == rfs::FileType::RegularFile,
                 symlink: kind == rfs::FileType::Symlink,
+                modified: u64::try_from(stat.st_mtime).ok().map(|seconds| {
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
+                }),
+                own: stat.st_uid == rustix::process::getuid().as_raw(),
                 identity: (stat.st_dev, stat.st_ino),
             })
         }
@@ -165,6 +168,8 @@ impl Folder {
             Ok(FileStatus {
                 regular: meta.is_file(),
                 symlink: meta.file_type().is_symlink(),
+                modified: meta.modified().ok(),
+                own: true,
                 length: meta.len(),
             })
         }
@@ -240,5 +245,44 @@ impl Folder {
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.path.join(name)
+    }
+
+    /// The folder's own metadata.
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        #[cfg(unix)]
+        return self.file.metadata();
+        #[cfg(not(unix))]
+        return fs::metadata(&self.path);
+    }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            file: self.file.try_clone()?,
+            path: self.path.clone(),
+        })
+    }
+
+    /// The names in the folder that are UTF-8, as the system lists them.
+    pub(crate) fn names(&self) -> io::Result<Vec<String>> {
+        #[cfg(unix)]
+        return rfs::Dir::read_from(&self.file)?
+            .filter_map(|entry| match entry {
+                Ok(entry) => entry
+                    .file_name()
+                    .to_str()
+                    .ok()
+                    .filter(|name| !matches!(*name, "." | ".."))
+                    .map(|name| Ok(name.to_owned())),
+                Err(error) => Some(Err(error.into())),
+            })
+            .collect();
+        #[cfg(not(unix))]
+        return fs::read_dir(&self.path)?
+            .filter_map(|entry| match entry {
+                Ok(entry) => entry.file_name().into_string().ok().map(Ok),
+                Err(error) => Some(Err(error)),
+            })
+            .collect();
     }
 }

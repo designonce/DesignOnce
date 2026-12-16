@@ -18,8 +18,10 @@ use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use base64::Engine;
 use serde::Deserialize;
@@ -38,8 +40,15 @@ use crate::site::site_origin;
 
 /// Maximum bytes per event accepted by the Site Worker (leaves headroom below its 64 KiB cap).
 const MAX_EVENT_JSON_BYTES: usize = 60 * 1024;
-/// Maximum Site selection response, including JSON envelope and curl's status footer.
+/// Maximum response to a GET from the Site (selection or presence), including the JSON envelope
+/// and curl's status footer.
 const MAX_SELECTION_RESPONSE_BYTES: usize = 1_048_576 + 4096;
+/// How long `golf live selection` waits for the Site.
+const SELECTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a command's begin waits for the Site to say whether a page is open.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(1);
+/// A Site page polls every 2 s; one seen within this time counts as open, as a local page does.
+const SITE_PAGE_OPEN: Duration = Duration::from_secs(5);
 /// Maximum bytes per single blob PUT (4 MiB). Larger transfers are uploaded in verified chunks.
 const MAX_BLOB_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_FILE_BYTES: u64 = (256 * MAX_BLOB_CHUNK_BYTES) as u64;
@@ -88,6 +97,11 @@ pub(crate) struct SitePush {
     creds: Mutex<Option<Arc<Credentials>>>,
     status: Mutex<PushStatus>,
     started: Mutex<bool>,
+    /// Until when the Site's last answer counts a page as open: [`SITE_PAGE_OPEN`] after the
+    /// page poll it reported. The Site is not asked again before then.
+    page_open_until: Mutex<Option<Instant>>,
+    /// Whether a failure to ask the Site for its pages was logged since the Site was connected.
+    presence_failure_logged: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -257,6 +271,7 @@ impl Live {
         }
         *guard = Some(Arc::new(next));
         drop(guard);
+        self.site_push.forget_presence();
 
         if effective_url.is_some() {
             let mut started = calls::lock(&self.site_push.started);
@@ -282,7 +297,7 @@ impl Live {
 
 impl SitePush {
     pub(crate) fn get_selection(&self) -> io::Result<Option<(Value, u64)>> {
-        let Some(response) = self.get_protected("selection")? else {
+        let Some(response) = self.get("api/selection", "selection", SELECTION_TIMEOUT)? else {
             return Ok(None);
         };
         let at = response["at"]
@@ -296,11 +311,49 @@ impl SitePush {
 
     pub(crate) fn get_runtime(&self) -> io::Result<Option<Value>> {
         Ok(self
-            .get_protected("runtime")?
+            .get("api/runtime", "runtime", SELECTION_TIMEOUT)?
             .map(|value| value["renderer_stage"].clone()))
     }
 
-    fn get_protected(&self, endpoint: &str) -> io::Result<Option<Value>> {
+    /// Whether someone has a page of the connected Site open: the Site's Worker saw a page poll
+    /// `api/events` within [`SITE_PAGE_OPEN`]. A Site that does not answer within
+    /// [`PRESENCE_TIMEOUT`] does not count, nor does a Site without a URL.
+    /// A page the Site reported counts as open until [`SITE_PAGE_OPEN`] after it polled, without
+    /// asking again.
+    pub(crate) fn page_open(&self) -> bool {
+        if calls::lock(&self.page_open_until).is_some_and(|until| Instant::now() < until) {
+            return true;
+        }
+        match self.get("api/presence", "presence", PRESENCE_TIMEOUT) {
+            Ok(Some(response)) => match page_open_for(&response, SITE_PAGE_OPEN) {
+                Some(open) => {
+                    *calls::lock(&self.page_open_until) = Some(Instant::now() + open);
+                    true
+                }
+                None => false,
+            },
+            Ok(None) => false,
+            Err(error) => {
+                if !self.presence_failure_logged.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "golf live: cannot ask the Site whether a page is open, so builds send \
+                         their parts only to local pages: {error}"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// Forgets what the Site said about its pages, as another Site or key is connected.
+    fn forget_presence(&self) {
+        *calls::lock(&self.page_open_until) = None;
+        self.presence_failure_logged.store(false, Ordering::SeqCst);
+    }
+
+    /// GETs `path` from the connected Site with its write key and access token. `None` when no
+    /// Site with a URL is connected.
+    fn get(&self, path: &str, what: &str, timeout: Duration) -> io::Result<Option<Value>> {
         let creds = calls::lock(&self.creds).clone();
         let Some(creds) = creds else {
             return Ok(None);
@@ -308,7 +361,7 @@ impl SitePush {
         let Some(base_url) = creds.url.as_deref() else {
             return Ok(None);
         };
-        let url = format!("{base_url}/api/{endpoint}");
+        let url = format!("{base_url}/{path}");
         let mut config = format!(
             "url = \"{url}\"\nheader = \"X-Golf-Write-Key: {}\"\n",
             creds.write_key
@@ -318,6 +371,7 @@ impl SitePush {
                 "header = \"OAI-Sites-Authorization: Bearer {token}\"\n"
             ));
         }
+        let seconds = format!("{:.3}", timeout.as_secs_f64());
         let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
         let mut child = Command::new(curl)
             .args([
@@ -332,9 +386,9 @@ impl SitePush {
                 "--max-redirs",
                 "0",
                 "--connect-timeout",
-                "10",
+                &seconds,
                 "--max-time",
-                "10",
+                &seconds,
                 "--write-out",
                 "\n%{http_code}\n%{content_type}",
             ])
@@ -361,11 +415,13 @@ impl SitePush {
         sent?;
         read?;
         if bytes.len() > MAX_SELECTION_RESPONSE_BYTES {
-            return Err(invalid("Site selection response exceeds 1 MiB + 4 KiB"));
+            return Err(invalid(format!(
+                "Site {what} response exceeds 1 MiB + 4 KiB"
+            )));
         }
         if !status.success() {
             return Err(io::Error::other(format!(
-                "Site selection curl exited with {status}"
+                "Site {what} curl exited with {status}"
             )));
         }
         let text = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
@@ -376,7 +432,7 @@ impl SitePush {
             .unwrap_or_default()
             .trim()
             .parse::<u16>()
-            .map_err(|_| invalid("Site selection response has no HTTP status"))?;
+            .map_err(|_| invalid(format!("Site {what} response has no HTTP status")))?;
         let body = lines.next().unwrap_or_default();
         if code == 409 {
             let error = if serde_json::from_str::<Value>(body)
@@ -390,11 +446,29 @@ impl SitePush {
         }
         if code != 200 || !content_type.contains("json") {
             return Err(io::Error::other(format!(
-                "Site selection returned HTTP {code}"
+                "Site {what} returned HTTP {code}"
             )));
         }
-        let response: Value = serde_json::from_str(body)?;
-        Ok(Some(response))
+        Ok(Some(serde_json::from_str(body)?))
+    }
+
+    /// Connects a Site at `url`, which may be a loopback HTTP address, with write key `test-key`
+    /// and no access token, without starting the push.
+    #[cfg(test)]
+    pub(crate) fn connect_for_test(&self, url: String) {
+        let mut creds = Credentials::updated(
+            None,
+            ConnectInput {
+                url: Some("https://site.example".into()),
+                write_key: Some("test-key".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("test credentials");
+        creds.url = Some(url);
+        *calls::lock(&self.creds) = Some(Arc::new(creds));
+        self.forget_presence();
     }
 
     pub(crate) fn snapshot(&self) -> Option<Value> {
@@ -411,6 +485,16 @@ impl SitePush {
             "last_error": status.last_error,
         }))
     }
+}
+
+/// How much longer a page counts as open, where the Worker's `api/presence` reply says one polled
+/// within `window`. Its two times are both from the Worker's clock.
+fn page_open_for(response: &Value, window: Duration) -> Option<Duration> {
+    let seen = response["page_seen_at"].as_u64()?;
+    let at = response["at"].as_u64()?;
+    window
+        .checked_sub(Duration::from_millis(at.saturating_sub(seen)))
+        .filter(|left| !left.is_zero())
 }
 
 /// Runs a single curl request with URL and secret headers supplied only on stdin via `--config -`.
@@ -661,6 +745,14 @@ impl Assets {
         }
         Ok(())
     }
+
+    /// Adds the transfer of a `part_shown` or `part_change` record, where it has one.
+    fn part(&mut self, data: &Value) -> io::Result<()> {
+        let Some(blob) = data.get("blob") else {
+            return Ok(());
+        };
+        self.post(&json!({"value": {"file": {"sha256": blob, "bytes": data["bytes"]}}}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -673,15 +765,14 @@ pub(super) struct ProgressEvent {
 }
 
 pub(super) fn site_record(event: &ProgressEvent) -> Option<Value> {
-    if matches!(
-        event.kind.as_str(),
-        "viewer_status" | "agent_status" | "agent_event_changed"
-    ) {
+    if event.kind == "viewer_status" {
         return None;
     }
     let mut data = event.data.clone();
     data["progress_id"] = json!(event.id);
-    Some(json!({"schema":1,"type":event.kind,"at":event.at/1000,"data":data}))
+    Some(
+        json!({"schema":super::progress::PAGE_FORMAT,"type":event.kind,"at":event.at/1000,"data":data}),
+    )
 }
 
 #[cfg(test)]
@@ -691,43 +782,36 @@ mod record_tests {
     #[test]
     fn site_record_matches_push_step() {
         for kind in [
-            "thread_opened",
-            "thread_closed",
-            "thread_updated",
             "activity_started",
             "activity_finished",
             "activity_updated",
-            "note_added",
             "activity_phase",
-            "version_changed",
+            "activity_targets",
             "content_posted",
             "validation_result",
             "warning",
             "failure",
-            "question_answered",
         ] {
             let record = site_record(&ProgressEvent {
                 id: 7,
                 at: 42000,
                 kind: kind.into(),
-                data: json!({"thread":0}),
+                data: json!({"activity":0}),
             })
             .expect("sent kind");
             assert_eq!(record["type"], kind);
             assert_eq!(record["at"], 42);
-            assert_eq!(record["data"], json!({"thread":0,"progress_id":7}));
+            assert_eq!(record["data"], json!({"activity":0,"progress_id":7}));
         }
-        for kind in ["viewer_status", "agent_status", "agent_event_changed"] {
-            assert_eq!(
-                site_record(&ProgressEvent {
-                    id: 8,
-                    at: 42000,
-                    kind: kind.into(),
-                    data: json!({})
-                }),
-                None
-            );
-        }
+        assert_eq!(
+            site_record(&ProgressEvent {
+                id: 8,
+                at: 42000,
+                kind: "viewer_status".into(),
+                data: json!({})
+            }),
+            None
+        );
     }
 }
 
@@ -766,7 +850,7 @@ impl WorkerState {
                 eprintln!("Golf live Site: post file {expected} exceeds the Site's 1 GiB limit");
                 continue;
             }
-            let path = match http::confined(&live.project.out(), &format!("files/{expected}")) {
+            let path = match http::stored_file(&live.project.out(), &expected) {
                 Ok(path) => path,
                 Err(error) => {
                     eprintln!("Golf live Site: post file {expected} unavailable: {error}");
@@ -855,9 +939,22 @@ impl WorkerState {
                 && let Some(lines) = log.later(self.pushed_progress_id)
             {
                 checkpoint = false;
+                // Parts and queries of a build that has finished are for pages that watched it
+                // run: the saved model shows the result. A small record keeps each one's progress
+                // id, so the Site's pages see no gap.
+                let finished = state
+                    .activities
+                    .iter()
+                    .filter(|item| item.finished.is_some())
+                    .map(|item| item.id as u64)
+                    .collect();
                 for (_, line) in lines {
-                    let event: ProgressEvent =
+                    let mut event: ProgressEvent =
                         serde_json::from_str(&line).map_err(PushError::local)?;
+                    if super::streamed_by(&event.kind, &event.data, &finished) {
+                        event.data = super::left_out(&event.data);
+                        event.kind = super::LEFT_OUT.to_owned();
+                    }
                     match event.kind.as_str() {
                         "state_changed" => {
                             checkpoint = true;
@@ -868,19 +965,38 @@ impl WorkerState {
                                 eprintln!("Golf live Site: post file unavailable: {error}");
                             }
                         }
+                        "part_shown" | "part_change" => {
+                            if let Err(error) = assets.part(&event.data) {
+                                eprintln!("Golf live Site: shown part unavailable: {error}");
+                            }
+                        }
                         _ => {}
                     }
                     records.push(event);
                 }
             }
-            let snapshot =
-                checkpoint.then(|| json!({"threads":state.threads,"progress_id":current_id}));
+            // A page opened during a build shows the parts it made so far, as a local page does,
+            // and the changes of each target's latest run.
+            let snapshot = checkpoint.then(|| {
+                json!({"activities":state.activities,"progress_id":current_id,
+                    "parts_shown":state.parts_shown(),
+                    "model_states":state.model_states.values().collect::<Vec<_>>(),
+                    "part_changes":*calls::lock(&live.part_changes)})
+            });
             (current_id, snapshot, records, state.posts.clone())
         };
-        if snapshot.is_some() {
+        if let Some(snapshot) = &snapshot {
             for post in &posts {
                 if let Err(error) = assets.post(post) {
                     eprintln!("Golf live Site: post file unavailable: {error}");
+                }
+            }
+            for part in ["parts_shown", "part_changes"]
+                .into_iter()
+                .flat_map(|key| snapshot[key].as_array().into_iter().flatten())
+            {
+                if let Err(error) = assets.part(part) {
+                    eprintln!("Golf live Site: shown part unavailable: {error}");
                 }
             }
         }
@@ -933,7 +1049,7 @@ impl WorkerState {
                 base_url,
                 creds,
                 json!({"id":format!("{}:seed:{current_id}:{}",creds.session_id,self.checkpoint_number),
-                "schema":1,"type":"state_changed","at":now(),"data":data}),
+                "schema":super::progress::PAGE_FORMAT,"type":"state_changed","at":now(),"data":data}),
             )?;
             self.posted();
             for (index, post) in posts.iter().enumerate() {
@@ -941,7 +1057,7 @@ impl WorkerState {
                     base_url,
                     creds,
                     json!({"id":format!("{}:seed-post:{current_id}:{}:{index}",creds.session_id,self.checkpoint_number),
-                    "schema":1,"type":"content_posted","at":now(),"data":post}),
+                    "schema":super::progress::PAGE_FORMAT,"type":"content_posted","at":now(),"data":post}),
                 )?;
                 self.posted();
             }
@@ -1399,9 +1515,11 @@ mod tests {
         }
     }
 
-    fn publish_command(live: &Arc<Live>, tool: &str, args: Value) {
-        live.command(tool, args, &std::sync::atomic::AtomicBool::new(false))
-            .expect("record inspection");
+    /// Starts an export labelled `label` on the page: one `activity_started` record.
+    fn publish_command(live: &Arc<Live>, label: &str) {
+        live.before("export", &json!({"label": label}), None)
+            .expect("record the command")
+            .expect("the command is recorded");
     }
 
     fn bind_mock(live: &Live, creds: Credentials) -> Arc<Credentials> {
@@ -1431,7 +1549,7 @@ mod tests {
         let site_b = recorded("B", None);
         crate::site::record(&live.project, site_b.clone(), true)
             .expect("replace A with unpublished B");
-        publish_command(&live, "live_message", json!({"message":"belongs to B"}));
+        publish_command(&live, "belongs to B");
         let error = state
             .push_step(&live, &first, &old_worker.url())
             .expect_err("record changed before reconnect");
@@ -1456,10 +1574,10 @@ mod tests {
         let folder = tempfile::tempdir().expect("project");
         let live = Live::new(crate::project::Project::new(folder.path()));
         live.state().enabled = true;
-        publish_command(&live, "live_message", json!({"message":"open"}));
+        publish_command(&live, "open");
         let site = MockSite::new(|r| {
             let body: Value = serde_json::from_slice(&r.body).expect("event");
-            if body["type"] == "note_added" {
+            if body["data"]["activity"]["arguments"]["label"] == "reject" {
                 409
             } else {
                 200
@@ -1478,23 +1596,22 @@ mod tests {
         let mut worker = WorkerState::default();
         let mut push = || worker.push_step(&live, &creds, &site.url()).expect("push");
         assert!(push());
-        publish_command(&live, "live_message", json!({"message":"reject this note"}));
+        publish_command(&live, "reject");
         assert!(push());
-        publish_command(
-            &live,
-            "live_message",
-            json!({"message":"note after rejected record"}),
-        );
+        publish_command(&live, "after the rejected record");
         assert!(push());
         let events = site.events();
         assert_eq!(events.len(), 3);
-        assert_eq!(events[1]["type"], "note_added");
+        assert_eq!(events[1]["type"], "activity_started");
         assert_eq!(
-            events[1]["data"]["activity"]["arguments"]["message"],
-            "reject this note"
+            events[1]["data"]["activity"]["arguments"]["label"],
+            "reject"
         );
         assert_eq!(events[2]["type"], "state_changed");
-        assert_eq!(events[2]["data"]["threads"], live.snapshot()["threads"]);
+        assert_eq!(
+            events[2]["data"]["activities"],
+            live.snapshot()["activities"]
+        );
         assert_eq!(
             events[2]["data"]["progress_id"],
             live.snapshot()["progress_id"]
@@ -1596,6 +1713,71 @@ mod tests {
             events[1]["data"],
             json!({"name":"findings","value":{"ok":true}})
         );
+    }
+
+    #[test]
+    fn a_checkpoint_during_a_build_gives_the_parts_shown_so_far_and_uploads_them() {
+        let folder = tempfile::tempdir().expect("project");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("the log loads");
+        live.state().enabled = true;
+        let entry = live
+            .before("build", &json!({}), None)
+            .expect("begin")
+            .expect("the build is recorded");
+        let transfer = b"leg transfer";
+        let blob = sha256_hex(transfer);
+        let parts = live.project.out().join(crate::live::PARTS);
+        fs::create_dir_all(&parts).expect("parts folder");
+        fs::write(parts.join(&blob), transfer).expect("store the transfer");
+        let mut location = [0.0; 16];
+        for diagonal in [0, 5, 10, 15] {
+            location[diagonal] = 1.0;
+        }
+        live.part_shown(crate::live::PartShown {
+            entry,
+            target: "stand".into(),
+            part: "stand.leg".into(),
+            index: 0,
+            bytes: transfer.len() as u64,
+            location,
+            replaces: None,
+            input: None,
+            blob: Some(blob.clone()),
+            skipped: None,
+        })
+        .expect("the part is recorded");
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(worker.push_step(&live, &creds, &site.url()).expect("seed"));
+        {
+            let requests = site.requests.lock().expect("requests");
+            let upload = format!("PUT /api/blobs/{blob} HTTP/1.1");
+            assert!(
+                requests
+                    .iter()
+                    .any(|r| r.route == upload && r.body == transfer),
+                "the part's transfer is uploaded with the checkpoint"
+            );
+        }
+        let events = site.events();
+        assert_eq!(events[0]["type"], "state_changed");
+        let shown = &events[0]["data"]["parts_shown"];
+        assert_eq!(shown.as_array().map(Vec::len), Some(1));
+        assert_eq!(shown[0]["part"], "stand.leg");
+        assert_eq!(shown[0]["blob"], blob.as_str());
     }
 
     #[test]
@@ -1768,30 +1950,23 @@ mod tests {
     }
 
     #[test]
-    fn large_checkpoints_and_closes_publish_losslessly_across_an_upload_boundary() {
+    fn large_checkpoints_publish_losslessly_across_an_upload_boundary() {
         let folder = tempfile::tempdir().expect("project");
         let live = Live::new(crate::project::Project::new(folder.path()));
         live.state().enabled = true;
-        let command = |tool, args| publish_command(&live, tool, args);
-        command("live_message", json!({"message":"first thread"}));
-        command("live_close", json!({"summary":"first summary"}));
-        command("live_message", json!({"message":"second thread"}));
+        let command = |label: &str| publish_command(&live, label);
+        command("first");
         for _ in 0..20 {
-            command("live_message", json!({"message":"a".repeat(3500)}));
+            command(&"a".repeat(3500));
         }
         let seed = live.snapshot();
-        // A note can arrive while the Site is receiving the previous checkpoint.
+        // A command can start while the Site is receiving the previous checkpoint.
         let current = live.clone();
         let mut once = true;
         let site = MockSite::new(move |_| {
             if once {
                 once = false;
-                publish_command(
-                    &current,
-                    "live_message",
-                    json!({"message":"compare to old model",
-                    "links":{"old":{"artifact":"stand","fingerprint":"a".repeat(64)}}}),
-                );
+                publish_command(&current, "during the checkpoint");
             }
             200
         });
@@ -1820,7 +1995,7 @@ mod tests {
         }
         let initial = site.events();
         assert_eq!(initial.len(), 1);
-        assert_eq!(initial[0]["data"]["threads"], seed["threads"]);
+        assert_eq!(initial[0]["data"]["activities"], seed["activities"]);
         assert_eq!(initial[0]["data"]["progress_id"], seed["progress_id"]);
         assert!(push(&mut worker));
         let events = site.events();
@@ -1829,31 +2004,21 @@ mod tests {
                 .iter()
                 .map(|e| e["type"].as_str().expect("event kind"))
                 .collect::<Vec<_>>(),
-            ["state_changed", "note_added"]
+            ["state_changed", "activity_started"]
         );
         assert_eq!(
-            events[1]["data"]["activity"]["arguments"]["links"]["old"]["artifact"],
-            "stand"
+            events[1]["data"]["activity"]["arguments"]["label"],
+            "during the checkpoint"
         );
         assert_eq!(
             events[1]["data"]["progress_id"],
             live.snapshot()["progress_id"]
         );
-        command(
-            "live_close",
-            json!({"summary":"closed","questions":[{"text":"Inspect?", "options":[{"label":"stand","presentation":{"artifact":"stand","fingerprint":"a".repeat(64)}}]}]}),
-        );
-        let closed = live.snapshot()["threads"][1].clone();
-        assert!(push(&mut worker));
-        let events = site.events();
-        let close = events.last().expect("close event");
-        assert_eq!(close["type"], "thread_closed");
-        assert_eq!(close["data"]["activity"], closed["activity"]);
-        command("live_message", json!({"message":"after the large close"}));
+        command("after the checkpoint");
         assert!(push(&mut worker));
         assert_eq!(
-            site.events().last().expect("latest")["data"]["message"],
-            "after the large close"
+            site.events().last().expect("latest")["data"]["activity"]["arguments"]["label"],
+            "after the checkpoint"
         );
         let same = Credentials::updated(
             Some(&creds),
@@ -1888,8 +2053,8 @@ mod tests {
         );
         let events = next.events();
         assert_eq!(
-            events.last().expect("new seed")["data"]["threads"],
-            live.snapshot()["threads"]
+            events.last().expect("new seed")["data"]["activities"],
+            live.snapshot()["activities"]
         );
         for request in next.requests.lock().expect("requests").iter() {
             assert!(!request.headers.contains_key("oai-sites-authorization"));

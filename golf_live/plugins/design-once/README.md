@@ -48,9 +48,9 @@ before it makes them, the first time it sets up golf in a project. If you agree,
 - runs `golf init` in the project. This creates or updates `pyproject.toml`, `.gitignore`, `src/`
   and a `.venv/` folder.
 - in Claude Code, adds two hooks to `.claude/settings.local.json` in the folder where Claude Code
-  started, when the live page opens. The `Stop` hook lets the page send your messages to the agent.
-  The `UserPromptSubmit` hook adds what you selected on the page to your next message.
-  `golf live hook --remove` removes both.
+  started, when the live page opens. The `Stop` hook lets the page confirm that it reaches the agent
+  when you first open it. The `UserPromptSubmit` hook adds what you selected on the page to your
+  next message. `golf live hook --remove` removes both.
 
 In a hosted workspace, such as remote Claude Code, Claude chat or ChatGPT Work, the agent makes the
 same changes after a one-line notice. The agent installs or removes plugins and marketplaces only

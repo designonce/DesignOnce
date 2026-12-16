@@ -3,53 +3,25 @@
 
 // The same progress records and model files on the local server, a Site and an artifact.
 const digestPattern = /^[a-f0-9]{64}$/;
-// The types below follow golf_live's Thread, Activity, Question and PageEvent records.
+// The types below follow golf_live's Activity records and its live state.
 /**
- * @typedef {object} Activity A tool call in a thread.
+ * @typedef {object} Activity A command golf ran.
  * @property {number} id
  * @property {string} tool
  * @property {number} started
  * @property {number | null} finished
  * @property {string | null} [phase] The step running now; null once it finishes.
+ * @property {string | null} [about] The script's docstring, shown with the run.
  * @property {unknown} arguments
  * @property {unknown} result
  * @property {boolean} error
  * @property {object} presentation
- */
-/**
- * @typedef {string | { label: string, presentation: object }} QuestionOption An answer to offer:
- * text, or a label with a view to show.
- */
-/**
- * @typedef {object} Question A question the agent asked in a thread.
- * @property {string | null} [title]
- * @property {string} text
- * @property {QuestionOption[]} [options]
- * @property {string | null} [answer]
- */
-/**
- * @typedef {object} Thread
- * @property {number} id
- * @property {string | null} [title]
- * @property {string} message
- * @property {number} started
- * @property {number | null} [closed]
- * @property {Question[]} questions
- * @property {Activity[]} activity
- */
-/**
- * @typedef {object} PageEvent Something the user did on the page for the agent.
- * @property {string} id
- * @property {string} kind
- * @property {string} text
- * @property {number} [thread]
+ * @property {Array<{ target: string, state: string }>} [targets] A running build's targets, in
+ *   build order.
  */
 /**
  * @typedef {object} FeedState
- * @property {Thread[]} threads
- * @property {PageEvent[]} events
- * @property {number | null} current_version
- * @property {Array<{ version: number }>} versions
+ * @property {Activity[]} activities
  * @property {Map<string, { value: unknown, version?: number }>} posts Keyed by name, or name:version.
  * @property {number} progress_id
  * @property {string | undefined} generation
@@ -68,29 +40,55 @@ const digestPattern = /^[a-f0-9]{64}$/;
 
 /** @returns {FeedState} */
 const empty = () => ({
-  threads: [],
-  events: [],
-  current_version: null,
-  versions: [],
+  activities: [],
   posts: new Map(),
   progress_id: 0,
   generation: undefined,
 });
 const postKey = (name, version) => (version == null ? name : `${name}:${version}`);
 const copy = (value) => JSON.parse(JSON.stringify(value));
-const sha256 = async (bytes) =>
+const sha256Of = async (bytes) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
 const checked = async (bytes, entry, label) => {
   if (bytes.length !== entry.bytes) throw new Error(`${label} size does not match.`);
-  if ((await sha256(bytes)) !== entry.sha256) throw new Error(`${label} SHA-256 does not match.`);
+  if ((await sha256Of(bytes)) !== entry.sha256) throw new Error(`${label} SHA-256 does not match.`);
   return bytes;
 };
 
+/** Whether `data` is a `part_shown` record's data the page can show. */
+const isPartShown = (data) =>
+  typeof data?.target === 'string' &&
+  typeof data.part === 'string' &&
+  Number.isSafeInteger(data.activity);
+
+/** Whether `data` is a `part_change` record's data the page can draw. */
+const isPartChange = (data) =>
+  typeof data?.target === 'string' &&
+  typeof data.part === 'string' &&
+  typeof data.change === 'string' &&
+  Number.isSafeInteger(data.activity);
+
+/** Whether `data` is a `model_state` record's data. */
+const isModelState = (data) => typeof data?.model === 'string' && typeof data.state === 'string';
+
 function snapshot(data, generation) {
   const state = { ...empty(), ...copy(data), generation: generation ?? data.generation };
-  state.versions = Array.isArray(data.versions) ? copy(data.versions) : [];
+  // The local server gives the latest part each running build or analysis showed.
+  if (Array.isArray(data.parts_shown)) state.parts_shown = state.parts_shown.filter(isPartShown);
+  else delete state.parts_shown;
+  // The local server and a Site's snapshot give the latest state of each model not current.
+  if (Array.isArray(data.model_states))
+    state.model_states = state.model_states.filter(
+      (item) => isModelState(item) && item.state !== 'current',
+    );
+  else delete state.model_states;
+  // The local server and a Site's snapshot give what golf live found each part of each target's
+  // latest run changed, so a page that opens after the run draws it.
+  if (Array.isArray(data.part_changes))
+    state.part_changes = state.part_changes.filter(isPartChange);
+  else delete state.part_changes;
   state.posts = new Map();
   const posts = data.posts;
   if (Array.isArray(posts)) {
@@ -111,65 +109,105 @@ function applyPost(state, data) {
     });
 }
 function apply(state, type, data) {
-  const thread = () => state.threads.find((item) => item.id === data.thread);
-  const replace = (items, item) => {
-    const index = items.findIndex((old) => old.id === item.id);
-    if (index < 0) items.push(item);
-    else items[index] = item;
-  };
+  const activity = (id) => state.activities.find((item) => item.id === id);
   switch (type) {
     case 'state_changed': {
       const next = snapshot(data, state.generation);
       Object.assign(state, next);
       break;
     }
-    case 'thread_opened':
-    case 'thread_updated':
-    case 'thread_closed':
-      replace(state.threads, data);
-      break;
-    case 'note_added':
     case 'activity_started':
     case 'activity_updated':
     case 'activity_finished': {
-      const target = thread();
-      if (!target) return false;
-      replace(
-        target.activity,
-        data.activity.finished ? { ...data.activity, phase: null } : data.activity,
-      );
+      const item = data.activity;
+      if (!Number.isSafeInteger(item?.id)) return false;
+      const index = state.activities.findIndex((old) => old.id === item.id);
+      const next = item.finished ? { ...item, phase: null } : item;
+      if (index < 0) state.activities.push(next);
+      else state.activities[index] = next;
+      if (item.finished) {
+        const other = (shown) => shown.activity !== item.id;
+        if (state.parts_shown) state.parts_shown = state.parts_shown.filter(other);
+        if (state.queries) state.queries = state.queries.filter(other);
+      }
       break;
     }
     case 'activity_phase': {
-      const activity = thread()?.activity.find((item) => item.id === data.activity);
-      if (!activity) return false;
-      if (!activity.finished) activity.phase = data.phase;
+      const item = activity(data.activity);
+      if (!item) return false;
+      if (!item.finished) item.phase = data.phase;
       break;
     }
-    case 'question_answered': {
-      const question = thread()?.questions[data.question];
-      if (!question) return false;
-      question.answer = data.answer;
+    case 'activity_targets': {
+      // Only the targets that changed; each replaces the one of the same name.
+      const item = activity(data.activity);
+      if (!item || !Array.isArray(data.targets)) return false;
+      if (item.finished) break;
+      item.targets ??= [];
+      for (const target of data.targets) {
+        const index = item.targets.findIndex((old) => old.target === target.target);
+        if (index < 0) item.targets.push(target);
+        else item.targets[index] = target;
+      }
       break;
     }
-    case 'agent_event_changed':
-      replace(state.events, data);
-      break;
-    case 'agent_status':
-      if (data.agent) state.agent = data.agent;
-      break;
-    case 'version_changed':
-      state.current_version = data.version;
-      state.versions ??= [];
-      state.versions = state.versions.filter((item) => item.version !== data.version);
-      state.versions.push(data);
-      break;
     case 'content_posted':
       applyPost(state, data);
       break;
     case 'viewer_status':
       state.viewer_connected = data.viewer_connected;
       break;
+    case 'part_shown': {
+      // The latest of each part a build or analysis made while it runs. A later record for the same
+      // part, or one that names it in `replaces`, replaces the earlier; the run's activity_finished
+      // drops them all.
+      if (!isPartShown(data)) return false;
+      state.parts_shown ??= [];
+      state.parts_shown = state.parts_shown.filter(
+        (item) =>
+          !(
+            item.activity === data.activity &&
+            item.target === data.target &&
+            (item.part === data.part || item.part === data.replaces)
+          ),
+      );
+      state.parts_shown.push(data);
+      break;
+    }
+    case 'query': {
+      // The latest geometry query of each running build or analysis; the run's activity_finished
+      // drops it.
+      if (
+        typeof data.target !== 'string' ||
+        !Number.isSafeInteger(data.activity) ||
+        !Array.isArray(data.faces)
+      )
+        return false;
+      state.queries ??= [];
+      state.queries = state.queries.filter((item) => item.activity !== data.activity);
+      state.queries.push(data);
+      break;
+    }
+    case 'part_change': {
+      // What golf live found each part of a target's latest run changed: a record of a later run
+      // of the target replaces those of earlier runs, and one for the same part the earlier.
+      if (!isPartChange(data)) return false;
+      state.part_changes = (state.part_changes ?? []).filter(
+        (item) =>
+          item.target !== data.target ||
+          (item.activity === data.activity && item.part !== data.part),
+      );
+      state.part_changes.push(data);
+      break;
+    }
+    case 'model_state': {
+      // The latest state of each saved model that is not current (golf-live watches the files
+      // its build read); a current one is dropped.
+      if (!isModelState(data)) return false;
+      state.model_states = (state.model_states ?? []).filter((item) => item.model !== data.model);
+      if (data.state !== 'current') state.model_states.push(data);
+      break;
+    }
     case 'validation_result':
     case 'warning':
     case 'failure':
@@ -179,6 +217,12 @@ function apply(state, type, data) {
   }
   return true;
 }
+
+/**
+ * Where golf-live's local server gives the transfer file of a part a running build showed, by the
+ * SHA-256 of its bytes, relative to the page: its store of posted files.
+ */
+export const partBlobPath = (sha256) => `files/${sha256}`;
 
 async function jsonIfOk(url) {
   try {
@@ -306,8 +350,16 @@ class Feed {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+  /**
+   * Tells the listeners of a change. While the feed catches up on records from before the page
+   * opened, each change but `status` has `replay: true`, so pages show their outcome without
+   * playing them again; the `status` change after it says the feed has caught up.
+   */
   notify(change) {
-    if (!this.silent) for (const listener of this.listeners) listener(this, change);
+    if (this.silent) return;
+    const marked =
+      this.replaying && change.type !== 'status' ? { ...change, replay: true } : change;
+    for (const listener of this.listeners) listener(this, marked);
   }
   statusTo(kind, missing = this.status.missing, snapshotMadeAt = this.status.snapshotMadeAt) {
     if (this.closed) return;
@@ -414,6 +466,27 @@ class Feed {
       return siteAsset(this.url(`api/blobs/${digest}`), digest);
     }
     return artifactAsset(this.blobs.project.get(path), 'Project geometry');
+  }
+  /** The transfer file of a part a running build showed (a `part_shown` record's `blob`). */
+  async partBlob(sha256) {
+    if (!digestPattern.test(sha256)) throw new Error('Part blob has no valid SHA-256.');
+    if (this.host === 'artifact') {
+      const entry = this.blobs.files.get(sha256);
+      if (!entry) throw new Error(`Part blob ${sha256} is missing.`);
+      return artifactAsset(entry, 'Part');
+    }
+    if (this.host === 'site')
+      return siteAsset(
+        this.siteSaved
+          ? new URL(partBlobPath(sha256), this.resourceBase)
+          : this.url(`api/blobs/${sha256}`),
+        sha256,
+      );
+    const response = await fetch(this.url(partBlobPath(sha256)));
+    if (!response.ok) throw new Error(`Part blob returned HTTP ${response.status}.`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if ((await sha256Of(bytes)) !== sha256) throw new Error('Part blob SHA-256 does not match.');
+    return bytes;
   }
   async model(version) {
     return this.bytes('models', String(version), `models/${version}.golf-transfer`);
@@ -540,7 +613,7 @@ class Feed {
   }
   async siteSnapshot() {
     const data = await jsonIfOk(new URL('state.json', this.resourceBase));
-    if (!Array.isArray(data?.threads)) return;
+    if (!Array.isArray(data?.activities)) return;
     if (
       this.state.generation === data.generation &&
       this.state.progress_id >= (data.progress_id ?? 0)
@@ -556,7 +629,13 @@ class Feed {
     this.siteSavedProgress = data.progress_id ?? 0;
     this.state = this.siteSaved;
     this.siteBlobs(data.blobs);
-    this.notify({ type: 'snapshot' });
+    // A saved snapshot is history, as the records read since it are.
+    this.replaying = true;
+    try {
+      this.notify({ type: 'snapshot' });
+    } finally {
+      this.replaying = false;
+    }
     this.statusTo('not-live', false, data.made ?? data.snapshot_made_at);
   }
   async sitePoll() {
@@ -564,10 +643,13 @@ class Feed {
     this.sitePending ??= empty();
     this.state = this.sitePending;
     this.silent = Boolean(this.siteSaved);
+    // A poll with no cursor reads the records since the latest snapshot: history, not news.
+    this.replaying = !this.cursor;
     try {
       for (let page = 0; page < 20; page++) {
         const query = this.cursor ? `after=${this.cursor}` : 'from=latest_snapshot';
-        const payload = await jsonIfOk(this.url(`api/events?${query}`));
+        // `page=1` tells the Site's Worker a page is open, so golf live sends a build's parts.
+        const payload = await jsonIfOk(this.url(`api/events?${query}&page=1`));
         if (!Array.isArray(payload?.events)) return false;
         for (const record of payload.events) {
           if (
@@ -656,6 +738,7 @@ class Feed {
       return true;
     } finally {
       this.silent = false;
+      this.replaying = false;
       if (this.siteSaved) this.state = this.siteSaved;
     }
   }
@@ -702,12 +785,22 @@ class Feed {
     this.statusTo('catching-up', false);
   }
   async artifactDocuments(snapshotValue) {
+    try {
+      await this.applyDocuments(snapshotValue);
+    } finally {
+      this.replaying = false;
+    }
+  }
+  async applyDocuments(snapshotValue) {
     const docs = snapshotValue.docs
       .map((doc) => ({ id: doc.id, ...copy(doc.data()) }))
       .filter((doc) => typeof doc.order === 'string' && typeof doc.generation === 'string')
       .sort((a, b) => a.order.localeCompare(b.order));
     const newest = docs.at(-1);
     if (!newest || this.closed) return;
+    // The documents there when the page opens are history, as are those applied again after a
+    // reset; documents sent later are news.
+    this.replaying = this.order === undefined;
     if (this.order === undefined || newest.order > this.order) {
       if (newest.generation !== this.state.generation) {
         this.previous =
@@ -721,8 +814,10 @@ class Feed {
     if (
       this.appliedOrder !== undefined &&
       active.some((doc) => !this.docs.has(doc.id) && doc.order < this.appliedOrder)
-    )
+    ) {
       this.resetGeneration(this.state.generation);
+      this.replaying = true;
+    }
     for (const doc of active) {
       if (!Array.isArray(doc.records)) continue;
       const fingerprint = JSON.stringify(doc);
@@ -776,7 +871,7 @@ class Feed {
     if (this.closed) return;
     if (!db) {
       const data = await jsonIfOk(this.url('state.json'));
-      if (Array.isArray(data?.threads)) {
+      if (Array.isArray(data?.activities)) {
         this.state = snapshot(data);
         this.notify({ type: 'snapshot' });
       }

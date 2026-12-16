@@ -132,15 +132,15 @@ def check_wheels(root: str | Path, *, layout: str = "split") -> tuple[str, dict[
             assert builds.setdefault(system, build) == build, (path, builds, build)
             assert prefix + "channel" in names
             page_files = {
-                "live.html",
-                "live.js",
-                "live.css",
-                "report-style.css",
-                "revisions.js",
-                "version-list.js",
-                "system-playback.js",
+                "stage.html",
+                "stage.js",
                 "selection.js",
                 "render-capture.js",
+                "camera-move.js",
+                "live-scan.js",
+                "follow.js",
+                "history.js",
+                "model-state.js",
             }
             assert {prefix + "live/" + name for name in page_files} <= set(names)
             channel = archive.read(prefix + "channel").decode().strip()

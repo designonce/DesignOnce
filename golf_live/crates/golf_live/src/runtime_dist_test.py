@@ -16,7 +16,7 @@ class RuntimeDistributionTest(unittest.TestCase):
             root = Path(tmp)
             source = root / "source"
             source.mkdir()
-            for name in (*NPM_FILES, "stage.js", "golf-feed.js", "live.html"):
+            for name in (*NPM_FILES, "stage.js", "golf-feed.js", "stage.html"):
                 (source / name).write_bytes(name.encode())
             for channel, version, npm in [
                 ("full", "1.2.3", "1.2.3"),
@@ -26,7 +26,7 @@ class RuntimeDistributionTest(unittest.TestCase):
             ]:
                 out = root / channel
                 stage(source, out, version, channel)
-                for name in ["stage.js", "golf-feed.js", "live.html"]:
+                for name in ["stage.js", "golf-feed.js", "stage.html"]:
                     self.assertEqual((out / name).read_bytes(), name.encode())
                 self.assertEqual((out / "runtime.json").exists(), npm is not None)
                 if npm:

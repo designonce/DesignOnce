@@ -438,6 +438,17 @@ class LiveCallBase(unittest.TestCase):
         token = (self.root / ".golf/live/live-call-token").read_text()
         return self.agent({"request": "status", "session": None, "token": token})
 
+    def agent_status_with(self, headers):
+        token = (self.root / ".golf/live/live-call-token").read_text()
+        return self.agent({"request": "status", "session": None, "token": token}, headers)
+
+    def golf_text(self, *args, env=HELD):
+        """The command's standard output, exit code and standard error, for a command that fails."""
+        done = subprocess.run(
+            [GOLF, "--project", str(self.root), *args], capture_output=True, text=True, timeout=300, env=env
+        )
+        return done.stdout, done.returncode, done.stderr
+
     def event(self, body):
         """An event from the page in the user's browser, which sends its origin."""
         status, lines = self.agent(body, {"Origin": f"http://127.0.0.1:{self.endpoint()['port']}"}, "event")
@@ -455,14 +466,14 @@ class LiveCallBase(unittest.TestCase):
 
     def activity(self):
         """The command names recorded on the page."""
-        return [a["tool"] for t in self.state()["threads"] for a in t["activity"] if a["tool"] != "note"]
+        return [a["tool"] for a in self.state()["activities"]]
 
     def assert_saved_model(self, reply):
         manifest = json.loads((Path(reply["model"]) / "manifest.json").read_bytes())
         self.assertEqual(reply["fingerprint"], manifest["fingerprint"])
 
     def assert_build_activity(self, *replies):
-        builds = [a["result"] for t in self.state()["threads"] for a in t["activity"] if a["tool"] == "build"]
+        builds = [a["result"] for a in self.state()["activities"] if a["tool"] == "build"]
         self.assertEqual(builds, [{k: reply[k] for k in ("artifact", "fingerprint")} for reply in replies])
 
     def progress(self):
@@ -474,7 +485,7 @@ class LiveCallBase(unittest.TestCase):
         finishes = [r for r in records if r.get("type") == "activity_finished"]
         self.assertEqual(len(starts), 1, records)
         self.assertEqual(len(finishes), 1, records)
-        self.assertEqual(starts[0]["data"]["thread"], finishes[0]["data"]["thread"])
+        self.assertNotIn("thread", starts[0]["data"])
         self.assertEqual(starts[0]["data"]["activity"]["id"], finishes[0]["data"]["activity"]["id"])
         self.assertIsNone(starts[0]["data"]["activity"]["finished"])
         result = finishes[0]["data"]["activity"]["result"]
@@ -527,7 +538,7 @@ class LiveCallBase(unittest.TestCase):
         return str(binary)
 
     def assert_comparison_activity(self, count):
-        entries = [a for thread in self.state()["threads"] for a in thread["activity"] if a["tool"] != "note"]
+        entries = self.state()["activities"]
         self.assertEqual([(a["tool"], a["error"]) for a in entries], [("compare_assemblies", False)] * count)
 
     def proxy(self, released=False, tcp=False, **rules):
@@ -640,7 +651,7 @@ class LiveCallBase(unittest.TestCase):
         reply, code, stderr = self.golf(*self.comparison_args())
         self.assertEqual(code, 0, (reply, stderr))
         self.assertEqual(reply["worker"], "held")
-        activities = [a for t in self.state()["threads"] for a in t["activity"] if a["tool"] == "compare_assemblies"]
+        activities = [a for a in self.state()["activities"] if a["tool"] == "compare_assemblies"]
         self.assertEqual(len(activities), 1)
         self.assertFalse(activities[0]["error"])
         self.assertIsNotNone(activities[0]["finished"])

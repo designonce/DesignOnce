@@ -128,6 +128,14 @@ class Request:
             output=str(staged),
             command=self.commands.get(name, f"golf {operation} {name}"),
             input_paths={a: p.relative_to(self.root).as_posix() for a, p in paths.items()},
+            # The inputs whose saved models are the ones this target's saved model was built from:
+            # a part the script places as one of them gave it is as the saved model has it.
+            unchanged_inputs={
+                arg: child
+                for arg, child in spec.get("inputs", {}).items()
+                if inputs.get(arg) is not None and record.get("recipe", {}).get("inputs", {}).get(arg) == inputs[arg]
+            },
+            target=name,
         )
         lock = self.commit_dir / "execution"
         lock.mkdir(exist_ok=True)

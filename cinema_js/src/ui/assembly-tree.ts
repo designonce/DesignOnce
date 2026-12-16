@@ -13,6 +13,8 @@ export class AssemblyTreePanel {
   private readonly preview: (target: TreeTarget | null) => void;
   private folded = false;
   private focusKey: string | null = null;
+  /** What the rows drew last; `refresh` draws them again only when it changes. */
+  private drawn = '';
 
   constructor(
     holder: HTMLElement,
@@ -52,11 +54,16 @@ export class AssemblyTreePanel {
     if (!on) this.preview(null);
   }
 
-  refresh(): void {
+  /** Draws the rows again, when they, the selection or the isolated row changed or `force`. */
+  refresh(force = false): void {
+    const rows = this.tree.rows;
+    const drawn = JSON.stringify([rows, this.tree.state.selected, this.tree.isolated]);
+    if (!force && drawn === this.drawn) return;
+    this.drawn = drawn;
     const current = this.focusKey;
     const hadFocus = this.list.contains(document.activeElement);
     this.list.replaceChildren();
-    for (const row of this.tree.rows) this.add(row, this.list, 1);
+    for (const row of rows) this.add(row, this.list, 1);
     const focused = current && this.items().find((item) => item.dataset.key === current);
     if (focused) {
       focused.tabIndex = 0;
@@ -108,7 +115,22 @@ export class AssemblyTreePanel {
     const count = document.createElement('span');
     count.className = 'golf-assembly-count';
     count.textContent = row.count > 1 ? String(row.count) : '';
-    item.append(arrow, name, count);
+    item.append(arrow, name);
+    if (row.marks.length) {
+      const marks = document.createElement('span');
+      marks.className = 'golf-assembly-marks';
+      for (const mark of row.marks) {
+        const span = document.createElement('span');
+        span.className = 'golf-assembly-mark';
+        span.dataset.mark = mark.kind;
+        span.textContent = mark.text ?? mark.kind;
+        if (mark.title) span.title = mark.title;
+        marks.append(span);
+      }
+      item.dataset.marks = row.marks.map((mark) => mark.kind).join(' ');
+      item.append(marks);
+    }
+    item.append(count);
     if (!heading) {
       name.addEventListener('click', () => {
         this.focusKey = key;
@@ -131,7 +153,22 @@ export class AssemblyTreePanel {
       eye.addEventListener('click', () => {
         this.tree.hide(row.target, !row.hidden);
       });
-      item.append(eye);
+      const isolated = treeKey(this.tree.isolated ?? { model: '' }) === key;
+      const isolate = document.createElement('button');
+      isolate.type = 'button';
+      isolate.className = 'golf-assembly-isolate';
+      isolate.innerHTML =
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>';
+      isolate.setAttribute(
+        'aria-label',
+        `${isolated ? 'Show all, not only' : 'Isolate'} ${row.name}`,
+      );
+      isolate.title = isolate.getAttribute('aria-label') ?? '';
+      isolate.setAttribute('aria-pressed', String(isolated));
+      isolate.addEventListener('click', () => {
+        this.tree.isolate(isolated ? null : row.target);
+      });
+      item.append(eye, isolate);
     } else name.addEventListener('click', () => this.toggle(key));
     item.addEventListener('focusin', () => {
       if (this.focusKey !== key) {
@@ -156,7 +193,7 @@ export class AssemblyTreePanel {
     this.focusKey = key;
     if (this.collapsed.has(key)) this.collapsed.delete(key);
     else this.collapsed.add(key);
-    this.refresh();
+    this.refresh(true);
     this.items()
       .find((item) => item.dataset.key === key)
       ?.focus();
@@ -212,6 +249,13 @@ export class AssemblyTreePanel {
       case 'H':
         if (row.target.model) {
           this.tree.hide(row.target, !row.hidden);
+        }
+        break;
+      case 'i':
+      case 'I':
+        if (row.target.model) {
+          const isolated = treeKey(this.tree.isolated ?? { model: '' }) === key;
+          this.tree.isolate(isolated ? null : row.target);
         }
         break;
       case 'Escape':

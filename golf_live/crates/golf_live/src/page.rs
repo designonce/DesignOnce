@@ -43,11 +43,9 @@ pub(crate) enum Command {
     Prepare {
         #[arg(long, default_value = ".golf/publish")]
         out: String,
-        /// HTML entry relative to pages/. Defaults to index.html.
-        #[arg(long, conflicts_with = "full_ui")]
-        entry: Option<String>,
+        /// HTML entry relative to pages/. Defaults to index.html, the page `golf init` writes.
         #[arg(long)]
-        full_ui: bool,
+        entry: Option<String>,
         /// Include local runtime files for an offline handoff (downloads on first use).
         #[arg(long)]
         bundled: bool,
@@ -284,7 +282,6 @@ fn prepare_audience(project: &Project) -> io::Result<&'static str> {
 pub(crate) fn prepare(
     project: &Project,
     out: &Path,
-    full_ui: bool,
     entry: Option<&str>,
     bundled: bool,
 ) -> io::Result<Value> {
@@ -302,7 +299,6 @@ pub(crate) fn prepare(
     authored::prepare(
         project,
         out,
-        full_ui,
         entry.unwrap_or("index.html"),
         &runtime,
         &runtime.assets()?,
@@ -365,6 +361,16 @@ impl Assets {
                 .as_str()
                 .filter(|s| valid_sha(s)),
             post["value"]["file"]["bytes"].as_u64(),
+        ) {
+            self.files.insert(sha.to_owned(), bytes);
+        }
+    }
+
+    /// Adds the transfer of a `part_shown` or `part_change` record, where it has one.
+    fn part(&mut self, data: &Value) {
+        if let (Some(sha), Some(bytes)) = (
+            data["blob"].as_str().filter(|s| valid_sha(s)),
+            data["bytes"].as_u64(),
         ) {
             self.files.insert(sha.to_owned(), bytes);
         }
@@ -633,7 +639,13 @@ fn append_assets(
         if seen.files.get(sha) == Some(expected_bytes) {
             continue;
         }
-        let file = project.out().join("files").join(sha);
+        // A posted file, else a placed part's transfer.
+        let posted = project.out().join("files").join(sha);
+        let file = if posted.exists() {
+            posted
+        } else {
+            project.out().join(live::PARTS).join(sha)
+        };
         let checked = match fs::File::open(&file) {
             Ok(mut source) => {
                 if source.metadata()?.len() != *expected_bytes {
@@ -782,32 +794,30 @@ fn fits(record: &Value) -> io::Result<bool> {
 }
 
 /// A record that fits in one document. A send must never fail on one record, or every later send
-/// would fail on it too. A checkpoint drops activity results, then the oldest threads, and says it
+/// would fail on it too. A checkpoint drops activity results, then the oldest activities, and says it
 /// is `truncated`; any other record becomes a small `record_omitted`, which the page shows as missing.
 fn fit(mut record: Value) -> io::Result<Value> {
     if fits(&record)? {
         return Ok(record);
     }
     if record["type"] == "state_changed" {
-        if let Some(threads) = record["data"]["threads"].as_array_mut() {
-            for activity in threads
-                .iter_mut()
-                .filter_map(|thread| thread["activity"].as_array_mut())
-                .flatten()
-            {
-                if let Some(activity) = activity.as_object_mut() {
-                    activity.remove("result");
-                }
+        for activity in record["data"]["activities"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(activity) = activity.as_object_mut() {
+                activity.remove("result");
             }
         }
         record["data"]["truncated"] = json!(true);
         while !fits(&record)?
-            && record["data"]["threads"]
+            && record["data"]["activities"]
                 .as_array()
-                .is_some_and(|threads| !threads.is_empty())
+                .is_some_and(|activities| !activities.is_empty())
         {
-            if let Some(threads) = record["data"]["threads"].as_array_mut() {
-                threads.remove(0);
+            if let Some(activities) = record["data"]["activities"].as_array_mut() {
+                activities.remove(0);
             }
         }
         if fits(&record)? {
@@ -894,6 +904,10 @@ fn send_with_full_locked(
     let root = &project.root;
     let mut next_state = recorded.clone();
     let state = &mut next_state;
+    // The changes of the builds since the last send go with it.
+    if let Err(error) = live::part_diff::compare_for_send(project) {
+        eprintln!("golf page send: could not compare the changed parts: {error}");
+    }
     let read = live::headless::records_after(root, state.printed)?;
     let catalog = Catalog::read(root)?;
     let catalog_id = catalog
@@ -980,6 +994,19 @@ fn send_with_full_locked(
             }
         }
         drop(catalog);
+        // The change transfers the checkpoint's `part_changes` name come before it.
+        let mut changes = Assets::default();
+        for change in snapshot["part_changes"].as_array().into_iter().flatten() {
+            changes.part(change);
+        }
+        append_assets(
+            project,
+            state,
+            changes,
+            &mut records,
+            &mut uploads,
+            &mut seen,
+        )?;
         records.push(json!({"id":format!("{}:checkpoint:{}:{}",state.generation,read.last,state.send_id),"schema":1,"type":"state_changed","at":now_ms()/1000,"data":snapshot}));
         for (index, post) in posts.as_array().into_iter().flatten().enumerate() {
             let mut post_assets = Assets::default();
@@ -998,16 +1025,32 @@ fn send_with_full_locked(
             records.push(json!({"id":format!("{}:post:{}:{index}",state.generation,state.send_id),"schema":1,"type":"content_posted","at":now_ms()/1000,"data":post}));
         }
     }
+    // Parts and queries a build sent while it ran are for pages that watch it run: once it has
+    // finished, the saved model shows the result. A small record keeps each one's progress id.
+    let finished = live::finished_activities(&read.records);
     for mut record in read
         .records
         .into_iter()
         .filter(|_| !checkpoint || !read.compacted)
     {
+        if live::streamed_by(
+            record["type"].as_str().unwrap_or_default(),
+            &record["data"],
+            &finished,
+        ) {
+            record["data"] = live::left_out(&record["data"]);
+            record["type"] = json!(live::LEFT_OUT);
+        }
         let progress = record["data"]["progress_id"].as_u64().unwrap_or(read.last);
         record["id"] = json!(format!("{}:p:{progress}", state.generation));
         if record["type"] == "content_posted" && record["data"]["cleared"] != true {
             let mut files = Assets::default();
             files.post(&record["data"]);
+            append_assets(project, state, files, &mut records, &mut uploads, &mut seen)?;
+        }
+        if record["type"] == "part_shown" || record["type"] == "part_change" {
+            let mut files = Assets::default();
+            files.part(&record["data"]);
             append_assets(project, state, files, &mut records, &mut uploads, &mut seen)?;
         }
         records.push(record);
@@ -1272,21 +1315,24 @@ mod tests {
     #[test]
     fn oversized_records_still_send() {
         let big = "x".repeat(DOCUMENT_LIMIT);
-        let activity = json!({"tool":"run","result":{"output":big}});
+        let activity = |id| json!({"id":id,"tool":"run","result":{"output":big}});
         let checkpoint = json!({"id":"g:checkpoint:9","schema":1,"type":"state_changed","at":1,
-            "data":{"threads":[{"id":1,"activity":[activity.clone()]},{"id":2,"activity":[activity]}]}});
+            "data":{"activities":[activity(0),activity(1)]}});
         let fitted = super::fit(checkpoint).expect("fit a checkpoint");
         assert_eq!(fitted["type"], "state_changed");
         assert_eq!(fitted["data"]["truncated"], true);
-        assert_eq!(fitted["data"]["threads"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            fitted["data"]["activities"].as_array().map(Vec::len),
+            Some(2)
+        );
         assert!(super::fits(&fitted).expect("measure"));
 
-        let note = json!({"id":"g:p:7","schema":1,"type":"note_added","at":1,
-            "data":{"progress_id":7,"note":big}});
-        let fitted = super::fit(note).expect("fit a note");
+        let started = json!({"id":"g:p:7","schema":1,"type":"activity_started","at":1,
+            "data":{"progress_id":7,"activity":activity(2)}});
+        let fitted = super::fit(started).expect("fit a started activity");
         assert_eq!(fitted["type"], "record_omitted");
         assert_eq!(fitted["data"]["progress_id"], 7);
-        assert_eq!(fitted["data"]["original_type"], "note_added");
+        assert_eq!(fitted["data"]["original_type"], "activity_started");
     }
 
     #[test]
@@ -1413,6 +1459,51 @@ mod tests {
     }
 
     #[test]
+    fn parts_of_a_finished_build_are_not_sent() {
+        let dir = project();
+        recorded(dir.path());
+        live::record_streamed_build(dir.path(), &[("stand.leg", b"old leg")], true);
+        live::record_streamed_build(dir.path(), &[("stand.top", b"new top")], false);
+        let reply = send(dir.path()).expect("send").expect("documents");
+        let records = reply["documents"]
+            .as_array()
+            .expect("documents")
+            .iter()
+            .flat_map(|doc| doc["content"]["records"].as_array().expect("records"))
+            .collect::<Vec<_>>();
+        let shown = records
+            .iter()
+            .filter(|r| r["type"] == "part_shown")
+            .map(|r| r["data"]["part"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [json!("stand.top")]);
+        // A small record takes the left-out part's place, so the progress ids have no gap, which
+        // pages would report as missing records.
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r["type"] == live::LEFT_OUT)
+                .count(),
+            1
+        );
+        let progress = records
+            .iter()
+            .filter_map(|r| r["id"].as_str()?.rsplit_once(":p:")?.1.parse::<u64>().ok())
+            .collect::<Vec<_>>();
+        assert!(
+            progress.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "{progress:?}"
+        );
+        let top = live::site_push::sha256_hex(b"new top");
+        let blobs = records
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "file")
+            .map(|r| r["data"]["sha256"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(blobs, [json!(top)]);
+    }
+
+    #[test]
     fn full_upload_piece_encodes_to_at_most_the_host_limit() {
         assert_eq!(UPLOAD_LIMITS.ceiling.div_ceil(3) * 4, 16_000_000);
     }
@@ -1448,7 +1539,7 @@ mod tests {
         post(dir.path(), "simulation", false, "", Some(&path)).expect("post");
         let first = send(dir.path()).expect("initial").expect("send");
         for _ in 0..9 {
-            live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+            live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
                 value: json!({}),
                 error: false,
                 images: vec![],
@@ -1575,7 +1666,7 @@ mod tests {
         .expect("project configuration");
         let bytes = format!("model{revision}");
         let fingerprint = model_fixture(root, "stand", bytes.as_bytes());
-        live::headless::record(root, "build", &json!({}), || Outcome {
+        live::headless::record(root, "build", &json!({}), None, || Outcome {
             value: json!({"artifact":"stand","fingerprint":fingerprint}),
             error: false,
             images: vec![],
@@ -1642,7 +1733,7 @@ mod tests {
             record_reply["page"]["documents"][0]["content"]["records"][1]["type"],
             "state_changed"
         );
-        live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+        live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
             value: json!({}),
             error: false,
             images: vec![],
@@ -1669,8 +1760,7 @@ mod tests {
         if live::runtime_assets().is_err() {
             return;
         }
-        let prepared =
-            prepare(&project, &dir.path().join("stage"), false, None, false).expect("prepare");
+        let prepared = prepare(&project, &dir.path().join("stage"), None, false).expect("prepare");
         let initial_generation = prepared["page"]["documents"][0]["content"]["generation"].clone();
         let initial = record(&project, "https://claude.ai/artifact/x", Audience::Private)
             .expect("same version");
@@ -1913,7 +2003,7 @@ mod tests {
         let fingerprint = model_fixture(root, "one", b"part");
         recorded(root);
         send(root).expect("first");
-        live::headless::record(root, "inspect", &json!({"part":"base"}), || {
+        live::headless::record(root, "inspect", &json!({"part":"base"}), None, || {
             Outcome::ok(json!({"artifact":"one","model_fingerprint":fingerprint}))
         });
         let reply = send(root).expect("send").expect("new inspection");
@@ -1998,7 +2088,7 @@ mod tests {
         run(dir.path(), 1);
         send(dir.path()).expect("first");
         for n in 2..=10 {
-            live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+            live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
                 value: json!({}),
                 error: false,
                 images: vec![],
@@ -2100,7 +2190,7 @@ mod tests {
 
         let id = state.printed + 2;
         let compacted = json!({
-            "kind":"snapshot","schema":1,"id":id,"state":{"threads":[],"progress_id":id},
+            "kind":"snapshot","schema":2,"id":id,"state":{"activities":[],"progress_id":id},
         });
         fs::write(project.out().join("live.jsonl"), format!("{compacted}\n"))
             .expect("compact live log");
@@ -2145,7 +2235,7 @@ mod tests {
             .join(first["uploads"][0]["path"].as_str().expect("upload path"));
         let encoded = fs::read(&first_file).expect("first geometry upload");
         for _ in 0..9 {
-            live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+            live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
                 value: json!({}),
                 error: false,
                 images: vec![],
@@ -2162,7 +2252,7 @@ mod tests {
     fn large_send_is_split_in_order() {
         let dir = project();
         recorded(dir.path());
-        live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+        live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
             value: json!({}),
             error: false,
             images: vec![],
@@ -2173,6 +2263,7 @@ mod tests {
                 dir.path(),
                 "inspect",
                 &json!({"part":"x".repeat(9000)}),
+                None,
                 || Outcome {
                     value: json!({"result":"done"}),
                     error: false,
@@ -2213,7 +2304,7 @@ mod tests {
             "state_changed"
         );
         assert!(reset["acknowledgement"]["models"]["stand"].is_string());
-        live::headless::record(dir.path(), "inspect", &json!({}), || Outcome {
+        live::headless::record(dir.path(), "inspect", &json!({}), None, || Outcome {
             value: json!({}),
             error: false,
             images: vec![],
@@ -2299,8 +2390,7 @@ mod tests {
     fn prepare_requires_authored_page_source() {
         let dir = project();
         let out = dir.path().join("publish");
-        let err = prepare(&Project::new(dir.path()), &out, false, None, false)
-            .expect_err("missing pages");
+        let err = prepare(&Project::new(dir.path()), &out, None, false).expect_err("missing pages");
         assert!(err.to_string().contains("golf init"));
         assert!(!out.exists());
     }
@@ -2323,28 +2413,22 @@ mod tests {
         }
         homepage(dir.path());
         let project = Project::new(dir.path());
-        for full_ui in [false, true] {
+        for _ in 0..2 {
             let out = dir.path().join("publish");
-            let reply = prepare(&project, &out, full_ui, None, false).expect("prepare");
+            let reply = prepare(&project, &out, None, false).expect("prepare");
             let manifest = &reply["publish"];
             let entry = Path::new(manifest["file_path"].as_str().expect("entry"));
-            let html = fs::read_to_string(entry).expect("HTML");
-            if full_ui {
-                assert!(html.contains("live.js"));
-                assert!(html.contains(r#"data-live-mode="artifact""#));
-            } else {
-                assert_eq!(
-                    entry,
-                    project
-                        .root
-                        .canonicalize()
-                        .expect("root")
-                        .join("pages/index.html")
-                );
-            }
+            assert_eq!(
+                entry,
+                project
+                    .root
+                    .canonicalize()
+                    .expect("root")
+                    .join("pages/index.html")
+            );
             for name in [
                 "stage.js",
-                "live.js",
+                "history.js",
                 "golf-feed.js",
                 "components/viewer.js",
                 "components/selection.js",
@@ -2356,6 +2440,7 @@ mod tests {
                 );
             }
             assert!(manifest["files"].get("index.html").is_none());
+            assert!(manifest["files"].get("live.html").is_none());
             assert_eq!(manifest["capabilities"]["db"]["rules"][1]["read"], "owner");
             assert!(out.join("publish.json").is_file());
         }
@@ -2371,7 +2456,7 @@ mod tests {
         run(dir.path(), 1);
         let project = Project::new(dir.path());
         let reply =
-            prepare(&project, &dir.path().join("page"), false, None, false).expect("page prepared");
+            prepare(&project, &dir.path().join("page"), None, false).expect("page prepared");
         let records = reply["page"]["documents"]
             .as_array()
             .expect("ordered documents")

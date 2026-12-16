@@ -1,9 +1,9 @@
 # One live page on a Claude artifact
 
-Use one page URL per session. Publish the renderer-only stage first; when the user requests a
+Use one page URL per session. Publish the stage (`pages/index.html`) first; when the user requests a
 composed page, keep the same feed and URL. Publish again only to change page structure; model
-versions, findings and files arrive as data. Ask for answers in chat, never with questions or reply
-boxes on the artifact. For a composed page, read [golf-pages](../../golf-pages/SKILL.md).
+versions, command history and files arrive as data. Ask questions in chat, never with questions or
+reply boxes on the artifact. For a composed page, read [golf-pages](../../golf-pages/SKILL.md).
 
 ## First frame
 
@@ -92,9 +92,11 @@ client failure.
 - After each new revision analysis, run `golf page prepare` again and republish every returned file
   to the same URL after checking its audience. This adds revision-stop stills to the page;
   `golf page send` alone cannot publish new page files. Changed-region stills are not yet made.
-- After a build, analysis, geometry query, render or export, run `golf page send`. After a send,
-  message, post or close, inspect the reply. If it has `page`, deliver it before the next command,
-  even after an error or no model change. With no `page` field there is nothing to send.
+- After a build, analysis, geometry query, render or export, run `golf page send`. A send after a
+  build compares its changed parts first, for up to 45 s; run the next build after the send returns,
+  because a build started during the comparison is not recorded for the page. After a send or post,
+  inspect the reply. If it has `page`, deliver it before the next command, even after an error or no
+  model change. With no `page` field there is nothing to send.
 - If an upload or write fails or a send was skipped, do not claim the page is current. Run
   `golf page send --full`, upload and write its checkpoint in order; check `golf page status` and
   the acknowledgement again. Do not republish just to repair data.

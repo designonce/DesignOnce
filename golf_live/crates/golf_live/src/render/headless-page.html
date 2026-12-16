@@ -47,11 +47,10 @@ once golf no longer answers, so the browser exits even where golf could not end 
       let drawing = Promise.resolve();
       const drawAwaited = (_source, change) => {
         if (change?.type === 'generation') renders.reset();
-        for (const thread of feed.state.threads ?? [])
-          for (const activity of thread.activity ?? []) {
-            const draw = renders.next(thread.id, activity);
-            if (draw) drawing = drawing.catch(() => {}).then(draw);
-          }
+        for (const activity of feed.state.activities ?? []) {
+          const draw = renders.next(activity);
+          if (draw) drawing = drawing.catch(() => {}).then(draw);
+        }
       };
       feed.subscribe(drawAwaited);
       drawAwaited();

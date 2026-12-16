@@ -68,12 +68,23 @@ export interface PresenterOptions {
   keep?: number;
 }
 
+/** How `Presenter.present` shows a presentation. */
+export interface PresentOptions {
+  /** Leaves the faces as they are. */
+  skipFaces?: boolean;
+  /** Leaves the camera where it is. */
+  skipCamera?: boolean;
+  /**
+   * Gets the camera change to the presentation's view in place of the presenter making it, so the
+   * page can make it later, or move the camera there smoothly. Not called with `skipCamera`.
+   */
+  onCamera?: (apply: () => void) => void;
+  faceColor?: string;
+  title?: string;
+}
+
 export interface Presenter {
-  present(
-    p: Presentation,
-    version: number | null | undefined,
-    o?: { skipFaces?: boolean; skipCamera?: boolean; faceColor?: string; title?: string },
-  ): Promise<void>;
+  present(p: Presentation, version: number | null | undefined, o?: PresentOptions): Promise<void>;
   reset(): void;
   /** Retire this presenter and remove all models it loaded. */
   dispose(): void;
@@ -486,12 +497,16 @@ export function createPresenter(
             'This saved dimension guide uses the old API. Ask the agent for measurement.surfaces with CAD face IDs.',
           );
         if (!o.skipCamera && selected.length) {
-          if (p.resolved_view && sectioned)
-            viewer.camera.copy(sectioned.camera(p.resolved_view as ViewName));
-          else if (p.view && sectioned && (p.frame_box || p.frame?.length))
-            viewer.camera.copy(sectioned.camera(p.view as ViewName));
-          else if (p.view) viewer.camera.setView(p.view as ViewName, { fit: boxOf(selected) });
-          else viewer.camera.fit(boxOf(selected));
+          const apply = () => {
+            if (p.resolved_view && sectioned)
+              viewer.camera.copy(sectioned.camera(p.resolved_view as ViewName));
+            else if (p.view && sectioned && (p.frame_box || p.frame?.length))
+              viewer.camera.copy(sectioned.camera(p.view as ViewName));
+            else if (p.view) viewer.camera.setView(p.view as ViewName, { fit: boxOf(selected) });
+            else viewer.camera.fit(boxOf(selected));
+          };
+          if (o.onCamera) o.onCamera(apply);
+          else apply();
         }
         if (p.measurement) await measure(p.measurement, number, current);
         if (!current()) return;

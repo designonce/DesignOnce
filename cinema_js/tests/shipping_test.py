@@ -11,18 +11,10 @@ from wasm_sections import stripped_wasm
 
 
 class ShippingTest(unittest.TestCase):
-    def test_live_page_ships_the_installed_system_component(self):
-        live = Path(os.environ["LIVE_ASSETS"])
-        components = Path(os.environ["EXAMPLE_COMPONENTS"])
-        self.assertEqual(
-            (live / "system-playback.js").read_bytes(),
-            (components / "system-playback.js").read_bytes(),
-        )
-
     def test_stage_ships_with_the_live_runtime_and_viewer(self):
         live = Path(os.environ["LIVE_ASSETS"])
         components = Path(os.environ["EXAMPLE_COMPONENTS"])
-        for name in ("stage.html", "stage.js", "golf-feed.js", "cinema.js", "worker.js"):
+        for name in ("stage.html", "stage.js", "history.js", "golf-feed.js", "cinema.js", "worker.js"):
             self.assertTrue((live / name).is_file(), name)
         for name in ("viewer.js", "selection.js"):
             self.assertEqual(

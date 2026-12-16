@@ -532,7 +532,12 @@ impl Live {
             }
             Ok(Ok(_)) => {}
         }
-        let begun = self.begin(&request.tool, &request.arguments, request.session.as_ref());
+        let begun = self.begin(
+            &request.tool,
+            &request.arguments,
+            None,
+            request.session.as_ref(),
+        );
         let id = request.id.clone();
         let lines = {
             let mut calls = lock(&held.calls);
@@ -618,7 +623,7 @@ impl Live {
 
 /// A command's entry on the page, or why it has none.
 pub(super) struct Begun {
-    pub entry: Option<(usize, usize)>,
+    pub entry: Option<usize>,
     pub note: Option<&'static str>,
 }
 
@@ -628,6 +633,7 @@ impl Live {
         &self,
         tool: &str,
         arguments: &Value,
+        about: Option<&str>,
         session: Option<&Session>,
     ) -> io::Result<Begun> {
         let owner = super::wake::owner_id(&self.state());
@@ -637,7 +643,7 @@ impl Live {
                 note: Some("not shown on the live page: it belongs to another agent session"),
             }),
             _ => Ok(Begun {
-                entry: self.before(tool, arguments)?,
+                entry: self.before(tool, arguments, about)?,
                 note: None,
             }),
         }

@@ -425,22 +425,6 @@ fn static_root(checkout: &Path) -> PathBuf {
     }
 }
 
-/// Rewrites the full live page for hosted ChatGPT Site mode with assets under `viewer/`.
-fn render_site_index(live_html: &str) -> String {
-    live_html
-        .replacen(
-            "<html lang=\"en\">",
-            "<html lang=\"en\" data-live-mode=\"site\">",
-            1,
-        )
-        .replace(
-            "href=\"report-style.css\"",
-            "href=\"viewer/report-style.css\"",
-        )
-        .replace("href=\"live.css\"", "href=\"viewer/live.css\"")
-        .replace("src=\"live.js\"", "src=\"viewer/live.js\"")
-}
-
 #[cfg(test)]
 #[path = "site/runtime_tests.rs"]
 mod runtime_tests;
@@ -682,18 +666,10 @@ impl<'a> Install<'a> {
                 let rel = format!("{prefix}{name}");
                 self.owned(&root.join(&rel), bytes)?;
                 written.push(rel);
-            } else if matches!(
-                name,
-                "live.js"
-                    | "live.css"
-                    | "report-style.css"
-                    | "revisions.js"
-                    | "version-list.js"
-                    | "cinema.js"
-                    | "golf-feed.js"
-                    | "system-playback.js"
-                    | "render-capture.js"
-            ) {
+            } else if name == "cinema.js"
+                || name == "golf-feed.js"
+                || live::PAGE_FILES.contains(&name)
+            {
                 return Err(SiteError::Scaffold(format!(
                     "Missing viewer asset {}",
                     src.display()
@@ -726,30 +702,9 @@ impl<'a> Install<'a> {
                     "<html lang=\"en\" data-live-mode=\"site\">",
                     1,
                 )
-                .replace("src=\"./stage.js\"", "src=\"./viewer/stage.js\"")
-                .replace(
-                    "</body>",
-                    "  <a id=\"full-page\" href=\"./live.html\">Full live page</a>\n  </body>",
-                );
+                .replace("src=\"./stage.js\"", "src=\"./viewer/stage.js\"");
             self.owned(&root.join("index.html"), stage.into_bytes())?;
             written.push("index.html".to_owned());
-        }
-        if !sources.contains_key("live.html") {
-            let html = fs::read_to_string(runtime.join("live.html"))?;
-            self.owned(
-                &root.join("live.html"),
-                if authored {
-                    html.replacen(
-                        "<html lang=\"en\">",
-                        "<html lang=\"en\" data-live-mode=\"site\">",
-                        1,
-                    )
-                } else {
-                    render_site_index(&html)
-                }
-                .into_bytes(),
-            )?;
-            written.push("live.html".to_owned());
         }
         if matches!(selection, crate::runtime::Runtime::Npm { .. }) {
             for prefix in ["", "viewer/"] {
@@ -815,6 +770,7 @@ impl<'a> Install<'a> {
                 "app/api/selection/route.ts",
                 template::API_SELECTION_ROUTE_TS,
             ),
+            ("app/api/presence/route.ts", template::API_PRESENCE_ROUTE_TS),
             ("app/api/blobs/[id]/route.ts", template::API_BLOBS_ROUTE_TS),
         ] {
             self.owned(Path::new(rel), content.as_bytes().to_vec())?;
@@ -851,79 +807,38 @@ impl<'a> Install<'a> {
             .transpose()
             .map_err(io::Error::other)?
             .unwrap_or_else(|| json!({"version":"7","dialect":"sqlite","entries":[]}));
-        let entries = meta["entries"]
-            .as_array_mut()
-            .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
-        let existing_tag = entries.iter().find_map(|entry| {
-            let tag = entry["tag"].as_str()?;
-            let idx = entry["idx"].as_u64()?;
-            (tag == format!("{idx:04}_golf_events")).then_some(tag.to_owned())
-        });
-        let tag = if let Some(tag) = existing_tag {
-            tag
-        } else {
-            let idx = entries
-                .iter()
-                .filter_map(|e| e["idx"].as_u64())
-                .max()
-                .map_or(0, |i| i + 1);
-            let tag = format!("{idx:04}_golf_events");
-            entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
-            self.files.insert(journal.to_owned(), json_bytes(&meta)?);
-            tag
-        };
-        self.owned(
-            &Path::new("drizzle").join(format!("{tag}.sql")),
-            template::MIGRATION_SQL.as_bytes().to_vec(),
-        )?;
-        let entries = meta["entries"]
-            .as_array_mut()
-            .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
-        let selection_tag = if let Some(tag) = entries.iter().find_map(|entry| {
-            let tag = entry["tag"].as_str()?;
-            let idx = entry["idx"].as_u64()?;
-            (tag == format!("{idx:04}_golf_selection")).then_some(tag.to_owned())
-        }) {
-            tag
-        } else {
-            let idx = entries
-                .iter()
-                .filter_map(|e| e["idx"].as_u64())
-                .max()
-                .map_or(0, |i| i + 1);
-            let tag = format!("{idx:04}_golf_selection");
-            entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
-            self.files.insert(journal.to_owned(), json_bytes(&meta)?);
-            tag
-        };
-        self.owned(
-            &Path::new("drizzle").join(format!("{selection_tag}.sql")),
-            template::SELECTION_MIGRATION_SQL.as_bytes().to_vec(),
-        )?;
-        let entries = meta["entries"]
-            .as_array_mut()
-            .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
-        let runtime_tag = if let Some(tag) = entries.iter().find_map(|entry| {
-            let tag = entry["tag"].as_str()?;
-            let idx = entry["idx"].as_u64()?;
-            (tag == format!("{idx:04}_golf_runtime")).then_some(tag.to_owned())
-        }) {
-            tag
-        } else {
-            let idx = entries
-                .iter()
-                .filter_map(|e| e["idx"].as_u64())
-                .max()
-                .map_or(0, |i| i + 1);
-            let tag = format!("{idx:04}_golf_runtime");
-            entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
-            self.files.insert(journal.to_owned(), json_bytes(&meta)?);
-            tag
-        };
-        self.owned(
-            &Path::new("drizzle").join(format!("{runtime_tag}.sql")),
-            template::RUNTIME_MIGRATION_SQL.as_bytes().to_vec(),
-        )?;
+        for (name, sql) in [
+            ("golf_events", template::MIGRATION_SQL),
+            ("golf_selection", template::SELECTION_MIGRATION_SQL),
+            ("golf_runtime", template::RUNTIME_MIGRATION_SQL),
+            ("golf_presence", template::PRESENCE_MIGRATION_SQL),
+        ] {
+            let entries = meta["entries"]
+                .as_array_mut()
+                .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
+            let existing_tag = entries.iter().find_map(|entry| {
+                let tag = entry["tag"].as_str()?;
+                let idx = entry["idx"].as_u64()?;
+                (tag == format!("{idx:04}_{name}")).then_some(tag.to_owned())
+            });
+            let tag = if let Some(tag) = existing_tag {
+                tag
+            } else {
+                let idx = entries
+                    .iter()
+                    .filter_map(|e| e["idx"].as_u64())
+                    .max()
+                    .map_or(0, |i| i + 1);
+                let tag = format!("{idx:04}_{name}");
+                entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
+                self.files.insert(journal.to_owned(), json_bytes(&meta)?);
+                tag
+            };
+            self.owned(
+                &Path::new("drizzle").join(format!("{tag}.sql")),
+                sql.as_bytes().to_vec(),
+            )?;
+        }
         Ok(self
             .files
             .keys()
@@ -1825,11 +1740,6 @@ mod tests {
         // Fake runtime assets.
         fs::create_dir_all(&runtime).expect("runtime");
         fs::write(
-            runtime.join("live.html"),
-            "<html lang=\"en\"><link rel=\"stylesheet\" href=\"report-style.css\" /><link rel=\"stylesheet\" href=\"live.css\" /><script type=\"module\" src=\"live.js\"></script></html>",
-        )
-        .expect("live.html");
-        fs::write(
             runtime.join("stage.html"),
             "<html lang=\"en\"><div id=\"stage\"></div><script type=\"module\" src=\"./stage.js\"></script></body>",
         )
@@ -1848,16 +1758,15 @@ mod tests {
         fs::write(runtime.join("components/selection.js"), "selection.js").expect("selection.js");
         fs::write(runtime.join("components/revisions.js"), "revisions.js").expect("revisions.js");
         for name in [
-            "live.js",
-            "live.css",
-            "report-style.css",
-            "revisions.js",
-            "version-list.js",
             "cinema.js",
             "golf-feed.js",
-            "system-playback.js",
             "selection.js",
             "render-capture.js",
+            "camera-move.js",
+            "live-scan.js",
+            "follow.js",
+            "history.js",
+            "model-state.js",
         ] {
             fs::write(runtime.join(name), name).expect("runtime asset");
         }
@@ -1921,6 +1830,8 @@ mod tests {
         assert!(checkout.join("app/api/runtime/route.ts").is_file());
         assert!(checkout.join("drizzle/0002_golf_runtime.sql").is_file());
         assert!(checkout.join("drizzle/0001_golf_selection.sql").is_file());
+        assert!(checkout.join("app/api/presence/route.ts").is_file());
+        assert!(checkout.join("drizzle/0003_golf_presence.sql").is_file());
         assert!(checkout.join("app/api/blobs/[id]/route.ts").is_file());
         assert!(checkout.join("drizzle/0000_golf_events.sql").is_file());
         assert!(
@@ -1934,14 +1845,10 @@ mod tests {
         assert!(index.contains("data-live-mode=\"site\""));
         assert!(index.contains("src=\"./viewer/stage.js\""));
         assert!(index.contains("id=\"stage\""));
-        assert!(index.contains("href=\"./live.html\""));
-        assert!(!index.contains("viewer/live.js"));
-        let full = fs::read_to_string(checkout.join("public/live.html")).expect("full live page");
-        assert!(full.contains("data-live-mode=\"site\""));
-        assert!(full.contains("viewer/live.js"));
-        assert!(full.contains("viewer/live.css"));
-        assert!(full.contains("viewer/report-style.css"));
+        assert!(!index.contains("live.html"));
+        assert!(!checkout.join("public/live.html").exists());
         assert!(checkout.join("public/viewer/stage.js").is_file());
+        assert!(checkout.join("public/viewer/history.js").is_file());
         assert!(
             checkout
                 .join("public/viewer/components/viewer.js")
@@ -1966,23 +1873,33 @@ mod tests {
         let journal_path = checkout.join("drizzle/meta/_journal.json");
         let mut older: Value = serde_json::from_slice(&fs::read(&journal_path).expect("journal"))
             .expect("old journal");
-        older["entries"].as_array_mut().expect("entries").pop();
+        older["entries"]
+            .as_array_mut()
+            .expect("entries")
+            .truncate(1);
         fs::write(
             &journal_path,
             json_bytes(&older).expect("old journal bytes"),
         )
         .expect("restore old journal");
-        fs::remove_file(checkout.join("drizzle/0001_golf_selection.sql"))
-            .expect("remove selection migration");
+        for later in [
+            "0001_golf_selection",
+            "0002_golf_runtime",
+            "0003_golf_presence",
+        ] {
+            fs::remove_file(checkout.join(format!("drizzle/{later}.sql")))
+                .expect("remove a later migration");
+        }
         init_checkout(&project, &checkout, &runtime, true, false, false).expect("upgrade Site");
         assert!(checkout.join("drizzle/0001_golf_selection.sql").is_file());
+        assert!(checkout.join("drizzle/0003_golf_presence.sql").is_file());
         // Re-running init is idempotent (no duplicate Drizzle journal entry).
         init_checkout(&project, &checkout, &runtime, true, false, false).expect("re-init");
         let journal: Value = serde_json::from_str(
             &fs::read_to_string(checkout.join("drizzle/meta/_journal.json")).expect("journal"),
         )
         .expect("json");
-        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(3));
+        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(4));
 
         fs::write(checkout.join("db/schema.ts"), "custom schema").expect("edit schema");
         let before = fs::read(checkout.join("public/index.html")).expect("before");

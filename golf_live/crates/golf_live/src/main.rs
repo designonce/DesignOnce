@@ -133,14 +133,32 @@ struct ModelFunction {
 
 impl ModelFunction {
     fn execute(&self, operation: &str, root: &std::path::Path, settings: &Settings) -> ExitCode {
-        project_activity(
+        let script = build_graph::Script::read(root, self.entry.as_deref());
+        // The page names the run by its script's file.
+        let mut arguments = json!({});
+        if let Some(entry) = &self.entry {
+            arguments["entry"] = json!(entry);
+        }
+        if let Some(script) = &script {
+            arguments["script"] = json!(script.path);
+        }
+        let code = project_activity(
             operation,
             root,
             settings,
-            &json!({}),
-            || build_graph::Request::new(operation, root, settings).run(self, None),
+            &arguments,
+            script.as_ref().and_then(|script| script.about.as_deref()),
+            |feed| {
+                build_graph::Request::new(operation, root, settings)
+                    .feed(feed)
+                    .run(self, None)
+            },
             |_, _| Ok(()),
-        )
+        );
+        if let Some(hint) = script.as_ref().and_then(build_graph::Script::hint) {
+            eprintln!("golf {operation}: {hint}");
+        }
+        code
     }
 }
 
@@ -175,7 +193,8 @@ fn project_activity(
     root: &std::path::Path,
     settings: &Settings,
     arguments: &Value,
-    run: impl FnOnce() -> anyhow::Result<Value>,
+    about: Option<&str>,
+    run: impl FnOnce(Option<&live::client::Feed>) -> anyhow::Result<Value>,
     finish: impl FnOnce(&mut Value, &server::Outcome) -> anyhow::Result<()>,
 ) -> ExitCode {
     let mut result = Value::Null;
@@ -184,11 +203,14 @@ fn project_activity(
     let outcome = live::client::report(
         root,
         live::client::session(),
-        operation,
-        arguments,
+        live::client::CadCommand {
+            tool: operation,
+            arguments,
+            about,
+        },
         settings,
         false,
-        || match run() {
+        |feed| match run(feed) {
             Ok(reply) => {
                 let mut activity = json!({});
                 for field in [
@@ -240,6 +262,7 @@ fn project_activity(
         "live_warning",
         "route_used",
         "route_failures",
+        "route_note",
         "build_warning",
     ] {
         if let Some(value) = outcome.value.get(field) {
@@ -316,9 +339,9 @@ fn project_status(mut child: std::process::Command) -> ExitCode {
     reason = "parsed once from the command line, so its size does not matter"
 )]
 enum Command {
-    /// The live page for the project, served on 127.0.0.1: the agent's threads,
-    /// the CAD commands it runs, and the user's answers and messages, which start the
-    /// agent's next turn where it can be woken. With no subcommand, the same as `golf live open`.
+    /// The live page for the project, served on 127.0.0.1: the model, the user's selection and
+    /// a history of the CAD commands the agent runs. Where the agent can be woken, opening the
+    /// page starts its next turn. With no subcommand, the same as `golf live open`.
     Live {
         /// Serves page sources from this folder and reloads the browser after edits.
         #[arg(long, global = true)]
@@ -352,6 +375,7 @@ enum Command {
     /// Call a Python build function and publish its model artifact.
     Build(ModelFunction),
     /// Call a Python analysis function on previously built model artifacts.
+    #[command(visible_alias = "analyze")]
     Analyse(ModelFunction),
     /// Capture the last published model, list snapshots, or remove a snapshot.
     Snapshot {
@@ -819,6 +843,13 @@ fn main() -> ExitCode {
         return project_status(cmd);
     }
     if let Command::Live {
+        command: Some(live::client::LiveCommand::DiffParts),
+        ..
+    } = cli.command
+    {
+        return live::part_diff::child();
+    }
+    if let Command::Live {
         command:
             Some(live::client::LiveCommand::Hook {
                 install: false,
@@ -923,13 +954,11 @@ fn main() -> ExitCode {
         let result = match command {
             page::Command::Prepare {
                 out,
-                full_ui,
                 entry,
                 bundled,
             } => page::prepare(
                 &project,
                 &project.root.join(out),
-                *full_ui,
                 entry.as_deref(),
                 *bundled,
             ),
@@ -1035,7 +1064,8 @@ fn main() -> ExitCode {
             &project.root,
             &settings,
             &arguments,
-            || {
+            None,
+            |_| {
                 model_artifacts::export::write(
                     &project.root,
                     model.as_deref(),
@@ -1068,7 +1098,8 @@ fn main() -> ExitCode {
             root,
             &settings,
             &arguments,
-            || {
+            None,
+            |_| {
                 let artifact = model_artifacts::SavedModel::read(root, model.as_deref())?;
                 let mut reply = artifact.query(name, arguments.clone())?;
                 reply["artifact"] = json!(model_artifacts::logical_name(root, &artifact.folder)?);
@@ -1114,12 +1145,20 @@ fn main() -> ExitCode {
                 browser: std::env::var_os(render::browser::BROWSER_VARIABLE),
             }
         });
+        // The pages move their camera to the render's view as it starts, so they need the model.
+        let mut reported = arguments.clone();
+        if let Ok(render) = &render
+            && let Ok(Some(name)) = model_artifacts::logical_name(root, &render.model)
+        {
+            reported["artifact"] = json!(name);
+        }
         return project_activity(
             "render",
             root,
             &settings,
-            &arguments,
-            || {
+            &reported,
+            None,
+            |_| {
                 render
                     .as_ref()
                     .map_err(|error| anyhow::anyhow!("{error:#}"))?
@@ -1161,9 +1200,8 @@ fn main() -> ExitCode {
     } = cli.command
     {
         let command = command.unwrap_or(live::client::LiveCommand::Open {
-            full: false,
-            stage: false,
             no_browser: false,
+            public_url: None,
         });
         return live::client::run(command, project, settings, dev_assets);
     }
@@ -1191,11 +1229,14 @@ fn main() -> ExitCode {
         live::client::report(
             &root,
             live::client::session(),
-            name,
-            &arguments,
+            live::client::CadCommand {
+                tool: name,
+                arguments: &arguments,
+                about: None,
+            },
             &settings,
             cli.options.fresh_worker,
-            || server.call(name, arguments.clone(), &mut progress, &never),
+            |_| server.call(name, arguments.clone(), &mut progress, &never),
         )
     };
     server.stop();
@@ -1275,6 +1316,15 @@ fn run_setup(project: Project, args: &setup::Args) -> ExitCode {
             .current_dir(folder)
             .output()
             .map_err(|error| failed(format!("starting the diagnostic model: {error}")))?;
+        if output.status.code() == Some(setup::STORAGE_EXIT) {
+            return Err(setup::RunCheckError::Storage {
+                path: folder.join("build"),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                ),
+            });
+        }
         if !output.status.success() {
             return Err(failed(format!(
                 "diagnostic model failed ({}): {}",
@@ -1339,6 +1389,31 @@ mod tests {
         assert!(args.replace_other_session);
         assert!(matches!(args.audience, Some(page::AudienceArg::Org)));
         assert!(Cli::try_parse_from(["golf", "setup", "--confirmed-by-user"]).is_err());
+    }
+
+    #[test]
+    fn analyze_is_the_same_command_as_analyse() {
+        for name in ["analyse", "analyze"] {
+            let cli = Cli::try_parse_from([
+                "golf",
+                name,
+                "stand.visibility:analyse",
+                "--model",
+                "build/stand",
+            ])
+            .expect(name);
+            let Command::Analyse(function) = cli.command else {
+                panic!("{name} is not analyse");
+            };
+            assert_eq!(
+                (function.entry.as_deref(), function.models.as_slice()),
+                (
+                    Some("stand.visibility:analyse"),
+                    ["build/stand".to_owned()].as_slice()
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]

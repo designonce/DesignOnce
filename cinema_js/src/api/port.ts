@@ -13,6 +13,7 @@ import type { SurfaceGridLook } from '../core/surface-grid.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
+import type { ScanItem } from '../render/scene.ts';
 import type { SectionDraw, SectionUpdate } from '../render/sections.ts';
 import type { FaceStyle } from '../render/style-texture.ts';
 import type { HandleClaim } from '../render/transform-input.ts';
@@ -29,6 +30,9 @@ export type { SectionDraw } from '../render/sections.ts';
 
 export type InputResult = { consumed: boolean };
 export type InputHandler = (input: PortInput) => InputResult;
+
+/** The text a scan shows over the view, its colour and the CSS colour of the halo round it. */
+export type ScanLabel = { text: string; color: string; halo: string };
 
 /** The controls the drawing layer draws itself: the ruler and the ground grid. */
 export type ViewerControls = {
@@ -314,6 +318,30 @@ export interface RenderPort {
   cancelHandle?(): boolean;
   /** Called when the port cancels a handle because its visible owner changed. */
   onHandleCancelled?(handler: () => void): void;
+  /**
+   * Plays the scan `viewer.scan` asks for over these instances: `startScan` once, `moveScan` each
+   * frame with the line's place as a share of the view's width, `endScan` when it has passed. A
+   * drawing layer without them draws no scan. `label`, when given, shows at the top centre of the
+   * view until `endScan`, in its colour with a halo round the letters.
+   */
+  startScan?(
+    kind: 'capture' | 'inspect',
+    items: readonly ScanItem[],
+    edgeColor: string,
+    label: ScanLabel | null,
+  ): void;
+  moveScan?(position: number): void;
+  endScan?(): void;
+  /**
+   * Shows a scan's `label` alone, with no line and no band, as `viewer.scan` does under reduced
+   * motion; `null` removes it.
+   */
+  showScanLabel?(kind: 'capture' | 'inspect', label: ScanLabel | null): void;
+  /**
+   * Shows `label` at the top centre of the view, where a scan's label shows, until the next call;
+   * `null` removes it. A scan's label shows in its place while the scan plays.
+   */
+  showStatusLabel?(label: ScanLabel | null): void;
   /** Runs `step` each frame until it returns false. */
   animate(step: (now: number) => boolean): void;
   redraw(): void;

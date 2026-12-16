@@ -1483,3 +1483,79 @@ class ReportTest(unittest.TestCase):
             Publication(folder, provenance).publish({"clearance": 4})
             self.assertFalse(read_report(folder, inputs)["overlays"])
             self.assertFalse(list(folder.rglob("overlay-*.golf-transfer")))
+
+
+class PartOriginTest(unittest.TestCase):
+    """A saved model records which of its drawn nodes came from which input's parts."""
+
+    def test_parts_placed_from_inputs_name_the_input_and_its_node(self):
+        from golf_live_worker.project import Project, execute
+
+        cwd = os.getcwd()
+        path = list(sys.path)
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "pyproject.toml").write_text(
+                    '[tool.golf]\ndefault = "machine"\n[tool.golf.models]\n'
+                    'plate = "build/plate"\nframe = "build/frame"\nmachine = "build/machine"\n'
+                )
+                (root / "plate.py").write_text(
+                    '"""A plate."""\nimport golf_py as g\n\ndef build():\n    return g.Part.cuboid(1, 1, 1)\n'
+                )
+                (root / "frame.py").write_text(
+                    '"""A frame of two plates and a beam."""\nimport golf_py as g\n\n'
+                    "def build(plate):\n"
+                    '    frame = g.Assembly("frame")\n'
+                    '    frame.place(plate, "left")\n'
+                    '    frame.place(plate, "right", g.Location.translation(5, 0, 0))\n'
+                    '    frame.place(g.Part.cuboid(9, 1, 1), "beam")\n'
+                    "    return frame\n"
+                )
+                (root / "machine.py").write_text(
+                    '"""A machine: its own base, a copy of the frame\'s beam and the frame."""\n'
+                    "import golf_py as g\n\n"
+                    "def build(frame):\n"
+                    '    machine = g.Assembly("machine")\n'
+                    '    machine.place(g.Part.cuboid(20, 20, 1), "base")\n'
+                    '    machine.place(frame.placements[2].target.fork(), "spare")\n'
+                    '    machine.place(frame, "frame")\n'
+                    "    return machine\n"
+                )
+                execute(Project(root), "build", "plate:build", [], [], "build/plate")
+                execute(Project(root), "build", "frame:build", ["plate=build/plate"], [], "build/frame")
+                execute(Project(root), "build", "machine:build", ["frame=build/frame"], [], "build/machine")
+
+                def parts(name):
+                    manifest = json.loads((root / "build" / name / "manifest.json").read_text())
+                    return manifest["provenance"]["parts"]
+
+                self.assertEqual(parts("plate"), {"nodes": 1, "inputs": {}})
+                # Both uses of the plate are the plate's node 0; the beam is the frame's own.
+                self.assertEqual(parts("frame"), {"nodes": 3, "inputs": {"plate": [[0, 1, 0], [1, 1, 0]]}})
+                # The base and the copied beam are the machine's own; the frame's three parts are
+                # its nodes 0, 0 and 2.
+                self.assertEqual(
+                    parts("machine"),
+                    {"nodes": 5, "inputs": {"frame": [[2, 1, 0], [3, 1, 0], [4, 1, 2]]}},
+                )
+        finally:
+            os.chdir(cwd)
+            sys.path[:] = path
+
+    def test_too_many_ranges_record_no_origins(self):
+        from golf_live_worker import artifact
+
+        plate = g.Part.cuboid(1, 1, 1)
+        assembly = g.Assembly("many")
+        for index in range(3):
+            assembly.place(plate, f"plate{index}")
+            assembly.place(g.Part.cuboid(1, 1, 1), f"own{index}")
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(artifact, "MAX_ORIGIN_RANGES", 2):
+                saved = save_model(Path(temp) / "many", assembly, {}, {"plate": {id(plate): 0}})
+            self.assertIsNone(saved["provenance"]["parts"])
+            saved = save_model(Path(temp) / "many", assembly, {}, {"plate": {id(plate): 0}})
+            self.assertEqual(
+                saved["provenance"]["parts"], {"nodes": 6, "inputs": {"plate": [[0, 1, 0], [2, 1, 0], [4, 1, 0]]}}
+            )

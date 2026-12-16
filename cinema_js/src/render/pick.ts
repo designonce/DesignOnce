@@ -32,7 +32,8 @@ export type PickInstance = {
   bodyToPart?: number[];
   path: string;
   matrix: number[];
-  pickable?: boolean;
+  /** `'hidden'` takes picks even where the instance is not drawn. */
+  pickable?: boolean | 'hidden';
   drawn?: boolean;
   /** False when the instance is hidden; a wireframe or transparent one is shown but not drawn. */
   shown?: boolean;
@@ -149,10 +150,11 @@ export class PickScene {
                 ),
               ]
             : [...i.matrix],
-        pickable: i.pickable ?? true,
-        drawn: i.drawn ?? true,
+        pickable: i.pickable !== false,
+        // An instance that takes picks where it is not drawn counts as drawn, every face of it.
+        drawn: i.pickable === 'hidden' || (i.drawn ?? true),
         shown: i.shown ?? true,
-        excludedFaces: new Set(i.excludedFaces),
+        excludedFaces: new Set(i.pickable === 'hidden' ? [] : i.excludedFaces),
       }));
   }
   /** Whether the instance at `path` is drawn: neither hidden nor fully transparent. */

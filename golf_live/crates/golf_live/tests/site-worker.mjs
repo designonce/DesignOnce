@@ -25,17 +25,10 @@ const events = await import('../src/site/events.ts');
 const blobs = await import('../src/site/blobs.ts');
 const selection = await import('../src/site/selection.ts');
 const runtime = await import('../src/site/runtime.ts');
+const presence = await import('../src/site/presence.ts');
 
-function write(path, method, body) {
-  return new Request('https://test.site' + path, {
-    method, body, headers: {'X-Golf-Write-Key': 'test'},
-  });
-}
-
-test('event writes validate JSON shape and a fresh reader starts at the latest complete state', async () => {
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE golf_events (cursor INTEGER PRIMARY KEY, event_id TEXT UNIQUE, schema INTEGER, at INTEGER, type TEXT, payload_json TEXT, payload_sha256 TEXT)');
-  env.DB = {
+function sqliteDb(db) {
+  return {
     prepare(sql) {
       const stmt = db.prepare(sql);
       const bound = (...args) => ({
@@ -46,6 +39,19 @@ test('event writes validate JSON shape and a fresh reader starts at the latest c
       return {...bound(), bind: bound};
     },
   };
+}
+
+function write(path, method, body) {
+  return new Request('https://test.site' + path, {
+    method, body, headers: {'X-Golf-Write-Key': 'test'},
+  });
+}
+
+test('event writes validate JSON shape and a fresh reader starts at the latest complete state', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_events (cursor INTEGER PRIMARY KEY, event_id TEXT UNIQUE, schema INTEGER, at INTEGER, type TEXT, payload_json TEXT, payload_sha256 TEXT)');
+  db.exec('CREATE TABLE golf_presence (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)');
+  env.DB = sqliteDb(db);
   for (const json of ['null', '[]', '1']) {
     assert.equal((await events.POST(write('/api/events', 'POST', json))).status, 400);
   }
@@ -58,6 +64,75 @@ test('event writes validate JSON shape and a fresh reader starts at the latest c
   assert.deepEqual(bootstrap.events.map(e => e.id), ['2']);
   assert.equal(bootstrap.has_more, true);
   assert.deepEqual((await read('after=' + bootstrap.cursor)).events.map(e => e.id), ['3']);
+  db.close();
+});
+
+test('a marked page poll of events is seen by golf live and other reads are not', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_events (cursor INTEGER PRIMARY KEY, event_id TEXT UNIQUE, schema INTEGER, at INTEGER, type TEXT, payload_json TEXT, payload_sha256 TEXT)');
+  db.exec('CREATE TABLE golf_presence (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)');
+  env.DB = sqliteDb(db);
+  const seen = async () => (await presence.GET(write('/api/presence', 'GET'))).json();
+  const read = path => events.GET(new Request('https://test.site' + path));
+  const unseen = await seen();
+  assert.equal(unseen.page_seen_at, null);
+  assert.ok(Math.abs(unseen.at - Date.now()) < 5000, 'the Worker reports its own clock');
+  assert.equal((await events.GET(write('/api/events?after=0', 'GET'))).status, 200);
+  assert.equal((await read('/api/events?after=0')).status, 200);
+  assert.equal((await seen()).page_seen_at, null, 'a read without the page marker is not a page');
+  const before = Date.now();
+  assert.equal((await read('/api/events?after=0&page=1')).status, 200);
+  const after = await seen();
+  assert.ok(after.page_seen_at >= before && after.page_seen_at <= after.at, 'the page poll is recorded');
+  assert.equal((await presence.GET(new Request('https://test.site/api/presence'))).status, 401);
+  db.close();
+});
+
+test('page polls write when a page was seen at most once a second', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_events (cursor INTEGER PRIMARY KEY, event_id TEXT UNIQUE, schema INTEGER, at INTEGER, type TEXT, payload_json TEXT, payload_sha256 TEXT)');
+  db.exec('CREATE TABLE golf_presence (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)');
+  env.DB = sqliteDb(db);
+  const stored = () => db.prepare('SELECT at FROM golf_presence WHERE id = 1').get()?.at;
+  const poll = () => events.GET(new Request('https://test.site/api/events?after=0&page=1'));
+  const realNow = Date.now;
+  try {
+    let now = 1_000_000;
+    Date.now = () => now;
+    await poll();
+    assert.equal(stored(), 1_000_000, 'the first poll inserts the row');
+    now += 400;
+    await poll();
+    now += 400;
+    await poll();
+    assert.equal(stored(), 1_000_000, 'polls within a second of the stored time write nothing');
+    now += 300;
+    await poll();
+    assert.equal(stored(), 1_001_100, 'a poll more than a second later writes its time');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM golf_presence').get().n, 1);
+  } finally {
+    Date.now = realNow;
+  }
+  db.close();
+});
+
+test('a failed presence write does not stop a page reading its events', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_events (cursor INTEGER PRIMARY KEY, event_id TEXT UNIQUE, schema INTEGER, at INTEGER, type TEXT, payload_json TEXT, payload_sha256 TEXT)');
+  // No golf_presence table: the write fails.
+  env.DB = sqliteDb(db);
+  assert.equal((await events.POST(write('/api/events', 'POST', JSON.stringify({id: 'a', type: 'activity_started', data: {}})))).status, 200);
+  const realError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    const response = await events.GET(new Request('https://test.site/api/events?after=0&page=1'));
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).events.map(event => event.id), ['a']);
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(logged.length, 1, 'the failure is logged');
   db.close();
 });
 

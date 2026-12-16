@@ -165,13 +165,19 @@ def check_live_page(url, opened, project, cli):
     (nested / "plot.js").write_text("let measured = 30;")
     assert b"measured = 30" in get("inspection/plot.js?version=2")
     assert get("dev-revision") != revision
-    assert b"live.js" in get(opened["full_page_url"])
+    assert b"createHistory" in get("history.js")
+    try:
+        get("live.html")
+    except urllib.error.HTTPError as error:
+        assert error.code == 404, error
+    else:
+        raise AssertionError("the full live page is still served")
     measured = cli("analyse", "probe.py:analyse")
     assert math.isclose(measured["result"]["volume"], 36), measured
     assert (
         measured["inputs"]["model"] == json.loads(get("golf/project.json"))["models"]["stand.py:build"]["fingerprint"]
     )
-    activity = json.loads(get("state"))["threads"][rebuilt["live"]["thread"]]["activity"]
+    activity = json.loads(get("state"))["activities"]
     assert activity[-2]["tool"] == "build" and activity[-2]["result"] == {
         "artifact": catalog["default"],
         "fingerprint": rebuilt["fingerprint"],
@@ -254,7 +260,8 @@ def live_check(binary, executable, project, environment, cli, *, scaffold=False)
         if sys.platform == "win32":
             status_path = project / ".golf/live/live-status.json"
             published = json.loads(status_path.read_text())
-            assert "queue" not in published["routes"], published
+            # Windows has the file queue too, for commands a sandbox stops from opening sockets.
+            assert published["routes"].get("queue") is True, published
             assert "unix" not in published["routes"], published
             # Publish a port held briefly by this test, then closed so it cannot reach the page.
             with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -269,6 +276,10 @@ def live_check(binary, executable, project, environment, cli, *, scaffold=False)
                     assert math.isclose(local["result"]["volume"], 400) and "live_warning" in local, local
                 else:
                     assert math.isclose(local["result"]["overlap"], 32), local
+                # With the port closed, the file queue still reaches the page.
+                status_path.write_text(json.dumps({**published, "routes": {"tcp": unavailable_port, "queue": True}}))
+                queued = cli("analyse", analysis)
+                assert queued.get("route_used") == "queue" and "live_warning" not in queued, queued
             finally:
                 endpoint_path.write_text(json.dumps(endpoint))
                 status_path.write_text(json.dumps(published))
@@ -280,13 +291,19 @@ def live_check(binary, executable, project, environment, cli, *, scaffold=False)
 
         if scaffold:
             measured = cli("analyse", analysis)
-            assert math.isclose(measured["result"]["volume"], 400) and "live" in measured, measured
+            assert math.isclose(measured["result"]["volume"], 400), measured
+            # The open page records the command in its history.
+            with urllib.request.urlopen(urllib.parse.urljoin(url, "state"), timeout=5) as response:
+                activity = json.loads(response.read())["activities"]
+            assert activity[-1]["tool"] == "analyse" and activity[-1]["result"] == {
+                "inputs": measured["inputs"],
+            }, activity
         else:
             check_live_page(url, opened, project, cli)
         parsed = urllib.parse.urlsplit(url)
         origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
-        # Exercise the viewer readiness event and the message protocol supported by existing clients.
-        for action in [{"action": "ready", "hidden": False}, {"action": "message", "text": "From the installed wheel"}]:
+        # The viewer readiness event: the page's test event, which wakes the session.
+        for action in [{"action": "ready", "hidden": False}]:
             posted = urllib.request.Request(
                 urllib.parse.urljoin(url, "event"),
                 data=json.dumps(action).encode(),
@@ -298,11 +315,10 @@ def live_check(binary, executable, project, environment, cli, *, scaffold=False)
         code, woken = run_hook("wheel-test")
         assert code == 2, woken
         events = [json.loads(line) for line in woken.strip().splitlines()[1:]]
-        assert [(e["kind"], e["text"]) for e in events][1] == ("message", "From the installed wheel"), woken
-        assert events[0]["kind"] == "viewer_opened", woken
+        assert [e["kind"] for e in events] == ["viewer_opened"], woken
         for event in events:
             shown = json.loads(run([*golf, "live", "reply", event["id"], "Seen"], cwd=project, env=session))
-            assert shown["shown"] is True, shown
+            assert shown["confirmed"] is True, shown
         outside_reply = subprocess.run(
             list(map(str, [*golf, "live", "reply", events[0]["id"], "Again"])),
             cwd=project,
@@ -1685,7 +1701,7 @@ def check_installed_package(installed_python, binary, project, environment, vers
         assert not (RUNTIME - {"golf-feed.js"}) & {p.name for p in live.iterdir()}
         live = Path(environment["XDG_CACHE_HOME"]) / "design-once/runtime" / manifest["version"]
     assert RUNTIME <= {p.name for p in live.iterdir()}
-    assert (live / "system-playback.js").is_file()
+    assert (live / "history.js").is_file()
     module = [installed_python, "-m", "design_once"]
     semver = re.sub(r"rc([0-9]+)$", r"-rc.\1", version)
     build = (package / "build-id").read_text().strip()
@@ -1879,7 +1895,6 @@ for preserve_ids in (False, True):
         "viewer.js",
         "revisions.js",
         "findings.js",
-        "version-list.js",
         "system-playback.js",
         "selection.js",
         "example.html",
@@ -1887,7 +1902,6 @@ for preserve_ids in (False, True):
         "components.css",
     }
     assert expected_components <= {p.name for p in components.iterdir()}
-    assert (components / "system-playback.js").read_bytes() == (live / "system-playback.js").read_bytes()
     shutil.copytree(components, pages / "review/components", dirs_exist_ok=True)
     # Retain the spin build while rebuilding the default model.
     spin_model = project / "build/spin"

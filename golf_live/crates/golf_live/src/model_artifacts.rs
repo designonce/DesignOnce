@@ -248,10 +248,11 @@ impl Write for SnapshotBytes {
     }
 }
 
-struct ReadLock(fs::File);
+/// A shared lock on a saved model's folder: the model is not published again while it is held.
+pub(crate) struct ReadLock(fs::File);
 
 impl ReadLock {
-    fn open(folder: &Path) -> io::Result<Self> {
+    pub(crate) fn open(folder: &Path) -> io::Result<Self> {
         let file = fs::File::open(confined(folder, ".lock")?)?;
         file.lock_shared()?;
         Ok(Self(file))
@@ -665,44 +666,17 @@ pub(crate) fn render(
     Ok(reply)
 }
 
-pub(crate) fn resolve_feature(
-    root: &Path,
-    settings: &crate::settings::Settings,
-    mut request: serde_json::Value,
-) -> anyhow::Result<serde_json::Value> {
-    let config = configuration(root)?.context("Run golf init before showing a feature")?;
-    let artifact = request
-        .get("artifact")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&config.default);
-    let path = config
-        .models
-        .get(artifact)
-        .map_or_else(|| Path::new(artifact), PathBuf::as_path);
-    let model = root.join(path).canonicalize()?;
-    anyhow::ensure!(
-        model.starts_with(root),
-        "Feature links require a model inside the project"
-    );
-    let fields = request.as_object_mut().context("Invalid feature request")?;
-    let requested_fingerprint = fields.remove("fingerprint");
-    fields.remove("artifact");
-    request["size"] = serde_json::json!([64, 64]);
-    let scratch = tempfile::tempdir_in(root.join(".golf"))?;
-    // Only the resolved request is wanted, so the worker draws nothing.
-    let mut settings = settings.clone();
-    settings.renderer.value = crate::settings::RendererChoice::None;
-    let result = render(root, &settings, model, scratch.path(), &request)?;
-    if let Some(expected) = requested_fingerprint.filter(|v| !v.is_null()) {
-        anyhow::ensure!(
-            result["model_fingerprint"] == expected,
-            "The saved model changed. Run golf features again."
-        );
-    }
-    let mut view = result["resolved_render"].clone();
-    view["artifact"] = result["artifact"].clone();
-    view["fingerprint"] = result["model_fingerprint"].clone();
-    Ok(view)
+/// Each configured model's name and the folder its saved model is in.
+pub(crate) fn model_folders(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    Ok(configuration(root)?
+        .map(|config| {
+            config
+                .models
+                .into_iter()
+                .map(|(name, path)| (name, root.join(path)))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 impl SavedModel {

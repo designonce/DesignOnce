@@ -3,6 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Resolve recipes before asking for their values. A valid parent can skip a pruned child's pickle.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -24,6 +25,9 @@ use serde_json::json;
 
 use crate::ModelFunction;
 use crate::build_id;
+use crate::live::TargetChange;
+use crate::live::TargetState;
+use crate::live::client::Feed;
 use crate::project_python;
 use crate::settings::Settings;
 use crate::source_version;
@@ -31,7 +35,11 @@ use crate::worker;
 
 mod warm;
 
-#[derive(Deserialize)]
+/// The environment variable that gives the worker the folder to write placed parts' transfers
+/// to. Unset, the worker sends no parts.
+const STREAM: &str = "GOLF_LIVE_STREAM";
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event {
     Graph {
@@ -128,11 +136,209 @@ impl Schedule {
     }
 }
 
+/// The state of each target a build resolves, for the page's history: each call gives the targets
+/// that changed. Snapshots are not targets; past [`MAX_TARGETS`](crate::live::MAX_TARGETS)
+/// targets, the rest are left out. A target built or failed keeps that state.
+#[derive(Default)]
+struct Progress {
+    states: BTreeMap<String, TargetState>,
+    /// The target the worker resolves now.
+    current: Option<String>,
+    /// Whether the current target's script ran.
+    executed: bool,
+}
+
+impl Progress {
+    fn set(&mut self, target: &str, state: TargetState, changes: &mut Vec<TargetChange>) {
+        if let Some(old) = self.states.get_mut(target)
+            && *old != state
+            && !matches!(*old, TargetState::Built | TargetState::Failed)
+        {
+            *old = state;
+            changes.push(TargetChange {
+                target: target.to_owned(),
+                state,
+            });
+        }
+    }
+
+    /// Sets each target in `from` to `to`.
+    fn set_all(&mut self, from: TargetState, to: TargetState, changes: &mut Vec<TargetChange>) {
+        let names: Vec<_> = (self.states.iter())
+            .filter(|(_, state)| **state == from)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            self.set(&name, to, changes);
+        }
+    }
+
+    /// The changes a worker's event makes, before the schedule takes it.
+    fn event(&mut self, event: &Event) -> Vec<TargetChange> {
+        let mut changes = Vec::new();
+        match event {
+            Event::Graph { target, inputs } => {
+                // In the order the schedule resolves them, so a page lists them as they will run.
+                for name in planned(target, inputs)
+                    .into_iter()
+                    .filter(|name| !name.starts_with("snapshot:"))
+                {
+                    if self.states.len() < crate::live::MAX_TARGETS
+                        && !self.states.contains_key(name)
+                    {
+                        self.states.insert(name.to_owned(), TargetState::Queued);
+                        changes.push(TargetChange {
+                            target: name.to_owned(),
+                            state: TargetState::Queued,
+                        });
+                    }
+                }
+            }
+            Event::Resolved { materialized: _ } => {
+                // A target resolved without its script is reused, whether or not its value was
+                // loaded: one that no target needs is valid all the same.
+                if let Some(target) = self.current.take() {
+                    let state = match self.executed {
+                        true => TargetState::Built,
+                        false => TargetState::Reused,
+                    };
+                    self.set(&target, state, &mut changes);
+                }
+            }
+            // The current target waits for its inputs' values.
+            Event::Need { .. } => {
+                if let Some(target) = self.current.take() {
+                    self.set(&target, TargetState::Queued, &mut changes);
+                }
+            }
+        }
+        changes
+    }
+
+    /// The changes the schedule's reply makes: the target it asks for starts, and at the end, a
+    /// target no other needed is reused.
+    fn reply(&mut self, reply: &Value) -> Vec<TargetChange> {
+        let mut changes = Vec::new();
+        if let Some(target) = reply["target"].as_str() {
+            self.current = Some(target.to_owned());
+            self.executed = false;
+            self.set(target, TargetState::Building, &mut changes);
+        } else if reply["complete"] == json!(true) {
+            self.set_all(TargetState::Queued, TargetState::Reused, &mut changes);
+        }
+        changes
+    }
+
+    /// The current target's script runs.
+    fn execute(&mut self) {
+        self.executed = true;
+    }
+
+    /// The run failed: the target building fails, and the targets not reached are skipped.
+    fn fail(&mut self) -> Vec<TargetChange> {
+        let mut changes = Vec::new();
+        self.set_all(TargetState::Building, TargetState::Failed, &mut changes);
+        self.set_all(TargetState::Queued, TargetState::Skipped, &mut changes);
+        changes
+    }
+}
+
+/// The targets of `inputs` that `target` reads, directly or through others, and `target` itself,
+/// in the order [`Schedule`] resolves them: each target's inputs, in the order it lists them,
+/// before it. Each target is listed once.
+fn planned<'a>(target: &'a str, inputs: &'a BTreeMap<String, Vec<String>>) -> Vec<&'a str> {
+    let mut order = Vec::new();
+    let mut seen = BTreeSet::new();
+    // (target, whether its inputs were pushed)
+    let mut stack = vec![(target, false)];
+    while let Some((name, expanded)) = stack.pop() {
+        if expanded {
+            order.push(name);
+            continue;
+        }
+        if !seen.insert(name) {
+            continue;
+        }
+        stack.push((name, true));
+        for input in inputs.get(name).into_iter().flatten().rev() {
+            if !seen.contains(input.as_str()) {
+                stack.push((input, false));
+            }
+        }
+    }
+    order
+}
+
+/// The file a build or analysis entry runs and its module docstring, read without running it.
+#[derive(Deserialize)]
+pub(super) struct Script {
+    /// The file, relative to the project.
+    pub(super) path: String,
+    /// `None` where the file has no module docstring or Python cannot parse its first statement.
+    pub(super) about: Option<String>,
+    /// Whether Python parsed the file's first statement.
+    parsed: bool,
+    /// The kind of string the file starts with where Python keeps no docstring for it.
+    string: Option<StringKind>,
+}
+
+/// A string at the start of a file that Python keeps no module docstring for.
+#[derive(Deserialize)]
+enum StringKind {
+    #[serde(rename = "f-string")]
+    FString,
+    #[serde(rename = "bytes")]
+    Bytes,
+}
+
+impl Script {
+    /// `None` where the project's Python finds no file in the project for `entry`, or fails. Python
+    /// reads only the file's first statement.
+    pub(super) fn read(root: &Path, entry: Option<&str>) -> Option<Self> {
+        let output = project_python("golf_live_worker.about")
+            .arg("--project")
+            .arg(root)
+            .args(entry)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| serde_json::from_slice::<Option<Self>>(&output.stdout).ok())
+            .flatten()
+            .flatten()
+    }
+
+    /// The line that asks for a module docstring, where the file parsed and has none.
+    pub(super) fn hint(&self) -> Option<String> {
+        if !self.parsed || self.about.as_deref().and_then(crate::live::about).is_some() {
+            return None;
+        }
+        let ask = "Start it with a plain string of one or two lines saying what it does: the live \
+                   page shows them to the user.";
+        let start = match self.string {
+            None => return Some(format!("{} has no module docstring. {ask}", self.path)),
+            Some(StringKind::FString) => "an f-string",
+            Some(StringKind::Bytes) => "a bytes string",
+        };
+        Some(format!(
+            "{} starts with {start}, which Python takes as no module docstring. {ask}",
+            self.path
+        ))
+    }
+}
+
 pub(super) struct Request<'a> {
     operation: &'a str,
     root: &'a Path,
     settings: &'a Settings,
     start: Instant,
+    /// Where the worker's phases and placed parts go: the page server that recorded the command.
+    feed: Option<&'a Feed<'a>>,
+    /// The targets the build resolved so far, for the page's history.
+    progress: RefCell<Progress>,
 }
 
 impl<'a> Request<'a> {
@@ -142,7 +348,15 @@ impl<'a> Request<'a> {
             root,
             settings,
             start: Instant::now(),
+            feed: None,
+            progress: RefCell::default(),
         }
+    }
+
+    /// Sends the worker's phases to `feed`, and its placed parts where a page watches.
+    pub(super) fn feed(mut self, feed: Option<&'a Feed<'a>>) -> Self {
+        self.feed = feed;
+        self
     }
 
     pub(super) fn run(&self, args: &ModelFunction, job: Option<&Path>) -> anyhow::Result<Value> {
@@ -183,9 +397,25 @@ impl<'a> Request<'a> {
         if let Some(out) = &args.out {
             command.arg("--out").arg(out);
         }
-        self.process(command, args, job.is_some(), |_| {
+        match self.feed.and_then(Feed::stream_folder) {
+            Some(folder) => command.env(STREAM, folder),
+            None => command.env_remove(STREAM),
+        };
+        let result = self.process(command, args, job.is_some(), |_| {
             anyhow::bail!("Unexpected warm probe reply")
-        })
+        });
+        if job.is_none() && result.is_err() {
+            let changes = self.progress.borrow_mut().fail();
+            self.report(&changes);
+        }
+        result
+    }
+
+    /// Sends targets that changed state to the page server, where one recorded the command.
+    fn report(&self, changes: &[TargetChange]) {
+        if let Some(feed) = self.feed {
+            feed.targets(changes);
+        }
     }
 
     fn process(
@@ -295,6 +525,24 @@ impl<'a> Request<'a> {
                 result = Some(value.take());
                 continue;
             }
+            if let Some(phase) = message.get("progress") {
+                if let (Some(feed), Some(phase)) = (self.feed, phase.as_str()) {
+                    feed.phase(phase);
+                }
+                continue;
+            }
+            if let Some(part) = message.get("part") {
+                if let Some(feed) = self.feed {
+                    feed.part(part);
+                }
+                continue;
+            }
+            if let Some(query) = message.get("query") {
+                if let Some(feed) = self.feed {
+                    feed.query(query);
+                }
+                continue;
+            }
             anyhow::ensure!(
                 !executing,
                 "Unexpected worker request during target execution"
@@ -302,8 +550,15 @@ impl<'a> Request<'a> {
             let response = if let Some(event) = message.get_mut("schedule") {
                 serde_json::from_value(event.take())
                     .map_err(anyhow::Error::from)
-                    .and_then(|event| schedule.advance(event))
+                    .and_then(|event| {
+                        let mut changes = self.progress.borrow_mut().event(&event);
+                        let reply = schedule.advance(event)?;
+                        changes.extend(self.progress.borrow_mut().reply(&reply));
+                        self.report(&changes);
+                        Ok(reply)
+                    })
             } else if let Some(job) = message.get("execute") {
+                self.progress.borrow_mut().execute();
                 let mut file = tempfile::NamedTempFile::new()?;
                 serde_json::to_writer(file.as_file_mut(), job)?;
                 self.run(args, Some(file.path()))
@@ -339,6 +594,195 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "build: timeout after 5 seconds. Set --timeout-script to change the limit."
+        );
+    }
+
+    /// The changes an event makes, with the schedule's reply to it, as the worker loop makes them.
+    fn step(schedule: &mut Schedule, progress: &mut Progress, event: Value) -> Vec<TargetChange> {
+        let event: Event = serde_json::from_value(event).expect("an event");
+        let mut changes = progress.event(&event);
+        let reply = schedule.advance(event).expect("the next step");
+        changes.extend(progress.reply(&reply));
+        changes
+    }
+
+    fn change(target: &str, state: TargetState) -> TargetChange {
+        TargetChange {
+            target: target.to_owned(),
+            state,
+        }
+    }
+
+    use TargetState::Building;
+    use TargetState::Built;
+    use TargetState::Failed;
+    use TargetState::Queued;
+    use TargetState::Reused;
+    use TargetState::Skipped;
+
+    fn graph() -> Value {
+        json!({"event": "graph", "target": "stand", "inputs": {
+            "stand": ["leg", "top", "snapshot:base"], "leg": [], "top": [], "snapshot:base": []}})
+    }
+
+    #[test]
+    fn targets_are_planned_in_the_order_the_schedule_resolves_them() {
+        let inputs: BTreeMap<String, Vec<String>> = serde_json::from_value(json!({
+            "stand": ["top", "leg"], "top": ["plate", "leg"], "leg": ["plate"], "plate": []}))
+        .expect("inputs");
+        assert_eq!(planned("stand", &inputs), ["plate", "leg", "top", "stand"]);
+        // The schedule resolves them in that order.
+        let mut schedule = Schedule::default();
+        let mut reply = schedule
+            .advance(Event::Graph {
+                target: "stand".to_owned(),
+                inputs: inputs.clone(),
+            })
+            .expect("reply");
+        let mut resolved = Vec::new();
+        while let Some(target) = reply["target"].as_str() {
+            resolved.push(target.to_owned());
+            reply = schedule
+                .advance(Event::Resolved { materialized: true })
+                .expect("reply");
+        }
+        assert_eq!(resolved, planned("stand", &inputs));
+    }
+
+    #[test]
+    fn a_build_reports_each_target_reused_built_or_failed() {
+        let (mut schedule, mut progress) = (Schedule::default(), Progress::default());
+        assert_eq!(
+            step(&mut schedule, &mut progress, graph()),
+            [
+                change("leg", Queued),
+                change("top", Queued),
+                change("stand", Queued),
+                change("leg", Building),
+            ]
+        );
+        // The leg's saved value is valid: no script runs.
+        let resolved = json!({"event": "resolved", "materialized": true});
+        assert_eq!(
+            step(&mut schedule, &mut progress, resolved.clone()),
+            [change("leg", Reused), change("top", Building)]
+        );
+        // The top's script runs.
+        progress.execute();
+        assert_eq!(
+            step(&mut schedule, &mut progress, resolved.clone()),
+            [change("top", Built)]
+        );
+        // The snapshot is not a target; then the stand builds and fails.
+        assert_eq!(
+            step(&mut schedule, &mut progress, resolved),
+            [change("stand", Building)]
+        );
+        assert_eq!(progress.fail(), [change("stand", Failed)]);
+        assert_eq!(progress.fail(), []);
+    }
+
+    #[test]
+    fn a_target_resolved_without_its_value_is_reused_and_one_needed_later_builds() {
+        let (mut schedule, mut progress) = (Schedule::default(), Progress::default());
+        step(&mut schedule, &mut progress, graph());
+        // The leg is valid but not loaded: no target asked for its value yet.
+        let unloaded = json!({"event": "resolved", "materialized": false});
+        assert_eq!(
+            step(&mut schedule, &mut progress, unloaded),
+            [change("leg", Reused), change("top", Building)]
+        );
+        progress.execute();
+        let loaded = json!({"event": "resolved", "materialized": true});
+        assert_eq!(
+            step(&mut schedule, &mut progress, loaded.clone()),
+            [change("top", Built)]
+        );
+        assert_eq!(
+            step(&mut schedule, &mut progress, loaded.clone()),
+            [change("stand", Building)]
+        );
+        // The stand needs the leg's value: it waits, and the leg is resolved again.
+        let need = json!({"event": "need", "targets": ["leg"]});
+        assert_eq!(
+            step(&mut schedule, &mut progress, need),
+            [change("stand", Queued), change("leg", Building)]
+        );
+        progress.execute();
+        assert_eq!(
+            step(&mut schedule, &mut progress, loaded),
+            [change("leg", Built), change("stand", Building)]
+        );
+    }
+
+    #[test]
+    fn a_second_graph_keeps_built_targets_and_a_failure_skips_those_not_reached() {
+        let (mut schedule, mut progress) = (Schedule::default(), Progress::default());
+        step(&mut schedule, &mut progress, graph());
+        progress.execute();
+        let resolved = json!({"event": "resolved", "materialized": true});
+        assert_eq!(
+            step(&mut schedule, &mut progress, resolved.clone()),
+            [change("leg", Built), change("top", Building)]
+        );
+        // A second graph starts over: the leg is resolved again from its saved value, and stays
+        // built.
+        assert_eq!(step(&mut schedule, &mut progress, graph()), []);
+        assert_eq!(step(&mut schedule, &mut progress, resolved), []);
+        // The top fails: the stand was never reached.
+        assert_eq!(
+            progress.fail(),
+            [change("top", Failed), change("stand", Skipped)]
+        );
+        assert_eq!(progress.states["leg"], Built);
+    }
+
+    fn script(about: Value, parsed: bool) -> Script {
+        serde_json::from_value(json!({"path": "src/plate.py", "about": about, "parsed": parsed}))
+            .expect("the worker's reply reads")
+    }
+
+    #[test]
+    fn only_a_parsed_script_without_a_docstring_gets_the_hint() {
+        assert_eq!(
+            script(Value::Null, true).hint().as_deref(),
+            Some(
+                "src/plate.py has no module docstring. Start it with a plain string of one or two \
+                 lines saying what it does: the live page shows them to the user."
+            )
+        );
+        assert_eq!(
+            script(json!(" \n "), true).hint(),
+            script(Value::Null, true).hint()
+        );
+        assert_eq!(script(json!("A plate."), true).hint(), None);
+        assert_eq!(script(Value::Null, false).hint(), None);
+    }
+
+    #[test]
+    fn an_f_string_or_bytes_gets_a_hint_to_use_a_plain_string() {
+        let starts = |kind: &str| {
+            serde_json::from_value::<Script>(json!({
+                "path": "src/plate.py", "about": null, "parsed": true, "string": kind,
+            }))
+            .expect("the worker's reply reads")
+            .hint()
+        };
+        assert_eq!(
+            starts("f-string").as_deref(),
+            Some(
+                "src/plate.py starts with an f-string, which Python takes as no module docstring. \
+                 Start it with a plain string of one or two lines saying what it does: the live \
+                 page shows them to the user."
+            )
+        );
+        assert_eq!(
+            starts("bytes").as_deref(),
+            Some(
+                "src/plate.py starts with a bytes string, which Python takes as no module \
+                 docstring. Start it with a plain string of one or two lines saying what it does: \
+                 the live page shows them to the user."
+            )
         );
     }
 }

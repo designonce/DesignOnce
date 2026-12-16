@@ -180,6 +180,70 @@ class CommandLine(InitializedProject):
         self.assertIn("Show the supplied models before analysis", built["next_required_step"])
         self.assertTrue(built["fingerprint"])
 
+    def test_diff_parts_compares_a_rebuilt_part_exactly_and_by_meshes_when_exact_is_out_of_time(self):
+        built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+        self.assertEqual(code, 0, built)
+        model = Path(built["model"])
+        # The saved model as golf live keeps it before a watched build: its manifest and payload.
+        manifest = json.loads((model / "manifest.json").read_text())
+        old = self.project.root / ".golf/live/before" / manifest["fingerprint"]
+        (old / "payloads").mkdir(parents=True)
+        shutil.copy(model / "manifest.json", old / "manifest.json")
+        (old / ".lock").touch()
+        payload = f"{manifest['payloads']['python']}.pickle"
+        shutil.copy(model / "payloads" / payload, old / "payloads" / payload)
+        self.set_height(6)
+        rebuilt, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+        self.assertEqual(code, 0, rebuilt)
+        fingerprint = json.loads((model / "manifest.json").read_text())["fingerprint"]
+        parts = self.project.root / ".golf/live/parts"
+
+        def diff(exact_seconds):
+            start = {
+                "root": str(self.project.root),
+                "old": str(old),
+                "parts": str(parts),
+                "exact_seconds": exact_seconds,
+            }
+            job = {"id": 7, "model": str(model), "fingerprint": fingerprint, "skip": []}
+            began = time.monotonic()
+            done = subprocess.run(
+                [GOLF_LIVE_BUILT, "--project", str(self.project.root), "live", "diff-parts"],
+                input=f"{json.dumps(start)}\n{json.dumps(job)}\n",
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env={**os.environ, "PYTHONPATH": str(DIST / "python")},
+            )
+            print(f"diff-parts with {exact_seconds} s for exact: {time.monotonic() - began:.2f} s", file=sys.stderr)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            lines = [json.loads(line) for line in done.stdout.splitlines()]
+            self.assertTrue(all(line["id"] == 7 for line in lines), lines)
+            changes = [line for line in lines if "change" in line]
+            self.assertEqual(len(changes), 1, lines)
+            return lines, changes[0]
+
+        lines, change = diff(5)
+        self.assertEqual(change["change"], "changed", change)
+        self.assertEqual(change["method"], "exact", change)
+        # The 10 mm square box grew from 4 to 6 mm about its middle: 1 mm more at each end.
+        self.assertAlmostEqual(change["added_mm3"], 200, places=3)
+        self.assertEqual(change["removed_mm3"], 0)
+        blob = (parts / change["blob"]).read_bytes()
+        self.assertEqual(len(blob), change["bytes"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), change["blob"])
+        self.assertEqual(sorted(change["hidden"]), ["added[0]", "added[1]", "kept[0]"], change)
+        self.assertEqual(lines[-1], {"id": 7, "done": True})
+
+        # With no time for the exact Booleans, the meshes give the change, and the child ends after
+        # the part, leaving the comparison it gave up on.
+        lines, change = diff(0)
+        self.assertEqual(change["change"], "changed", change)
+        self.assertEqual(change["method"], "mesh", change)
+        self.assertIn("exact Booleans took more than 0", change["fallback"])
+        self.assertAlmostEqual(change["added_mm3"], 200, delta=1)
+        self.assertNotIn({"id": 7, "done": True}, lines)
+
     def test_site_snapshot_serves_authored_pages_and_saved_geometry(self):
         root = self.project.root
         built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
@@ -358,7 +422,7 @@ class CommandLine(InitializedProject):
         self.assertEqual(status["artifact_page"]["url"], "https://claude.ai/artifact/alias")
         self.assertEqual(status["artifact_page"]["audience"], "private")
 
-    def test_page_audience_and_session_guards_and_full_ui(self):
+    def test_page_audience_and_session_guards_and_prepare(self):
         def command(*args, session="session-a"):
             return subprocess.run(
                 [GOLF_LIVE, "--project", str(self.project.root), *args],
@@ -396,18 +460,16 @@ class CommandLine(InitializedProject):
             session="session-b",
         )
         self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
-        full, code = self.project.cli(
+        prepared, code = self.project.cli(
             "page",
             "prepare",
             "--out",
-            "full-ui",
-            "--full-ui",
+            "stage-page",
             env={"GOLF_LIVE_ASSETS": str(DIST / "live"), "GOLF_PAGE_SESSION_ID": "session-b"},
         )
-        self.assertEqual(code, 0, full)
-        self.assertIn("live.js", full["publish"]["files"])
-        self.assertTrue(Path(full["publish"]["files"]["live.css"]).is_file())
-        self.assertFalse((self.project.root / "full-ui/live.css").exists())
+        self.assertEqual(code, 0, prepared)
+        self.assertTrue(Path(prepared["publish"]["files"]["history.js"]).is_file())
+        self.assertNotIn("live.html", prepared["publish"]["files"])
 
     def test_page_without_session_id_never_sends_to_a_stored_url(self):
         no_session = {
@@ -496,14 +558,12 @@ class CommandLine(InitializedProject):
                 time.sleep(0.05)
             status, code = self.project.cli("live", "status", env=environment)
             self.assertEqual(code, 0, status)
-            stage = status["stage_url"]
+            stage = status["url"]
             self.assertIsNone(status["renderer_stage"], "opening a page is not a renderer signal")
             generation = status["generation"]
             self.assertIsInstance(generation, str)
             with urllib.request.urlopen(stage + "state", timeout=10) as response:
                 self.assertEqual(json.load(response)["generation"], generation, "pages read the generation")
-            page_script = (DIST / "live/live.js").read_text()
-            self.assertIn("if (viewer && !projectMode)", page_script)
             selection = {
                 "format": 5,
                 "generation": generation,
@@ -631,7 +691,7 @@ class CommandLine(InitializedProject):
             renderer_event("failed", "WebGL context lost")
             self.assertIn("Renderer stage failed", prompt_hook().stdout)
             self.assertEqual(stage, status["url"])
-            self.assertEqual(status["full_page_url"], stage + "live.html")
+            self.assertNotIn("full_page_url", status)
             self.assertIn(status["profile"], ("claude-live", "codex-live"))
             self.assertIsInstance(status["browser_reachable"], bool)
             with urllib.request.urlopen(stage, timeout=3) as response:
@@ -648,10 +708,6 @@ class CommandLine(InitializedProject):
             self.assertEqual(code, 0, attached)
             self.assertEqual(attached["url"], stage)
             self.assertTrue(attached["already_running"])
-            full, code = self.project.cli("live", "open", "--full", env=environment)
-            self.assertEqual(code, 0, full)
-            self.assertEqual(full["url"], status["full_page_url"])
-            self.assertEqual(full["stage_url"], stage)
             remote, code = self.project.cli("live", "status", env={**environment, "SSH_CONNECTION": "remote"})
             self.assertEqual(code, 0, remote)
             self.assertFalse(remote["browser_reachable"])
@@ -819,7 +875,7 @@ class CommandLine(InitializedProject):
                     time.sleep(0.05)
                 status, code = self.project.cli("live", "status", golf=GOLF_LIVE_BUILT)
                 self.assertEqual(code, 0, status)
-                stage = status["stage_url"]
+                stage = status["url"]
                 with urllib.request.urlopen(stage + "golf/project.json", timeout=5) as response:
                     catalog = json.load(response)
                 paths = {model["fingerprint"]: model["geometry"].lstrip("/") for model in catalog["models"].values()}
@@ -1080,10 +1136,10 @@ print(json.dumps([result["evidence"], result["page"], visual]))
         self.assertIn("- `live`: ", listed)
         live, _, code = docs("live")
         self.assertEqual(code, 0)
-        for command in ("open", "status", "message", "close", "stop"):
+        for command in ("open", "status", "reply", "selection", "stop"):
             self.assertIn(f"golf live {command}", live)
-        for field in ("message", "title", "summary", "history_summary", "ask_in_chat", "presentation", "links"):
-            self.assertIn(f"`{field}`", live)
+        for removed in ("message", "close"):
+            self.assertNotIn(f"golf live {removed}", live)
         api, _, code = docs("api")
         replied, _ = self.project.cli("docs", "api", "--json")
         self.assertEqual((code, api), (0, replied["text"]))

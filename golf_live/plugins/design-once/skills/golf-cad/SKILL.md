@@ -16,12 +16,18 @@ analysis.
 
 ## Build and inspect
 
+Run builders with `golf build NAME` and analyses or checks with `golf analyse NAME`, never with
+`python` or `python3`: the live page shows only runs through golf.
+
 1. Write a builder under `src/`. Return the part alongside a separate dataclass of named feature
-   handles, even for one feature. Capture them when you create the geometry. For example, in
-   `src/plate.py`:
+   handles, even for one feature. Capture them when you create the geometry. Start every script with
+   a one- or two-line module docstring, a plain string and not an f-string, saying what it does: the
+   live page shows it to the user while the script runs. For example, in `src/plate.py`:
 
    ```python
    # src/plate.py
+   """A 40 by 30 aluminium plate."""
+
    from dataclasses import dataclass
 
    import golf_py as g
@@ -59,9 +65,12 @@ analysis.
 
 3. Use `golf inspect plate --model plate --summary`, `golf features plate --model plate`, or
    `golf validate plate --model plate`. The part name comes from `set_name("plate")`. For a variant,
-   use `--model build/thick`. Inspect IDs again after a rebuild. Show a face to the user in the
-   viewer with a `presentation` or geometry link (see [live commands](reference/live-commands.md)).
-   For assemblies, use `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
+   use `--model build/thick`. Inspect IDs again after a rebuild. The page shows only the model and
+   the commands you run: an inspect query highlights its faces on the user's stage, and
+   `golf render --part plate --highlight '<face ID>'` moves the user's camera to that view. To ask
+   about geometry, run a script that shows only the subject, with the question as its docstring
+   ending with `?`, and ask the same in chat (see [live commands](reference/live-commands.md)). For
+   assemblies, use `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
 
 4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Use
    `golf export step --model plate --part plate` for this part.
@@ -75,6 +84,8 @@ and `assembly.measure` for geometry in place. See the
 [measurement examples](reference/api.md#measurements).
 
 ```python
+"""Reports the area of the plate's top face."""
+
 from plate import Plate
 
 
@@ -131,6 +142,8 @@ In `src/boss.py`, keep the plate's features and group the new handles separately
 
 ```python
 # src/boss.py
+"""Adds a round boss to the plate's top face."""
+
 from dataclasses import dataclass
 
 import golf_py as g

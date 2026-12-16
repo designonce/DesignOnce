@@ -31,6 +31,39 @@ const CURRENT: &str = "current";
 pub(crate) fn listing(root: &Path) -> anyhow::Result<Value> {
     let root = root.canonicalize()?;
     let config = configuration(&root)?.context("No Golf project. Run golf init first.")?;
+    let targets = read(&root)?;
+    let mut states = BTreeMap::new();
+    for index in 0..targets.len() {
+        state(&root, &targets, index, &mut states);
+    }
+    let rows = targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| {
+            json!({
+                "name": target.name,
+                "kind": target.kind,
+                "default": target.default,
+                "entry": target.entry,
+                "params": target.params,
+                "inputs": target.inputs,
+                "output": target.output,
+                "built": built(target.manifest.as_ref()),
+                "state": states[&index],
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "schema": if config.named { 2 } else { 1 },
+        "default": config.default,
+        "targets": rows,
+    }))
+}
+
+/// The project's build and analysis targets and its snapshots, each with its manifest, from the
+/// project at `root`, a canonical path.
+pub(crate) fn read(root: &Path) -> anyhow::Result<Vec<Target>> {
+    let config = configuration(root)?.context("No Golf project. Run golf init first.")?;
     let source: toml::Table = toml::from_str(&fs::read_to_string(root.join("pyproject.toml"))?)?;
     let golf = source.get("tool").and_then(|tool| tool.get("golf"));
     let mut targets = Vec::new();
@@ -70,7 +103,7 @@ pub(crate) fn listing(root: &Path) -> anyhow::Result<Value> {
                 params: values(spec, "params"),
                 inputs: values(spec, "inputs"),
                 files,
-                output: relative(&root, output),
+                output: relative(root, output),
                 manifest: manifest_value(&root.join(output)).ok(),
             });
         }
@@ -85,50 +118,28 @@ pub(crate) fn listing(root: &Path) -> anyhow::Result<Value> {
                 params: json!({}),
                 inputs: json!({}),
                 files: Vec::new(),
-                output: relative(&root, output),
+                output: relative(root, output),
                 manifest: manifest_value(output).ok(),
             });
         }
     }
-    let mut states = BTreeMap::new();
-    for index in 0..targets.len() {
-        state(&root, &targets, index, &mut states);
-    }
-    let rows = targets
-        .iter()
-        .enumerate()
-        .map(|(index, target)| {
-            json!({
-                "name": target.name,
-                "kind": target.kind,
-                "default": target.default,
-                "entry": target.entry,
-                "params": target.params,
-                "inputs": target.inputs,
-                "output": target.output,
-                "built": built(target.manifest.as_ref()),
-                "state": states[&index],
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "schema": if config.named { 2 } else { 1 },
-        "default": config.default,
-        "targets": rows,
-    }))
+    Ok(targets)
 }
 
-struct Target {
-    name: String,
-    kind: &'static str,
+pub(crate) struct Target {
+    pub(crate) name: String,
+    /// `model`, `analysis` or `snapshot`.
+    pub(crate) kind: &'static str,
     default: bool,
     entry: Option<String>,
     params: Value,
-    inputs: Value,
+    /// The targets it takes, by argument name.
+    pub(crate) inputs: Value,
     /// The `files` entries as written, globs included.
     files: Vec<String>,
-    output: String,
-    manifest: Option<Value>,
+    /// Its output folder, relative to the project.
+    pub(crate) output: String,
+    pub(crate) manifest: Option<Value>,
 }
 
 impl Target {
@@ -141,12 +152,60 @@ impl Target {
         }
     }
 
-    fn fingerprint(&self) -> Option<&Value> {
+    /// The fingerprint of its saved value, or a report's publication id.
+    pub(crate) fn fingerprint(&self) -> Option<&Value> {
         let manifest = self.manifest.as_ref()?;
         manifest
             .get("fingerprint")
             .or_else(|| manifest.pointer("/published/id"))
             .filter(|value| !value.is_null())
+    }
+
+    /// The files its last build read, each with the SHA-256 it had then: the declared `files`,
+    /// the CAD assets and the Python sources. Paths are relative to the project, as recorded.
+    pub(crate) fn recorded(&self) -> Vec<(String, String)> {
+        let Some(record) = self.manifest.as_ref().and_then(|m| m.get("build_record")) else {
+            return Vec::new();
+        };
+        let observed = &record["observed"];
+        let sources = observed["sources"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, source)| Some((source.get(0)?.as_str()?, source.get(1)?)));
+        record["recipe"]["files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .chain(observed["assets"].as_object().into_iter().flatten())
+            .map(|(path, hash)| (path.as_str(), hash))
+            .chain(sources)
+            .filter_map(|(path, hash)| Some((path.to_owned(), hash.as_str()?.to_owned())))
+            .collect()
+    }
+
+    /// Where each of its inputs is in `targets`, by argument name: `None` for an input the project
+    /// does not have.
+    pub(crate) fn input_positions(&self, targets: &[Target]) -> Vec<(String, Option<usize>)> {
+        self.inputs
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(argument, child)| {
+                let position = targets.iter().position(|other| {
+                    other.kind != "analysis" && Some(other.input_name().as_str()) == child.as_str()
+                });
+                (argument.clone(), position)
+            })
+            .collect()
+    }
+
+    /// Whether its build record names `fingerprint` as the value of input `argument`.
+    pub(crate) fn built_from(&self, argument: &str, fingerprint: Option<&Value>) -> bool {
+        self.manifest
+            .as_ref()
+            .and_then(|m| m.pointer(&format!("/build_record/recipe/inputs/{argument}")))
+            == fingerprint
     }
 }
 
@@ -176,18 +235,27 @@ fn state<'a>(
             .manifest
             .as_ref()
             .expect("a fingerprint has a manifest");
-        let inputs = target.inputs.as_object().cloned().unwrap_or_default();
-        let input_changed = inputs.iter().any(|(argument, child)| {
-            let Some(position) = targets.iter().position(|other| {
-                other.kind != "analysis" && Some(other.input_name().as_str()) == child.as_str()
-            }) else {
-                return true;
-            };
-            state(root, targets, position, states) != CURRENT
-                || manifest.pointer(&format!("/build_record/recipe/inputs/{argument}"))
-                    != targets[position].fingerprint()
-        });
-        if input_changed || changed(root, target, manifest) {
+        let input_changed =
+            target
+                .input_positions(targets)
+                .into_iter()
+                .any(|(argument, position)| {
+                    let Some(position) = position else {
+                        return true;
+                    };
+                    state(root, targets, position, states) != CURRENT
+                        || !target.built_from(&argument, targets[position].fingerprint())
+                });
+        let hash = &mut |path: &str| file_hash(&root.join(path)).ok();
+        let exists = &mut |path: &str, directory: bool| {
+            let path = root.join(path);
+            if directory {
+                path.is_dir()
+            } else {
+                path.is_file()
+            }
+        };
+        if input_changed || stale(target, manifest, hash, exists).is_some() {
             CHANGED
         } else {
             CURRENT
@@ -197,27 +265,44 @@ fn state<'a>(
     found
 }
 
-/// Whether anything this target's build record observed differs now.
-fn changed(root: &Path, target: &Target, manifest: &Value) -> bool {
+/// What differs now from what a target's build record observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stale {
+    /// Its last analysis failed.
+    Failed,
+    /// Its entry, bindings, parameters, declared files or Golf build changed.
+    Recipe,
+    /// A file it read changed, or is gone.
+    File(String),
+    /// A module that would take the place of an import it made appeared or went.
+    Search(String),
+    /// Its build read something Golf cannot check, so it may have changed.
+    Volatile,
+}
+
+/// What differs from what `target`'s build record in `manifest` observed, or `None`. `hash` gives
+/// a file's SHA-256 now, by its recorded path, and `exists` whether a path is a file, or a folder
+/// where asked. A volatile build is checked last, so that a changed file it read is named.
+pub(crate) fn stale(
+    target: &Target,
+    manifest: &Value,
+    hash: &mut dyn FnMut(&str) -> Option<String>,
+    exists: &mut dyn FnMut(&str, bool) -> bool,
+) -> Option<Stale> {
     if manifest.pointer("/attempt/status") == Some(&json!("failed")) {
-        return true;
+        return Some(Stale::Failed);
     }
     // A schema-1 build keeps no record, and Golf rebuilds it on each request.
-    let Some(record) = manifest.get("build_record") else {
-        return false;
-    };
+    let record = manifest.get("build_record")?;
     let recipe = &record["recipe"];
-    let truthy =
-        |value: &Value| !(value.is_null() || *value == json!(false) || *value == json!(""));
-    if truthy(&record["volatile"])
-        || record["version"] != 1
+    if record["version"] != 1
         || recipe["entry"].as_str() != target.entry.as_deref()
         || recipe["bindings"] != target.inputs
         || recipe["params"] != target.params
         || crate::build_id::own()
             .is_some_and(|own| recipe.pointer("/runtime/build") != Some(&json!(own)))
     {
-        return true;
+        return Some(Stale::Recipe);
     }
     let recorded = recipe["files"].as_object().cloned().unwrap_or_default();
     // A literal `files` entry missing from the record was added since; globs are rechecked only
@@ -227,41 +312,27 @@ fn changed(root: &Path, target: &Target, manifest: &Value) -> bool {
         .iter()
         .any(|path| !path.contains(['*', '?', '[']) && !recorded.contains_key(path))
     {
-        return true;
+        return Some(Stale::Recipe);
     }
-    let observed = &record["observed"];
-    let sources = observed["sources"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(_, source)| Some((source.get(0)?.as_str()?, source.get(1)?)));
-    let hashed = recorded
-        .iter()
-        .chain(observed["assets"].as_object().into_iter().flatten())
-        .map(|(path, hash)| (path.as_str(), hash))
-        .chain(sources);
-    for (path, hash) in hashed {
-        if file_hash(&root.join(path)).ok().as_deref() != hash.as_str() {
-            return true;
+    for (path, expected) in target.recorded() {
+        if hash(&path).as_deref() != Some(expected.as_str()) {
+            return Some(Stale::File(path));
         }
     }
+    let observed = &record["observed"];
     for (key, directory) in [("search", false), ("search_dirs", true)] {
         for (path, present) in observed[key].as_object().into_iter().flatten() {
-            let path = root.join(path);
-            let exists = if directory {
-                path.is_dir()
-            } else {
-                path.is_file()
-            };
-            if Some(exists) != present.as_bool() {
-                return true;
+            if Some(exists(path, directory)) != present.as_bool() {
+                return Some(Stale::Search(path.clone()));
             }
         }
     }
-    false
+    let truthy =
+        |value: &Value| !(value.is_null() || *value == json!(false) || *value == json!(""));
+    truthy(&record["volatile"]).then_some(Stale::Volatile)
 }
 
-fn file_hash(path: &Path) -> io::Result<String> {
+pub(crate) fn file_hash(path: &Path) -> io::Result<String> {
     let mut hash = sha2::Sha256::new();
     io::copy(&mut fs::File::open(path)?, &mut hash)?;
     Ok(hash

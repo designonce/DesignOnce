@@ -328,6 +328,7 @@ test('the tree eye updates after a queued refresh, and later reads external visi
             hidden,
             effectiveHidden: hidden,
             children: [],
+            marks: [],
           },
         ];
       },

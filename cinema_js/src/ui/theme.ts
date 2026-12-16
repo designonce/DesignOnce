@@ -224,11 +224,13 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-assembly-row[aria-disabled=true] .golf-assembly-name {opacity:.5}
 .golf-viewer-ui .golf-assembly-name {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
 .golf-viewer-ui .golf-assembly-count {color:var(--golf-text-muted);font:10px var(--golf-font-mono);padding:0 4px}
-.golf-viewer-ui .golf-assembly-chevron,.golf-viewer-ui .golf-assembly-eye {
+.golf-viewer-ui .golf-assembly-marks {flex:none;display:inline-flex;gap:2px;padding-left:4px}
+.golf-viewer-ui .golf-assembly-mark {padding:0 3px;border-radius:2px;color:var(--golf-text-muted);background:var(--golf-surface-raised);font:9px/1.5 var(--golf-font-mono);text-transform:lowercase}
+.golf-viewer-ui .golf-assembly-chevron,.golf-viewer-ui .golf-assembly-eye,.golf-viewer-ui .golf-assembly-isolate {
   flex:none;min-width:20px;min-height:22px;border:0;background:transparent;color:var(--golf-text-muted);cursor:pointer;
   font:12px var(--golf-font-display);
 }
-.golf-viewer-ui .golf-assembly-eye[aria-pressed=true] {color:var(--golf-primary)}
+.golf-viewer-ui :is(.golf-assembly-eye,.golf-assembly-isolate)[aria-pressed=true] {color:var(--golf-primary)}
 .golf-viewer-ui .golf-assembly-row:focus-visible,.golf-viewer-ui .golf-assembly-tree button:focus-visible {outline:2px solid var(--golf-primary);outline-offset:-2px}
 @container (max-width:400px) {.golf-viewer-ui .golf-assembly-tree {width:min(220px,55%);max-height:35%}}
 .golf-viewer-ui div.golf-dimension-label {font:500 12px var(--golf-font-mono);padding:2px 4px;background:var(--golf-surface);border:1px solid var(--golf-border-panel);color:var(--golf-annotation)}

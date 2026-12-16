@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Instance } from '../../src/api/model.ts';
 import { Section, type SectionOptions } from '../../src/api/section.ts';
 import type { Viewer } from '../../src/api/viewer.ts';
+import { StyleTable } from '../../src/core/style.ts';
 import type { InspectReport } from '../../src/kernel/inspect.ts';
 import { createPresenter, type Presentation } from '../../src/present/present.ts';
 
@@ -67,7 +68,10 @@ function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>)
       if (loading) await loading;
       return models[loads++];
     },
+    styles: new StyleTable(),
+    hiddenEdges: false,
     applyStyles: (model: string, entries: unknown) => calls.push(['applyStyles', model, entries]),
+    restyle: (model: string) => calls.push(['restyle', model]),
     setHiddenEdges: (value: boolean) => calls.push(['hiddenEdges', value]),
     addSection: (value: SectionOptions) => {
       const section = new Section(viewer, value);

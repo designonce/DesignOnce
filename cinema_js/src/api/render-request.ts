@@ -15,6 +15,7 @@ import type { Camera } from '../core/camera.ts';
 import { invalid } from '../core/errors.ts';
 import { look } from '../core/look.ts';
 import type { ViewerOptions } from '../core/options.ts';
+import type { StyleOptions } from '../core/style.ts';
 import type { Box, ViewName } from '../core/views.ts';
 import type { DisplayRecord } from '../transfer/read.ts';
 import { Instance, type Model } from './model.ts';
@@ -78,7 +79,12 @@ export type RenderScene = {
   clipped: Instance[];
   /** A camera on `view`, a named view or the direction to look along, framed as the request asks. */
   camera(view: ViewName | readonly number[]): Camera;
-  /** Takes the request's styles, hidden edges and section view off again. */
+  /**
+   * Takes the request's styles, hidden edges and section view off again: each style option it set
+   * goes back to what the target had before, unless other code changed it since, and the hidden
+   * edges to whether they were drawn before. Once the model was removed or loaded again, only the
+   * section view and the hidden edges come off: the styles went with the model.
+   */
   clear(): void;
 };
 
@@ -158,6 +164,73 @@ export function applyDisplay(viewer: Viewer, model: Model, display: DisplayRecor
   return scene;
 }
 
+/** A model's top-level instances, and those `request` draws (its `parts`, less its `hidden`). */
+function renderParts(
+  model: Model,
+  request: RenderRequest,
+): { all: Instance[]; visible: Instance[] } {
+  const all = model.children.filter((n): n is Instance => n instanceof Instance);
+  const visible = all.filter(
+    (i) => (!request.parts || request.parts.includes(i.name)) && !request.hidden?.includes(i.name),
+  );
+  return { all, visible };
+}
+
+/** The cameras of a request, framed on its `frame_box`, its `frame` parts, else what it draws. */
+function framing(
+  viewer: Viewer,
+  all: Instance[],
+  visible: Instance[],
+  request: RenderRequest,
+): (view: ViewName | readonly number[]) => Camera {
+  const framed = all.filter((i) => request.frame?.includes(i.name));
+  const box = request.frame_box;
+  const target: BoxTarget = box
+    ? {
+        bounds: () => ({
+          min: [box[0], box[1], box[2]],
+          max: [box[3], box[4], box[5]],
+        }),
+      }
+    : boxOf(framed.length ? framed : visible.length ? visible : all);
+  return (view) => {
+    const camera = viewer.camera.clone();
+    if (typeof view === 'string') {
+      camera.setView(view, { fit: box || framed.length ? false : target });
+      if (box || framed.length) fitFrameBox(camera, target.bounds(), request.size);
+      return camera;
+    }
+    const length = Math.hypot(...view) || 1;
+    const direction = view.map((v) => v / length);
+    // The camera looks along `direction`, so it stands behind the box's middle against it.
+    const { min, max } = target.bounds();
+    const middle = min.map((v, i) => (v + max[i]) / 2);
+    camera.set({
+      position: middle.map((v, i) => v - direction[i] * 100) as [number, number, number],
+      target: middle as [number, number, number],
+      up: Math.abs(direction[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1],
+    });
+    if (box || framed.length) fitFrameBox(camera, target.bounds(), request.size);
+    else camera.fit(target);
+    return camera;
+  };
+}
+
+/**
+ * The camera of `request`'s `view` of `model` (`iso` by default), framed as `applyRender`'s scene
+ * frames it. It styles nothing and does not move the viewer's camera, so a page can learn where a
+ * render looks without changing what the user sees.
+ */
+export function renderCamera(
+  viewer: Viewer,
+  model: Model,
+  request: RenderRequest,
+  view: ViewName | readonly number[] = 'iso',
+): Camera {
+  const { all, visible } = renderParts(model, request);
+  return framing(viewer, all, visible, request)(view);
+}
+
 /** Applies `request` to `model`'s instances in `viewer`. */
 export function applyRender(
   viewer: Viewer,
@@ -165,10 +238,7 @@ export function applyRender(
   request: RenderRequest,
   partHighlights: Array<{ name: string; highlight: string[] }> = [],
 ): RenderScene {
-  const all = model.children.filter((n): n is Instance => n instanceof Instance);
-  const visible = all.filter(
-    (i) => (!request.parts || request.parts.includes(i.name)) && !request.hidden?.includes(i.name),
-  );
+  const { all, visible } = renderParts(model, request);
   const planes = sectionPlanes(request.section);
   const clipped = visible.filter(
     (i) =>
@@ -226,7 +296,32 @@ export function applyRender(
       style(owner.path, { color: look.highlight, strokeWidth: look.highlightWidth }, id);
     }
   }
+  // Each styled target once, with the options the request set on it and what it had before.
+  const targets = new Map<
+    string,
+    { path: string; entity?: string; keys: Set<string>; before: Record<string, unknown> }
+  >();
+  for (const { path, entity, options } of styled) {
+    const key = `${path}\u0000${entity ?? ''}`;
+    let target = targets.get(key);
+    if (!target) {
+      const before = { ...viewer.styles.own({ model: model.name, path, entity }) };
+      target = { path, entity, keys: new Set(), before };
+      targets.set(key, target);
+    }
+    for (const option of Object.keys(options ?? {})) target.keys.add(option);
+  }
+  const hiddenEdges = viewer.hiddenEdges;
+  // The model as loaded now: once it is removed or loaded again, its styles are not the request's.
+  const load = viewer.loadOf?.(model.name);
   viewer.applyStyles(model.name, styled);
+  // The options as the style table keeps them, to tell whether other code changed them since.
+  const set = new Map(
+    [...targets].map(([key, { path, entity }]) => [
+      key,
+      { ...viewer.styles.own({ model: model.name, path, entity }) } as Record<string, unknown>,
+    ]),
+  );
   viewer.setHiddenEdges(request.show_hidden_edges === true);
   const sections: Section[] = planes.map((plane) =>
     viewer.addSection({
@@ -239,47 +334,29 @@ export function applyRender(
       ghost: request.section_ghost === true,
     }),
   );
-  const framed = all.filter((i) => request.frame?.includes(i.name));
-  const box = request.frame_box;
-  const target: BoxTarget = box
-    ? {
-        bounds: () => ({
-          min: [box[0], box[1], box[2]],
-          max: [box[3], box[4], box[5]],
-        }),
-      }
-    : boxOf(framed.length ? framed : visible.length ? visible : all);
   return {
     visible,
     clipped,
-    camera(view) {
-      const camera = viewer.camera.clone();
-      if (typeof view === 'string') {
-        camera.setView(view, { fit: box || framed.length ? false : target });
-        if (box || framed.length) fitFrameBox(camera, target.bounds(), request.size);
-        return camera;
-      }
-      const length = Math.hypot(...view) || 1;
-      const direction = view.map((v) => v / length);
-      // The camera looks along `direction`, so it stands behind the box's middle against it.
-      const { min, max } = target.bounds();
-      const middle = min.map((v, i) => (v + max[i]) / 2);
-      camera.set({
-        position: middle.map((v, i) => v - direction[i] * 100) as [number, number, number],
-        target: middle as [number, number, number],
-        up: Math.abs(direction[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1],
-      });
-      if (box || framed.length) fitFrameBox(camera, target.bounds(), request.size);
-      else camera.fit(target);
-      return camera;
-    },
+    camera: framing(viewer, all, visible, request),
     clear() {
-      viewer.applyStyles(
-        model.name,
-        styled.map((target) => ({ ...target, options: null })),
-      );
-      viewer.setHiddenEdges(false);
       for (const section of sections) section.remove();
+      viewer.setHiddenEdges(hiddenEdges);
+      if (load !== undefined && viewer.loadOf(model.name) !== load) return;
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      for (const [key, { path, entity, keys, before }] of targets) {
+        const where = { model: model.name, path, entity };
+        const now = { ...viewer.styles.own(where) } as Record<string, unknown>;
+        const ours = set.get(key) ?? {};
+        for (const option of keys) {
+          // A later change by other code stays.
+          if (!same(now[option], ours[option])) continue;
+          if (option in before) now[option] = before[option];
+          else delete now[option];
+        }
+        viewer.styles.set(where, null);
+        if (Object.keys(now).length > 0) viewer.styles.set(where, now as Partial<StyleOptions>);
+      }
+      if (targets.size) viewer.restyle(model.name);
     },
   };
 }

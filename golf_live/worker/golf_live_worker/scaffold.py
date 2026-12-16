@@ -35,9 +35,12 @@ def identifier(text):
 
 def step_module(asset):
     params = {"occlusion": False}
+    # A one-line string literal: an asset's name may hold quotes, which would end a """ string.
+    about = json.dumps(f"Reads the STEP file {asset} and recognises the features of its parts.")
     source = (
         HEADER
-        + f"""
+        + f"""{about}
+
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -76,7 +79,8 @@ def build(
 
 STARTER = (
     HEADER
-    + """
+    + """\"\"\"A starter stand: a 10 by 10 aluminium block. Replace it with the model.\"\"\"
+
 from dataclasses import dataclass
 import golf_py
 
@@ -366,7 +370,9 @@ def initialize(base, arguments, directory, venv):
         expression = "sum(1 for _ in model.assembly.iter_unique_parts())" if paths else "model.base.volume()"
         label = "parts" if paths else "volume"
         writes[source_dir / "visibility.py"] = (
-            HEADER + "\n" + f'\ndef analyse(model):\n    return {{"{label}": {expression}}}\n'
+            HEADER
+            + f'"""Reports the model\'s {"part count" if paths else "volume"}."""\n'
+            + f'\n\ndef analyse(model):\n    return {{"{label}": {expression}}}\n'
         ).encode()
         writes[root / "tests/test_visibility.py"] = (
             HEADER

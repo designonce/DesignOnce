@@ -22,9 +22,7 @@ from urllib.parse import urlsplit
 
 SITE = os.environ["GOLF_EXAMPLE_SITE"]
 SITE_STAGE = (
-    '<html lang="en" data-live-mode="site"><div id="stage"></div>'
-    '<script src="./viewer/stage.js"></script>'
-    '<a href="./live.html">Full live page</a></html>\n'
+    '<html lang="en" data-live-mode="site"><div id="stage"></div><script src="./viewer/stage.js"></script></html>\n'
 )
 
 
@@ -106,7 +104,7 @@ class SiteTest(unittest.TestCase):
         manifest = {"fingerprint": fingerprint, "payloads": {"python": fingerprint}}
         catalog = {"models": {"stand": {"fingerprint": fingerprint, "geometry": geometry}}}
         checkpoint = json.dumps(
-            {"threads": [{"message": "unique probe"}], "catalog": catalog, "project_files": {geometry: digest}}
+            {"activities": [{"about": "unique probe"}], "catalog": catalog, "project_files": {geometry: digest}}
         ).encode()
         checkpoint_id = hashlib.sha256(checkpoint).hexdigest()
         events = {
@@ -119,7 +117,7 @@ class SiteTest(unittest.TestCase):
             ),
             "/api/events?after=9": json.dumps(
                 {
-                    "events": [{"type": "note_added", "data": {"message": "second activity"}}],
+                    "events": [{"type": "activity_started", "data": {"activity": {"about": "second activity"}}}],
                     "has_more": False,
                 }
             ),
@@ -174,7 +172,7 @@ class SiteTest(unittest.TestCase):
         geometry = f"/golf/models/{fingerprint}.golf-transfer"
         manifest = {"fingerprint": fingerprint, "payloads": {"python": fingerprint}}
         catalog = {"models": {"stand": {"fingerprint": fingerprint, "geometry": geometry}}}
-        state = {"threads": [{"message": "probe"}], "catalog": catalog, "project_files": {geometry: digest}}
+        state = {"activities": [{"about": "probe"}], "catalog": catalog, "project_files": {geometry: digest}}
         resources = {
             "/api/events?from=latest_snapshot": json.dumps(
                 {"events": [{"type": "state_changed", "data": state}], "has_more": False}
@@ -272,9 +270,7 @@ class SiteTest(unittest.TestCase):
         (root / "package.json").write_text('{"name":"starter"}\n')
         (root / "app" / "api" / "events" / "route.ts").write_text("// worker route\n")
         (root / "public" / "index.html").write_text(SITE_STAGE)
-        (root / "public" / "viewer" / "live.js").write_text("// live viewer js\n")
         (root / "public" / "viewer" / "stage.js").write_text("// stage js\n")
-        (root / "public" / "live.html").write_text('<html lang="en" data-live-mode="site">full UI</html>\n')
         return root
 
     def static_checkout(self, name: str) -> Path:
@@ -295,9 +291,7 @@ class SiteTest(unittest.TestCase):
         # Root live viewer, viewer assets and Worker routes remain completely untouched.
         public = checkout / "public"
         self.assertEqual((public / "index.html").read_text(), SITE_STAGE)
-        self.assertEqual((public / "viewer" / "live.js").read_text(), "// live viewer js\n")
         self.assertEqual((public / "viewer" / "stage.js").read_text(), "// stage js\n")
-        self.assertEqual((public / "live.html").read_text(), '<html lang="en" data-live-mode="site">full UI</html>\n')
         self.assertEqual((checkout / "app" / "api" / "events" / "route.ts").read_text(), "// worker route\n")
         self.assertTrue((public / first_id / "index.html").is_file())
         listed = json.loads((public / "pages.json").read_text())

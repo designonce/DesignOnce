@@ -15,7 +15,7 @@ try {
               id: 'run:p:1',
               schema: 1,
               type: 'state_changed',
-              data: { threads: [], progress_id: 1 },
+              data: { activities: [], progress_id: 1 },
             },
             {
               cursor: 2,
@@ -44,7 +44,7 @@ try {
     const path = new URL(String(input), location.href).pathname;
     offlineRequests.push(path);
     if (path === '/snapshots/stand/state.json')
-      return Response.json({ generation: 'saved', threads: [], progress_id: 1 });
+      return Response.json({ generation: 'saved', activities: [], progress_id: 1 });
     return new Response('', { status: 404 });
   };
   const saved = await openFeed({ host: 'site', resourceBase: '/snapshots/stand/' });

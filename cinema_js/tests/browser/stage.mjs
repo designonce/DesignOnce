@@ -12,9 +12,7 @@ export async function init(page) {
   await page.addInitScript(() => {
     window.__stageState = {
       generation: 'first',
-      threads: [],
-      versions: [],
-      current_version: null,
+      activities: [],
       progress_id: 0,
     };
     window.__stageRequests = [];
@@ -34,22 +32,32 @@ export async function init(page) {
       }
     };
   });
+  // The stage's modules import `./cinema.js` beside them; the driver serves Cinema JS at /dist/.
+  await page.route(
+    (url) => url.pathname === '/cinema.js',
+    (route) =>
+      route.fulfill({ contentType: 'text/javascript', body: "export * from '/dist/cinema.js';\n" }),
+  );
   await page.route('**/components/viewer.js', async (route) => {
     const source = await (
       await page.request.get(`http://127.0.0.1:${new URL(route.request().url()).port}/viewer.js`)
     ).text();
     await route.fulfill({
       contentType: 'text/javascript',
-      body: source.replace("'../cinema.js'", "'/dist/cinema.js'"),
+      // The scenario reads the stage's viewer.
+      body: source
+        .replace("'../cinema.js'", "'/dist/cinema.js'")
+        .replace('follow?.attach(viewer);', 'follow?.attach(viewer); window.__viewer = viewer;'),
     });
   });
-  await page.route('**/render-capture.js', async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({
-      response,
-      body: (await response.text()).replace("'./cinema.js'", "'/dist/cinema.js'"),
+  for (const module of ['**/render-capture.js', '**/follow.js'])
+    await page.route(module, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: (await response.text()).replace("'./cinema.js'", "'/dist/cinema.js'"),
+      });
     });
-  });
   await page.route('**/render-models/**', async (route) =>
     route.fulfill({
       body: await (
@@ -117,6 +125,8 @@ export async function run(page) {
     ),
     'empty stage reports ready',
   );
+  // The controls sit over the view or beside it: the follower's Follow agent toggle, the theme
+  // button in the corner and the history. There is no other page to link to.
   check(
     await page.evaluate(() =>
       window.__stageRequests
@@ -126,14 +136,36 @@ export async function run(page) {
     'local renderer report contains only status and error',
   );
   check(
-    (await page.locator('body > header, body > button, body > p').count()) === 0,
+    (await page.locator('body > header, body > button:visible, body > p').count()) === 0,
     'stage has no surrounding UI',
   );
   check(
-    (await page.locator('#full-page').getAttribute('href')) ===
-      new URL('/live.html', page.url()).href,
-    'local link to full page',
+    (await page
+      .locator('.golf-follow-actions button:visible', { hasText: 'Follow agent' })
+      .getAttribute('aria-pressed')) === 'true',
+    'stage shows the Follow agent toggle on',
   );
+  check((await page.locator('a[href*="live.html"]').count()) === 0, 'no link to another page');
+  // The run card says the page is connected; its History button is off while nothing ran.
+  check(
+    (await page.locator('.golf-run-card-name').textContent()) === 'Connected' &&
+      (await page.locator('.golf-run-card-history').isDisabled()) &&
+      (await page.locator('.golf-run-card-history').getAttribute('aria-expanded')) === 'false' &&
+      !(await page.locator('#history').isVisible()),
+    'the run card says Connected and the history starts closed',
+  );
+  // The theme button switches the page and its viewer, and the choice is kept.
+  await page.locator('#theme').click();
+  check(
+    (await page.locator('html').getAttribute('data-theme')) === 'dark',
+    'the theme button makes the page dark',
+  );
+  check(
+    (await page.evaluate(() => localStorage.getItem('golf-live-theme'))) === 'dark',
+    'the theme is kept',
+  );
+  await page.locator('#theme').click();
+  check((await page.locator('html').getAttribute('data-theme')) === 'light', 'and light again');
   const brokenCatalog = (route) => route.fulfill({ status: 503, body: 'unavailable' });
   await page.route('**/golf/project.json', brokenCatalog);
   await page.waitForFunction(
@@ -156,7 +188,7 @@ export async function run(page) {
     null,
     { timeout: 10000 },
   );
-  // The stage says it is open every 2 seconds, with its own name, as the full page does.
+  // The stage says it is open every 2 seconds, with its own name.
   await page.waitForFunction(
     () => window.__stageRequests.filter((value) => value.action === 'ready').length >= 2,
     null,
@@ -176,21 +208,6 @@ export async function run(page) {
   await page.evaluate(() => {
     const stream = window.__stageEvents.at(-1);
     const now = Date.now() / 1000;
-    const thread = {
-      id: 0,
-      title: 'Renders',
-      message: 'A render',
-      links: {},
-      closing_links: {},
-      started: now - 3,
-      closed: null,
-      version: null,
-      presentation: {},
-      closing_version: null,
-      summary: null,
-      questions: [],
-      activity: [],
-    };
     const activity = {
       id: 0,
       tool: 'render',
@@ -213,12 +230,11 @@ export async function run(page) {
         },
       },
     };
-    stream.send('progress', { schema: 1, id: 1, type: 'thread_opened', data: thread });
     stream.send('progress', {
       schema: 1,
-      id: 2,
+      id: 1,
       type: 'activity_finished',
-      data: { thread: 0, activity },
+      data: { activity },
     });
   });
   await page.waitForFunction(
@@ -230,7 +246,7 @@ export async function run(page) {
     window.__stageRequests.find((value) => value.action === 'capture'),
   );
   check(!capture.error, `the stage draws the render: ${capture.error}`);
-  check(capture.thread === 0 && capture.activity === 0, 'the capture is for the render');
+  check(capture.activity === 0, 'the capture is for the render');
   check(capture.images.length === 2, `one image a view: ${capture.images.length}`);
   const pictures = await page.evaluate(async (images) => {
     const measure = async (image) => {
@@ -256,6 +272,11 @@ export async function run(page) {
     (await page.locator('#stage canvas').count()) > 0 &&
       (await page.locator('#stage').getAttribute('data-models')) === '0',
     'the stage has a renderer but still shows no project model',
+  );
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.golf-history-row[data-kind="render"] .golf-history-line')
+        ?.textContent === 'Viewed · top',
   );
 
   const projectUrl = page.url();
@@ -506,10 +527,11 @@ export async function run(page) {
     ),
   );
   delete reports.revisions;
+  // The last selection sent, not the last request: the page also sends `ready` every 2 s.
   await page.waitForFunction(
     () =>
-      window.__stageRequests.at(-1)?.action === 'selection' &&
-      window.__stageRequests.at(-1).value?.revisions == null,
+      window.__stageRequests.filter((event) => event.action === 'selection').at(-1)?.value
+        ?.revisions == null,
   );
   await page.waitForFunction(() => !document.querySelector('.golf-revisions'));
   reports.clearance.overlays = {};
@@ -596,6 +618,206 @@ export async function run(page) {
     ),
     'off section shares the last dragged plane',
   );
+
+  // golf-live watches the files each saved model's build read. While the agent edits one, the
+  // model pulses, its row in the assembly tree is marked and the view says so; once the edit stops
+  // the model is out of date, drawn see-through and marked, until a rebuild saves it again.
+  const send = (id, type, data) =>
+    page.evaluate((record) => window.__stageEvents.at(-1).send('progress', record), {
+      schema: 1,
+      id,
+      type,
+      data,
+    });
+  const stand = 'a'.repeat(64);
+  const opacity = () => page.evaluate(() => window.__viewer.models[0].style().opacity);
+  const opaque = await opacity();
+  // Each part's look, by its node path.
+  const partLooks = () =>
+    page.evaluate(() => {
+      const out = {};
+      window.__viewer.models[0].traverse((node) => {
+        if (!('faceIds' in node)) return;
+        const { opacity, depthMode } = node.style() ?? {};
+        out[node.path] = { opacity: opacity ?? null, depthMode: depthMode ?? null };
+      });
+      return out;
+    });
+  const partsOpaque = await partLooks();
+  await send(1, 'model_state', {
+    model: 'stand:build',
+    state: 'editing',
+    fingerprint: stand,
+    reason: 'src/stand.py changed',
+    files: ['src/stand.py'],
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.golf-status-label')?.textContent === 'Agent Editing Geometry' &&
+      document.querySelector('.golf-assembly-mark[data-mark="editing"]')?.textContent ===
+        'Editing' &&
+      document
+        .querySelector('.golf-assembly-mark[data-mark="editing"]')
+        .title.includes('src/stand.py'),
+    null,
+    { timeout: 10000 },
+  );
+  // It pulses: its opacity goes down and up again.
+  await page.waitForFunction(() => window.__viewer.models[0].style().opacity < 0.5, null, {
+    timeout: 5000,
+  });
+  await page.waitForFunction(() => window.__viewer.models[0].style().opacity > 0.5, null, {
+    timeout: 5000,
+  });
+  await send(2, 'model_state', {
+    model: 'stand:build',
+    state: 'out_of_date',
+    fingerprint: stand,
+    reason: 'src/stand.py changed',
+    files: ['src/stand.py'],
+  });
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('.golf-status-label') &&
+      document.querySelector('.golf-assembly-mark[data-mark="out_of_date"]')?.textContent ===
+        'Out of date' &&
+      !document.querySelector('.golf-assembly-mark[data-mark="editing"]'),
+    null,
+    { timeout: 10000 },
+  );
+  check((await opacity()) === 0.18, `an out-of-date model is faint: ${await opacity()}`);
+  // It is drawn under every other model, its faces and its edges see-through, so nothing is behind
+  // it: drawn first in the opaque pass, blended, with no depth.
+  const underlay = () =>
+    page.evaluate(() => {
+      const drawn = [];
+      window.__viewer.three.scene.traverse((object) => {
+        if (!object.isMesh || !object.visible || object.renderOrder >= 0) return;
+        for (const material of [object.material].flat())
+          drawn.push({
+            edge: Boolean(material.uniforms?.opacity),
+            opacity: material.uniforms?.opacity?.value ?? null,
+            transparent: material.transparent,
+            depthWrite: material.depthWrite,
+          });
+      });
+      return { depthMode: window.__viewer.models[0].style().depthMode, drawn };
+    });
+  const ghost = await underlay();
+  check(
+    ghost.depthMode === 'underlay' &&
+      ghost.drawn.some((item) => !item.edge) &&
+      ghost.drawn.some((item) => item.edge && Math.abs(item.opacity - 0.18) < 1e-6) &&
+      ghost.drawn.every((item) => !item.transparent && !item.depthWrite),
+    `an out-of-date model and its see-through edges draw under the rest: ${JSON.stringify(ghost)}`,
+  );
+  const steady = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const values = new Set();
+        const timer = setInterval(() => values.add(window.__viewer.models[0].style().opacity), 100);
+        setTimeout(() => {
+          clearInterval(timer);
+          resolve([...values]);
+        }, 1600);
+      }),
+  );
+  check(steady.length === 1, `it no longer pulses: ${steady}`);
+  // A record that names the parts marks only those: the stand's first part, from an input that is
+  // out of date, see-through and under the rest; its second, its own script's, pulsing while the
+  // agent edits the script; its other parts and the stand itself as they were drawn.
+  await send(3, 'model_state', {
+    model: 'stand:build',
+    state: 'editing',
+    fingerprint: stand,
+    reason: 'src/stand.py changed',
+    files: ['src/stand.py'],
+    parts: [
+      { state: 'out_of_date', reason: 'its input plate is out of date', nodes: [[0, 1]] },
+      { state: 'editing', reason: 'src/stand.py changed', nodes: [[1, 1]] },
+    ],
+  });
+  await page.waitForFunction(
+    () => {
+      const texts = [...document.querySelectorAll('.golf-assembly-mark')].map(
+        (mark) => mark.textContent,
+      );
+      return (
+        window.__viewer.models[0].node('/0').style()?.depthMode === 'underlay' &&
+        texts.includes('1 part out of date') &&
+        texts.includes('1 part being edited') &&
+        document.querySelector('.golf-status-label')?.textContent === 'Agent Editing Geometry'
+      );
+    },
+    null,
+    { timeout: 10000 },
+  );
+  const drawnName = await page.evaluate(() => window.__viewer.models[0].name);
+  const partMarks = await page.evaluate(() =>
+    [...document.querySelectorAll('.golf-assembly-mark')].map((mark) => [
+      mark.closest('[data-key]')?.dataset.key,
+      mark.dataset.mark,
+      mark.textContent,
+    ]),
+  );
+  check(
+    partMarks.some(
+      ([key, kind]) => key === JSON.stringify([drawnName, '/0']) && kind === 'out_of_date',
+    ) &&
+      partMarks.some(
+        ([key, kind]) => key === JSON.stringify([drawnName, '/1']) && kind === 'editing',
+      ),
+    `each part's row is marked with its own state: ${JSON.stringify(partMarks)}`,
+  );
+  check(
+    (await opacity()) === opaque && (await underlay()).depthMode === 'normal',
+    'the stand itself is drawn as before',
+  );
+  await page.waitForFunction(
+    () => window.__viewer.models[0].node('/1').style()?.opacity < 0.5,
+    null,
+    {
+      timeout: 5000,
+    },
+  );
+  await page.waitForFunction(
+    () => window.__viewer.models[0].node('/1').style()?.opacity > 0.5,
+    null,
+    {
+      timeout: 5000,
+    },
+  );
+  const looks = await partLooks();
+  check(
+    looks['/0'].opacity === 0.18 &&
+      Object.entries(looks)
+        .filter(([path]) => path !== '/0' && path !== '/1')
+        .every(([path, look]) => JSON.stringify(look) === JSON.stringify(partsOpaque[path])),
+    `only the parts the record names are marked: ${JSON.stringify(looks)}`,
+  );
+  // The rebuild saves a new model; golf-live says it is current, and the marks go.
+  models = { 'stand:build': { ...models['stand:build'], fingerprint: 'c'.repeat(64) } };
+  await send(4, 'model_state', { model: 'stand:build', state: 'current', fingerprint: null });
+  await page.waitForFunction(
+    () =>
+      !document.querySelector(
+        '.golf-assembly-mark:is([data-mark="editing"], [data-mark="out_of_date"])',
+      ) && !document.querySelector('.golf-status-label'),
+    null,
+    { timeout: 10000 },
+  );
+  check((await opacity()) === opaque, `the rebuilt model is drawn as before: ${await opacity()}`);
+  const partsAfter = await partLooks();
+  check(
+    JSON.stringify(partsAfter) === JSON.stringify(partsOpaque),
+    `the rebuilt model's parts are drawn as before: ${JSON.stringify(partsAfter)}`,
+  );
+  const rebuilt = await underlay();
+  check(
+    rebuilt.depthMode === 'normal' && !rebuilt.drawn.length,
+    `the rebuilt model is drawn with the rest again: ${JSON.stringify(rebuilt)}`,
+  );
+
   const artifactPage = new URL(projectUrl);
   artifactPage.searchParams.set('projectArtifact', '1');
   const artifactUrl = artifactPage.href;
@@ -2941,6 +3163,264 @@ export async function run(page) {
   await page.evaluate(() => {
     window.__boxFixture.viewer.dispose();
     document.querySelector('#box-fixture').remove();
+  });
+
+  // A project made before the history keeps the old `stage.html` as `pages/index.html`: its style
+  // hides what is not the view, and it has no corner. The page sets its own layout, so the history
+  // and the corner show. With more than 200 commands, the history shows the newest 200 and a button
+  // for the older ones.
+  const oldStage = new URL('old-stage.html', projectUrl).href;
+  await page.route(oldStage, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Golf stage</title>
+<style>
+html, body, #stage { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: #f2f4f6; }
+#stage { position: relative; }
+#full-page { position: absolute; top: 12px; right: 12px; }
+</style></head><body>
+<div id="stage" aria-label="3D model"><div id="axis" aria-hidden="true"><span></span></div></div>
+<script type="module" src="./stage.js"></script></body></html>`,
+    }),
+  );
+  await page.addInitScript(() => {
+    if (!location.pathname.endsWith('/old-stage.html')) return;
+    const start = Date.now() / 1000 - 1000;
+    window.__stageState.activities = Array.from({ length: 205 }, (_, id) => ({
+      id,
+      tool: 'build',
+      started: start + id,
+      finished: start + id + 1,
+      error: false,
+      arguments: { entry: 'stand:build' },
+      presentation: {},
+      result: { artifact: 'stand:build' },
+    }));
+  });
+  await page.goto(oldStage);
+  await page.waitForFunction(() => document.querySelectorAll('.golf-history-row').length === 200);
+  await page.locator('.golf-run-card-history').click();
+  const oldLayout = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+    return {
+      history: box('#history'),
+      card: box('.golf-run-card'),
+      tree: box('.golf-assembly-tree'),
+      stage: box('#stage'),
+      theme: box('#corner #theme'),
+      older: document.querySelector('.golf-history-older button')?.textContent,
+    };
+  });
+  check(
+    oldLayout.history?.width >= 250 &&
+      oldLayout.history.height > 200 &&
+      oldLayout.history.top >= oldLayout.card.bottom &&
+      Math.abs(oldLayout.history.left - oldLayout.card.left) < 1 &&
+      (!oldLayout.tree || oldLayout.history.left >= oldLayout.tree.right) &&
+      oldLayout.theme?.width > 0 &&
+      oldLayout.older === 'Show older (5)',
+    `an old stage.html shows the history under the run card, the corner and Show older: ${JSON.stringify(oldLayout)}`,
+  );
+  // Newest first, Show older at the end.
+  check(
+    (await page.evaluate(
+      () =>
+        document.querySelector('.golf-history-rows > :last-child')?.className ===
+          'golf-history-older' &&
+        Number(document.querySelector('.golf-history-row').dataset.key) >
+          Number([...document.querySelectorAll('.golf-history-row')].at(-1).dataset.key),
+    )) === true,
+    'the history lists the newest run first and Show older last',
+  );
+  await page.locator('.golf-history-older button').click();
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.golf-history-row').length === 205 &&
+      !document.querySelector('.golf-history-older'),
+  );
+  // Its close button closes it.
+  await page.locator('#history .golf-history-close').click();
+  check(
+    !(await page.locator('#history').isVisible()) &&
+      (await page.locator('.golf-run-card-history').getAttribute('aria-expanded')) === 'false',
+    'the close button closes the history',
+  );
+
+  // A Claude artifact whose viewer is signed out reads the snapshot published with it: the
+  // history shows its runs, with their saved counts, and says the page is not live.
+  const signedOut = new URL(projectUrl);
+  signedOut.searchParams.set('signedOut', '1');
+  await page.addInitScript(() => {
+    if (!new URL(location.href).searchParams.has('signedOut')) return;
+    window.claude = { use: async () => undefined };
+  });
+  const started = Date.now() / 1000 - 60;
+  await page.route('**/state.json', (route) =>
+    route.fulfill({
+      json: {
+        generation: 'saved',
+        progress_id: 3,
+        activities: [
+          {
+            id: 0,
+            tool: 'build',
+            started,
+            finished: started + 4,
+            error: false,
+            arguments: { entry: 'stand' },
+            about: 'Builds the stand.',
+            presentation: {},
+            result: { artifact: 'stand', streamed: { parts: 2, queries: 1 } },
+            targets: [
+              { target: 'leg', state: 'reused', started, finished: started },
+              { target: 'top', state: 'built', started, finished: started + 3 },
+              { target: 'stand', state: 'built', started: started + 3, finished: started + 4 },
+            ],
+          },
+          {
+            id: 1,
+            tool: 'build',
+            started: started + 10,
+            finished: started + 12,
+            error: false,
+            arguments: { entry: 'options' },
+            about: 'Which bracket should I keep?',
+            asks: true,
+            presentation: {},
+            result: { artifact: 'options' },
+          },
+        ],
+      },
+    }),
+  );
+  // On a phone the model fills the view: a strip at the top names the newest run, and a sheet at the
+  // bottom holds the run card with its question and the history, under tabs.
+  await page.setViewportSize({ width: 420, height: 800 });
+  await page.goto(signedOut.href);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('#history .golf-history-status')?.textContent ===
+        'Not live: sign in to claude.ai to see updates.' &&
+      document.querySelector('.golf-run-card')?.dataset.key === '1',
+  );
+  const phone = async () =>
+    page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+      return {
+        sheet: document.querySelector('.golf-sheet')?.dataset.state,
+        name: document.querySelector('.golf-run-strip-name').textContent,
+        ask: document.querySelector('.golf-run-card-ask')?.textContent,
+        strip: box('.golf-run-strip'),
+        history: box('#history'),
+        card: box('.golf-run-card'),
+        stage: box('#stage'),
+      };
+    });
+  const closed = await phone();
+  check(
+    closed.sheet === 'closed' &&
+      closed.name === 'build options' &&
+      closed.strip.top - closed.stage.top < 20 &&
+      closed.strip.width >= closed.stage.width - 30 &&
+      closed.card.height === 0,
+    `a phone shows the run as a strip across the top: ${JSON.stringify(closed)}`,
+  );
+  await page.locator('.golf-run-strip').click();
+  // Once the sheet has moved to half the view.
+  await page.waitForFunction(() => {
+    const sheet = document.querySelector('.golf-sheet');
+    const half = document.querySelector('#stage').getBoundingClientRect().height / 2;
+    return (
+      sheet.dataset.state === 'open' && Math.abs(sheet.getBoundingClientRect().height - half) < 2
+    );
+  });
+  const run = await phone();
+  check(
+    run.ask === 'Answer in chat' && run.card.height > 0 && run.card.width >= run.stage.width - 30,
+    `the sheet's Run tab shows the run card: ${JSON.stringify(run)}`,
+  );
+  await page.locator('.golf-sheet-tabs button', { hasText: 'History' }).click();
+  const opened = await phone();
+  check(
+    opened.history.height > 0 && opened.history.width >= opened.stage.width - 30,
+    `the sheet's History tab shows the history across the view: ${JSON.stringify(opened)}`,
+  );
+  // The older run, listed second, is one line, the newest is whole; a click on the older one opens
+  // it.
+  const folds = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.golf-history-row')].map((row) => ({
+        folded: row.dataset.folded !== undefined,
+        height: row.querySelector('.golf-history-main').getBoundingClientRect().height,
+        thumb: Boolean(row.querySelector('.golf-history-thumb')?.offsetParent),
+      })),
+    );
+  const folded = await folds();
+  check(
+    folded.length === 2 &&
+      folded[1].folded &&
+      // One line, as high as a finger needs on a phone.
+      folded[1].height <= 44 &&
+      !folded[0].folded &&
+      !(await page.locator('.golf-history-targets').first().isVisible()),
+    `a finished row other than the newest is one line: ${JSON.stringify(folded)}`,
+  );
+  const older = '.golf-history-row:last-of-type';
+  await page.locator(older).locator('.golf-history-main').click();
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.dataset.folded === undefined,
+    older,
+  );
+  check(
+    await page.locator('.golf-history-targets').first().isVisible(),
+    'the open history lists a run’s sub-targets',
+  );
+  await page.locator(older).locator('.golf-history-fold').click();
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.dataset.folded !== undefined,
+    older,
+  );
+  await page.locator(older).locator('.golf-history-fold').click();
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.dataset.folded === undefined,
+    older,
+  );
+  const saved = await page.evaluate(() =>
+    [...document.querySelectorAll('.golf-history-row')]
+      .map((row) => ({
+        line: row.querySelector('.golf-history-line').textContent,
+        question: row.dataset.question !== undefined,
+        ask: row.querySelector('.golf-history-ask')?.textContent ?? '',
+        targets: row.querySelector('.golf-history-targets summary')?.textContent ?? '',
+        open: row.querySelector('.golf-history-targets')?.open ?? null,
+        items: [...row.querySelectorAll('.golf-history-targets li')].map(
+          (item) => item.textContent,
+        ),
+      }))
+      .reverse(),
+  );
+  // A saved run lists the other targets it resolved, closed once none builds.
+  check(
+    saved[0]?.targets === '2 targets · 1 built · 1 reused' &&
+      saved[0].open === false &&
+      saved[0].items.join('|') === 'legReused0 s|topBuilt3 s' &&
+      saved[1]?.targets === '',
+    `the saved run lists its sub-targets: ${JSON.stringify(saved)}`,
+  );
+  check(
+    saved.length === 2 && saved[0].line === 'Built stand · 4 s · 2 parts · 1 query',
+    `the signed-out artifact shows the saved runs: ${JSON.stringify(saved)}`,
+  );
+  check(
+    saved[1].question && saved[1].ask === 'Answer in chat',
+    `a run that asks is marked for an answer in chat: ${JSON.stringify(saved)}`,
+  );
+  check(
+    (await page.locator('textarea, input[type="text"]').count()) === 0,
+    'the page has no answer box',
+  );
+  await page.evaluate(() => {
     window.__result = { ok: true };
   });
 }

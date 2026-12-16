@@ -53,6 +53,8 @@ the original in its own target. Pass both targets to one analysis.
 
 ```python
 # src/check_boss.py
+"""Compares the plate's top face area before and after the boss."""
+
 from plate import Plate
 from boss import BossedPlate
 
@@ -98,6 +100,8 @@ intended definitions and extract each into a separate target.
 
 ```python
 # src/plates.py
+"""Reads the original and revised plates from their STEP files."""
+
 from dataclasses import dataclass
 
 import golf_py as g
@@ -136,6 +140,8 @@ def revised():
 
 ```python
 # src/compare_plate.py
+"""Matches the faces of the original plate to the revised one."""
+
 from dataclasses import dataclass
 
 import golf_py as g
@@ -155,6 +161,8 @@ def build(before: Original, after: g.Part) -> PlateComparison:
 
 ```python
 # src/matched_area.py
+"""Reports how the original top face matched in the revised plate."""
+
 from compare_plate import PlateComparison
 
 

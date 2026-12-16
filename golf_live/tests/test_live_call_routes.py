@@ -3,6 +3,7 @@
 
 """Live command routes, tokens, sandboxing, page ownership and stop hooks."""
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,7 @@ class LiveCallRoutes(LiveCallBase):
         status, code, stderr = self.golf("live", "status")
         self.assertEqual((code, status["running"]), (0, False), stderr)
 
-    def test_file_queue_runs_status_message_and_local_cad_when_sockets_fail(self):
+    def test_file_queue_runs_status_and_local_cad_when_sockets_fail(self):
         path = self.root / ".golf/live/live-status.json"
         status = json.loads(path.read_text())
         status["routes"]["unix"] = str(self.root / ".golf/live/absent.sock")
@@ -97,16 +98,6 @@ class LiveCallRoutes(LiveCallBase):
             self.assertEqual((code, reply["route_used"]), (0, "queue"), stderr)
             self.assertEqual(len(reply["route_failures"]), 2)
             self.assertIn("live-call-token is missing", str(reply["route_failures"]))
-            done = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "message"],
-                input=json.dumps({"message": "Via queue"}),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env=OWN,
-            )
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("Via queue", json.dumps(self.state()))
             result, code, stderr = self.golf("build", env=HELD)
             self.assertEqual(code, 0, stderr)
             self.assertNotIn("live_warning", result)
@@ -151,7 +142,7 @@ class LiveCallRoutes(LiveCallBase):
                     result = status_reply if accepted else {"error": "queue busy", "kind": "busy"}
                     reply = {key: record[key] for key in ("generation", "id", "deadline")}
                     reply.update(ok=accepted, result=result)
-                    response = folder / f"resp-{record['id']}.json"
+                    response = folder / f"done-{record['id']}.json"
                     temporary = folder / f".{response.name}.tmp"
                     temporary.write_text(json.dumps(reply))
                     temporary.chmod(0o600)
@@ -162,10 +153,8 @@ class LiveCallRoutes(LiveCallBase):
         worker = threading.Thread(target=answer, daemon=True)
         worker.start()
         try:
-            note = self.root / "note.json"
-            note.write_text(json.dumps({"message": "Not queued"}))
             done = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "message", str(note)],
+                [GOLF, "--project", str(self.root), "live", "reply", "ev-1", "Not", "queued"],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -173,18 +162,17 @@ class LiveCallRoutes(LiveCallBase):
             )
             self.assertEqual(done.returncode, 1, done.stderr)
             self.assertEqual(done.stderr, "golf: queue busy\n")
-            self.assertEqual(seen.count("message"), 0)
+            self.assertEqual(seen.count("reply"), 0)
             busy_status.clear()
             done = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "message", str(note)],
+                [GOLF, "--project", str(self.root), "live", "reply", "ev-1", "Not", "queued"],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 env=HELD,
             )
             self.assertEqual(done.stderr, "golf: queue busy\n")
-            self.assertEqual(seen.count("message"), 1)
-            self.assertNotIn("Not queued", json.dumps(self.state()))
+            self.assertEqual(seen.count("reply"), 1)
             result, code, stderr = self.golf("build")
             self.assertEqual(code, 0, stderr)
             self.assert_saved_model(result)
@@ -246,7 +234,7 @@ class LiveCallRoutes(LiveCallBase):
                 self.assertIsNone(hook.poll(), "hook exited after restart")
                 time.sleep(0.05)
             self.assertGreater(self.state()["agent"]["hook_waits"], 0)
-            self.event({"action": "message", "text": "After restart"})
+            self.event({"action": "ready", "page": "stage", "hidden": False})
             hook.wait(timeout=30)
             self.assertEqual(hook.returncode, 2, hook.stderr.read())
             self.assertNotIn("hook_error", self.golf("live", "status", env=env)[0])
@@ -292,7 +280,7 @@ class LiveCallRoutes(LiveCallBase):
                 time.sleep(0.05)
             self.assertGreater(self.state()["agent"]["hook_waits"], 0, "hook did not wait over the queue")
             status, lines = self.agent(
-                {"action": "message", "text": "From the queue"},
+                {"action": "ready", "page": "stage", "hidden": False},
                 {"Origin": f"http://127.0.0.1:{self.endpoint()['port']}"},
                 "event",
                 tcp=True,
@@ -302,7 +290,7 @@ class LiveCallRoutes(LiveCallBase):
             woken = hook.stderr.read()
             self.assertEqual(hook.returncode, 2, woken)
             events = [json.loads(line) for line in woken.splitlines()[1:]]
-            self.assertIn(("message", "From the queue"), [(e["kind"], e["text"]) for e in events])
+            self.assertIn("viewer_opened", [e["kind"] for e in events])
         finally:
             if hook.poll() is None:
                 hook.kill()
@@ -337,13 +325,11 @@ class LiveCallRoutes(LiveCallBase):
         self.assertIn("status", proxy.seen)
 
     def test_tcp_capacity_reports_error_without_resend(self):
-        proxy = self.proxy(tcp=True, message=["busy", "busy_agent"])
-        note = self.root / "note.json"
-        note.write_text(json.dumps({"message": "Not accepted"}))
+        proxy = self.proxy(tcp=True, reply=["busy", "busy_agent"])
         for reason in ("request line capacity reached", "agent capacity reached"):
             with self.subTest(reason=reason):
                 done = subprocess.run(
-                    [GOLF, "--project", str(self.root), "live", "message", str(note)],
+                    [GOLF, "--project", str(self.root), "live", "reply", "ev-1", "Not", "accepted"],
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -351,14 +337,12 @@ class LiveCallRoutes(LiveCallBase):
                 )
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertEqual(done.stderr, f"golf: {reason}\n")
-                self.assertEqual(proxy.seen.count("message"), 1 if reason.startswith("request") else 2)
-                self.assertNotIn("Not accepted", json.dumps(self.state()))
+                self.assertEqual(proxy.seen.count("reply"), 1 if reason.startswith("request") else 2)
 
     def test_busy_tcp_route_reports_the_capacity_reason(self):
         proxy = self.proxy(tcp=True, status=["busy"] * 4)
         done = subprocess.run(
-            [GOLF, "--project", str(self.root), "live", "message", "-"],
-            input=json.dumps({"message": "Cannot route"}),
+            [GOLF, "--project", str(self.root), "live", "reply", "ev-1", "Cannot", "route"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -366,8 +350,7 @@ class LiveCallRoutes(LiveCallBase):
         )
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("request line capacity reached", done.stderr)
-        self.assertNotIn("Cannot route", json.dumps(self.state()))
-        self.assertEqual(proxy.seen.count("message"), 0)
+        self.assertEqual(proxy.seen.count("reply"), 0)
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions, so the socket cannot be denied")
     def test_unix_permission_denied_uses_tcp(self):
@@ -441,30 +424,9 @@ class LiveCallRoutes(LiveCallBase):
         published = json.loads(route_status.read_text())
         route_status.write_text(json.dumps({**published, "routes": {"tcp": None, "unix": None, "queue": True}}))
         try:
-            message = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "message"],
-                input=json.dumps({"message": "No page, queue works"}),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env=OWN,
-            )
-            self.assertEqual(message.returncode, 0, message.stderr)
             result, code, stderr = self.golf("build", env=OWN)
             self.assertEqual((code, result["route_used"]), (0, "queue"), stderr)
-            closed = subprocess.run(
-                [GOLF, "--project", str(self.root), "live", "close"],
-                input=json.dumps({"summary": "Recorded without a page"}),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env=OWN,
-            )
-            self.assertEqual(closed.returncode, 0, closed.stderr)
-            threads = self.state()["threads"]
-            self.assertEqual(threads[-1]["message"], "No page, queue works")
-            self.assertEqual(threads[-1]["activity"][0]["tool"], "build")
-            self.assertEqual(threads[-1]["summary"], "Recorded without a page")
+            self.assertEqual(self.state()["activities"][-1]["tool"], "build")
         finally:
             route_status.write_text(json.dumps(published))
         stopped, code, stderr = self.golf("live", "stop", env=OWN)
@@ -613,6 +575,68 @@ class LiveCallRoutes(LiveCallBase):
             self.assertEqual((status, lines[0]["error"]), (400, "foreign origin"))
         self.assertFalse(list((self.root / "build").rglob("manifest.json")))
         self.assertEqual(self.activity(), [])
+
+    def test_a_public_url_admits_the_forwarded_browser_and_is_reported_as_the_page(self):
+        public, origin = "https://xyz.preview.example/", "https://xyz.preview.example"
+        local = self.opened["url"]
+        # golf live open again, on the running process, takes the forwarding URL.
+        opened, code, error = self.golf("live", "open", "--public-url", "https://XYZ.preview.example")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(
+            (opened["url"], opened["local_url"], opened["public_url"], opened["page_access"]),
+            (public, local, public, "local-and-public-url"),
+        )
+        self.assertIsNone(opened["browser_reachable"], opened)
+        self.assertIn("cannot check the public URL", opened["browser_reachability"])
+        status, code, error = self.golf("live", "status")
+        self.assertEqual((code, status["url"], status["local_url"]), (0, public, local), error)
+        published = json.loads((self.root / ".golf/live/live-status.json").read_text())
+        self.assertEqual((published["url"], published["public_url"]), (local, public))
+        # Another open without the flag keeps it.
+        again, code, error = self.golf("live", "open")
+        self.assertEqual((code, again["url"]), (0, public), error)
+
+        port = self.endpoint()["port"]
+
+        def browser(method, path, host, origin, body=None):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+            try:
+                connection.request(method, path, body, {"Host": host, "Origin": origin})
+                reply = connection.getresponse()
+                return reply.status, reply.read()
+            finally:
+                connection.close()
+
+        # The forwarder may pass the browser's Host on or give its own.
+        hosts = ("xyz.preview.example", f"127.0.0.1:{port}")
+        streams = []
+        for host in hosts:
+            status, page = browser("GET", "/", host, origin)
+            self.assertEqual(status, 200, page)
+            self.assertIn(b"<html", page.lower())
+            status, state = browser("GET", "/state", host, origin)
+            self.assertEqual(status, 200, state)
+            start = json.loads(state)["progress_id"]
+            stream = self.open_events(start, {"Host": host, "Origin": origin})
+            self.assertEqual((stream.status, stream.getheader("Content-Type")), (200, "text/event-stream"))
+            stream.fp.readline()  # retry
+            stream.fp.readline()
+            streams.append(stream)
+        status, lines = self.agent({"action": "ready"}, {"Host": hosts[0], "Origin": origin}, "event")
+        self.assertEqual(status, 200, lines)
+        for stream in streams:
+            record = self.next_event(stream)
+            self.assertEqual((record["event"], int(record["id"])), ("progress", start + 1), record)
+        for host, other in (("evil.example", origin), ("xyz.preview.example", "https://evil.example")):
+            status, reply = browser("GET", "/state", host, other)
+            self.assertEqual((status, json.loads(reply)["error"]), (400, "foreign origin"))
+        # Agent requests never come from a browser page, the public one included.
+        status, lines = self.agent_status_with({"Host": "xyz.preview.example", "Origin": origin})
+        self.assertEqual((status, lines[0]["error"]), (400, "foreign origin"))
+        # A URL with a path is refused before anything changes.
+        refused, code, error = self.golf_text("live", "open", "--public-url", "https://xyz.preview.example/golf/")
+        self.assertNotEqual(code, 0, refused)
+        self.assertIn("must be the root of its host", error)
 
     def test_a_caller_without_claude_pid_reports_its_build(self):
         ran, code, stderr = self.golf("build", env=OWN)

@@ -1,8 +1,28 @@
 {
   "generation": "site-stage-fixture",
-  "threads": [],
-  "versions": [{ "version": 1 }],
-  "current_version": 1,
+  "activities": [
+    {
+      "id": 0,
+      "tool": "analyse",
+      "started": 100,
+      "finished": 102,
+      "error": false,
+      "arguments": {
+        "entry": "size"
+      },
+      "about": "Measures the stand.",
+      "presentation": {},
+      "result": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "fits",
+            "passed": true
+          }
+        ]
+      }
+    }
+  ],
   "progress_id": 1,
   "blobs": { "models": {} }
 }
