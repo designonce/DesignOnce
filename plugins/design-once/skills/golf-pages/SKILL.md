@@ -11,8 +11,8 @@ steps first.
 Follow golf's first-frame route before composing a page. For a page request without new model files,
 use the current model and a page this session can reuse; ask for files only if there is no usable
 model. With no host session id, use a new page unless the user supplies a URL. Ask who can see a
-requested team page before sharing. The full UI is available with `golf live open --full` or
-`golf page prepare --full-ui`.
+requested team page before sharing. The stage, with its history of the agent's commands, is golf
+live's only page; `golf page prepare` publishes `pages/index.html`, the stage `golf init` writes.
 
 After the first stage has been shown, build the named model and run the named analysis before
 updating the page with findings or a slider. To show a diff, publish a revision report with
@@ -27,7 +27,7 @@ cached prerequisites out of page assets.
    stage (findings or custom playback), compose an entry for **this task** on that feed rather than
    filling in a review template. A named revision analysis needs no custom page: the existing stage
    shows the slider. See [feed and components](reference/feed-and-components.md) for `openFeed`, the
-   viewer, revision slider, version list, file posts, selection and cleanup.
+   viewer, revision slider, the history, file posts, selection and cleanup.
 
 2. After checking the saved model, post findings as JSON data, for example:
 
@@ -67,9 +67,9 @@ engineering conclusions and what remains unchecked read [golf-review](../golf-re
 review evidence use golf-review. Turn a current Cinema hit into a selection with
 `viewer.selectionFromHit(hit)`. Keep its `occurrenceRef` for repeated parts. Re-pick after a model
 commit. Use Python feature handles for edits and
-[Cinema selections](reference/cinema-api.md#parts-and-faces) for display and measurement. Hosted
-pages show the feature but ask and answer in **chat**, never in page forms or threads. The local
-question/wake route requires verification. Before acting on “this face”, read the
+[Cinema selections](reference/cinema-api.md#parts-and-faces) for display and measurement. Pages show
+the feature, but questions and answers belong in **chat**, never in page forms; golf's pages never
+show text the agent writes. Before acting on “this face”, read the
 [selection rules](reference/feed-and-components.md#selection-sharing).
 
 ## Deliver for this session

@@ -16,6 +16,8 @@ For a project from `golf init model.step`, save this function in `summary.py`. R
 named analysis with the generated import bound to `model`.
 
 ```python
+"""Lists each part with its volume and whether it is valid."""
+
 def analyse(model):
     return {"parts": [
         {"name": part.name(), "volume_mm3": part.volume(), "valid": part.is_valid()}
@@ -64,6 +66,7 @@ prepared revision-stop still images as fixed views, not evidence of an interacti
 Changed-region stills are not yet supported. Do not create persistent tests unless the user wants
 the check kept.
 
-For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing and
-host-specific questions. A review in chat does not need a composed page; offline sweep notes are not
-a prerequisite for a live review.
+For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing. Ask
+questions in chat, with the subject on the stage
+([ask with a script](../golf-cad/reference/live-commands.md#3-ask-with-a-script)). A review in chat
+does not need a composed page; offline sweep notes are not a prerequisite for a live review.

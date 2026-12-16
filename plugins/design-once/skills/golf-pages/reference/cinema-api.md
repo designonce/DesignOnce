@@ -55,39 +55,51 @@ can have several rendered owners. It does not select a face on its own. For a kn
 `faceId` from the current instance or matching inspection. Verify the instance and ID again after
 changes. A Python `stable_id()` is not a display ID.
 
-| Call                                                          | Gives                                                                      |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `model.find('Mounting Plate')`                                | The instance or node of that name; `findAll(name)` gives every match       |
-| `instance.group`                                              | The group that contains the part                                           |
-| `instance.faceIds`                                            | The face IDs drawn on this instance in this version                        |
-| `instance.centre()`, `instance.centre(faceId)`                | The middle of the part, or of one face, placed in the model, CAD mm        |
-| `instance.bounds()`                                           | `{min, max}` of the part, placed                                           |
-| `instance.faces([faceId])`                                    | A selection, for `inspect` and `style`                                     |
-| `selection.style({ color: '#d64541' })`                       | Colours those faces; `style(null)` clears it                               |
-| `selection.style({ side: 'double' })`                         | Draws those faces seen from either side; the others keep the part's side   |
-| `instance.groups`                                             | Every group the part is in, the outermost first, such as a STEP file's     |
-| `instance.body`                                               | Shared body index in this transfer, when available                         |
-| `viewer.tree.state`                                           | The selected model/occurrence and explicitly hidden targets                |
-| `viewer.tree.select({ model: model.name, path: plate.path })` | Highlights an occurrence without changing face selection                   |
-| `viewer.tree.hide({ model: model.name }, true)`               | Hides the model and its descendants in the tree, without editing its style |
-| `node.hidden = true`                                          | Hides this node and its descendants                                        |
-| `node.shown = true`                                           | Draws it and all under it over any style, unless it is also `hidden`       |
+| Call                                                                                                 | Gives                                                                      |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `model.find('Mounting Plate')`                                                                       | The instance or node of that name; `findAll(name)` gives every match       |
+| `instance.group`                                                                                     | The group that contains the part                                           |
+| `instance.faceIds`                                                                                   | The face IDs drawn on this instance in this version                        |
+| `instance.centre()`, `instance.centre(faceId)`                                                       | The middle of the part, or of one face, placed in the model, CAD mm        |
+| `instance.bounds()`                                                                                  | `{min, max}` of the part, placed                                           |
+| `instance.faces([faceId])`                                                                           | A selection, for `inspect` and `style`                                     |
+| `selection.style({ color: '#d64541' })`                                                              | Colours those faces; `style(null)` clears it                               |
+| `ownStyles(selection, ['color'])`                                                                    | The options set on each face itself, for `restoreOwnStyles` to put back    |
+| `restoreOwnStyles(saved, { color: '#2f74e0' })`                                                      | Puts back faces still in the colour you set; `NotFound` once removed       |
+| `instance.style({ visible: false, pickable: 'hidden' })`                                             | Hides it but keeps its clicks, to draw something else in its place         |
+| `selection.style({ side: 'double' })`                                                                | Draws those faces seen from either side; the others keep the part's side   |
+| `instance.groups`                                                                                    | Every group the part is in, the outermost first, such as a STEP file's     |
+| `instance.body`                                                                                      | Shared body index in this transfer, when available                         |
+| `viewer.tree.state`                                                                                  | The selected model/occurrence and explicitly hidden targets                |
+| `viewer.tree.select({ model: model.name, path: plate.path })`                                        | Highlights an occurrence without changing face selection                   |
+| `viewer.tree.hide({ model: model.name }, true)`                                                      | Hides the model and its descendants in the tree, without editing its style |
+| `viewer.tree.isolate({ model: model.name, path: plate.path })`                                       | Shows only that target; `isolate(null)` shows every listed row again       |
+| `viewer.tree.setMarks('mine', new Map([[treeKey(target), [{ kind: 'changed', text: 'changed' }]]]))` | Marks rows; a parent shows its children's kinds too; `null` removes them   |
+| `node.hidden = true`                                                                                 | Hides this node and its descendants                                        |
+| `node.shown = true`                                                                                  | Draws it and all under it over any style, unless it is also `hidden`       |
 
 `viewer.setDisplayLayer(name, [{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden? } }], { capture?: boolean })`
 sets a temporary appearance. Layers appear in captures by default; `{ capture: false }` excludes
 one, as the tree highlight does. Clear it with `viewer.setDisplayLayer(name, null)`; it never
 changes node visibility or styles, and restoring the layer returns to the user's own appearance.
-Targets must be current handles. `viewer.revisionRegionState` is a copy of the slider's badge
-settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes one.
-`viewer.revisionsShown` is the slider's Compare toggle; `viewer.setRevisionsShown(on)` turns the
-comparison off, which leaves visibility to the tree, or on again.
+Targets must be current handles. A style's `depthMode` draws a model or part `'overlay'` (over
+everything), `'xray'` (through everything) or `'underlay'` (under everything: only its nearest faces
+and the edges in front of them show, at its opacity, edges too, and every other model draws over it,
+as golf live's stage draws a part that is out of date). `viewer.revisionRegionState` is a copy of
+the slider's badge settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes
+one. `viewer.revisionsShown` is the slider's Compare toggle; `viewer.setRevisionsShown(on)` turns
+the comparison off, which leaves visibility to the tree, or on again.
 
 The assembly tree appears by default, including report overlays under Reports. Its eyes hide a
 model, transfer group or occurrence; children of a hidden parent are dimmed, but only explicit hides
 appear in `viewer.tree.state.hidden`. Click a row to highlight it; Escape clears the tree target,
 not face selection. `viewer.on('treechange', ({state}) => ...)` reports selection and explicit
 hides. A target uses the viewer's runtime model name and an optional occurrence `path`. A replaced
-model invalidates stale targets.
+model invalidates stale targets. Each row has an isolate button (or the `I` key) that hides
+everything else, and draws the marks pages give it with `setMarks` as
+`.golf-assembly-mark[data-mark=kind]`; style the kinds in the page. `treeKey` comes from
+`./cinema.js`. `viewer.tree.setModelInfo(name, { label, parent: savedModel.name })` lists a model
+under another model's row, as golf live's stage lists the parts a running build adds.
 
 `viewer.select(face)` replaces selections in all groups. Use
 `viewer.select(face, { group: 'green', add: true })` to keep other selections. This does not change
@@ -203,6 +215,11 @@ custom canvas use `layoutLeaders` from Cinema with measured text sizes. Its plac
 hint for the next layout.
 
 The example uses two face IDs from the current plate.
+
+To show the model as `golf render` drew it, pass the render's arguments to
+`applyRender(viewer, model, request)`: it sets the sections, hidden and faint parts, highlights,
+part styles and hidden edges (`viewer.hiddenEdges`). `renderCamera(viewer, model, request, view)`
+gives its camera. The returned scene's `clear()` puts back what the page had before.
 
 ```js
 const section = viewer.addSection({ plane: [0, 1, 0, 16.5] }); // keep where n·p >= d, CAD mm; capped
@@ -323,6 +340,11 @@ planes such as `user` still apply. `show_features` uses a separate internal `fea
 it does not add to `presenter.sections` or change `user`. PNG `render` and script display still use
 `section` and `section_ghost` for image cuts, not for stage presentations.
 
+`present`'s options: `skipFaces` leaves the faces, `skipCamera` leaves the camera, and
+`onCamera(apply)` gets the camera change in place of the presenter making it, to make it later or as
+a smooth move (not called with `skipCamera`). `faceColor` colours the presentation's faces and
+`title` heads its note.
+
 ## Switching between models
 
 - Load each model once and keep it. To switch, set `model.hidden = true` on the others and
@@ -399,6 +421,18 @@ changes the viewer theme. The measure and reference buttons change tools, not ke
 `viewer.on('camerachange', fn)` runs `fn` after each camera move. `viewer.on('pick', fn)` runs `fn`
 on each click with `hits`, nearest first: each has `instance` (an instance's `path`), `kind`
 (`face`, `edge`, `mark` or `vertex`), `id` and `point`.
+
+`viewer.getView()` gives the camera's state, which `viewer.camera.setState(view)` takes back.
+`viewer.on('navigationstart', fn)` runs `fn` when the user starts to move the view, never for a move
+made by code; a page that moves the camera itself stops then. `viewer.stopNavigation()` ends a
+running eased move or spin. `viewer.scan('capture' | 'inspect', targets?)` plays the live page's
+scan over the targets and resolves when it ends; `viewer.stopScan()` ends it at once. While it
+plays, the viewer shows "Agent Viewing Geometry" (capture, white) or "Agent Inspecting Geometry"
+(inspect, blue) at the top centre of the view; `{ label: 'text' }` as a third argument changes the
+text and `{ label: false }` shows none. Under reduced motion only the label shows, for 1.5 s.
+`viewer.showStatus(text, { color? })` shows `text` in the same place and style until the next call,
+for something that lasts longer than a scan; `null` removes it, and a scan's label shows in its
+place while the scan plays.
 
 ## Showing faces inside a part
 

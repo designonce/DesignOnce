@@ -11,6 +11,8 @@ analysis.
 
 ```python
 # stand.py
+"""A 10 by 10 aluminium stand of adjustable height."""
+
 from dataclasses import dataclass
 import golf_py as golf
 
@@ -51,6 +53,8 @@ measures the part and reads its material.
 
 ```python
 # visibility.py
+"""Measures the stand's volume and reads its material."""
+
 def analyse(stand):
     return {"volume": stand.base.volume(), "material": stand.material}
 ```
@@ -64,6 +68,8 @@ want to show an alternative while keeping the original model available.
 
 ```python
 # finish.py
+"""Changes the stand's material."""
+
 def change(stand, material="steel"):
     stand.material = material
     return stand

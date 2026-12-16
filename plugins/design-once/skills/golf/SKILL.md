@@ -17,16 +17,24 @@ audience or Site approval, and reading the host's publish recipe may come first.
 setup, a capability table or a design review. Say at most “Opening your model” before the first
 frame, then give the link and one line describing what is shown.
 
+Run project scripts only through golf: a build function with `golf build NAME`, an analysis or check
+with `golf analyse NAME` (`golf analyze` also works). Never run them with `python` or `python3`: a
+direct run skips golf's runtime, is not recorded, and the live page does not show it.
+
 ## Show geometry in 3D
 
 Talk to the user about geometry in the 3D viewer, not with images or text alone. When you point at,
 explain or ask about a part, face, section, measurement or change, show it on this session's stage
 or page, framed and highlighted, so the user can turn and inspect it. Text in chat names what the
-viewer shows.
+viewer shows. The page shows only the model and the commands you run, never text you write. To ask
+about geometry, run a script that shows only the subject, with the question as its module docstring
+ending with `?`, and ask the same question in chat; see
+[ask with a script](../golf-cad/reference/live-commands.md#3-ask-with-a-script).
 
 Use `golf render` only for:
 
-- images you look at yourself, to check your own work. Do not send them to the user.
+- images you look at yourself, to check your own work. Do not send them to the user. A render also
+  moves the user's camera to its view, so it can point the user at a view or section.
 - a PDF, printed sheet or other static file the user asked for, which cannot hold a 3D viewer.
 
 If the viewer cannot be shown, fix the route (`golf setup diagnose`, another page route) instead of
@@ -74,6 +82,7 @@ view.
    | Remote Claude Code or Claude chat | [Claude artifact](../golf-cad/sessions/claude-artifact.md) |
    | Local Claude Code                 | [Claude live](../golf-cad/sessions/claude-live.md)         |
    | Local Codex                       | [Codex live](../golf-cad/sessions/codex-live.md)           |
+   | Codex cloud with forwarded ports  | [Codex live](../golf-cad/sessions/codex-live.md#forwarded) |
    | Approved ChatGPT Site             | [Codex Site](../golf-cad/sessions/codex-artifact.md)       |
 
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
@@ -86,7 +95,8 @@ view.
    `golf_context/runtime_failure` as described in the
    [artifact session](../golf-cad/sessions/claude-artifact.md); do not run local repair commands.
    For a new model, return geometry from the configured build function, build it and show it through
-   the same route.
+   the same route. Start each script with a one- or two-line docstring saying what it does; the live
+   page shows it to the user.
 
    Show every visual result on the renderer stage. Never show screenshots or images instead of a
    working 3D view. A failed artifact stage can show prepared still images. If the user explicitly
