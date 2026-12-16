@@ -34,9 +34,9 @@ def identifier(text):
 
 
 def step_module(asset):
-    params = {"occlusion": False}
+    params = {"occlusion": False, "whitelist": []}
     # A one-line string literal: an asset's name may hold quotes, which would end a """ string.
-    about = json.dumps(f"Reads the STEP file {asset} and recognises the features of its parts.")
+    about = json.dumps(f"Reads the STEP file {asset}; feature recognition is opt-in via whitelist.")
     source = (
         HEADER
         + f"""{about}

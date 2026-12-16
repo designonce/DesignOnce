@@ -40,13 +40,19 @@ Run `golf init` in the repository that will hold the project. To start from a ST
 `golf init path/to/assembly.step`. A second STEP argument creates a second named model. For a hosted
 ChatGPT project, obtain the Site checkout first.
 
-A generated STEP model has an `assembly` and a `FeatureReport`. An analysis can read saved findings
-with `model.report.for_part(part)`, for parts from `model.assembly.iter_unique_parts()`. Each
-definition's report covers its selected product in local coordinates. The generated target sets
-`params = { occlusion = false }` to skip region occlusion meshing. Set it to `true` and rebuild to
-enable the check across that import. Use `part.features(occlusion=True)` in an analysis to check one
-definition. For large imports, use `params = { occlusion = false, whitelist = ["Bracket"] }` to
-restrict recognition or `blacklist` to exclude names. The full assembly remains available. See the
+A generated STEP model has an `assembly`, a `FeatureReport` and import `evidence` for
+`Assembly.compare_parts`. After naming definitions for recognition and rebuilding, an analysis can
+read saved findings with `model.report.for_part(part)` for those parts from
+`model.assembly.iter_unique_parts()`. The default report is empty, and `for_part` raises
+`NotFoundError` for unrecognised definitions; `golf features` searches on demand without updating
+the saved report. Each definition's report covers its selected product in local coordinates. The
+generated target sets `params = { occlusion = false, whitelist = [] }` to skip feature recognition
+and region occlusion meshing, so imported assemblies build promptly. Set `whitelist` to exact
+definition names to enable recognition for those definitions, or replace the generated params with
+`params = { occlusion = false, blacklist = ["Controller board"] }` (remove `whitelist`) to search
+all but named definitions. Set `occlusion` to `true` with a named whitelist to enable the region
+check for selected definitions. The two filters cannot be combined. The full assembly remains
+available. See the
 [STEP builder and analysis example](plugins/design-once/skills/golf-cad/reference/workflow.md#use-features-from-a-step-import).
 
 | Path               | Contents                                                |
@@ -187,7 +193,11 @@ golf compare-assemblies old.step new.step --max-part-pairs 0 --max-candidate-det
 `golf compare-assemblies` takes two STEP paths and optional JSON files for corrections and pair
 options. It returns the entire `golf_matching` report unchanged: manifests, definitions,
 occurrences, automatic and effective decisions, alternatives, work, omissions and warnings. Each
-request reads both STEP files and returns its report on stdout.
+request reads both STEP files and returns its report on stdout. Definitions and candidates list
+limits responsible for `truncated_search` in `truncated_by` (for example
+`configuration.pair.max_verifications (--pair-options)`). Start a complete pair-options JSON file
+from `configuration.pair` and increase only the named key. `context_limited` reports an exhausted
+context-check budget, not indexed occurrences skipped without using that budget.
 
 STEP paths and the CLI's corrections/pair-options JSON files resolve from `--project`. Absolute
 paths and symlinks are accepted only when their resolved inputs remain inside the canonical project

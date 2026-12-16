@@ -332,29 +332,39 @@ to retain warnings. A warning can mean a missing placement even if no faces were
 [tool.golf.analyses.arm-change]
 entry = "arm_change:analyse"
 inputs = { before = "old-arm", after = "new-arm" }
+
+[tool.golf.analyses.arm-change-detail]
+entry = "arm_change:analyse"
+inputs = { before = "old-arm", after = "new-arm" }
+params = { selected_part = "PART_NAME_FROM_OVERVIEW" }
 ```
 
 ```python
 # src/arm_change.py
-def analyse(before, after, show_housing=False):
+def analyse(before, after, selected_part=None):
     a, b = before.assembly, after.assembly
     matches = a.compare_parts(
         b, before_import=before.evidence, after_import=after.evidence
     )
     details = []
-    if show_housing:
-        for pair in matches.placements():
-            if len(pair.before) == len(pair.after) == 1 and pair.local is not None:
-                use = a.resolve_occurrence(pair.before[0])
-                if use.part.name() == "Housing":
-                    details.append(pair)
+    if selected_part is not None:
+        details = [
+            pair
+            for pair in matches.placements()
+            if pair.before and pair.after and pair.local is not None
+            and a.resolve_occurrence(pair.before[0]).part.name() == selected_part
+        ]
+        if not details:
+            raise ValueError(f"No matched placement of before part {selected_part!r}")
     return matches.report(a, b, details=details)
 ```
 
-1. Run `golf analyse arm-change`. Inspect the overview, import warnings, issues and work counts.
-   Read `matches.parts()` for definitions, `matches.placements()` for uses. One motor used six times
-   can move six different ways. A moved part can also change shape. A search limit or incomplete
-   import leaves open questions about additions and removals.
+1. Run `golf analyse arm-change`. Inspect the overview and import warnings. Read `matches.complete`,
+   `matches.issues`, unmatched entries and `matches.work` before treating an addition or removal as
+   a finding. Read `matches.parts()` for definitions and `matches.placements()` for uses. One motor
+   used six times can move six different ways. A moved part can also change shape. A search limit or
+   incomplete import leaves open questions. The file-only CLI's `truncated_by` and limit flags do
+   not apply to `compare_parts`.
 2. Check the frame. Both assemblies start in the same world coordinates. If the origin changed,
    supply `frame=` mapping after into before or `anchor=(old_ref, new_ref)` for one stationary pair.
    Use a known local fit for a symmetric anchor. Joint motion still counts as movement.
@@ -376,12 +386,14 @@ agree. For just the declared relationships pass `automatic=False`. With automati
 assigning one placement leaves its other instances available. See
 [the API](../../golf-cad/reference/api.md#assembly-comparison).
 
-4. Select the placements that answer the question. For the example, use the actual housing name and
-   run `golf analyse arm-change --param show_housing=true`. Show the stage in both contexts.
-   **Overview** outlines potential groups in purple. Select one to inspect its members. Switch
-   between the two assembly names (or **Before** and **After**) to compare positions. **Details**
-   shows removed, common and added material for the placements you requested. Hiding a source also
-   hides its difference. Choose **Off** to return control to the revision slider.
+4. Choose a matched part from the overview, put its before name in
+   `[tool.golf.analyses.arm-change-detail]`'s `params`, and run `golf analyse arm-change-detail`.
+   The analysis computes details for each matched placement of that part, and fails if there is
+   none. Named analyses read parameters from `pyproject.toml`, not `--param`. Show the stage in both
+   contexts. **Overview** outlines potential groups in purple. Select one to inspect its members.
+   Switch between the two assembly names (or **Before** and **After**) to compare positions.
+   **Details** shows removed, common and added material for the placements you requested. Hiding a
+   source also hides its difference. Choose **Off** to return control to the revision slider.
 
    An overview with no requested details runs no Booleans. The default `method="auto"` tries an
    exact partition, then mesh on failure. Pass `method="exact"` to require exact results or
@@ -401,7 +413,11 @@ with byte-array hashes. The installed CLI converts report-derived hashes back fo
 
 - Inspect `automatic`, `effective`, `alternatives`, `work`, omissions and warnings. A score is not a
   probability, and coverage is not Boolean equality. `truncated_search` means work limits ended the
-  search: raise the relevant limit and rerun before declaring the geometry changed or unchanged.
+  search: read `truncated_by` on each effective definition and candidate. Raise only the named
+  configuration key using the indicated CLI flag, then rerun before declaring the geometry changed
+  or unchanged. Stop on timeout or memory failure and report the search as incomplete. For
+  `configuration.pair.*`, save a complete `configuration.pair` JSON object inside the project and
+  pass it as `--pair-options`. `context_limited` means its check budget was actually reached.
   `symmetric_placement` allows more than one rotation: check neighbouring parts and locally aligned
   geometry. If an occurrence moved or rotated with `geometry: modified`, read `effective.review` and
   the definition's geometry evidence before describing it as a shape change.
@@ -430,8 +446,7 @@ with byte-array hashes. The installed CLI converts report-derived hashes back fo
   tolerance unchanged when reusing correction references. Assembly angle tolerances and the pair
   options' angle slacks are in radians (modelling rotation angles are degrees); position tolerances
   and the pair options' length slacks are in mm. `--timeout-compare` covers the whole comparison
-  including imports and reporting. Timeouts, memory-limit failures and omitted detail are not
-  no-change results.
+  including imports and reporting. Omitted detail is not a no-change result.
 
 ## Fit and features
 

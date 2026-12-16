@@ -27,7 +27,7 @@ macro_rules! snapshot_record {
 
         #[derive(serde::Serialize, serde::Deserialize)]
         pub(crate) struct $record {
-            $($field: <$ty as $crate::snapshot::SnapshotType>::Record,)*
+            $(pub(crate) $field: <$ty as $crate::snapshot::SnapshotType>::Record,)*
         }
 
         impl $crate::snapshot::SnapshotType for $name {
@@ -397,6 +397,11 @@ impl SnapshotProfile {
 }
 
 impl PartGeometrySnapshot {
+    /// The definition's name, if the captured part has one.
+    pub fn name(&self) -> Option<&str> {
+        self.records.name.as_deref()
+    }
+
     /// The records, empty slots and identities of `part`, without meshes.
     ///
     /// # Errors

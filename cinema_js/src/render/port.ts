@@ -48,9 +48,6 @@ import { sectionClip } from './section-clip.ts';
 import { TransformInput } from './transform-input.ts';
 import { ViewCube } from './view-cube.ts';
 
-/** The colour of faces selected for measuring. */
-const SELECTED_FACE = '#d35436';
-
 /** Faces as `faceEdgeLines` takes them. */
 function boxFaces(faces: readonly { model: string; path: string; faceId: string }[]): BoxFace[] {
   return faces.map((f) => ({ model: f.model, instance: f.path, id: f.faceId }));
@@ -257,22 +254,7 @@ export function createRenderPort(
   const controls = new OverlayControls(
     holder,
     canvas,
-    (x, y) =>
-      scene.cameraState
-        ? port
-            .pickAt(scene.cameraState, x, y)
-            .find((hit) => hit.kind === 'face' && picks.isDrawn(hit.model, hit.instance))
-        : undefined,
-    (shapes, selected) => {
-      // In the surface grid look, a selected face's lines and edges take the colour too.
-      const grid = shapes !== null && scene.gridOn;
-      scene.setGridTints('select', grid ? gridTints(selected, SELECTED_FACE) : null);
-      setFaceOverlays('selected faces\u0000', shapes === null ? [] : selected, (faces) => [
-        ...(scene.highlightFill ? faceHighlights(picks, faces, SELECTED_FACE) : []),
-        ...(grid ? faceEdgeLines(picks, boxFaces(faces), SELECTED_FACE) : []),
-      ]);
-      port.setOverlay('measure', shapes);
-    },
+    (shapes) => port.setOverlay('measure', shapes),
     (next) => themeRequest(next),
   );
   /** The instances' body names and numbers for the scene's grid tints. */
@@ -361,11 +343,13 @@ export function createRenderPort(
     toolRequest('reference', !(tool?.on ?? false)),
   );
   controls.onMeasureRequest = (on) => toolRequest('measure', on);
+  controls.onClearSelection = () => clearSelection();
   controls.onReferenceChoice = (kind) => {
     if (tool) tool.kind = kind;
   };
   scene.beforeDraw.push(() => controls.layoutReferenceRing());
   let selectOnClick = true;
+  let clearSelection: () => void = () => {};
   let measureActiveHandler: (on: boolean) => void = () => {};
   controls.onActiveChange = (on) => {
     badges?.element.toggleAttribute('hidden', on);
@@ -765,14 +749,14 @@ export function createRenderPort(
     onToolRequest(handler) {
       toolRequest = handler;
     },
-    measureAt(at) {
-      controls.measureAt(at);
+    setMeasureSelection(faces, force) {
+      controls.setSelection(faces, force);
+    },
+    onMeasureClear(handler) {
+      clearSelection = handler;
     },
     cancelMeasure() {
       return controls.cancelMeasure();
-    },
-    clearMeasure() {
-      controls.clearMeasure();
     },
     isMeasureActive() {
       return controls.measuring;

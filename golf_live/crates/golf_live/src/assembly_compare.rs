@@ -16,6 +16,7 @@ pub struct Args {
     new: String,
     #[arg(long)]
     corrections: Option<PathBuf>,
+    /// Complete pair-options JSON file inside the project (--project); symlinks must resolve inside it.
     #[arg(long)]
     pair_options: Option<PathBuf>,
     #[arg(long)]
@@ -70,7 +71,11 @@ pub fn input(root: &Path, path: &Path) -> Result<PathBuf, ErrorReply> {
     if !resolved.starts_with(root) {
         return Err(ErrorReply::new(
             ErrorKind::BadRequest,
-            format!("input {} must be inside the project", path.display()),
+            format!(
+                "input {} must be inside the project {}; put the file under --project (symlinks must resolve there)",
+                path.display(),
+                root.display()
+            ),
         ));
     }
     Ok(resolved)
@@ -146,6 +151,7 @@ impl Args {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
     use clap::Parser;
     use serde_json::json;
 
@@ -188,6 +194,17 @@ mod tests {
     }
 
     #[test]
+    fn compare_help_explains_project_local_pair_options() {
+        let mut cli = crate::Cli::command();
+        let help = cli
+            .find_subcommand_mut("compare-assemblies")
+            .expect("compare subcommand")
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("Complete pair-options JSON file inside the project (--project)"));
+    }
+
+    #[test]
     fn compare_paths_are_project_relative_and_contained() {
         let directory =
             std::env::temp_dir().join(format!("golf-compare-paths-{}", std::process::id()));
@@ -203,10 +220,14 @@ mod tests {
         assert_eq!(input(&root, &file).expect("absolute"), file);
         let outside = directory.join("outside.step");
         std::fs::write(&outside, b"STEP").expect("outside file");
-        assert_eq!(
-            input(&root, &outside).expect_err("outside refused").kind,
-            ErrorKind::BadRequest
+        let error = input(&root, &outside).expect_err("outside refused");
+        assert_eq!(error.kind, ErrorKind::BadRequest);
+        assert!(
+            error
+                .message
+                .contains(&format!("inside the project {}", root.display()))
         );
+        assert!(error.message.contains("--project"));
         assert_eq!(
             input(&root, Path::new("../outside.step"))
                 .expect_err("escape refused")

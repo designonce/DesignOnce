@@ -175,14 +175,17 @@ export interface RenderPort {
   setViewCube(on: boolean, camera: Camera, actions: CubeActions): void;
   /** Shows or hides the measure tool on the view cube's arc. */
   setMeasure(on: boolean): void;
-  /** Turns inspection on or off; selection remains stored while inspection is on. */
+  /** Turns inspection on or off without changing the shared selection. */
   setMeasureActive?(on: boolean): void;
   onMeasureActive?(handler: (on: boolean) => void): void;
   onToolRequest?(handler: (tool: 'measure' | 'reference', on: boolean) => void): void;
   isMeasureActive?(): boolean;
-  measureAt?(at: readonly [number, number]): void;
+  setMeasureSelection?(
+    entities: readonly import('../ui/measurement-data.ts').MeasuredEntity[],
+    force?: boolean,
+  ): void;
+  onMeasureClear?(handler: () => void): void;
   cancelMeasure?(): boolean;
-  clearMeasure?(): void;
   /** Shows the viewer's assembly tree without owning its state. */
   setAssemblyTree?(
     on: boolean,
@@ -238,10 +241,10 @@ export interface RenderPort {
   setTheme(theme: 'light' | 'dark'): void;
   /** Receives a theme the controls ask for, such as the view cube's dark mode button. */
   onThemeRequest(handler: (theme: 'light' | 'dark') => void): void;
-  /** How the measurement tool asks the kernel for golf's inspection report of picked faces. */
+  /** How the measurement tool asks the kernel for golf's inspection report of selected faces. */
   setInspector(
     inspect: (
-      faces: Array<{ model: string; path: string; faceId: string }>,
+      entities: import('../ui/measurement-data.ts').MeasuredEntity[],
       options: { maximum?: boolean },
     ) => Promise<unknown>,
   ): void;

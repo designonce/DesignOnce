@@ -774,12 +774,13 @@ error requesting format 5.
 
 The measurement tool and the view cube are part of the library and on by default (options `measure`
 and `viewCube`). The measure and reference tools turn each other off, including when a page sets
-`viewer.measureTool.on` or `viewer.referenceTool.on`. Measurement keeps the selection for sharing,
-but hides its model colors and hover. Clicks and box drags do not change the selection during
-measurement. The controls hint lists the measurement actions. Reference badges show a colored edge
-and hide while the inspection panel is open. Agents must not write their own measurement tool: a
-page's own tool measures the mesh, not the CAD faces. The built-in widgets dispatch actions through
-the internal input router. Pages use the public API for selection, references and camera changes.
+`viewer.measureTool.on` or `viewer.referenceTool.on`. Measurement reads and changes the shared
+selection, with the same group colours, hover, outlines, click and box rules as select mode. One
+face shows its own data, two show pairwise values and totals, and more than two show totals only.
+The controls hint lists the measurement actions. Reference badges show a colored edge and hide while
+the inspection panel is open. Agents must not write their own measurement tool: a page's own tool
+measures the mesh, not the CAD faces. The built-in widgets dispatch actions through the internal
+input router. Pages use the public API for selection, references and camera changes.
 
 The ground grid (option `grid`, off by default) is drawn as Cinema's Bevy grid was at the tag
 `bevy-web-last` (`viewer_controls/src/grid_c.rs`, `camera_motion/src/layout.rs`):
@@ -1384,11 +1385,12 @@ and twist ease with motion smoothing. When one finger lifts, the other continues
 ### 8.1.6 Presses and the page's selection
 
 The canvas listener returns a consumed result from the viewer. It prevents the default wheel or key
-action only when the viewer consumes it. The viewer routes measure clicks before reference placement
-and selection. A measure miss still consumes its click. Escape closes measurement before it reaches
-selection. When focus is inside the measurement panel, its Escape listener calls the same
-cancellation method. It leaves native button keys and editable fields alone. Escape cancels an
-active box or dismisses a reference gizmo before it clears selection on the next press.
+action only when the viewer consumes it. The viewer routes measure clicks before reference
+placement; a hit changes the shared selection. A measure miss still consumes its click. Escape
+closes measurement before it reaches selection. When focus is inside the measurement panel, its
+Escape listener calls the same cancellation method. It leaves native button keys and editable fields
+alone. Escape cancels an active box or dismisses a reference gizmo before it clears selection on the
+next press.
 
 A claimed canvas press clears the page's text selection and prevents the default mouse action. An
 unclaimed press does neither and leaves the native context menu available. When camera and selection

@@ -178,12 +178,6 @@ impl OccurrenceIndex {
         ];
         let mut selected: Option<PairContext> = None;
         let mut limited = false;
-        let possible = group
-            .ordinals
-            .len()
-            .saturating_mul(new_occurrences.len())
-            .saturating_mul(tied.len());
-        let mut examined = 0;
         for (alignment, transform) in tied {
             for &b in new_occurrences {
                 if *remaining == 0 {
@@ -240,7 +234,6 @@ impl OccurrenceIndex {
                         break;
                     }
                     *remaining -= 1;
-                    examined += 1;
                     let delta = transform.and_then(|_| {
                         query_pose
                             .compose(old.occurrences()[a].placement.rigid().inverse().ok()?)
@@ -289,7 +282,7 @@ impl OccurrenceIndex {
             }
         }
         if let Some(selected) = &mut selected {
-            selected.limited = limited || examined < possible;
+            selected.limited = limited;
         }
         selected
     }

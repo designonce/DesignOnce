@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import type { CubeActions, Hit } from '../api/port.ts';
+import type { CubeActions } from '../api/port.ts';
 import type { SectionUi } from '../api/section-ui.ts';
 import type { Camera } from '../core/camera.ts';
 import type { Shape } from '../core/shapes.ts';
@@ -10,7 +10,7 @@ import { CUBE_HOME_ICON, cubeRollArrow } from './cube-icons.ts';
 import {
   AXIS_COLOURS,
   formatMeasurement,
-  type MeasuredFace,
+  type MeasuredEntity,
   type MeasurementRow,
   measurementRows,
   measurementShapes,
@@ -19,10 +19,7 @@ import {
 import { SectionPanel } from './section-panel.ts';
 import { applyUiTheme, installUiStyles, uiToken } from './theme.ts';
 
-type Inspector = (
-  faces: Array<{ model: string; path: string; faceId: string }>,
-  options: { maximum?: boolean },
-) => Promise<unknown>;
+type Inspector = (entities: MeasuredEntity[], options: { maximum?: boolean }) => Promise<unknown>;
 type Theme = 'light' | 'dark';
 
 /** The view cube's square at the top right, in pixels. */
@@ -46,12 +43,13 @@ export class OverlayControls {
   private readonly status = document.createElement('div');
   private readonly themeButton = document.createElement('button');
   private readonly abort = new AbortController();
-  private readonly picks: MeasuredFace[] = [];
+  private selected: readonly MeasuredEntity[] = [];
   private actions?: CubeActions;
   private inspector?: Inspector;
   private active = false;
   onActiveChange?: (active: boolean) => void;
   onMeasureRequest?: (on: boolean) => void;
+  onClearSelection?: () => void;
   get measuring(): boolean {
     return this.active;
   }
@@ -63,19 +61,16 @@ export class OverlayControls {
   private version = 0;
   private theme: Theme = 'light';
   private readonly holder: HTMLElement;
-  private readonly pick: (x: number, y: number) => Hit | undefined;
-  private readonly draw: (shapes: Shape[] | null, picks: readonly MeasuredFace[]) => void;
+  private readonly draw: (shapes: Shape[] | null) => void;
   private readonly requestTheme: (theme: Theme) => void;
 
   constructor(
     holder: HTMLElement,
     _canvas: HTMLCanvasElement,
-    pick: (x: number, y: number) => Hit | undefined,
-    draw: (shapes: Shape[] | null, picks: readonly MeasuredFace[]) => void,
+    draw: (shapes: Shape[] | null) => void,
     requestTheme: (theme: Theme) => void,
   ) {
     this.holder = holder;
-    this.pick = pick;
     this.draw = draw;
     this.requestTheme = requestTheme;
     holder.classList.add('golf-viewer-ui');
@@ -141,7 +136,7 @@ export class OverlayControls {
     this.measure.type = 'button';
     this.measure.className = 'golf-ruler golf-ui-button golf-cube-tool';
     this.measure.setAttribute('aria-label', 'Measure surfaces');
-    this.measure.title = 'Inspect one or two surfaces';
+    this.measure.title = 'Inspect selected surfaces';
     this.measure.innerHTML =
       '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 15 15 3l6 6L9 21Z M7 11l3 3 M10 8l2 2 M13 5l3 3 M4 14l2 2"/></svg>';
     this.measure.addEventListener('click', () => this.onMeasureRequest?.(!this.active), {
@@ -272,7 +267,7 @@ export class OverlayControls {
     const reset = document.createElement('button');
     reset.className = 'golf-ui-button';
     reset.textContent = 'Reset';
-    reset.addEventListener('click', () => this.clear(), { signal: this.abort.signal });
+    reset.addEventListener('click', () => this.onClearSelection?.(), { signal: this.abort.signal });
     const close = document.createElement('button');
     close.className = 'golf-ui-button golf-inspection-icon';
     close.textContent = '×';
@@ -406,6 +401,7 @@ export class OverlayControls {
     if (active) this.sectionPanel.close();
     this.holder.classList.toggle('golf-measuring', active);
     this.clear();
+    if (active) this.refresh();
     this.measure.setAttribute('aria-pressed', String(this.active));
     this.panel.style.display = this.active ? 'flex' : 'none';
     this.status.style.display = this.active ? '' : 'none';
@@ -434,55 +430,64 @@ export class OverlayControls {
       maxHeight: `max(80px, calc(100% - ${top + 8}px))`,
     });
   }
-  measureAt(at: readonly [number, number]): void {
-    if (!this.active) return;
-    const hit = this.pick(at[0], at[1]);
-    if (hit?.kind === 'face') void this.select(hit);
-    else this.say('No visible CAD surface here.');
+  setSelection(entities: readonly MeasuredEntity[], force = false): void {
+    const same =
+      entities.length === this.selected.length &&
+      entities.every(
+        (item, index) =>
+          item.model === this.selected[index].model &&
+          item.path === this.selected[index].path &&
+          item.entityId === this.selected[index].entityId,
+      );
+    this.selected = entities;
+    if (this.active && (force || !same)) this.refresh();
+  }
+  private refresh(): void {
+    this.clear();
+    if (this.selected.length) void this.inspect();
   }
   cancelMeasure(): boolean {
     if (!this.active) return false;
     this.enable(false);
     return true;
   }
-  clearMeasure(): void {
-    this.clear();
-  }
   private clear(): void {
     this.version++;
-    if (this.picks.length || this.active) this.draw(null, []);
-    this.picks.length = 0;
+    this.draw(null);
     this.content.replaceChildren();
     this.say('');
   }
-  private async select(hit: Hit): Promise<void> {
-    if (
-      this.picks.some(
-        (p) => p.model === hit.model && p.path === hit.instance && p.faceId === hit.id,
-      )
-    )
-      return;
-    if (this.picks.length === 2) this.clear();
-    this.picks.push({ model: hit.model, path: hit.instance, faceId: hit.id, point: hit.point });
-    this.draw([], this.picks);
+  private async inspect(): Promise<void> {
+    const picks = this.selected.filter(
+      ({ entityId }) => !entityId || /^(Face|Edge|Vertex)\(/.test(entityId),
+    );
+    const omitted = this.selected.filter((item) => !picks.includes(item));
+    const omission = omitted.length
+      ? `Not inspected: ${omitted.map(({ entityId }) => entityId ?? 'unknown').join(', ')}.`
+      : '';
+    this.draw([]);
     const version = ++this.version;
+    if (!picks.length) {
+      this.say(omission);
+      return;
+    }
     this.say('Inspecting selected surfaces…');
     try {
       if (!this.inspector) throw new Error('This viewer has no kernel to measure with.');
       const report = (await this.inspector(
-        this.picks.map(({ model, path, faceId }) => ({ model, path, faceId })),
+        picks.map(({ model, path, entityId }) => ({ model, path, entityId })),
         {},
       )) as InspectReport;
       if (version !== this.version || !this.active) return;
       this.content.replaceChildren();
       const color = uiToken(this.holder, 'annotation') || '#d35436';
-      const rows = measurementRows(report, this.picks.length);
+      const rows = measurementRows(report, picks.length);
       const preferred = preferredRow(rows);
       const buttons: HTMLButtonElement[] = [];
       let preferredButton: HTMLButtonElement | undefined;
       const choose = (row: MeasurementRow, button: HTMLButtonElement) => {
         for (const b of buttons) b.setAttribute('aria-pressed', String(b === button));
-        this.draw(measurementShapes(row.measurement, report, this.picks, color).shapes, this.picks);
+        this.draw(measurementShapes(row.measurement, report, color).shapes);
       };
       let section = '';
       for (const row of rows) {
@@ -535,8 +540,8 @@ export class OverlayControls {
         note.textContent = diagnostic.message;
         this.content.append(note);
       }
-      // With two surfaces measured the panel says all there is, so the status goes.
-      this.say('');
+      // Keep unsupported selections visible without losing the measurable results.
+      this.say(omission);
     } catch (error) {
       if (version === this.version) this.say(`Could not inspect: ${(error as Error).message}`);
     }

@@ -4,7 +4,7 @@
 import type { Point3, Shape } from '../core/shapes.ts';
 import type { InspectMeasurement, InspectReport } from '../kernel/inspect.ts';
 
-export type MeasuredFace = { model: string; path: string; faceId: string; point: Point3 };
+export type MeasuredEntity = { model: string; path: string; entityId?: string };
 export type MeasurementDrawing = { shapes: Shape[]; label: string; anchor: Point3 };
 
 const annotation = (color: string): Shape['style'] => ({
@@ -43,13 +43,14 @@ function axisLegs(a: Point3, b: Point3): Shape[] {
 export function measurementShapes(
   measurement: InspectMeasurement,
   report: InspectReport,
-  picks: readonly MeasuredFace[],
   color: string,
 ): MeasurementDrawing {
   const style = annotation(color);
   const witnesses = measurement.witnesses.map((w) => point(w.point));
-  const a = witnesses[0] ?? picks[0]?.point ?? [0, 0, 0];
-  const b = witnesses[1] ?? picks[1]?.point;
+  const a =
+    witnesses[0] ?? (report.items[0]?.position ? point(report.items[0].position) : [0, 0, 0]);
+  const b =
+    witnesses[1] ?? (report.items[1]?.position ? point(report.items[1].position) : undefined);
   const shapes: Shape[] = [];
   const field = measurement.field;
   let anchor = a;
@@ -66,7 +67,7 @@ export function measurementShapes(
     shapes.push({ type: 'line', points: [centre, circle[0]], arrows: 'both', style });
     anchor = midpoint(centre, circle[0]);
   } else if (['Angle', 'IncludedAngle', 'AngularCoverage'].includes(field)) {
-    const origin = picks[0]?.point ?? a;
+    const origin = a;
     const angle = measurement.value ?? 0;
     const radius = 10;
     const arc: Point3[] = Array.from({ length: 33 }, (_, i) => [
@@ -203,7 +204,7 @@ export function measurementRows(report: InspectReport, surfaces: number): Measur
   };
   const rank = (field: string) =>
     PAIR_ORDER.includes(field) ? PAIR_ORDER.indexOf(field) : PAIR_ORDER.length;
-  for (const [i, pair] of report.pairs.entries())
+  for (const [i, pair] of (surfaces === 2 ? report.pairs : []).entries())
     add(
       pair.measurements
         .filter((m) => !COMPONENT_FIELDS.includes(m.field))

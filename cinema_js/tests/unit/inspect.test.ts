@@ -56,8 +56,8 @@ test("inspectFaces gives the measurement tool golf's report, with the points it 
   const { translation } = golf.Location;
   host.showPart('m', 'box', box, { at: [translation(0, 0, 0), translation(20, 0, 0)] });
   const report = inspectFaces(host, [
-    { model: 'm', path: '/0/0', faceId: faceFacing(box, 0, 1) },
-    { model: 'm', path: '/0/1', faceId: faceFacing(box, 0, -1) },
+    { model: 'm', path: '/0/0', entityId: faceFacing(box, 0, 1) },
+    { model: 'm', path: '/0/1', entityId: faceFacing(box, 0, -1) },
   ]) as InspectReport;
   assert.equal(report.items.length, 2);
   assert.equal(report.items[0].kind, 'Plane');
@@ -76,6 +76,28 @@ test("inspectFaces gives the measurement tool golf's report, with the points it 
   assert.ok(Math.abs((nearest?.witnesses[1].point[0] ?? 0) - 15) < 1e-6);
 });
 
+test('inspection of three selected entities retains kernel totals', () => {
+  const host = new KernelHost(golf, 'page');
+  const box = golf.Part.cuboid(10, 10, 10);
+  host.showPart('m', 'box', box);
+  const ids = box
+    .faces()
+    .to_array()
+    .slice(0, 3)
+    .map((face) => face.debug_record_key().text());
+  const report = inspectFaces(
+    host,
+    ids.map((entityId) => ({ model: 'm', path: '/0', entityId })),
+  );
+  assert.equal(report.items.length, 3);
+  assert.ok(
+    report.totals.some((value) => value.field === 'Area'),
+    JSON.stringify(report.totals),
+  );
+  const whole = inspectFaces(host, [{ model: 'm', path: '/0' }]);
+  assert.equal(whole.items.length, 1);
+});
+
 test('inspectFaces gives angles in radians, as the measurement tool reads them', () => {
   const host = new KernelHost(golf, 'page');
   const box = golf.Part.cuboid(10, 10, 10);
@@ -86,8 +108,8 @@ test('inspectFaces gives angles in radians, as the measurement tool reads them',
     .find((f) => f.centre(box)[2] > 4);
   assert.ok(top);
   const report = inspectFaces(host, [
-    { model: 'm', path: '/0', faceId: top.debug_record_key().text() },
-    { model: 'm', path: '/0', faceId: faceFacing(box, 0, 1) },
+    { model: 'm', path: '/0', entityId: top.debug_record_key().text() },
+    { model: 'm', path: '/0', entityId: faceFacing(box, 0, 1) },
   ]) as InspectReport;
   const angle = report.pairs[0].measurements.find((m) => m.field === 'Angle');
   assert.ok(angle && Math.abs((angle.value ?? 0) - Math.PI / 2) < 1e-9, JSON.stringify(angle));

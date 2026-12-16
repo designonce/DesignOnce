@@ -47,8 +47,12 @@ class RevisionTests(unittest.TestCase):
         for order, labels in [(["a"], None), (["a", "a"], None), (["b", "a"], ["one"])]:
             with self.assertRaises(ValueError):
                 revisions.compare(order, labels, a=part, b=part)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Assembly.compare_parts and matches.report"):
             revisions.compare(["a", "b"], a={"body": part}, b={"body": part})
+        assembly = g.Assembly("whole")
+        assembly.place(part)
+        with self.assertRaisesRegex(ValueError, "Assembly.compare_parts and matches.report"):
+            revisions.compare(["a", "b"], a=assembly, b=assembly)
         with self.assertRaises(ValueError):
             revisions.compare(["a", "b"], part="missing", a={"body": part}, b={"body": part})
 

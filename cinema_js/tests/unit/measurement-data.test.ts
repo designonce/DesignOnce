@@ -11,10 +11,6 @@ import {
   preferredRow,
 } from '../../src/ui/measurement-data.ts';
 
-const picks = [
-  { model: 'm', path: '/0', faceId: 'Face(1v1)', point: [0, 0, 0] as [number, number, number] },
-  { model: 'm', path: '/0', faceId: 'Face(2v1)', point: [0, 0, 12] as [number, number, number] },
-];
 const report: InspectReport = {
   items: [{ selection: 0, kind: 'Cylinder', position: [0, 0, 0], basis: [], measurements: [] }],
   pairs: [],
@@ -42,7 +38,6 @@ test('distance drawing has an arrowed line with no halo, and a world label', () 
       [0, 0, 12],
     ]),
     report,
-    picks,
     '#ff0000',
   );
   assert.deepEqual(drawing.anchor, [0, 0, 6]);
@@ -58,7 +53,6 @@ test('a minimum distance has X, Y and Z legs in the axis colours, without labels
       [2, 3, 6],
     ]),
     report,
-    picks,
     '#ff0000',
   );
   const legs = drawing.shapes.filter((s) => s.type === 'line' && s.arrows === 'end');
@@ -74,7 +68,7 @@ test('a minimum distance has X, Y and Z legs in the axis colours, without labels
 });
 
 test('angle drawing has a filled sector, dashed rays and a label', () => {
-  const drawing = measurementShapes(measured('Angle', Math.PI / 2, []), report, picks, '#ff0000');
+  const drawing = measurementShapes(measured('Angle', Math.PI / 2, []), report, '#ff0000');
   assert.equal(drawing.shapes[0].type, 'polygon');
   assert.equal(drawing.shapes[0].style.opacity, 0.12);
   assert.deepEqual(drawing.shapes[2].style.dash, [5, 4]);
@@ -82,13 +76,25 @@ test('angle drawing has a filled sector, dashed rays and a label', () => {
 });
 
 test('radius drawing has a circle and a radius with arrow heads', () => {
-  const drawing = measurementShapes(measured('Radius', 8, []), report, picks, '#ff0000');
+  const drawing = measurementShapes(measured('Radius', 8, []), report, '#ff0000');
   assert.equal(drawing.shapes[0].type, 'line');
   if (drawing.shapes[0].type !== 'line') throw new Error('expected circle');
   assert.equal(drawing.shapes[0].points.length, 65);
   assert.equal(drawing.shapes[1].type, 'line');
   if (drawing.shapes[1].type !== 'line') throw new Error('expected radius');
   assert.equal(drawing.shapes[1].arrows, 'both');
+});
+
+test('more than two surfaces show only kernel totals, not pairwise measurements', () => {
+  const many: InspectReport = {
+    ...report,
+    pairs: [{ selections: [0, 1], measurements: [measured('MinimumDistance', 12, [])] }],
+    totals: [measured('Area', 30, [])],
+  };
+  assert.deepEqual(
+    measurementRows(many, 3).map((row) => row.measurement.field),
+    ['Area'],
+  );
 });
 
 test('two surfaces list the values between them, the most useful first, with ΔX, ΔY and ΔZ folded in', () => {

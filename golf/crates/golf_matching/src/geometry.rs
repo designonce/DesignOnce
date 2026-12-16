@@ -136,6 +136,7 @@ pub enum CandidateRoute {
 pub struct Retrieval {
     pub new: usize,
     pub limited: bool,
+    pub truncated_by: BTreeSet<&'static str>,
     pub geometry_unavailable: bool,
     /// Eligible and skipped geometry-group visits across exact-name and stem-name routes.
     pub name_group_counts: [usize; 2],
@@ -171,7 +172,9 @@ pub struct GeometryReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CompareError {
-    #[error("exhaustive reference search requires {pairs} pairs, exceeding limit {limit}")]
+    #[error(
+        "exhaustive pair limit {limit} is too low: requires {pairs} pairs; raise --exhaustive-pair-limit to at least {pairs}"
+    )]
     ReferenceLimit { pairs: usize, limit: usize },
     #[error(transparent)]
     Score(#[from] crate::ScoreError),
@@ -477,6 +480,7 @@ impl<'a> AssemblyMatcher<'a> {
             .map(|new| Retrieval {
                 new,
                 limited: false,
+                truncated_by: BTreeSet::new(),
                 name_group_counts: [0; 2],
                 geometry_unavailable: {
                     let source = self.prepared[self.definitions[1][new]].preparation();
@@ -489,6 +493,7 @@ impl<'a> AssemblyMatcher<'a> {
         let index = Arc::clone(&self.index);
         let (
             limited,
+            limits,
             name_group_counts,
             deferred_candidates,
             deferred_candidate_details_omitted,
@@ -525,15 +530,21 @@ impl<'a> AssemblyMatcher<'a> {
                 .collect::<Vec<_>>();
             (
                 selection.limited,
+                selection.limits,
                 selection.name_group_counts,
                 selection.deferred,
                 selection.deferred_omitted,
                 slots,
             )
         };
-        for ((record, limited), counts) in retrieval.iter_mut().zip(limited).zip(name_group_counts)
+        for (((record, limited), limits), counts) in retrieval
+            .iter_mut()
+            .zip(limited)
+            .zip(limits)
+            .zip(name_group_counts)
         {
             record.limited = limited;
+            record.truncated_by = limits;
             record.name_group_counts = counts;
         }
         work.retrieval_limited = retrieval.iter().any(|record| record.limited);
@@ -665,7 +676,6 @@ impl<'a> AssemblyMatcher<'a> {
                                 crate::MissingEvidence::GeometryUnavailable,
                             );
                             context.world_movement = None;
-                            context.limited |= work.classifications_limited;
                         }
                     }
                     Some(_) => {}

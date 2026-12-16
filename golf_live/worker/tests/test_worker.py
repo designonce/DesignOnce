@@ -952,6 +952,55 @@ class SavedModelWorker(unittest.TestCase):
 
 
 class AssemblyComparison(unittest.TestCase):
+    def test_compare_assemblies_accepts_schema_version_two(self):
+        import golf_py
+        from golf_live_worker.__main__ import Worker as RealWorker
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
+            root = Path(directory)
+            path = root / "input.step"
+            path.write_bytes(b"STEP")
+            with (root / "traceback").open("w") as traceback, context_cwd(root):
+                worker = RealWorker(io.BytesIO(), io.BytesIO(), traceback, golf_py.Renderer.unavailable(), None)
+                with patch.object(golf_py, "compare_assemblies_json", return_value='{"schema_version": 2}'):
+                    reply = worker.handle("compare_assemblies", {"old": str(path), "new": str(path)})
+        self.assertEqual(reply, {"ok": {"schema_version": 2}})
+
+    def test_compare_assemblies_refuses_schema_version_one(self):
+        import golf_py
+        from golf_live_worker.__main__ import Worker as RealWorker
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
+            root = Path(directory)
+            path = root / "input.step"
+            path.write_bytes(b"STEP")
+            with (root / "traceback").open("w") as traceback, context_cwd(root):
+                worker = RealWorker(io.BytesIO(), io.BytesIO(), traceback, golf_py.Renderer.unavailable(), None)
+                with patch.object(golf_py, "compare_assemblies_json", return_value='{"schema_version": 1}'):
+                    reply = worker.handle("compare_assemblies", {"old": str(path), "new": str(path)})
+        self.assertEqual(reply["error"]["kind"], "golf")
+        self.assertEqual(
+            reply["error"]["message"],
+            "compare-assemblies report schema version 1 is no longer supported; expected version 2",
+        )
+
+    def test_compare_assemblies_refuses_unknown_schema_versions(self):
+        import golf_py
+        from golf_live_worker.__main__ import Worker as RealWorker
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
+            root = Path(directory)
+            path = root / "input.step"
+            path.write_bytes(b"STEP")
+            with (root / "traceback").open("w") as traceback, context_cwd(root):
+                worker = RealWorker(io.BytesIO(), io.BytesIO(), traceback, golf_py.Renderer.unavailable(), None)
+                with patch.object(golf_py, "compare_assemblies_json", return_value='{"schema_version": 3}'):
+                    reply = worker.handle("compare_assemblies", {"old": str(path), "new": str(path)})
+        self.assertEqual(reply["error"]["kind"], "golf")
+        self.assertEqual(
+            reply["error"]["message"], "unknown compare-assemblies report schema version 3; expected version 2"
+        )
+
     def test_compare_paths_are_project_relative_and_contained(self):
         import golf_py
         from golf_live_worker.__main__ import Worker as RealWorker
@@ -1155,7 +1204,6 @@ class ScaffoldIndexTest(unittest.TestCase):
         for filters, included in [
             ({"whitelist": ["Plate"]}, {0, 1}),
             ({"blacklist": ["Plate"]}, {2, 3}),
-            ({"whitelist": ["Plate", "plate"], "blacklist": ["Plate"]}, {2}),
             ({"whitelist": []}, set()),
             ({"blacklist": []}, {0, 1, 2, 3}),
         ]:
@@ -1175,6 +1223,50 @@ class ScaffoldIndexTest(unittest.TestCase):
         for filters in ({"whitelist": "Plate"}, {"blacklist": [1]}):
             with self.assertRaisesRegex(ValueError, "list of part names"):
                 namespace["build"](**filters)
+        with self.assertRaisesRegex(ValueError, "whitelist and blacklist are mutually exclusive"):
+            namespace["build"](whitelist=[], blacklist=["Plate"])
+
+    def test_generated_step_params_control_saved_report(self):
+        from types import SimpleNamespace
+
+        import golf_py as g
+
+        scaffold = self.scaffold()
+        source, params = scaffold.step_module("example.step")
+        config = scaffold.project_text(
+            "",
+            "stand",
+            "0.3.2.dev1",
+            "beta",
+            {"example": "stand.example:build"},
+            "example",
+            params={"example": params},
+        )
+        import tomllib
+
+        emitted = tomllib.loads(config)["tool"]["golf"]["models"]["example"]["params"]
+        namespace = {"__file__": __file__}
+        exec(source, namespace)
+        assembly = g.Assembly()
+        bracket, axle = g.Part.cuboid(2, 2, 2), g.Part.cuboid(1, 1, 1)
+        bracket.set_name("Bracket")
+        axle.set_name("Axle")
+        assembly.place(bracket)
+        assembly.place(axle)
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(
+            assembly=assembly, evidence=lambda: g.ImportEvidence([])
+        )
+        for settings, selected in ((emitted, ()), ({**emitted, "whitelist": ["Bracket"]}, (bracket,))):
+            with self.subTest(settings=settings):
+                report = namespace["build"](**settings).report
+                for part in (bracket, axle):
+                    if part in selected:
+                        self.assertTrue(report.for_part(part).is_current(part))
+                    else:
+                        with self.assertRaises(g.NotFoundError):
+                            report.for_part(part)
+        with self.assertRaisesRegex(ValueError, "remove whitelist to use blacklist"):
+            namespace["build"](**{**emitted, "blacklist": ["Axle"]})
 
     def test_large_step_warns_before_first_search_and_only_for_selected_definitions(self):
         from types import SimpleNamespace
@@ -1224,8 +1316,8 @@ class ScaffoldIndexTest(unittest.TestCase):
             scaffold.project_text("", "stand", "0.3.2.dev1", "beta", entries, "first", params=params)
         )
         models = config["tool"]["golf"]["models"]
-        self.assertEqual(models["first"]["params"], {"occlusion": False})
-        self.assertEqual(models["other"]["params"], {"occlusion": True})
+        self.assertEqual(models["first"]["params"], {"occlusion": False, "whitelist": []})
+        self.assertEqual(models["other"]["params"], {"occlusion": True, "whitelist": []})
         self.assertNotIn("params", models["model"])
 
     def test_a_step_module_names_its_asset_in_its_docstring_whatever_the_name(self):
@@ -1236,7 +1328,9 @@ class ScaffoldIndexTest(unittest.TestCase):
             with self.subTest(asset=asset):
                 source, _ = step_module(asset)
                 docstring = ast.get_docstring(ast.parse(source))
-                self.assertEqual(docstring, f"Reads the STEP file {asset} and recognises the features of its parts.")
+                self.assertEqual(
+                    docstring, f"Reads the STEP file {asset}; feature recognition is opt-in via whitelist."
+                )
 
     def test_old_beta_source_is_removed_without_changing_other_sources(self):
         remove_old_beta_index = self.scaffold().remove_old_beta_index

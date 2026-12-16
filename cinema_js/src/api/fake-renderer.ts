@@ -198,16 +198,17 @@ export class FakeRenderer implements RenderPort {
   isMeasureActive(): boolean {
     return this.measuring;
   }
-  measureAt(at: readonly [number, number]): void {
-    this.record('measureAt', at);
+  setMeasureSelection(
+    entities: readonly import('../ui/measurement-data.ts').MeasuredEntity[],
+    force = false,
+  ): void {
+    this.record('setMeasureSelection', entities, force);
   }
+  onMeasureClear(): void {}
   cancelMeasure(): boolean {
     if (!this.measuring) return false;
     this.setMeasureActive(false);
     return true;
-  }
-  clearMeasure(): void {
-    this.record('clearMeasure');
   }
   onMeasureActive(handler: (on: boolean) => void): void {
     this.measureChanged = handler;

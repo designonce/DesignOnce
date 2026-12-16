@@ -2444,6 +2444,13 @@ try {
         ?.fingerprint === 'pin-built',
     'the posted review selection',
   );
+  await until(
+    () =>
+      postedRoot
+        .querySelector('.selection-controls [role=status]')
+        ?.textContent.includes('included with your next chat message'),
+    'the posted review presence status',
+  );
   check(
     postedRoot
       .querySelector('.selection-controls [role=status]')
@@ -2455,7 +2462,7 @@ try {
         reviewPin.faceIds[0] &&
       postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
-    'the review shares a selected face through presence and the owner document, not answers or threads',
+    `the review shares a selected face through presence and the owner document, not answers or threads: ${JSON.stringify({ status: postedRoot.querySelector('.selection-controls [role=status]')?.textContent, selection: savedSelection.get('golf_context/selection')?.golf_selection?.groups?.[0]?.faces?.[0], expected: reviewPin.faceIds[0], hint: postedRoot.querySelector('.golf-controls-hint')?.textContent, paths })}`,
   );
   review.dispose();
   await until(

@@ -185,16 +185,18 @@ Handle and slider steps are non-final; release, code changes, adds and removals 
 restores the plane and emits a final update only if it moved. See DESIGN.md for every drawing
 option.
 
-Tools: the measure and reference tools turn each other off. During measurement, the viewer keeps the
-selection for sharing but hides its model colours, and clicks and box drags do not select. A measure
-click takes priority over reference placement and selection, even if it misses a face. The click
-must match an enabled measurement binding; removing the left-click binding disables inspection.
-Escape closes the measure tool before other canvas commands run, including when a measurement result
-has focus. Escape cancels a box or dismisses a reference gizmo before clearing selection. The viewer
-stops a browser default only for input it claims: canvas keys, wheel input, pointer presses and the
-native context menu. An unclaimed press keeps the page's text selection and native context menu.
-When controls and selection are off and no tool or handle owns touch input, the canvas also allows
-native touch scrolling. Re-enabling an owner blocks native touch gestures on the canvas.
+Tools: the measure and reference tools turn each other off. Measurement reads the same selected
+faces, edges, vertices and instances as select mode, with the same group colours, hover and
+outlines. A click in measure mode selects in the active group; Shift-click adds or removes faces and
+box drags select as in select mode. One selected entity shows its own values, two show pairwise
+values and totals, and more than two show only totals. The measurement binding still owns measure
+clicks; removing it disables measure clicks. Escape closes the measure tool before other canvas
+commands run, including when a measurement result has focus. Escape cancels a box or dismisses a
+reference gizmo before clearing selection. The viewer stops a browser default only for input it
+claims: canvas keys, wheel input, pointer presses and the native context menu. An unclaimed press
+keeps the page's text selection and native context menu. When controls and selection are off and no
+tool or handle owns touch input, the canvas also allows native touch scrolling. Re-enabling an owner
+blocks native touch gestures on the canvas.
 
 A left drag draws a selection box when no canvas camera drag claims it. On touch, one finger orbits,
 two fingers pan, pinch zooms, and twist rolls. Touch navigation is fixed: remapping or removing a

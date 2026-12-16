@@ -169,7 +169,6 @@ test('section panel synchronizes without writes and sliders distinguish input fr
     const controls = new OverlayControls(
       holder,
       {} as HTMLCanvasElement,
-      () => undefined,
       () => {},
       () => {},
     );
@@ -237,7 +236,6 @@ test('the viewer cursor rule includes tools and overrides their inline cursor st
       {} as HTMLCanvasElement,
       () => undefined,
       () => {},
-      () => {},
     );
     const head = holder.ownerDocument.head as unknown as Element;
     assert.match(
@@ -253,7 +251,6 @@ test('disabling the section panel closes it and blocks later openings without re
       holder,
       {} as HTMLCanvasElement,
       () => undefined,
-      () => {},
       () => {},
     );
     const section = new Section(
@@ -284,7 +281,6 @@ test('reference choices use outer SVG hits below the cube, pressed buttons and t
     const controls = new OverlayControls(
       holder,
       {} as HTMLCanvasElement,
-      () => undefined,
       () => {},
       () => {},
     );
@@ -444,27 +440,20 @@ test('badges list kinds and an X removes them, the next badge takes the top', ()
     badges.dispose();
   }));
 
-test('measurement reads only routed canvas taps and cancels without a hit', () =>
+test('measurement cancels without clearing the shared selection', () =>
   dom((holder) => {
-    let picked = 0;
     const controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => {
-        picked++;
-        return undefined;
-      },
       () => {},
       () => {},
     );
     controls.show(true);
     controls.setActive(true);
-    controls.measureAt([5, 6]);
-    assert.equal(picked, 1);
+    controls.setSelection([]);
     assert.equal(controls.cancelMeasure(), true);
     assert.equal(controls.cancelMeasure(), false);
-    controls.measureAt([5, 6]);
-    assert.equal(picked, 1);
+    controls.setSelection([]);
     controls.dispose();
   }));
 
@@ -473,7 +462,6 @@ test('Escape in the measurement panel closes it without taking button or editabl
     const controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => undefined,
       () => {},
       () => {},
     );
@@ -518,6 +506,59 @@ test('Escape in the measurement panel closes it without taking button or editabl
     controls.dispose();
   }));
 
+test('measurement inspects once on activation and reports unsupported picks without losing results', async () => {
+  const pending: Array<{ resolve(value: unknown): void; picks: unknown[] }> = [];
+  let root!: Element;
+  let controls!: OverlayControls;
+  await dom(async (holder, element) => {
+    root = element;
+    controls = new OverlayControls(
+      holder,
+      new Element() as unknown as HTMLCanvasElement,
+      () => {},
+      () => {},
+    );
+    controls.setInspector(
+      (picks) =>
+        new Promise((resolve) => {
+          pending.push({ resolve, picks });
+        }),
+    );
+    controls.show(true);
+    const picks = [
+      { model: 'part', path: '/0', entityId: 'Face(1v1)' },
+      { model: 'part', path: '/0', entityId: 'Cap:section' },
+      { model: 'part', path: '/0', entityId: 'Mark(1)' },
+    ];
+    controls.setSelection(picks);
+    controls.onActiveChange = () => controls.setSelection([...picks]);
+    controls.setActive(true);
+    assert.equal(pending.length, 1, 'activation callback must not duplicate inspection');
+    assert.deepEqual(pending[0].picks, [picks[0]], 'only measurable picks reach the kernel');
+    controls.setSelection([...picks], true);
+    assert.equal(pending.length, 2, 'a changed model forces a fresh request');
+    const item = {
+      selection: 0,
+      kind: 'Plane',
+      basis: [],
+      measurements: [
+        { field: 'Area', value: 4, unit: 'mm²', status: 'Complete', sources: [0], witnesses: [] },
+      ],
+    };
+    pending[1].resolve({ items: [item], pairs: [], totals: [], diagnostics: [] });
+    await Promise.resolve();
+    assert.ok(
+      root.find('golf-inspection-row').length > 0,
+      `the face still has results: ${root.find('golf-measurement-status')[0].textContent}`,
+    );
+    assert.match(root.find('golf-measurement-status')[0].textContent, /Cap:section.*Mark\(1\)/);
+    pending[0].resolve({ items: [], pairs: [], totals: [], diagnostics: [] });
+    await Promise.resolve();
+    assert.ok(root.find('golf-inspection-row').length > 0, 'stale replies cannot erase results');
+    controls.dispose();
+  });
+});
+
 test('cancelled measurement ignores late inspection replies and errors', async () => {
   const pending: Array<{ resolve(value: unknown): void; reject(error: Error): void }> = [];
   let controls!: OverlayControls;
@@ -527,14 +568,6 @@ test('cancelled measurement ignores late inspection replies and errors', async (
     controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => ({
-        model: 'part',
-        instance: '/0',
-        kind: 'face',
-        id: 'Face(1v1)',
-        point: [0, 0, 0],
-        depth: 1,
-      }),
       () => {},
       () => {},
     );
@@ -546,7 +579,7 @@ test('cancelled measurement ignores late inspection replies and errors', async (
     );
     controls.show(true);
     controls.setActive(true);
-    controls.measureAt([5, 6]);
+    controls.setSelection([{ model: 'part', path: '/0', entityId: 'Face(1v1)' }]);
     assert.equal(pending.length, 1);
     assert.equal(controls.cancelMeasure(), true);
   });
@@ -561,14 +594,6 @@ test('cancelled measurement ignores late inspection replies and errors', async (
     controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => ({
-        model: 'part',
-        instance: '/0',
-        kind: 'face',
-        id: 'Face(1v1)',
-        point: [0, 0, 0],
-        depth: 1,
-      }),
       () => {},
       () => {},
     );
@@ -580,7 +605,7 @@ test('cancelled measurement ignores late inspection replies and errors', async (
     );
     controls.show(true);
     controls.setActive(true);
-    controls.measureAt([5, 6]);
+    controls.setSelection([{ model: 'part', path: '/0', entityId: 'Face(1v1)' }]);
     disposedStatus = root.find('golf-measurement-status')[0];
     controls.dispose();
   });
@@ -596,7 +621,6 @@ test('the fallback wheel has a references path next to measurement', () =>
     const controls = new OverlayControls(
       holder,
       canvas as unknown as HTMLCanvasElement,
-      () => undefined,
       () => {},
       () => {},
     );
@@ -616,7 +640,6 @@ test('fallback cube buttons request one widget action per activation', () =>
     const controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => undefined,
       () => {},
       (theme) => actions.push(`theme:${theme}`),
     );
@@ -644,7 +667,6 @@ test('measurement button requests a tool action before changing state', () =>
     const controls = new OverlayControls(
       holder,
       new Element() as unknown as HTMLCanvasElement,
-      () => undefined,
       () => {},
       () => {},
     );

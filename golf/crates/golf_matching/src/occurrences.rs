@@ -58,6 +58,7 @@ pub struct OccurrenceDecision {
     pub status: DefinitionStatus,
     pub provisional: bool,
     pub reasons: BTreeSet<ReviewReason>,
+    pub truncated_by: BTreeSet<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -175,6 +176,7 @@ impl<'a> OccurrenceMatcher<'a> {
                     },
                     provisional: !marked,
                     reasons: BTreeSet::new(),
+                    truncated_by: BTreeSet::new(),
                 }
             })
             .collect::<Vec<_>>();
@@ -232,6 +234,10 @@ impl<'a> OccurrenceMatcher<'a> {
                 self.mapping(a, b, None, work, known)
             } else {
                 work.occurrences_limited = true;
+                decisions[b].reasons.insert(ReviewReason::TruncatedSearch);
+                decisions[b]
+                    .truncated_by
+                    .insert("configuration.max_occurrence_checks (--max-occurrence-checks)");
                 self.unresolved(a)
             };
             decisions[b]
@@ -316,6 +322,9 @@ impl<'a> OccurrenceMatcher<'a> {
                         }
                         if choice.limited {
                             decisions[b].reasons.insert(ReviewReason::TruncatedSearch);
+                            decisions[b].truncated_by.insert(
+                                "configuration.max_occurrence_checks (--max-occurrence-checks)",
+                            );
                         }
                         owners.claim(
                             choice.old,
@@ -357,6 +366,9 @@ impl<'a> OccurrenceMatcher<'a> {
                     }
                     if group.limited {
                         decision.reasons.insert(ReviewReason::TruncatedSearch);
+                        decision
+                            .truncated_by
+                            .insert("configuration.max_group_checks (--max-group-checks)");
                     }
                 }
             }
@@ -426,11 +438,16 @@ impl<'a> OccurrenceMatcher<'a> {
                 decision.reasons.insert(ReviewReason::GeometryIncomplete);
             }
             if decision.status == DefinitionStatus::Unresolved {
-                decision.reasons.insert(if work.occurrences_limited {
-                    ReviewReason::TruncatedSearch
+                if work.occurrences_limited {
+                    decision.reasons.insert(ReviewReason::TruncatedSearch);
+                    decision
+                        .truncated_by
+                        .insert("configuration.max_occurrence_checks (--max-occurrence-checks)");
                 } else {
-                    ReviewReason::CompetingOccurrenceClaims
-                });
+                    decision
+                        .reasons
+                        .insert(ReviewReason::CompetingOccurrenceClaims);
+                }
             }
             if self.old.manifest().incomplete || self.new.manifest().incomplete {
                 decision.reasons.insert(ReviewReason::ImportIncomplete);

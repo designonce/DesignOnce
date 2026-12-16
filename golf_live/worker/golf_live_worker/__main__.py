@@ -201,14 +201,16 @@ class Worker:
 
             try:
                 corrections = None if "corrections" not in params else json.dumps(expand_hashes(params["corrections"]))
-                report = self.golf.compare_assemblies_json(
-                    paths[0].read_bytes(),
-                    paths[1].read_bytes(),
-                    corrections,
-                    None if "options" not in params else json.dumps(params["options"]),
+                report = json.loads(
+                    self.golf.compare_assemblies_json(
+                        paths[0].read_bytes(),
+                        paths[1].read_bytes(),
+                        corrections,
+                        None if "options" not in params else json.dumps(params["options"]),
+                    )
                 )
             except ValueError as error:
-                return self.error("bad_request", f"invalid corrections hash: {error}")
+                return self.error("bad_request", str(error))
             except self.golf.GolfError as error:
                 detail = {
                     "kind": error.kind,
@@ -217,6 +219,18 @@ class Worker:
                 }
                 kind = "bad_request" if isinstance(error, self.golf.InvalidArgumentError) else "golf"
                 return self.error(kind, str(error), golf=detail)
+
+            schema_version = report.get("schema_version") if isinstance(report, dict) else None
+            if schema_version != 2:
+                if schema_version == 1:
+                    return self.error(
+                        "golf",
+                        "compare-assemblies report schema version 1 is no longer supported; expected version 2",
+                    )
+                return self.error(
+                    "golf",
+                    f"unknown compare-assemblies report schema version {schema_version!r}; expected version 2",
+                )
 
             def compact_hashes(value):
                 if isinstance(value, dict):
@@ -228,7 +242,7 @@ class Worker:
                     return [compact_hashes(item) for item in value]
                 return value
 
-            return {"ok": compact_hashes(json.loads(report))}
+            return {"ok": compact_hashes(report)}
         return self.error("bad_request", f"the worker has no method {method!r}")
 
     def serve(self):

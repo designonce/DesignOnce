@@ -19,7 +19,7 @@ export class InputRouter {
   private readonly gestures: GestureResolver;
   private readonly owners: {
     measureActive(): boolean;
-    measureAt(at: Point2): void;
+    measureAt(at: Point2, input: PortInput): void;
     cancelMeasure(): boolean;
     cancelSection?(): boolean;
     canvas(input: PortInput): InputResult;
@@ -85,7 +85,7 @@ export class InputRouter {
   private dispatch(actions: readonly Action[], input: PortInput, now: number): boolean {
     for (const action of actions) {
       if (action.type === 'measureFace') {
-        this.owners.measureAt(action.payload.at);
+        this.owners.measureAt(action.payload.at, input);
         return true;
       }
       if (
@@ -211,7 +211,8 @@ export class InputRouter {
     if (input.type === 'pointerdown' && input.button === 0) {
       const owner = this.owners.measureActive() ? 'measure' : 'canvas';
       this.presses.set(input.id, owner);
-      if (owner === 'measure') return { consumed: true };
+      // Keep the press for the measure tap, but let a bound selection box reach the canvas.
+      if (owner === 'measure' && !this.owners.boxPress?.(input)) return { consumed: true };
     }
     if (input.type === 'pointercancel') {
       this.presses.delete(input.id);
@@ -224,7 +225,9 @@ export class InputRouter {
     } else if (
       'id' in input &&
       input.type !== 'click' &&
-      this.presses.get(input.id) === 'measure'
+      input.type !== 'pointerdown' &&
+      this.presses.get(input.id) === 'measure' &&
+      !this.owners.boxActive?.()
     ) {
       return { consumed: true };
     }

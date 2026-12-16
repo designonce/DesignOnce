@@ -14,8 +14,10 @@ explicitly asks to use another tool for this task, follow that instruction inste
 Work in the main session. If the user supplied a model or gives one at any point, show it in the
 renderer before other work, reading or questions. Only golf's setup question and setup, required
 audience or Site approval, and reading the host's publish recipe may come first. Do not lead with
-setup, a capability table or a design review. Say at most “Opening your model” before the first
-frame, then give the link and one line describing what is shown.
+setup, a capability table or a design review. Before the first frame, say only “Opening your model”
+unless an attempt stalls or fails; then report the delay or failure and next step in one line. After
+the first frame, give the link and one line describing what is shown, and update on long-running
+commands and failed attempts.
 
 Run project scripts only through golf: a build function with `golf build NAME`, an analysis or check
 with `golf analyse NAME` (`golf analyze` also works). Never run them with `python` or `python3`: a
@@ -36,11 +38,6 @@ Use `golf render` only for:
 - images you look at yourself, to check your own work. Do not send them to the user. A render also
   moves the user's camera to its view, so it can point the user at a view or section.
 - a PDF, printed sheet or other static file the user asked for, which cannot hold a 3D viewer.
-
-If the viewer cannot be shown, fix the route (`golf setup diagnose`, another page route) instead of
-sending images. Send images only if the user asks for them. On a failed artifact view, the page can
-show labelled still images of built models and revision stops; these do not replace a working 3D
-view.
 
 1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
    unless the user requested one. If the user declines hosting, work in a local Git repository.
@@ -70,10 +67,11 @@ view.
    ending in `.cadir.json`. Check the build result before showing geometry. To add a STEP file to an
    initialized project, copy it into `assets/`, add a `[tool.golf.models."NAME"]` entry with
    `entry = "PACKAGE.NAME:build"` in `pyproject.toml`, and write `src/PACKAGE/NAME.py` like the
-   builders `golf init` writes. Read the asset with `read_step_asset`. Return its assembly with a
-   saved report of features from each unique part. Run `golf build NAME` and show it. The first
-   `golf init` accepts at most two STEP files. `golf context` lists existing models and reports. For
-   the builder and report, see
+   builders `golf init` writes. Read the asset with `read_step_asset`. Register
+   `params = { occlusion = false, whitelist = [] }` for the new STEP target, as in the scaffold.
+   Build and show the full assembly first; recognise features only for explicitly named definitions
+   when needed. Run `golf build NAME` and show it. The first `golf init` accepts at most two STEP
+   files. `golf context` lists existing models and reports. For the builder and report, see
    [imported geometry](../golf-cad/reference/workflow.md#use-features-from-a-step-import).
 
 4. Show the model through this session's host. Read only the session file for this host:
@@ -89,15 +87,17 @@ view.
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
    for the files elsewhere. For an artifact client that cannot load jsDelivr, use the bundled
    preparation instructions in the [artifact session](../golf-cad/sessions/claude-artifact.md). If
-   display cannot be confirmed, say so and offer `golf setup diagnose` or another working page
-   route; do not send images in place of the viewer. A failed artifact view can show its prepared
-   still images. If a local live stage fails, run `golf live status`, repair or restart it, and
-   follow the failure output. For an artifact failure, read both `golf_context/runtime` and
+   display cannot be confirmed, say so and try a supported page route; do not treat an unconfirmed
+   view as success. If the stage fails, before other work tell the user what failed and the next
+   step; do not substitute comparison, analysis or images for a 3D view. For a local live stage, run
+   `golf live status`, restart or diagnose with `golf setup diagnose` according to the failure, and
+   report the outcome. For an artifact client failure, read both `golf_context/runtime` and
    `golf_context/runtime_failure` as described in the
-   [artifact session](../golf-cad/sessions/claude-artifact.md); do not run local repair commands.
-   For a new model, return geometry from the configured build function, build it and show it through
-   the same route. Start each script with a one- or two-line docstring saying what it does; the live
-   page shows it to the user.
+   [artifact session](../golf-cad/sessions/claude-artifact.md); report the affected client and try a
+   supported publication route, not local repair. A failed artifact view can show prepared still
+   images, but they do not replace a working 3D view. For a new model, return geometry from the
+   configured build function, build it and show it through the same route. Start each script with a
+   one- or two-line docstring saying what it does; the live page shows it to the user.
 
    Show every visual result on the renderer stage. Never show screenshots or images instead of a
    working 3D view. A failed artifact stage can show prepared still images. If the user explicitly

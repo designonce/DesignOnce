@@ -201,6 +201,10 @@ test('the viewer routes remapped input to its own measurement owner', () => {
         },
       },
     });
+    let picks = 0;
+    viewer.on('pick', () => {
+      picks++;
+    });
     renderer.setMeasureActive(true);
     renderer.send(pointer('pointerdown'));
     renderer.send(pointer('pointerup'));
@@ -219,7 +223,7 @@ test('the viewer routes remapped input to its own measurement owner', () => {
       altKey: false,
       metaKey: false,
     });
-    assert.equal(renderer.of('measureAt').length, 1);
+    assert.equal(picks, 1);
   } finally {
     viewer.dispose();
   }
@@ -258,7 +262,6 @@ test('measurement follows the effective tap binding, including disabled slots', 
     renderer.send(pointer('pointerdown'));
     renderer.send(pointer('pointerup'));
     renderer.send({ ...pointer('pointerup'), type: 'click', clientX: 20, clientY: 20 });
-    assert.equal(renderer.of('measureAt').length, 0);
     assert.equal(picks, 0);
   } finally {
     viewer.dispose();

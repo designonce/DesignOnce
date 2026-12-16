@@ -28,7 +28,10 @@ def _placed(value, name, select):
     elif name is not None:
         selected = vars(value).get(name) if hasattr(value, "__dict__") else None
     else:
-        raise ValueError("Select one part in each revision; whole assemblies are not compared automatically")
+        raise ValueError(
+            "Select one aligned part in each revision for the slider; "
+            "use Assembly.compare_parts and matches.report for whole assemblies"
+        )
     if isinstance(selected, golf_py.Assembly):
 
         def named(use):

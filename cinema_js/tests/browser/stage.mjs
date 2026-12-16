@@ -1727,6 +1727,12 @@ export async function run(page) {
     modelCanvas.y + modelCanvas.height / 2,
   );
   await page.waitForFunction(() => window.__boxFixture.viewer.hovered !== null);
+  await page.waitForFunction(() => {
+    const viewer = window.__boxFixture.viewer;
+    return (
+      viewer.hovered && viewer.three.scene.getObjectByName(`hover\u0000${viewer.hovered.model}`)
+    );
+  });
   check(
     await page.evaluate(() => {
       const scene = window.__boxFixture.viewer.three.scene;
@@ -2057,7 +2063,7 @@ export async function run(page) {
   });
   await referencePath.dispatchEvent('click');
 
-  // Inspection keeps the stored selection but hides its model highlight and does not select on click.
+  // Inspection uses the same selected faces and model highlights as select mode.
   await page.evaluate(() => {
     const { viewer } = window.__boxFixture;
     const hit = viewer.pickAt({ clientX: 200, clientY: 150 }).find((item) => item.kind === 'face');
@@ -2073,9 +2079,9 @@ export async function run(page) {
   check(
     await page.evaluate(() => {
       const v = window.__boxFixture.viewer;
-      return v.measureTool.on && v.selection.length > 0 && !window.__boxFixture.hoverOverlay();
+      return v.measureTool.on && v.selection.length > 0;
     }),
-    'measure keeps the selection without a hover',
+    'measure keeps the selected face',
   );
   check(
     await page.evaluate(() => window.__boxFixture.viewer.activeReference === null),
@@ -2084,7 +2090,7 @@ export async function run(page) {
   await page.mouse.click(...at(32));
   check(
     await page.evaluate(() => window.__boxFixture.viewer.selection.length === 1),
-    'measure click does not select',
+    'measure click selects the face in the shared selection',
   );
   await page.waitForFunction(
     () =>

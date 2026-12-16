@@ -463,7 +463,6 @@ export class Viewer implements ModelHost, SectionHost {
   private hoverMove(input: Extract<PortInput, { id: number }>): void {
     const active =
       !this.referenceTool.on &&
-      !this.measureTool.on &&
       !this.port.referenceGizmoBusy?.() &&
       !this.handleDrag &&
       input.device === 'mouse' &&
@@ -491,7 +490,6 @@ export class Viewer implements ModelHost, SectionHost {
       if (this.events.has('hover')) this.events.emit('hover', { hits });
       if (
         !this.referenceTool.on &&
-        !this.measureTool.on &&
         !this.port.referenceGizmoBusy?.() &&
         !this.handleDrag &&
         !this.pressed.size &&
@@ -813,6 +811,7 @@ export class Viewer implements ModelHost, SectionHost {
       this.dispatchWidget({ type: 'setTheme', payload: { theme } }),
     );
     this.port.setInspector((faces, options) => this.request('inspectFaces', { faces, options }));
+    this.port.onMeasureClear?.(() => this.clearSelection());
     this.port.setMeasure(this.options.measure);
     this.port.onToolRequest?.((tool, on) =>
       this.dispatchWidget({ type: 'setTool', payload: { tool, on } }),
@@ -829,7 +828,7 @@ export class Viewer implements ModelHost, SectionHost {
       this.endBox(false);
       this.hoverPosition = null;
       this.showHover(null);
-      for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
+      this.updateMeasureSelection();
     });
     this.refreshParts();
     globalThis
@@ -855,12 +854,29 @@ export class Viewer implements ModelHost, SectionHost {
         return true;
       },
       measureActive: () => this.measureTool.on,
-      measureAt: (at) => this.port.measureAt?.(at),
+      measureAt: (at, input) => {
+        if (input.type !== 'click') return;
+        this.selectionAction({
+          type: 'selectFace',
+          payload: {
+            at,
+            group: this.selectionGroup,
+            mode: this.selectionMode('tap', {
+              device: input.device,
+              buttons: 1,
+              shiftKey: input.shiftKey === true,
+              ctrlKey: input.ctrlKey === true,
+              altKey: input.altKey === true,
+              metaKey: input.metaKey === true,
+            }),
+          },
+        });
+      },
       cancelMeasure: () => this.port.cancelMeasure?.() ?? false,
       cancelSection: () => this.port.cancelSection?.() ?? false,
       referenceActive: () => this.referenceTool.on,
       selectionActive: () => this.options.selectOnClick,
-      boxActive: () => this.boxDrag?.active ?? false,
+      boxActive: () => this.boxDrag !== null,
       cameraActive: () => this.options.controls,
       bindings: () => this.bindings.effectiveBindings,
       group: () => this.selectionGroup,
@@ -1854,6 +1870,7 @@ export class Viewer implements ModelHost, SectionHost {
     if (same) return;
     const models = new Set([...this.selected, ...next].map((i) => i.model));
     this.selected = next;
+    this.updateMeasureSelection();
     this.refreshSummary();
     this.drawSelection();
     for (const model of models) {
@@ -1868,6 +1885,25 @@ export class Viewer implements ModelHost, SectionHost {
     if (this.removalNotifications) this.removalNotifications.push(notify);
     else notify();
     this.port.refreshReferenceUi?.();
+  }
+
+  /** Derive inspection input from the viewer's selected entities; no tool-owned picks or highlight. */
+  private updateMeasureSelection(force = false): void {
+    const entities = this.selected.filter((item) => {
+      if (item.entity !== undefined) return true;
+      if (!item.path) return false;
+      try {
+        return new Model(this, item.model).node(item.path) instanceof Instance;
+      } catch {
+        return false;
+      }
+    });
+    this.port.setMeasureSelection?.(
+      entities
+        .filter((item, index) => entities.findIndex((other) => sameItem(other, item)) === index)
+        .map((item) => ({ model: item.model, path: item.path, entityId: item.entity })),
+      force,
+    );
   }
 
   /** The group of a selected instance or one of its selected parents. */
@@ -2859,9 +2895,7 @@ export class Viewer implements ModelHost, SectionHost {
           }
         }
         const s = this.styles.resolve({ model, path: node.path });
-        const selectedFaces = this.measureTool.on
-          ? []
-          : this.selectedEntities(model, node.path, 'Face');
+        const selectedFaces = this.selectedEntities(model, node.path, 'Face');
         const faceIds = new Set([
           ...this.styles
             .entityTargetsAt(model, node.path)
@@ -2932,18 +2966,16 @@ export class Viewer implements ModelHost, SectionHost {
           ...(state?.points ?? []).map((point) => point.id),
         ]);
         const selected = new Set([
-          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Edge')),
-          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Mark')),
-          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Vertex')),
+          ...this.selectedEntities(model, node.path, 'Edge'),
+          ...this.selectedEntities(model, node.path, 'Mark'),
+          ...this.selectedEntities(model, node.path, 'Vertex'),
         ]);
         const styled = this.styles.entityTargetsAt(model, node.path).flatMap((t) => t.entity ?? []);
         const mixed = state?.faces.size && (s.color || own) ? free : [];
         for (const id of new Set([...styled, ...selected, ...mixed, ...faceEdges.keys()])) {
           if (!id.startsWith('Edge') && !id.startsWith('Mark') && !free.has(id)) continue;
           const e = this.styles.resolve({ model, path: node.path, entity: id });
-          const colour = this.measureTool.on
-            ? undefined
-            : this.groupFor({ model, path: node.path, entity: id });
+          const colour = this.groupFor({ model, path: node.path, entity: id });
           const boundary = faceEdges.get(id)?.style;
           const direct = this.styles.own({ model, path: node.path, entity: id });
           const color = colour
@@ -2995,23 +3027,22 @@ export class Viewer implements ModelHost, SectionHost {
           faces,
           contours,
           edges: [...groups.values()],
-          selectedOutline: !this.measureTool.on && !!this.outlineGroup(model, node.path),
+          selectedOutline: !!this.outlineGroup(model, node.path),
           render: {
             blendMode: s.blendMode,
             depthMode: s.depthMode,
             side: s.side,
             computedMaterial: s.computedMaterial,
-            outline:
-              !this.measureTool.on && this.outlineGroup(model, node.path)
-                ? this.options.selectedColors[this.outlineGroup(model, node.path) as GroupColour]
-                  ? this.selectedColorOf(
-                      this.outlineGroup(model, node.path) as GroupColour,
-                      this.options,
-                    )
-                  : this.highlightOf(this.outlineGroup(model, node.path) as GroupColour)
-                : s.outline === 'none'
-                  ? null
-                  : s.outline,
+            outline: this.outlineGroup(model, node.path)
+              ? this.options.selectedColors[this.outlineGroup(model, node.path) as GroupColour]
+                ? this.selectedColorOf(
+                    this.outlineGroup(model, node.path) as GroupColour,
+                    this.options,
+                  )
+                : this.highlightOf(this.outlineGroup(model, node.path) as GroupColour)
+              : s.outline === 'none'
+                ? null
+                : s.outline,
             outlineDepth: s.outlineDepth,
             thickness: s.thickness,
             thicknessColors: s.computedMaterialColors,
@@ -3503,9 +3534,12 @@ export class Viewer implements ModelHost, SectionHost {
           }),
         );
       }
+      const previousSelection = this.selected;
       this.pruneSelection(event.model);
       this.treeState.remap(event.model, event.paths);
       this.placeAll(event.model);
+      if (this.selected === previousSelection && this.selected.some((i) => i.model === event.model))
+        this.updateMeasureSelection(true);
       this.restyle(event.model);
       // The slider hides every model it does not draw, so a new or changed tree is painted again.
       this.revisionQueuePaint?.();
@@ -3520,7 +3554,10 @@ export class Viewer implements ModelHost, SectionHost {
     this.port.applyChanges(changes);
     this.bodiesOf(event.model).add(changes.body);
     this.dropGoneStyles(event.model, changes.body, gone);
+    const previousSelection = this.selected;
     this.pruneSelection(event.model);
+    if (this.selected === previousSelection && this.selected.some((i) => i.model === event.model))
+      this.updateMeasureSelection(true);
     this.restyle(event.model);
     this.fitWhileUntouched();
   }
@@ -3968,7 +4005,7 @@ export class Viewer implements ModelHost, SectionHost {
     altKey: boolean;
     metaKey: boolean;
   }): boolean {
-    if (!this.options.selectOnClick || this.referenceTool.on || this.measureTool.on) return false;
+    if (!this.options.selectOnClick || this.referenceTool.on) return false;
     return (
       matchBinding(this.bindings.effectiveBindings, {
         device: input.device,
@@ -4082,8 +4119,7 @@ export class Viewer implements ModelHost, SectionHost {
     this.port.animate(() => {
       this.boxFrame = false;
       const box = this.boxDrag;
-      if (!box?.active || this.disposed || this.referenceTool.on || this.measureTool.on)
-        return false;
+      if (!box?.active || this.disposed || this.referenceTool.on) return false;
       this.sendStyles();
       const state = cameraState(this.camera);
       const screen = this.screenBox(box);
@@ -4134,9 +4170,10 @@ export class Viewer implements ModelHost, SectionHost {
       this.boxDrag = null;
       return;
     }
-    if (select && input && !this.referenceTool.on && !this.measureTool.on)
+    if (select && input && !this.referenceTool.on)
       this.boundAction({ action: 'selectBox', mode: box.add ? 'add' : 'replaceGroup' }, input);
     this.boxDrag = null;
+    if (this.measureTool.on) this.inputRouter?.cancelPending();
     this.port.setSelectionBox(null);
     this.port.setBoxPreview(null, this.highlightOf(this.selectionGroup));
   }
@@ -4231,9 +4268,8 @@ export class Viewer implements ModelHost, SectionHost {
     }
     // Lost mouse or pen capture ends any eased camera drag; a remaining touch may continue.
     if (input.type === 'pointercancel' && input.device !== 'touch') this.navigation.stop();
-    if (!this.referenceTool.on && !this.measureTool.on) this.boxInput(input);
+    if (!this.referenceTool.on) this.boxInput(input);
     else if (this.boxDrag) this.endBox(false);
-    if (this.measureTool.on) return consumed(false);
     if (this.referenceTool.on) {
       if (input.type === 'blur') {
         this.referenceTool.preview(

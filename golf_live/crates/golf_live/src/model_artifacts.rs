@@ -277,6 +277,8 @@ pub(crate) struct Catalog {
 
 #[derive(Serialize)]
 struct Model {
+    #[serde(skip)]
+    name: String,
     fingerprint: String,
     geometry: String,
     #[serde(skip)]
@@ -957,7 +959,10 @@ impl Model {
         let invalid = |error: anyhow::Error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Cannot export saved model geometry. Run golf build again. {error:#}"),
+                format!(
+                    "Cannot export saved model '{}' geometry. {error:#}",
+                    self.name
+                ),
             )
         };
         let (file, sha256) = match STORE.transfer(&self.fingerprint, max_bytes, || {
@@ -1125,6 +1130,7 @@ impl Catalog {
                 Ok(Some((
                     folder,
                     Model {
+                        name: entry.clone(),
                         fingerprint: manifest.fingerprint,
                         geometry,
                         payload,
@@ -1604,7 +1610,12 @@ output='output/future'"
             .geometry(&url[1..])
             .expect_err("check the full pickle digest");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("Corrupt Golf model payload"));
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot export saved model 'stand' geometry. Corrupt Golf model payload"),
+            "{error}"
+        );
 
         drop(catalog);
         fixture::save(&model, &group, b"private metadata");

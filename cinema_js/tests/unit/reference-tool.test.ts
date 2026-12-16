@@ -332,7 +332,7 @@ test('click places a point on the face', async () => {
   viewer.dispose();
 });
 
-test('measure and references exclude each other without changing the saved selection', async () => {
+test('measure and references exclude each other while retaining shared selection colours', async () => {
   const { viewer, renderer, click } = await setup();
   viewer.referenceTool.on = false;
   click();
@@ -353,13 +353,14 @@ test('measure and references exclude each other without changing the saved selec
     'measure mode still draws face styles',
   );
   assert.ok(
-    rows.flatMap((row) => row.faces).every((face) => face.style.color !== groupHex('orange')),
+    rows.flatMap((row) => row.faces).some((face) => face.style.color === groupHex('orange')),
   );
   click(220);
   assert.equal(viewer.selection.length, 1);
+  const measuredSelection = viewer.selection[0];
   viewer.referenceTool.on = true;
   assert.equal(viewer.measureTool.on, false);
-  assert.equal(viewer.selection.length, 1);
+  assert.deepEqual(viewer.selection[0], measuredSelection);
   await new Promise<void>((resolve) => queueMicrotask(resolve));
   const restored = renderer.of('setStyles').at(-1)?.[2] as typeof rows;
   assert.ok(restored[0].faces.some((face) => face.style.color === groupHex('orange')));

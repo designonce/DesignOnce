@@ -27,7 +27,43 @@ use crate::Score;
 use crate::ScoreError;
 use crate::Snapshot;
 
-pub const REPORT_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 2;
+
+fn pair_limits(work: golf_ops::MatchWork) -> BTreeSet<&'static str> {
+    [
+        (
+            work.pairs_limited,
+            "configuration.pair.max_pairs (--pair-options)",
+        ),
+        (
+            work.proposals_limited,
+            "configuration.pair.max_proposals (--pair-options)",
+        ),
+        (
+            work.votes_limited,
+            "configuration.pair.max_vote_checks (--pair-options)",
+        ),
+        (
+            work.identity_limited,
+            "configuration.pair.max_identity_checks (--pair-options)",
+        ),
+        (
+            work.frames_limited,
+            "configuration.pair.max_frame_checks (--pair-options)",
+        ),
+        (
+            work.witnesses_limited,
+            "configuration.pair.max_witness_checks (--pair-options)",
+        ),
+        (
+            work.verification_limited,
+            "configuration.pair.max_verifications (--pair-options)",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(limited, name)| limited.then_some(name))
+    .collect()
+}
 /// Minimum whole-edge and face overlap on each applicable operand for geometry admission.
 const GEOMETRY_FLOOR: f64 = 0.2;
 /// Minimum common-frame envelope similarity for version-stripped name admission.
@@ -154,6 +190,7 @@ pub struct CandidateEvidence {
     pub alignment_alternatives: usize,
     pub underconstrained: bool,
     pub reasons: BTreeSet<ReviewReason>,
+    pub truncated_by: BTreeSet<&'static str>,
     pub error: Option<String>,
 }
 
@@ -194,6 +231,7 @@ pub struct DefinitionDecision {
     pub alternatives_omitted: usize,
     pub score_gap: Option<f64>,
     pub reasons: BTreeSet<ReviewReason>,
+    pub truncated_by: BTreeSet<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -509,6 +547,20 @@ pub(crate) fn outcome(
             .iter()
             .flat_map(|c| c.reasons.iter().copied())
             .collect::<BTreeSet<_>>();
+        let mut truncated_by = visible_pairs
+            .iter()
+            .filter(|pair| pair.new == b)
+            .flat_map(|pair| {
+                let mut limits = pair
+                    .comparison
+                    .as_ref()
+                    .map_or_else(BTreeSet::new, |c| pair_limits(c.work));
+                if pair.context_limited {
+                    limits.insert("configuration.max_context_checks (--max-context-checks)");
+                }
+                limits
+            })
+            .collect::<BTreeSet<_>>();
         let competing = original.is_some_and(|c| {
             preferences.get(&c.old.ordinal).copied().unwrap_or_default() > 1
                 || (!olds.is_empty() && !olds.contains(&c.old.ordinal))
@@ -531,10 +583,21 @@ pub(crate) fn outcome(
         if geometry_unavailable && chosen.is_empty() {
             reasons.insert(ReviewReason::GeometryUnavailable);
         }
-        let row_limited =
-            report.retrieval.get(b).is_some_and(|r| r.limited) || deferred_rows.contains(&b);
+        let not_compared = visible_pairs
+            .iter()
+            .any(|pair| pair.new == b && pair.comparison.is_none() && pair.error.is_none());
+        let row_limited = report.retrieval.get(b).is_some_and(|r| r.limited)
+            || deferred_rows.contains(&b)
+            || (not_compared && (report.work.pairs_limited || report.work.classifications_limited));
         if row_limited && !clarified {
             reasons.insert(ReviewReason::TruncatedSearch);
+            truncated_by.extend(report.retrieval[b].truncated_by.iter().copied());
+            if not_compared && report.work.pairs_limited {
+                truncated_by.insert("configuration.max_part_pairs (--max-part-pairs)");
+            }
+            if not_compared && report.work.classifications_limited {
+                truncated_by.insert("configuration.max_classifications (--max-classifications)");
+            }
         }
         if old.manifest().incomplete || new.manifest().incomplete {
             reasons.insert(ReviewReason::ImportIncomplete);
@@ -620,6 +683,7 @@ pub(crate) fn outcome(
             alternatives,
             score_gap,
             reasons,
+            truncated_by,
         });
     }
     let groups = crate::groups::analyze(
@@ -651,6 +715,8 @@ pub(crate) fn outcome(
                 }
                 if group.limited {
                     row.reasons.insert(ReviewReason::TruncatedSearch);
+                    row.truncated_by
+                        .insert("configuration.max_group_checks (--max-group-checks)");
                 }
             }
         }
@@ -784,7 +850,11 @@ fn candidate(
             GeometryChange::NotCompared
         }
     };
-    if pair.comparison.as_ref().is_some_and(|c| c.work.exhausted()) {
+    let mut truncated_by = pair
+        .comparison
+        .as_ref()
+        .map_or_else(BTreeSet::new, |c| pair_limits(c.work));
+    if !truncated_by.is_empty() {
         reasons.insert(ReviewReason::TruncatedSearch);
     }
     let missing = Evidence::Unavailable(match geometry {
@@ -830,6 +900,7 @@ fn candidate(
     ])?;
     if pair.context_limited {
         reasons.insert(ReviewReason::TruncatedSearch);
+        truncated_by.insert("configuration.max_context_checks (--max-context-checks)");
     }
     let geometry_viable = alignment.is_some_and(ordinary_geometry);
     let similarity = || {
@@ -875,6 +946,7 @@ fn candidate(
             .map_or(0, |c| c.alignments.len().saturating_sub(1)),
         underconstrained: alignment.is_some_and(|a| a.underconstrained),
         reasons,
+        truncated_by,
         error: pair.error.clone(),
     })
 }

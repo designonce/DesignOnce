@@ -1321,7 +1321,7 @@ def analyse(before, after):
                 '\n[tool.golf.models.old-arm]\nentry="original:build"\n'
                 '[tool.golf.models.new-arm]\nentry="revised:build"\n'
                 '[tool.golf.analyses.arm-change]\nentry="arm_change:analyse"\n'
-                'inputs={before="old-arm", after="new-arm"}\nparams={show_housing=true}\n'
+                'inputs={before="old-arm", after="new-arm"}\nparams={selected_part="Housing"}\n'
                 '[tool.golf.analyses.explain]\nentry="check_explanations:analyse"\n'
                 'inputs={before="old-arm", after="new-arm"}\n'
             )

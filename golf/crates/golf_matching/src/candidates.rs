@@ -91,6 +91,7 @@ struct MemberRequest<'a> {
 pub(crate) struct Selection {
     pub pairs: Vec<(usize, usize, Vec<CandidateRoute>)>,
     pub limited: Vec<bool>,
+    pub limits: Vec<BTreeSet<&'static str>>,
     pub deferred: Vec<DeferredCandidates>,
     pub deferred_omitted: usize,
     pub name_group_counts: Vec<[usize; 2]>,
@@ -101,10 +102,27 @@ struct Retained<'index> {
     order: Vec<(usize, usize)>,
     groups: BTreeMap<(usize, usize), BTreeSet<usize>>,
     limited: Vec<bool>,
+    limits: Vec<BTreeSet<&'static str>>,
     scopes: BTreeMap<(usize, usize), &'index DefinitionSet>,
 }
 
 impl<'index> Retained<'index> {
+    fn limit(&mut self, b: usize, name: &'static str) {
+        self.limited[b] = true;
+        self.limits[b].insert(name);
+    }
+
+    fn exhausted(&mut self, b: usize, options: GeometryOptions, work: &GeometryWork) -> bool {
+        if work.posting_visits == options.max_posting_visits {
+            self.limit(b, "configuration.max_posting_visits (--max-posting-visits)");
+        }
+        if self.pairs.len() == options.max_candidates {
+            self.limit(b, "configuration.max_candidates (--max-candidates)");
+        }
+        work.posting_visits == options.max_posting_visits
+            || self.pairs.len() == options.max_candidates
+    }
+
     fn add(
         &mut self,
         a: usize,
@@ -118,7 +136,7 @@ impl<'index> Retained<'index> {
         }
         if !self.pairs.contains_key(&(a, b)) {
             if self.pairs.len() == search.options.max_candidates {
-                self.limited[b] = true;
+                self.limit(b, "configuration.max_candidates (--max-candidates)");
                 return false;
             }
             self.order.push((a, b));
@@ -268,6 +286,7 @@ impl DefinitionIndex {
             order: Vec::new(),
             groups: BTreeMap::new(),
             limited: vec![false; search.new_groups.len()],
+            limits: vec![BTreeSet::new(); search.new_groups.len()],
             scopes: BTreeMap::new(),
         };
         for &(a, b) in search.constraints.definition_pairs() {
@@ -326,7 +345,10 @@ impl DefinitionIndex {
                         work.posting_visits += hits.visits;
                         hits
                     });
-                    retained.limited[b] |= hits.limited;
+                    if hits.limited {
+                        retained
+                            .limit(b, "configuration.max_posting_visits (--max-posting-visits)");
+                    }
                     let feature_limit = if limit == 1 { 1 } else { limit - 1 };
                     let mut selected = Vec::new();
                     for &id in &hits.ranked {
@@ -334,7 +356,10 @@ impl DefinitionIndex {
                             break;
                         }
                         if work.posting_visits == search.options.max_posting_visits {
-                            retained.limited[b] = true;
+                            retained.limit(
+                                b,
+                                "configuration.max_posting_visits (--max-posting-visits)",
+                            );
                             break;
                         }
                         work.posting_visits += 1;
@@ -382,7 +407,12 @@ impl DefinitionIndex {
                                 },
                             );
                             work.posting_visits = search.options.max_posting_visits - remaining;
-                            retained.limited[b] |= found.limited;
+                            if found.limited {
+                                retained.limit(
+                                    b,
+                                    "configuration.max_posting_visits (--max-posting-visits)",
+                                );
+                            }
                             if let Some(ordinal) = found.ordinal {
                                 let candidate = (found.distance, ordinal);
                                 if best.is_none_or(|best| candidate < best) {
@@ -413,7 +443,10 @@ impl DefinitionIndex {
                             break;
                         }
                         if work.posting_visits == search.options.max_posting_visits {
-                            retained.limited[b] = true;
+                            retained.limit(
+                                b,
+                                "configuration.max_posting_visits (--max-posting-visits)",
+                            );
                             break;
                         }
                         work.posting_visits += 1;
@@ -425,7 +458,12 @@ impl DefinitionIndex {
                 };
                 name_group_counts[b][0] += sets.len();
                 name_group_counts[b][1] += sets.len() - selected.len();
-                retained.limited[b] |= selected.len() < sets.len();
+                if selected.len() < sets.len() {
+                    retained.limit(
+                        b,
+                        "configuration.max_geometry_groups (--max-geometry-groups)",
+                    );
+                }
                 for (group, set) in selected {
                     self.members(
                         &search,
@@ -439,10 +477,7 @@ impl DefinitionIndex {
                         &mut retained,
                         &mut fetch,
                     );
-                    if work.posting_visits == search.options.max_posting_visits
-                        || retained.pairs.len() == search.options.max_candidates
-                    {
-                        retained.limited[b] = true;
+                    if retained.exhausted(b, search.options, work) {
                         break;
                     }
                 }
@@ -460,10 +495,10 @@ impl DefinitionIndex {
             if search.options.exhaustive_pair_limit > 0 {
                 let mut complete = true;
                 for (a, &group) in self.old_groups.iter().enumerate() {
-                    if work.posting_visits == search.options.max_posting_visits
-                        || retained.pairs.len() == search.options.max_candidates
-                    {
-                        retained.limited[b..].fill(true);
+                    if retained.exhausted(b, search.options, work) {
+                        for later in b + 1..retained.limited.len() {
+                            retained.exhausted(later, search.options, work);
+                        }
                         complete = false;
                         break;
                     }
@@ -484,8 +519,15 @@ impl DefinitionIndex {
                 work.posting_visits += hits.visits;
                 hits
             });
-            retained.limited[b] |=
-                hits.limited || hits.ranked.len() > search.options.max_geometry_groups;
+            if hits.limited {
+                retained.limit(b, "configuration.max_posting_visits (--max-posting-visits)");
+            }
+            if hits.ranked.len() > search.options.max_geometry_groups {
+                retained.limit(
+                    b,
+                    "configuration.max_geometry_groups (--max-geometry-groups)",
+                );
+            }
             for &old in hits.ranked.iter().take(search.options.max_geometry_groups) {
                 let group = self.geometry_ids[old];
                 if let Some(set) = self.groups.get(&group) {
@@ -502,10 +544,7 @@ impl DefinitionIndex {
                         &mut fetch,
                     );
                 }
-                if work.posting_visits == search.options.max_posting_visits
-                    || retained.pairs.len() == search.options.max_candidates
-                {
-                    retained.limited[b] = true;
+                if retained.exhausted(b, search.options, work) {
                     break;
                 }
             }
@@ -516,6 +555,7 @@ impl DefinitionIndex {
             .filter(|(_, complete)| **complete)
             .for_each(|(b, _)| {
                 retained.limited[b] = false;
+                retained.limits[b].clear();
                 name_group_counts[b][1] = 0;
             });
         let mut deferred = Vec::new();
@@ -549,6 +589,29 @@ impl DefinitionIndex {
                 retained_members,
             });
         }
+        let limits = retained
+            .limited
+            .iter()
+            .enumerate()
+            .map(|(b, &limited)| {
+                let mut limits = retained.limits[b].clone();
+                if limited
+                    && retained.scopes.iter().any(|(&(new, group), set)| {
+                        new == b
+                            && set.definitions.len() > search.options.max_group_members
+                            && retained.groups.get(&(b, group)).map_or(0, |members| {
+                                members
+                                    .iter()
+                                    .filter(|member| set.definitions.binary_search(member).is_ok())
+                                    .count()
+                            }) < set.definitions.len()
+                    })
+                {
+                    limits.insert("configuration.max_group_members (--max-group-members)");
+                }
+                limits
+            })
+            .collect();
         let pairs = retained
             .order
             .into_iter()
@@ -562,6 +625,7 @@ impl DefinitionIndex {
         Selection {
             pairs,
             limited: retained.limited,
+            limits,
             deferred,
             deferred_omitted,
             name_group_counts,
@@ -587,11 +651,12 @@ impl DefinitionIndex {
             route,
         } = request;
         if search.options.max_group_members == 0 {
+            retained.limit(b, "configuration.max_group_members (--max-group-members)");
             retained.note(b, group, set);
             return;
         }
         if work.posting_visits == search.options.max_posting_visits {
-            retained.limited[b] = true;
+            retained.limit(b, "configuration.max_posting_visits (--max-posting-visits)");
             retained.note(b, group, set);
             return;
         }
@@ -599,7 +664,7 @@ impl DefinitionIndex {
         if set.definitions.len() <= search.options.max_group_members {
             for &a in &set.definitions {
                 if work.posting_visits == search.options.max_posting_visits {
-                    retained.limited[b] = true;
+                    retained.limit(b, "configuration.max_posting_visits (--max-posting-visits)");
                     break;
                 }
                 work.posting_visits += 1;
@@ -682,7 +747,12 @@ impl DefinitionIndex {
                                 ),
                             };
                             work.posting_visits = search.options.max_posting_visits - remaining;
-                            retained.limited[b] |= nearest.limited;
+                            if nearest.limited {
+                                retained.limit(
+                                    b,
+                                    "configuration.max_posting_visits (--max-posting-visits)",
+                                );
+                            }
                             if let Some(ordinal) = nearest.ordinal {
                                 best = Some((nearest.distance, ordinal));
                             }
@@ -708,9 +778,7 @@ impl DefinitionIndex {
                     };
                     chosen.insert(a);
                     retained.add(a, b, route, search, group);
-                    if work.posting_visits == search.options.max_posting_visits
-                        || retained.pairs.len() == search.options.max_candidates
-                    {
+                    if retained.exhausted(b, search.options, work) {
                         break;
                     }
                 }
@@ -718,7 +786,8 @@ impl DefinitionIndex {
             if chosen.is_empty() {
                 for &a in &set.definitions {
                     if work.posting_visits == search.options.max_posting_visits {
-                        retained.limited[b] = true;
+                        retained
+                            .limit(b, "configuration.max_posting_visits (--max-posting-visits)");
                         break;
                     }
                     work.posting_visits += 1;

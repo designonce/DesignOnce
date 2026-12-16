@@ -1187,6 +1187,11 @@ fn context_values_share_one_occurrence_pair_and_respect_zero_context_budget() {
     assert_eq!(report.work.context_checks, 0);
     assert!(report.work.context_limited);
     assert!(report.effective.candidates[0].context.is_none());
+    assert!(
+        report.effective.definitions[0]
+            .truncated_by
+            .contains("configuration.max_context_checks (--max-context-checks)")
+    );
 }
 
 #[test]
@@ -1396,6 +1401,55 @@ fn zero_occurrence_budget_keeps_explicit_identity_with_unknown_movement() {
     );
     assert_eq!(report.work.occurrence_checks, 0);
     assert!(report.work.occurrences_limited);
+    assert_eq!(
+        report.effective.occurrences[0].truncated_by,
+        ["configuration.max_occurrence_checks (--max-occurrence-checks)"].into()
+    );
+
+    let mut expanded = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_occurrence_checks: 10,
+            ..GeometryOptions::default()
+        },
+    )
+    .expect("expanded occurrence budget");
+    let complete = expanded
+        .report(&input, ReportOptions::default())
+        .expect("completed movement");
+    assert!(complete.effective.occurrences[0].truncated_by.is_empty());
+}
+
+#[test]
+fn indexed_occurrence_choice_names_its_check_budget() {
+    use golf_spaces::Isometry3;
+    let part = Arc::new(golf_ops::cuboid(2., 3., 4.).expect("box").0);
+    let old = placed_snapshot(
+        0,
+        &[(
+            part.clone(),
+            vec![Isometry3::translation(10., 0., 0.), Isometry3::IDENTITY],
+        )],
+    );
+    let new = placed_snapshot(1, &[(part, vec![Isometry3::IDENTITY])]);
+    let mut matcher = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_occurrence_checks: 1,
+            ..GeometryOptions::default()
+        },
+    )
+    .expect("indexed matcher");
+    let report = matcher
+        .report(&corrections(&old, &new, vec![]), ReportOptions::default())
+        .expect("indexed choice");
+    assert!(
+        report.effective.occurrences[0]
+            .truncated_by
+            .contains("configuration.max_occurrence_checks (--max-occurrence-checks)")
+    );
 }
 
 #[test]
@@ -1649,6 +1703,83 @@ fn unrelated_global_limits_do_not_make_a_completed_definition_provisional() {
 }
 
 #[test]
+fn retrieval_names_the_geometry_group_limit_and_clears_when_raised() {
+    let old = box_snapshot(0, &[(2., 3., 4.), (2., 3., 5.), (2., 3., 6.)]);
+    let new = box_snapshot(1, &[(2., 3., 4.)]);
+    let input = corrections(&old, &new, vec![]);
+    let mut limited = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_geometry_groups: 1,
+            ..GeometryOptions::default()
+        },
+    )
+    .expect("limited matcher");
+    let report = limited
+        .report(&input, ReportOptions::default())
+        .expect("limited report");
+    assert!(
+        report.retrieval[0]
+            .truncated_by
+            .contains("configuration.max_geometry_groups (--max-geometry-groups)")
+    );
+
+    let mut expanded = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_geometry_groups: 3,
+            ..GeometryOptions::default()
+        },
+    )
+    .expect("expanded matcher");
+    let report = expanded
+        .report(&input, ReportOptions::default())
+        .expect("expanded report");
+    assert!(
+        !report.retrieval[0]
+            .truncated_by
+            .contains("configuration.max_geometry_groups (--max-geometry-groups)")
+    );
+}
+
+#[test]
+fn retrieval_limits_belong_to_the_row_that_exhausted_them() {
+    let old = box_snapshot(0, &[(2., 3., 4.)]);
+    let first = box_snapshot(1, &[(2., 3., 4.)]);
+    let new = box_snapshot(2, &[(2., 3., 4.), (5., 6., 7.)]);
+    let options = GeometryOptions {
+        max_group_members: 0,
+        ..GeometryOptions::default()
+    };
+    let mut baseline = AssemblyMatcher::new(&old, &first, options).expect("baseline matcher");
+    let first_report = baseline
+        .report(&corrections(&old, &first, vec![]), ReportOptions::default())
+        .expect("first row retrieval");
+    let mut matcher = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_posting_visits: first_report.work.posting_visits + 1,
+            ..options
+        },
+    )
+    .expect("two-row matcher");
+    let report = matcher
+        .report(&corrections(&old, &new, vec![]), ReportOptions::default())
+        .expect("two-row retrieval");
+    assert_eq!(
+        report.retrieval[0].truncated_by,
+        ["configuration.max_group_members (--max-group-members)"].into()
+    );
+    assert_eq!(
+        report.retrieval[1].truncated_by,
+        ["configuration.max_posting_visits (--max-posting-visits)"].into()
+    );
+}
+
+#[test]
 fn group_limits_leave_compact_deferrals_and_nominations_bypass_shortlists() {
     let sizes = vec![(2., 3., 4.); 12];
     let old = box_snapshot(0, &sizes);
@@ -1667,6 +1798,11 @@ fn group_limits_leave_compact_deferrals_and_nominations_bypass_shortlists() {
     assert_eq!(report.work.definition_pairs, 0);
     assert_eq!(report.deferred_candidates.len(), 0);
     assert_eq!(report.deferred_candidate_details_omitted, 1);
+    assert!(
+        report.effective.definitions[0]
+            .truncated_by
+            .contains("configuration.max_group_members (--max-group-members)")
+    );
     assert_eq!(
         report.effective.definitions[0].status,
         DefinitionStatus::Unresolved
@@ -1886,17 +2022,24 @@ fn group_work_and_nested_details_have_independent_limits() {
 fn bounded_reference_retrieval_checks_pairs_without_feature_overlap() {
     let old = box_snapshot(0, &[(2., 3., 4.), (11., 13., 17.)]);
     let new = box_snapshot(1, &[(19., 23., 29.)]);
+    let error = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            exhaustive_pair_limit: 1,
+            ..GeometryOptions::default()
+        },
+    )
+    .err()
+    .expect("low exhaustive limit fails");
     assert!(matches!(
-        AssemblyMatcher::new(
-            &old,
-            &new,
-            GeometryOptions {
-                exhaustive_pair_limit: 1,
-                ..GeometryOptions::default()
-            }
-        ),
-        Err(CompareError::ReferenceLimit { pairs: 2, limit: 1 })
+        error,
+        CompareError::ReferenceLimit { pairs: 2, limit: 1 }
     ));
+    assert_eq!(
+        error.to_string(),
+        "exhaustive pair limit 1 is too low: requires 2 pairs; raise --exhaustive-pair-limit to at least 2"
+    );
     let mut matcher = AssemblyMatcher::new(
         &old,
         &new,
@@ -2300,7 +2443,106 @@ fn complete_reference_retrieval_clears_recovered_group_deferrals() {
 }
 
 #[test]
-fn indexed_context_discloses_untested_occurrence_pairs_without_a_proven_optimum() {
+fn pair_truncation_names_the_pair_option_and_clears_when_raised() {
+    let old = box_snapshot(0, &[(2., 3., 4.)]);
+    let new = box_snapshot(1, &[(2., 3., 4.)]);
+    let input = corrections(&old, &new, vec![]);
+    let constraints = input.validate(&old, &new).expect("empty corrections");
+    let mut matcher =
+        AssemblyMatcher::new(&old, &new, GeometryOptions::default()).expect("matcher");
+    let mut geometry = matcher.geometry(&input).expect("geometry");
+    let comparison = geometry.pairs[0]
+        .comparison
+        .as_mut()
+        .expect("pair compared");
+    comparison.work.pairs_limited = true;
+    let limited = crate::report::outcome(
+        &old,
+        &new,
+        &geometry,
+        &constraints,
+        ReportOptions::default(),
+        false,
+        &mut 1000,
+    )
+    .expect("limited outcome");
+    assert!(
+        limited.definitions[0]
+            .truncated_by
+            .contains("configuration.pair.max_pairs (--pair-options)")
+    );
+    assert!(!geometry.work.context_limited);
+
+    geometry.pairs[0]
+        .comparison
+        .as_mut()
+        .expect("pair compared")
+        .work
+        .pairs_limited = false;
+    let complete = crate::report::outcome(
+        &old,
+        &new,
+        &geometry,
+        &constraints,
+        ReportOptions::default(),
+        false,
+        &mut 1000,
+    )
+    .expect("complete outcome");
+    assert!(
+        !complete.definitions[0]
+            .truncated_by
+            .contains("configuration.pair.max_pairs (--pair-options)")
+    );
+}
+
+#[test]
+fn missing_comparison_names_classification_budget_without_retrieval_truncation() {
+    let old = box_snapshot(0, &[(2., 3., 4.)]);
+    let new = box_snapshot(1, &[(2., 3., 4.)]);
+    let input = corrections(&old, &new, vec![]);
+    let mut matcher =
+        AssemblyMatcher::new(&old, &new, GeometryOptions::default()).expect("matcher");
+    let mut geometry = matcher.geometry(&input).expect("geometry");
+    assert!(!geometry.retrieval[0].limited);
+    geometry.pairs[0].comparison = None;
+    geometry.work.classifications_limited = true;
+    let limited = crate::report::outcome(
+        &old,
+        &new,
+        &geometry,
+        &geometry.constraints,
+        ReportOptions::default(),
+        false,
+        &mut 1000,
+    )
+    .expect("limited outcome");
+    assert!(
+        limited.definitions[0]
+            .reasons
+            .contains(&ReviewReason::TruncatedSearch)
+    );
+    assert_eq!(
+        limited.definitions[0].truncated_by,
+        ["configuration.max_classifications (--max-classifications)"].into()
+    );
+
+    geometry.work.classifications_limited = false;
+    let complete = crate::report::outcome(
+        &old,
+        &new,
+        &geometry,
+        &geometry.constraints,
+        ReportOptions::default(),
+        false,
+        &mut 1000,
+    )
+    .expect("unlimited outcome");
+    assert!(complete.definitions[0].truncated_by.is_empty());
+}
+
+#[test]
+fn indexed_context_does_not_exhaust_the_budget_when_it_skips_distant_occurrences() {
     use golf_spaces::Isometry3;
     let part = Arc::new(golf_ops::cuboid(2., 3., 4.).expect("part").0);
     let old = placed_snapshot(
@@ -2319,9 +2561,9 @@ fn indexed_context_discloses_untested_occurrence_pairs_without_a_proven_optimum(
     let context = report.pairs[0].context.as_ref().expect("selected context");
     assert_eq!(context.occurrences, [1, 0]);
     assert_eq!(context.evidence[0], Evidence::Available(1.));
-    assert!(context.limited);
+    assert!(!context.limited);
     assert!(report.work.context_checks < GeometryOptions::default().max_context_checks);
-    assert!(report.work.context_limited);
+    assert!(!report.work.context_limited);
 }
 
 #[test]
@@ -2521,6 +2763,40 @@ fn occurrence_nomination_does_not_bypass_definition_admission() {
     );
     assert!(report.effective.occurrences[0].clarified);
     assert!(report.effective.occurrences[1].old.is_empty());
+}
+
+#[test]
+fn occurrence_group_check_limit_is_named_on_member_decisions() {
+    let old = snapshot(0, 1, 1);
+    let new = snapshot(1, 1, 2);
+    let input = corrections(
+        &old,
+        &new,
+        vec![Correction::Split {
+            old: occurrence(&old, 0),
+            new: vec![occurrence(&new, 0), occurrence(&new, 1)],
+        }],
+    );
+    let mut matcher = AssemblyMatcher::new(
+        &old,
+        &new,
+        GeometryOptions {
+            max_group_checks: 0,
+            ..GeometryOptions::default()
+        },
+    )
+    .expect("group limit matcher");
+    let report = matcher
+        .report(&input, ReportOptions::default())
+        .expect("limited occurrence group");
+    assert_eq!(
+        report.effective.occurrences[0].truncated_by,
+        ["configuration.max_group_checks (--max-group-checks)"].into()
+    );
+    assert_eq!(
+        report.effective.occurrences[1].truncated_by,
+        ["configuration.max_group_checks (--max-group-checks)"].into()
+    );
 }
 
 #[test]

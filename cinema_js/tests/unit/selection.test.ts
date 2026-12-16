@@ -918,6 +918,133 @@ test('fit keys consume only dispatched non-repeat commands', () => {
   }
 });
 
+test('inspection derives faces and edges from the same selected groups', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const instance = viewer.models[0].find('block') as Instance;
+    const face = instance.faces(instance.faceIds[0]);
+    const edge = instance.edges(instance.edgeIds[0]);
+    viewer.select(face);
+    viewer.select(edge, { add: true, group: 'green' });
+    viewer.select(face, { add: true, group: 'blue' });
+    const selection = renderer.of('setMeasureSelection').at(-1)?.[0] as Array<{
+      entityId?: string;
+    }>;
+    assert.deepEqual(
+      selection.map((item) => item.entityId),
+      [instance.faceIds[0], instance.edgeIds[0]],
+    );
+    viewer.measureTool.on = true;
+    assert.equal(viewer.selection.length, 3);
+    viewer.measureTool.on = false;
+    assert.equal(viewer.selection.length, 3);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('measure clicks use select-mode group actions for faces, misses and section caps', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    viewer.measureTool.on = true;
+    const click = (x: number, y: number, shiftKey = false) =>
+      renderer.send({
+        type: 'click',
+        id: 1,
+        device: 'mouse',
+        x,
+        y,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: 0,
+        shiftKey,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      }).consumed;
+    assert.equal(click(200, 150), true);
+    assert.equal(viewer.selection.length, 1);
+    assert.equal(click(0, 0, true), true);
+    assert.equal(viewer.selection.length, 1, 'Shift-click on empty space retains selection');
+    assert.equal(click(0, 0), true);
+    assert.equal(viewer.selection.length, 0, 'empty click clears the active group');
+    const instance = viewer.models[0].find('block') as Instance;
+    const section = viewer.addSection({ plane: [0, 0, 1, 1] });
+    const originalPick = renderer.pickAt;
+    renderer.pickAt = () => [];
+    (renderer as any).capAt = () => ({
+      section: 0,
+      model: instance.model.name,
+      path: instance.path,
+    });
+    assert.equal(click(200, 150), true);
+    assert.equal(viewer.selection.length, 1, 'cap is selectable in measure mode');
+    assert.match((renderer.of('setMeasureSelection').at(-1)?.[0] as any[])[0].entityId, /^Cap:/);
+    renderer.pickAt = originalPick;
+    section.remove();
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('measure refreshes selected geometry and placement even with unchanged selection IDs', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const instance = viewer.models[0].find('block') as Instance;
+    viewer.select(instance.faces(instance.faceIds[0]));
+    viewer.measureTool.on = true;
+    const before = renderer.of('setMeasureSelection').length;
+    await viewer.show(golf.Part.cuboid(10, 10, 3), 'block');
+    const changes = renderer.of('setMeasureSelection').slice(before);
+    assert.ok(
+      changes.some(([, force]) => force === true),
+      'body edit invalidates inspection',
+    );
+    assert.equal(viewer.selection.length, 1);
+    const placedBefore = renderer.of('setMeasureSelection').length;
+    await viewer.show(golf.Part.cuboid(10, 10, 3), 'block', {
+      at: [golf.Location.translation(0, 0, 5)],
+    });
+    assert.ok(
+      renderer.of('setMeasureSelection').length > placedBefore,
+      'tree placement refreshes inspection',
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('measure mode uses the same box selection and highlight as select mode', async () => {
+  const { viewer, renderer, drag } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    viewer.measureTool.on = true;
+    drag();
+    assert.ok(viewer.selection.length > 0);
+    const ids = () => viewer.selection.map((item) => ('ids' in item ? item.ids : []));
+    const selected = ids();
+    viewer.measureTool.on = false;
+    assert.deepEqual(ids(), selected);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    const rows = renderer.of('setStyles').at(-1)?.[2] as Array<{
+      faces: Array<{ style: { color: string } }>;
+    }>;
+    assert.ok(
+      rows.some((row) => row.faces.some((face) => face.style.color === groupHex('orange'))),
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
+
 test('box previews visible faces in the current group and clears on exit', async () => {
   const { viewer, renderer } = boxViewer();
   try {

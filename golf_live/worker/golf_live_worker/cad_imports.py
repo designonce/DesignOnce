@@ -47,6 +47,8 @@ def feature_definitions(assembly, whitelist=None, blacklist=None):
     for key, names in (("whitelist", whitelist), ("blacklist", blacklist)):
         if names is not None and (not isinstance(names, list) or not all(isinstance(n, str) for n in names)):
             raise ValueError(f"{key} must be a list of part names")
+    if whitelist is not None and blacklist is not None:
+        raise ValueError("whitelist and blacklist are mutually exclusive; remove whitelist to use blacklist")
     allowed = None if whitelist is None else set(whitelist)
     excluded = set(blacklist or ())
     selected = []

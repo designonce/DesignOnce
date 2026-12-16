@@ -220,14 +220,18 @@ position. See the [roller carriage example](reference/saved-models.md#mirror-the
 
 ## Imported geometry
 
-- For large STEP assemblies, limit feature detection in the generated target's `pyproject.toml`
-  entry with `params = { occlusion = false, whitelist = ["Bracket"] }`. Use exact definition names.
-  To discover names first, use `whitelist = []` and inspect the full assembly. Only searched parts
-  have report entries.
+- Generated STEP targets skip feature detection with
+  `params = { occlusion = false, whitelist = [] }`, so the first build imports the full assembly
+  promptly. Set `whitelist` to exact definition names to enable recognition. To search all except
+  named definitions, replace the generated params with
+  `params = { occlusion = false, blacklist = ["Controller board"] }` (remove `whitelist`). Only
+  searched parts have report entries; the default report is empty.
 
-- For STEP inputs, use `golf init model.step`. The generated model has `assembly` and `report`
-  fields. Use `model.assembly.iter_unique_parts()` for checks on definitions. Use
-  `model.report.for_part(part)` to read the saved findings for a definition. Use
+- For STEP inputs, use `golf init model.step`. The generated model has `assembly`, `report` and
+  `evidence` fields; pass the evidence to `compare_parts` for assembly comparisons. Use
+  `model.assembly.iter_unique_parts()` for checks on definitions. Before calling
+  `model.report.for_part(part)`, name that definition in `whitelist`, rebuild and check the saved
+  findings' coverage and currentness; unrecognised definitions raise `NotFoundError`. Use
   `model.assembly.iter_placed_parts()` and each occurrence's `location` for spatial checks. Review
   the import diagnostics. See
   [the STEP workflow](reference/workflow.md#use-features-from-a-step-import).

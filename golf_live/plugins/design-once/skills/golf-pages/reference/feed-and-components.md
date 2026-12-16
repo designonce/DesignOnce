@@ -222,9 +222,10 @@ not reference placement. The cursor previews the chosen kind. Escape ends a chai
 that choice. Axis and plane gizmos change their direction or position. Badges under the cube count
 each group and reference kind. Their X removes that kind and group. The faint bottom-left hint lists
 the current controls. A badge uses a colored edge instead of a color name. The badges hide while the
-inspection panel is open. The measure and reference tools turn each other off. Measurement keeps the
-selection for sharing but hides its model colors and hover. Clicks and box drags do not select while
-measuring. The hint lists the measure actions.
+inspection panel is open. The measure and reference tools turn each other off. Measurement uses the
+same shared selection, model colours, hover and outlines as select mode. Click, Shift-click and box
+drag select in the active group; the measure binding owns the click and then updates the selection,
+including clearing that group on a miss. The hint lists the measure actions.
 
 The project stage writes
 `{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.

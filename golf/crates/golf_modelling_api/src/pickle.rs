@@ -46,6 +46,18 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(magic: &[u8], bytes: &[u8])
     bitcode::deserialize(bytes).map_err(decode_error)
 }
 
+fn restore_geometry(geometry: Vec<PartGeometrySnapshot>) -> Result<Vec<golf_core::part::Part>> {
+    geometry
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let name = part.name().unwrap_or("unnamed part").to_owned();
+            part.restore()
+                .map_err(|error| decode_error(format!("definition {index} ({name}): {error}")))
+        })
+        .collect()
+}
+
 #[derive(Serialize, Deserialize)]
 struct PickledGroup {
     occurrences: crate::io::TreeIds,
@@ -119,9 +131,13 @@ impl PartDefinitions {
                     Entry::Occupied(kernel) => *kernel.get(),
                     Entry::Vacant(kernel) => {
                         let definition = self.geometry.len();
-                        self.geometry.push(
-                            PartGeometrySnapshot::capture(part.part()).map_err(encode_error)?,
-                        );
+                        self.geometry
+                            .push(PartGeometrySnapshot::capture(part.part()).map_err(|error| {
+                                encode_error(format!(
+                                    "definition {definition} ({}) cannot be saved: {error}",
+                                    part.name().unwrap_or("unnamed part")
+                                ))
+                            })?);
                         kernel.insert(definition);
                         definition
                     }
@@ -267,11 +283,7 @@ impl Group {
     /// or cannot be read.
     pub fn from_pickle_bytes(bytes: &[u8]) -> Result<RestoredGroup> {
         let snapshot: PickledGroup = decode(GROUP_PICKLE_HEADER, bytes)?;
-        let geometry = snapshot
-            .geometry
-            .into_iter()
-            .map(|part| part.restore().map_err(decode_error))
-            .collect::<Result<Vec<_>>>()?;
+        let geometry = restore_geometry(snapshot.geometry)?;
         let parts = snapshot
             .parts
             .into_iter()
@@ -348,11 +360,7 @@ impl AssemblyModel {
             .layout
             .validate(snapshot.parts.len())
             .map_err(decode_error)?;
-        let geometry = snapshot
-            .geometry
-            .into_iter()
-            .map(|part| part.restore().map_err(decode_error))
-            .collect::<Result<Vec<_>>>()?;
+        let geometry = restore_geometry(snapshot.geometry)?;
         let parts = snapshot
             .parts
             .into_iter()
@@ -368,6 +376,51 @@ impl AssemblyModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn damaged_geometry_error<T>(bytes: Vec<u8>, load: impl Fn(&[u8]) -> Result<T>) -> ModelError {
+        for offset in 0..bytes.len() {
+            for bit in 0..8 {
+                let mut damaged = bytes.clone();
+                damaged[offset] ^= 1 << bit;
+                if let Err(error) = load(&damaged)
+                    && error.kind == ErrorKind::Io
+                    && error.message.starts_with("definition 0 (damaged):")
+                {
+                    return error;
+                }
+            }
+        }
+        panic!("a bitcode-valid damaged geometry record")
+    }
+
+    #[test]
+    fn saved_geometry_errors_name_the_definition_in_groups_and_assemblies() -> Result<()> {
+        let mut part = Part::cuboid(2., 3., 4., None)?;
+        part.set_name("damaged")?;
+        let part = Arc::new(part);
+        let group = Group {
+            name: String::new(),
+            members: vec![Member::Part(part.clone())],
+        };
+        let model = AssemblyModel {
+            parts: vec![part],
+            layout: golf_transfer::AssemblyLayout {
+                assemblies: Vec::new(),
+                roots: Vec::new(),
+                occurrence_id: Default::default(),
+                name: "model".into(),
+            },
+        };
+
+        for error in [
+            damaged_geometry_error(group.pickle_bytes()?, Group::from_pickle_bytes),
+            damaged_geometry_error(model.pickle_bytes()?, AssemblyModel::from_pickle_bytes),
+        ] {
+            assert_eq!(error.kind, ErrorKind::Io);
+            assert!(error.message.starts_with("definition 0 (damaged):"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn group_pickle_rejects_unknown_version() -> Result<()> {

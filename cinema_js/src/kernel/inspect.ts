@@ -3,7 +3,7 @@
 
 // Measurements through golf's stateless query: of one selection, or between two
 // (`inspect`, behind `viewer.inspect`, in golf's millimetres and degrees), and golf's whole report on
-// picked faces (`inspectFaces`, for experiment-JS's measure tool, which reads angles in radians).
+// selected entities (`inspectFaces`, for the measure tool, which reads angles in radians).
 
 import { invalid, ViewerError } from '../core/errors.ts';
 import type { OccurrenceRef } from '../core/occurrence.ts';
@@ -13,8 +13,8 @@ import type { KernelHost } from './host.ts';
 /** Entities of one instance: its model, its path, and entity ids (none for the whole part). */
 export type SelectionRef = { model: string; path: string; ids: string[] };
 
-/** One face of an instance, for `inspectFaces`. */
-export type FaceRef = { model: string; path: string; faceId: string };
+/** One entity of an instance, or the whole part, for `inspectFaces`. */
+export type FaceRef = { model: string; path: string; entityId?: string };
 
 /** Where golf measured a value: in the world, and in the part's own space. */
 export interface InspectWitness {
@@ -91,7 +91,10 @@ export function inspect(
   return { values, report };
 }
 
-/** Measures picked faces for the measure tool, which reads angles in radians. */
+/**
+ * golf's whole report for selected entities, including parts: each one's shape and values,
+ * pairwise values, totals, and the points each value was measured at.
+ */
 export function inspectFaces(
   host: KernelHost,
   faces: FaceRef[],
@@ -117,7 +120,7 @@ export function inspectFaces(
       query.select({
         model: face.model,
         path: face.path,
-        ids: [face.faceId],
+        ids: face.entityId === undefined ? [] : [face.entityId],
       }),
     );
     const pairs = groups.length === 2 ? orderedPairs(groups[0], groups[1]) : undefined;

@@ -913,6 +913,7 @@ block.cut_all([pilot, entry])
 g.export_step_file(block, sys.argv[1])
 
 part = g.Part.cuboid(1, 2, 3)
+part.set_name("bracket")
 frame, sub = g.Assembly("frame"), g.Assembly("sub")
 sub.place(part)
 sub.place(part, "other", g.Location.translation(5, 0, 0))
@@ -940,7 +941,7 @@ Path(sys.argv[2]).write_bytes(data.replace(b"END-ISO-10303-21;", padding + b"END
     default, alternate = targets
     assert initialized["default"] == default
     assert len({target["entry"] for target in targets.values()}) == 2
-    assert all(target["params"] == {"occlusion": False} for target in targets.values())
+    assert all(target["params"] == {"occlusion": False, "whitelist": []} for target in targets.values())
     assets = sorted((project / "assets").iterdir(), key=lambda path: path.suffix == ".gz")
     assert [path.suffix for path in assets] == [".STP", ".gz"]
 
@@ -986,9 +987,12 @@ runpy.run_path("tests/test_visibility.py")["test_parts"](model)
 for name in (project.default, sys.argv[1]):
     model = project.load_model(project.models[name]).load()
     (part,) = model.assembly.iter_unique_parts()
-    features = model.report.for_part(part)
-    assert features.is_current(part)
-    assert features.occlusion_status() == g.FeatureStatus.Disabled
+    try:
+        model.report.for_part(part)
+    except g.NotFoundError:
+        pass
+    else:
+        raise AssertionError("default STEP build must not run feature recognition")
 """,
             alternate,
         ],
@@ -1004,7 +1008,13 @@ for name in (project.default, sys.argv[1]):
     radii = [step["max_radius_mm"] for step in hole["steps"] if "max_radius_mm" in step]
     assert math.isclose(max(radii), 2), native
 
-    config.write_text(config.read_text().replace("params = { occlusion = false }", "params = { occlusion = true }", 1))
+    config.write_text(
+        config.read_text().replace(
+            "params = { occlusion = false, whitelist = [] }",
+            'params = { occlusion = true, whitelist = ["drilled"] }',
+            1,
+        )
+    )
     rebuilt = cli("build", default)
     assert rebuilt["targets"][default]["status"] == "built", rebuilt
     assert rebuilt["fingerprint"] != builds[default]["fingerprint"], rebuilt
@@ -1016,11 +1026,14 @@ for name in (project.default, sys.argv[1]):
     edited.write_text("# user-edited analysis")
     run(args, cwd=root, env=env)
     assert edited.read_text() == "# user-edited analysis"
-    assert tomllib.loads(config.read_text())["tool"]["golf"]["models"][default]["params"] == {"occlusion": True}
+    assert tomllib.loads(config.read_text())["tool"]["golf"]["models"][default]["params"] == {
+        "occlusion": True,
+        "whitelist": ["drilled"],
+    }
     check_imported_component(cli, project, default)
 
-    # A TOML empty whitelist skips recognition, including for the gzip target.
-    config.write_text(config.read_text().replace("occlusion = false", "occlusion = false, whitelist = []", 1))
+    # Adding a named whitelist enables recognition for the gzip target too.
+    config.write_text(config.read_text().replace("whitelist = []", 'whitelist = ["bracket"]', 1))
     filtered = cli("build", alternate)
     assert filtered["targets"][alternate]["status"] == "built", filtered
     run(
@@ -1036,12 +1049,7 @@ from golf_live_worker.project import Project
 project = Project(".")
 model = project.load_model(project.models[sys.argv[1]]).load()
 (part,) = model.assembly.iter_unique_parts()
-try:
-    model.report.for_part(part)
-except g.NotFoundError:
-    pass
-else:
-    raise AssertionError("An empty whitelist should leave the assembly without feature entries")
+assert model.report.for_part(part).is_current(part)
 """,
             alternate,
         ],
