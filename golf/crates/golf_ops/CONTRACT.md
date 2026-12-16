@@ -1264,12 +1264,14 @@ torus |
   kind for planes, cylinders, cones, spheres, ring tori and arcs turned about an axis, an `Offset`
   otherwise), or for a draft a plane turns and a cylinder along the plane's direction becomes a
   cone. An edge between faces tangent along it that move alike moves with them; any other edge of a
-  moved face is where the new surfaces meet, nearest where it was, which must be a line or circle. A
-  vertex is where one of its new edges meets the new surface of a face it is not on, the pair that
-  meet most squarely, or, where every face at it moves alike and all are tangent there, where they
-  take it. At a vertex of more than three faces, every new surface must pass within `BASE_TOLERANCE`
-  of that point, or the move is `Unsupported`. An edge of faces that stay, ending at a vertex that
-  moves, is trimmed to it.
+  moved face is where the new surfaces meet, nearest where it was, which must be a line or circle,
+  or, between a plane and a cylinder or cone, the conic where they meet: an `Ellipse` once round, or
+  a parabola, or the nearer branch of a hyperbola, as the rational quadratic NURBS over the box
+  searched round the old edge. A vertex is where one of its new edges meets the new surface of a
+  face it is not on, the pair that meet most squarely, or, where every face at it moves alike and
+  all are tangent there, where they take it. At a vertex of more than three faces, every new surface
+  must pass within `BASE_TOLERANCE` of that point, or the move is `Unsupported`. An edge of faces
+  that stay, ending at a vertex that moves, is trimmed to it.
 - A face on an extrusion moves by an offset to the exact `Offset` of the extrusion, its open NURBS
   section carried on four times the distance past each end (once, then not at all, where the moved
   surface is not proven regular) and the offset taken four times the distance past the face along

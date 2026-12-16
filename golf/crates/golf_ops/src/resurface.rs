@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! surfaces meet, near where it was. Each vertex is where one of its new edges meets the new
 //! surface of the face at the vertex that edge is not on.
 
+use core::f64::consts::PI;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use golf_bvh::Aabb;
 use golf_core::geometry::ChordLeaf;
 use golf_core::geometry::Circle;
 use golf_core::geometry::Curve;
+use golf_core::geometry::Ellipse;
 use golf_core::geometry::Extrusion;
 use golf_core::geometry::Isometry;
 use golf_core::geometry::NurbsCurve;
@@ -45,6 +47,7 @@ use golf_spaces::MeshTolerance;
 use golf_spaces::Point3;
 use golf_spaces::Rigid;
 use golf_spaces::Vector3;
+use golf_spaces::real;
 use golf_spaces::rounding;
 use golf_surfacing::Canal;
 use golf_surfacing::Radius;
@@ -708,11 +711,15 @@ pub(crate) fn resurface(
                     let pair = [&*surface_of(f)?, &*surface_of(g)?];
                     let old = old.ok_or(NOT_A_LINE_OR_CIRCLE)?;
                     let ends = [from, to].map(|u| curve.point(u));
+                    let way = curve.tangent(Umm((from.0 + to.0) * 0.5));
                     match along_extrusion(pair, old, near)? {
                         Some(line) => Path::Shape(line),
                         None => match drafted_corner(pair, old, ends)? {
                             Some(corner) => Path::Curve(corner),
-                            None => Path::Shape(met(pair[0], pair[1], &bounds, near, old)?),
+                            None => match conic(pair, &bounds, near, way)? {
+                                Some(conic) => Path::Curve(conic),
+                                None => Path::Shape(met(pair[0], pair[1], &bounds, near, old)?),
+                            },
                         },
                     }
                 }
@@ -1045,6 +1052,155 @@ fn along_extrusion(
         }));
     }
     Ok(None)
+}
+
+/// Where a plane and a cylinder or cone meet in a conic, running along `way` near `near`: an
+/// ellipse once round, half way round near `near`; a parabola, or the branch of a hyperbola nearer
+/// `near`, as the rational quadratic over the part of it across `bounds`. `None` for other
+/// surfaces, and where they meet in lines, a circle or not at all.
+fn conic(
+    [a, b]: [&Placed<Surface>; 2],
+    bounds: &Aabb<Vector3>,
+    near: Point3,
+    way: Vector3,
+) -> Result<Option<Arc<SpaceCurve>>, OpError> {
+    for [flat, turned] in [[a, b], [b, a]] {
+        if !matches!(flat.as_geometry(), Surface::Plane(_)) {
+            continue;
+        }
+        let (radius, slope) = match turned.as_geometry() {
+            Surface::Cylinder(c) => (c.radius(), 0.),
+            Surface::Cone(c) => (c.radius(), c.slope()),
+            _ => continue,
+        };
+        let normal = flat.isometry.rotation() * Vector3::Z;
+        let axis = turned.isometry.rotation() * Vector3::Z;
+        let origin = turned.isometry * Point3::ZERO;
+        let c = axis.dot(normal);
+        let tilt = normal - axis * c;
+        let s = tilt.length();
+        let cylinder = matches!(turned.as_geometry(), Surface::Cylinder(_));
+        // A plane across the axis meets the surface in a circle, and one along a cylinder's axis
+        // meets it in lines.
+        if s <= PARALLEL || (cylinder && c.abs() <= PARALLEL) {
+            return Ok(None);
+        }
+        // Each point of the plane is `foot + m q + w y`, `m` square to the normal in the plane of
+        // the normal and the axis, and the surface's points are those where
+        // `qa q² - 2 qb q + qc + y² = 0`.
+        let e1 = tilt / s;
+        let (m, w) = (axis * s - e1 * c, axis.cross(e1));
+        let h = (flat.isometry * Point3::ZERO - origin).dot(normal);
+        let foot = origin + normal * h;
+        let r0 = radius + slope * h * c;
+        let qa = c * c - slope * slope * s * s;
+        let qb = s * (h * c + r0 * slope);
+        let qc = (h * s - r0) * (h * s + r0);
+        // About its centre the conic is `qa (q - qb / qa)² + y² = g / qa`.
+        let g = qb * qb - qa * qc;
+        let g_sign = rounding::sign(g, rounding::over(2, (qb * qb).max((qa * qc).abs())));
+        let qa_sign = rounding::sign(qa, rounding::over(2, (c * c).max(slope * slope * s * s)));
+        let curve = match qa_sign {
+            rounding::Sign::Positive => {
+                if g_sign != rounding::Sign::Positive {
+                    return Ok(None);
+                }
+                let d = g / qa;
+                let (rx, ry) = ((d / qa).sqrt(), d.sqrt());
+                let centre = foot + m * (qb / qa);
+                let off = near - centre;
+                let theta = real::atan2(off.dot(w) / ry, off.dot(m) / rx);
+                let (sin, cos) = real::sin_cos(theta);
+                let period = Ellipse::full(rx, ry)?.period();
+                let (start, arc) = match (w * (ry * cos) - m * (rx * sin)).dot(way) >= 0. {
+                    true => (theta - PI, period),
+                    false => (theta + PI, -period),
+                };
+                SpaceCurve::free(
+                    Curve::Ellipse(Ellipse::new(rx, ry, start, arc)?),
+                    Rigid::new(isometry_from_axes(centre, m.cross(w), m)?)?,
+                )
+            }
+            rounding::Sign::Zero => {
+                let b_error = rounding::over(2, s * (h * c).abs().max((r0 * slope).abs()));
+                if rounding::sign(qb, b_error) == rounding::Sign::Zero {
+                    return Ok(None);
+                }
+                // A parabola, `y` its parameter.
+                let base = foot + m * (qc / (2. * qb));
+                let at = |y: f64| base + m * (y * y / (2. * qb)) + w * y;
+                let along = |y: f64| m * (y / qb) + w;
+                let [lo, hi] = across_box(bounds, base, w);
+                let start = at(lo);
+                let middle = start + along(lo) * ((hi - lo) / 2.);
+                let forward = along((near - base).dot(w)).dot(way) >= 0.;
+                quadratic([start, middle, at(hi)], 1., forward)?
+            }
+            rounding::Sign::Negative => {
+                if g_sign == rounding::Sign::Zero {
+                    // The plane passes through the apex and meets the cone in lines there.
+                    return Ok(None);
+                }
+                // A hyperbola, its branches either side of its centre along `major`.
+                let d = g / qa;
+                let (major, across, ra, rb) = match d > 0. {
+                    true => (w, m, d.sqrt(), (d / -qa).sqrt()),
+                    false => (m, w, (d / qa).sqrt(), (-d).sqrt()),
+                };
+                let centre = foot + m * (qb / qa);
+                let major = match (near - centre).dot(major) >= 0. {
+                    true => major,
+                    false => -major,
+                };
+                let at =
+                    |t: f64| centre + major * (ra * real::cosh(t)) + across * (rb * real::sinh(t));
+                let along = |t: f64| major * (ra * real::sinh(t)) + across * (rb * real::cosh(t));
+                let [lo, hi] = across_box(bounds, centre, across).map(|x| real::asinh(x / rb));
+                let (mid, half) = ((lo + hi) / 2., (hi - lo) / 2.);
+                let middle = centre
+                    + (major * (ra * real::cosh(mid)) + across * (rb * real::sinh(mid)))
+                        / real::cosh(half);
+                let forward = along(real::asinh((near - centre).dot(across) / rb)).dot(way) >= 0.;
+                quadratic([at(lo), middle, at(hi)], real::cosh(half), forward)?
+            }
+            rounding::Sign::Unknown => {
+                return Err(OpError::Invalid("a plane and a cone that are not finite"));
+            }
+        };
+        return Ok(Some(Arc::new(curve)));
+    }
+    Ok(None)
+}
+
+/// The least and most of `(p - from) · direction` over the points `p` of `bounds`.
+fn across_box(bounds: &Aabb<Vector3>, from: Point3, direction: Vector3) -> [f64; 2] {
+    let half = (bounds.max - bounds.min) * 0.5;
+    let middle = (bounds.min + half - from).dot(direction);
+    let spread = direction.abs().dot(half);
+    [middle - spread, middle + spread]
+}
+
+/// The rational quadratic with control points `points`, the middle one of weight `weight`, run
+/// from the first to the last, or back where not `forward`.
+fn quadratic(
+    [start, middle, end]: [Point3; 3],
+    weight: f64,
+    forward: bool,
+) -> Result<SpaceCurve, OpError> {
+    let [start, end] = match forward {
+        true => [start, end],
+        false => [end, start],
+    };
+    let spline = golf_core::nurbs::Spline::from_homogeneous(
+        golf_core::nurbs::KnotVector::bezier(2)?,
+        vec![
+            golf_core::nurbs::Homogeneous::new(start, 1.),
+            golf_core::nurbs::Homogeneous::new(middle, weight),
+            golf_core::nurbs::Homogeneous::new(end, 1.),
+        ],
+    )?;
+    let (curve, back) = NurbsCurve::standardised(spline)?;
+    Ok(SpaceCurve::free(Curve::Nurbs(curve), Rigid::new(back)?))
 }
 
 /// Why an edge is not moved where no mover below takes it.

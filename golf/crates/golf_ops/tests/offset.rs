@@ -9,7 +9,9 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
+use golf_core::geometry::Curve;
 use golf_core::geometry::Surface;
+use golf_core::geometry::Umm;
 use golf_core::mesh::Tolerance;
 use golf_core::part::BASE_TOLERANCE;
 use golf_core::part::Entity;
@@ -855,6 +857,182 @@ fn a_rounded_prism_drafted_about_its_top_widens_downwards() {
     check(&drafted, volume, 10, 24);
 }
 
+/// How far a point of an edge where a plane meets a cylinder or cone, about 15 from the origin,
+/// may be from either surface's closed form by rounding.
+const CONIC_ROUNDING: f64 = 1e-12;
+/// How many steps Simpson's rule takes to integrate a section's area up a part; its error is far
+/// below [`VOLUME`].
+const SIMPSON_STEPS: u32 = 1000;
+
+/// The integral of `f` from 0 to `h`, by Simpson's rule.
+fn integral(h: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = SIMPSON_STEPS;
+    let step = h / f64::from(n);
+    let inner = (1..n)
+        .map(|i| f(step * f64::from(i)) * if i % 2 == 1 { 4. } else { 2. })
+        .sum::<f64>();
+    (f(0.) + inner + f(h)) * step / 3.
+}
+
+/// The area of the disk of radius `r` about the origin within `t` of the x axis.
+fn strip_of_disk(t: f64, r: f64) -> f64 {
+    2. * (t * (r * r - t * t).sqrt() + r * r * (t / r).asin())
+}
+
+/// The disk of radius `r` about the origin within `t` of the x axis, extruded `h`.
+fn strip_prism(t: f64, r: f64, h: f64) -> Part {
+    let p = Point2::new;
+    let (a, turn) = ((r * r - t * t).sqrt(), 2. * (t / r).asin());
+    let mut s = Sketch::new(SketchSurface::XY);
+    s.segment(p(-a, -t), p(a, -t));
+    s.arc(p(0., 0.), p(a, -t), turn).expect("the arc turns");
+    s.segment(p(a, t), p(-a, t));
+    s.arc(p(0., 0.), p(-a, t), turn).expect("the arc turns");
+    extruded(&s, h)
+}
+
+/// How far `p` is from `surface` where it is a plane, cylinder or cone, in closed form; `None` for
+/// other surfaces.
+fn gap(surface: &golf_core::geometry::Placed<Surface>, p: Point3) -> Option<f64> {
+    let q = surface.isometry.inverse_transform_point(p);
+    let out = q.truncate().length();
+    match surface.as_geometry() {
+        Surface::Plane(_) => Some(q.z.abs()),
+        Surface::Cylinder(c) => Some((out - c.radius()).abs()),
+        Surface::Cone(c) => Some((out - (c.radius() + c.slope() * q.z)).abs()),
+        _ => None,
+    }
+}
+
+/// How many edges of `part` are where a plane meets a cylinder or cone along a curve other than a
+/// line or circle, each checked to be on both surfaces.
+fn conic_edges(part: &Part) -> usize {
+    part.edges()
+        .filter(|(e, rec)| {
+            let curve = rec.curve_local();
+            let conic = curve
+                .as_free()
+                .is_some_and(|(c, _)| !matches!(c.as_ref(), Curve::Line(_) | Curve::Circle(_)));
+            let surfaces = part
+                .edge(*e)
+                .expect("the edge exists")
+                .two_faces()
+                .expect("the edge has two faces")
+                .map(|f| {
+                    part.face_record(f)
+                        .expect("the face exists")
+                        .owned_surface_local()
+                });
+            let (from, to) = rec.range();
+            let points = (0..=8)
+                .map(|i| curve.point(Umm(from.0 + (to.0 - from.0) * f64::from(i) / 8.)))
+                .collect::<Vec<_>>();
+            if !conic || surfaces.iter().any(|s| gap(s, points[0]).is_none()) {
+                return false;
+            }
+            for p in points {
+                for s in &surfaces {
+                    let gap = gap(s, p).expect("a plane, cylinder or cone");
+                    assert!(gap <= CONIC_ROUNDING, "{p} is {gap} from a surface");
+                }
+            }
+            true
+        })
+        .count()
+}
+
+#[test]
+fn a_tapered_strip_of_a_disk_meets_its_cones_along_parabolas() {
+    // Each side leans in by 1 degree: a plane and a cone of one slope meet in a parabola.
+    let (t, r, h, angle) = (0.5, 10., 4., 1_f64.to_radians());
+    let part = strip_prism(t, r, h);
+    let neutral = Through {
+        point: Point3::ZERO,
+        direction: Vector3::Z,
+    };
+    let (tapered, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &sides(&part), &neutral, angle)
+    })
+    .expect("it drafts");
+    let k = angle.tan();
+    let volume = integral(h, |z| strip_of_disk(t - k * z, r - k * z));
+    check(&tapered, volume, 6, 12);
+    assert_eq!(conic_edges(&tapered), 4);
+    // A rectangle with a wider round end, whose sides meet its cone at concave corners.
+    let p = Point2::new;
+    let a = 10. - 11_f64.sqrt();
+    let mut s = Sketch::new(SketchSurface::XY);
+    s.segment(p(a, 5.), p(-10., 5.));
+    s.segment(p(-10., 5.), p(-10., -5.));
+    s.segment(p(-10., -5.), p(a, -5.));
+    s.arc(p(10., 0.), p(a, -5.), 2. * PI - 2. * (5_f64 / 6.).asin())
+        .expect("the arc turns");
+    let part = extruded(&s, h);
+    let (tapered, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &sides(&part), &neutral, angle)
+    })
+    .expect("it drafts");
+    assert_eq!(tapered.validate(), Vec::<Issue>::new());
+    assert_eq!((tapered.faces().count(), tapered.edges().count()), (6, 12));
+    assert_eq!(conic_edges(&tapered), 2);
+}
+
+#[test]
+fn a_strips_sides_drafted_beside_its_round_ends_meet_them_along_ellipses() {
+    // The sides lean in by 1.5 degrees going down from the top; the round ends stay.
+    let (t, r, h, angle) = (0.5, 15., 4.5, 1.5_f64.to_radians());
+    let part = strip_prism(t, r, h);
+    let flat = [facing(&part, Vector3::Y), facing(&part, -Vector3::Y)].concat();
+    assert_eq!(flat.len(), 2);
+    let neutral = Through {
+        point: Point3::new(0., 0., h),
+        direction: -Vector3::Z,
+    };
+    let (drafted, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &flat, &neutral, angle)
+    })
+    .expect("it drafts");
+    let k = angle.tan();
+    let volume = integral(h, |z| strip_of_disk(t - k * (h - z), r));
+    check(&drafted, volume, 6, 12);
+    assert_eq!(conic_edges(&drafted), 4);
+}
+
+#[test]
+fn a_cut_disks_round_side_drafted_beside_its_flat_meets_it_along_a_hyperbola() {
+    // A disk of radius 10 cut at x = 6; its round side becomes a cone, which the flat side, along
+    // its axis, meets in a hyperbola.
+    let (r, cut, h, angle): (f64, f64, f64, f64) = (10., 6., 5., 0.1);
+    let p = Point2::new;
+    let half = (r * r - cut * cut).sqrt();
+    let mut s = Sketch::new(SketchSurface::XY);
+    s.segment(p(cut, -half), p(cut, half));
+    s.arc(p(0., 0.), p(cut, half), 2. * PI - 2. * (half / r).asin())
+        .expect("the arc turns");
+    let part = extruded(&s, h);
+    let round = part
+        .faces()
+        .filter(|(_, f)| matches!(*f.surface_local().as_geometry(), Surface::Cylinder(_)))
+        .map(|(f, _)| f)
+        .collect::<Vec<_>>();
+    assert_eq!(round.len(), 1);
+    let neutral = Through {
+        point: Point3::ZERO,
+        direction: Vector3::Z,
+    };
+    let (drafted, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &round, &neutral, angle)
+    })
+    .expect("it drafts");
+    let k = angle.tan();
+    let volume = integral(h, |z| {
+        let rho = r - k * z;
+        PI * rho * rho - (rho * rho * (cut / rho).acos() - cut * (rho * rho - cut * cut).sqrt())
+    });
+    check(&drafted, volume, 4, 6);
+    assert_eq!(conic_edges(&drafted), 2);
+}
+
 #[test]
 fn a_plate_with_a_hole_offset_in_has_a_wider_hole() {
     let mut plate = golf_ops::cuboid(10., 10., 4.)
@@ -1075,15 +1253,15 @@ fn curved_moves_of_edges_and_vertices_that_cannot_be_rebuilt_are_unsupported() {
         point: Point3::ZERO,
         direction: Vector3::Z,
     };
-    // One side turned while the corners tangent to it stay: the tilted plane meets each corner's
-    // cylinder along an ellipse.
+    // One side turned about its bottom while the corners tangent to it stay: the tilted plane
+    // meets each corner's cylinder along an ellipse that touches the bottom where it ends.
     let part = rounded_prism(20., 12., 3., 5.);
     let side = facing(&part, Vector3::X);
     assert_eq!(side.len(), 1);
     assert_eq!(
         edit_fork(&part, |target| golf_ops::draft(target, &side, &up, 0.1)).map(|_| ()),
         Err(OpError::Unsupported(
-            "moved faces that meet along a curve other than a line or circle"
+            "a moved edge that runs along the face it should end on"
         ))
     );
     // A cylinder can only be drafted along its axis.
