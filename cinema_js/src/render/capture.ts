@@ -64,7 +64,9 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
     // A `transparent` background makes the picture transparent too.
     const paper = scene.paper;
     const clear = options.alpha || (options.background === undefined && paper === 'transparent');
-    background.set(options.background ?? (paper === 'transparent' ? '#000000' : paper));
+    const capturePaper = clear ? 'transparent' : (options.background ?? paper);
+    scene.setGridPaper(capturePaper);
+    background.set(capturePaper === 'transparent' ? '#000000' : capturePaper);
     if (clear) {
       // No background: the target clears to transparent black.
       scene.three.background = null;
@@ -80,6 +82,7 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
     drawn.dispose();
   } finally {
     restoreLayers();
+    scene.setGridPaper(scene.paper);
     renderer.setRenderTarget(null);
     scene.sections.handles?.setVisible(true);
     scene.three.background = background;
@@ -118,7 +121,21 @@ async function toPng(pixels: Uint8Array, w: number, h: number): Promise<Blob> {
   const image = new ImageData(w, h);
   const row = w * 4;
   for (let y = 0; y < h; y += 1) {
-    image.data.set(pixels.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    for (let x = 0; x < row; x += 4) {
+      const source = (h - 1 - y) * row + x;
+      const dest = y * row + x;
+      const alpha = pixels[source + 3];
+      image.data[dest + 3] = alpha;
+      // The render target contains premultiplied RGB, but ImageData expects straight RGB.
+      for (let channel = 0; channel < 3; channel += 1) {
+        image.data[dest + channel] =
+          alpha === 0
+            ? 0
+            : alpha === 255
+              ? pixels[source + channel]
+              : Math.min(255, Math.round((pixels[source + channel] * 255) / alpha));
+      }
+    }
   }
   const canvas = new OffscreenCanvas(w, h);
   const context = canvas.getContext('2d');

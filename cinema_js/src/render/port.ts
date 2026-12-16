@@ -304,6 +304,7 @@ export function createRenderPort(
   /** What the box preview draws: its body version, colour and faces; null when it draws nothing. */
   let boxPreviewKey: string | null = null;
   let dots: GroupDots | undefined;
+  let groupDotsVisible = true;
   let badges: ReferenceBadges | undefined;
   let tool: import('../api/reference-tool.ts').ReferenceTool | undefined;
   let referenceBusyChange: () => void = () => {};
@@ -515,6 +516,10 @@ export function createRenderPort(
       picks.removeBody(model, body);
     },
     setViewerControls(options) {
+      controls.setSectionPanel(options.sectionPanel);
+      groupDotsVisible = options.groupDots;
+      dots?.setVisible(groupDotsVisible);
+      holder.classList.toggle('golf-no-cursor', !options.cursor);
       ruler.set(options.ruler, options.rulerUnit);
       scene.setGrid(options.grid, options.upAxis);
       effectiveBindings = options.bindings ?? null;
@@ -543,6 +548,7 @@ export function createRenderPort(
         state.choose,
         () => state.hasSelection() || store.list().length > 0,
       );
+      dots.setVisible(groupDotsVisible);
       badges = new ReferenceBadges(holder, store);
       badges.element.toggleAttribute('hidden', controls.measuring);
       stopDotReferences = store.onChange(() => dots?.update());
@@ -576,13 +582,14 @@ export function createRenderPort(
       ruler.setCameraHeight(state.projection === 'perspective' ? 0 : state.height);
     },
     setBackground(color, transparent = false) {
-      scene.background = color;
-      scene.transparentBackground = transparent;
-      scene.redraw();
+      scene.setBackground(color, transparent);
     },
     setSurfaceGrid(look) {
       scene.setSurfaceGrid(look);
       drawSelectionLook();
+    },
+    setSectionHandleHover(color) {
+      scene.setSectionHandleHover(color);
     },
     setTheme(next) {
       theme = next;

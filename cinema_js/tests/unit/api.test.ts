@@ -16,6 +16,8 @@ import { createViewer } from '../../src/api/viewer.ts';
 import { ViewerError } from '../../src/core/errors.ts';
 import type { PointerInput } from '../../src/core/input.ts';
 import { look } from '../../src/core/look.ts';
+import type { ViewerConfiguration } from '../../src/core/options.ts';
+import type { SurfaceGridLook } from '../../src/core/surface-grid.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
@@ -24,12 +26,20 @@ import type { SectionDraw } from '../../src/render/sections.ts';
 import { golf } from './golf.ts';
 import { keyInput, wheelInput } from './input.ts';
 
-const make = (renderer = new FakeRenderer(), element = {} as HTMLElement) => {
+const make = (
+  renderer = new FakeRenderer(),
+  element = {} as HTMLElement,
+  options: ViewerConfiguration = {},
+) => {
   const session = new Session(async (s) => {
     s.host = createKernel(golf, 'page', dataModuleLoader);
     return directTransport(s.host);
   }, 'page');
-  const viewer = createViewer(element, { kernel: 'page' }, { session, port: () => renderer });
+  const viewer = createViewer(
+    element,
+    { kernel: 'page', ...options },
+    { session, port: () => renderer },
+  );
   return { viewer, renderer, session };
 };
 
@@ -275,10 +285,92 @@ test('a transparent background needs the option when the viewer is made', () => 
     },
   );
   viewer.set({ background: '#202020' });
+  viewer.set({ background: 'transparent', surfaceGrid: {} });
+  viewer.set({ background: '#202020', surfaceGrid: null });
   viewer.set({ background: 'transparent' });
   assert.deepEqual(alpha, [true]);
-  assert.deepEqual(renderer.of('setBackground'), [['transparent'], ['#202020'], ['transparent']]);
+  assert.deepEqual(renderer.of('setBackground'), [
+    ['transparent'],
+    ['#202020'],
+    ['transparent'],
+    ['#202020'],
+    ['transparent'],
+  ]);
   viewer.dispose();
+});
+
+test('grid ink follows the effective theme while the viewer background serves both looks', () => {
+  class GridPort extends FakeRenderer {
+    setSurfaceGrid(value: SurfaceGridLook | null): void {
+      this.calls.push(['setSurfaceGrid', value]);
+    }
+  }
+  const renderer = new GridPort();
+  const { viewer } = make(renderer);
+  const grid = () => renderer.of('setSurfaceGrid').at(-1)?.[0] as SurfaceGridLook | null;
+  viewer.set({ surfaceGrid: {} });
+  assert.equal(grid()?.color, '#1a1a1f');
+  assert.equal(grid()?.spacing, 5);
+  viewer.set({ theme: 'dark', background: '#123456', surfaceGrid: { width: 3 } });
+  assert.deepEqual([grid()?.color, grid()?.width, viewer.background], ['#d5dce5', 3, '#123456']);
+  assert.deepEqual(renderer.of('setBackground').at(-1), ['#123456']);
+  viewer.set({ surfaceGrid: { color: '#abcdef' } });
+  const count = renderer.of('setSurfaceGrid').length;
+  viewer.set({ theme: 'light' });
+  assert.equal(renderer.of('setSurfaceGrid').length, count);
+  assert.equal(grid()?.color, '#abcdef');
+  viewer.set({ surfaceGrid: {} });
+  assert.equal(grid()?.color, '#1a1a1f');
+  viewer.set({ background: '' });
+  assert.equal(grid()?.color, '#1a1a1f');
+  assert.deepEqual(renderer.of('setBackground').at(-1), ['#f2efe9']);
+  const calls = renderer.calls.length;
+  assert.throws(
+    () => viewer.set({ theme: 'dark', surfaceGrid: { background: '#fff' } } as never),
+    /surfaceGrid.background.*is not an option/,
+  );
+  assert.throws(
+    () => viewer.set({ theme: 'dark', surfaceGrid: { color: 'not-a-colour' } }),
+    /surfaceGrid.color/,
+  );
+  assert.throws(() => viewer.set({ theme: 'dark', background: 'not-a-colour' }), /background/);
+  assert.equal(renderer.calls.length, calls);
+  assert.equal(viewer.theme, 'light');
+  viewer.set({ surfaceGrid: null });
+  assert.deepEqual(renderer.of('setBackground').at(-1), ['#f2efe9']);
+  viewer.dispose();
+});
+
+test('automatic grid ink follows the page colour scheme', () => {
+  class GridPort extends FakeRenderer {
+    setSurfaceGrid(value: SurfaceGridLook | null): void {
+      this.calls.push(['setSurfaceGrid', value]);
+    }
+  }
+  const previous = globalThis.matchMedia;
+  let changed = () => {};
+  let dark = false;
+  globalThis.matchMedia = (() => ({
+    get matches() {
+      return dark;
+    },
+    addEventListener: (_event: string, listener: () => void) => {
+      changed = listener;
+    },
+    removeEventListener: () => {},
+  })) as unknown as typeof matchMedia;
+  try {
+    const renderer = new GridPort();
+    const { viewer } = make(renderer);
+    viewer.set({ theme: 'auto', surfaceGrid: {} });
+    dark = true;
+    changed();
+    assert.equal((renderer.of('setSurfaceGrid').at(-1)?.[0] as SurfaceGridLook).color, '#d5dce5');
+    assert.deepEqual(renderer.of('setBackground').at(-1), ['#181a20']);
+    viewer.dispose();
+  } finally {
+    globalThis.matchMedia = previous;
+  }
 });
 
 test('the grid option is off at first and reaches the drawing layer with the up axis', () => {
@@ -837,6 +929,11 @@ test('a selected section cap stays selected as its section moves, and goes with 
   // Counting `setSection`'s plane first, as the drawing layer does.
   const drawn = [[], [{ model: 'shown', path: a.path, section: 2, color: selectedHex('orange') }]];
   assert.deepEqual(looks().at(-1), drawn);
+  viewer.set({ selectedColors: { orange: '#123456' } });
+  assert.equal((looks().at(-1)?.[1] as Array<{ color: string }>)[0].color, '#123456');
+  viewer.set({ selectedColors: {}, highlightColors: { orange: '#000000' } });
+  assert.equal((looks().at(-1)?.[1] as Array<{ color: string }>)[0].color, lighterHex('#000000'));
+  viewer.set({ highlightColors: {} });
   section.set({ plane: [0, 0, 1, 3] });
   section.set({ plane: [0, 0, 1, 0] });
   assert.equal((viewer.selection[0] as SectionCap).section, section);
@@ -879,7 +976,7 @@ test("selectedColors sets the colour of a group's selected faces, and a bad one 
   assert.equal(color(), selectedHex('orange'));
 });
 
-test('highlightColors sets the hover colour, and a lighter one for selected faces', async () => {
+test('highlightColors sets the hover colour and the unset selected colour', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
@@ -890,6 +987,135 @@ test('highlightColors sets the hover colour, and a lighter one for selected face
   assert.equal(color(), lighterHex('#000000'));
   assert.throws(() => viewer.set({ highlightColors: { orange: 'nope' } }), ViewerError);
   assert.equal(color(), lighterHex('#000000'));
+});
+
+test('selection colours apply to faces, contours, edges and instance outlines in both looks', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const face = a.faceIds[0];
+  const edge = a.edgeIds[0];
+  const row = () =>
+    (renderer.of('setStyles').at(-1)?.[2] as InstanceStyle[]).find(
+      (r) => r.path === a.path,
+    ) as InstanceStyle;
+  const faceColor = () => row().faces.find((f) => f.id === face)?.style.color;
+  const lineColor = () => row().contours.find((c) => c.id === face)?.style.color;
+  const edgeColor = () => row().edges.find((group) => group.ids.includes(edge))?.color;
+  viewer.select(a.faces(face));
+  await Promise.resolve();
+  assert.equal(faceColor(), groupHex('orange'));
+  assert.equal(lineColor(), groupHex('orange'));
+  viewer.set({ highlightColors: { orange: '#123456' } });
+  await Promise.resolve();
+  assert.equal(faceColor(), '#123456');
+  viewer.set({ selectedColors: { orange: '#abcdef' } });
+  await Promise.resolve();
+  assert.equal(faceColor(), '#abcdef');
+  assert.equal(lineColor(), '#abcdef');
+  viewer.select(a.edges(edge), { add: true });
+  await Promise.resolve();
+  assert.equal(edgeColor(), '#abcdef');
+  viewer.select(a);
+  await Promise.resolve();
+  assert.equal(row().render.outline, '#abcdef');
+  viewer.set({ selectedColors: {} });
+  await Promise.resolve();
+  assert.equal(row().render.outline, '#123456');
+  viewer.set({ surfaceGrid: {} });
+  await Promise.resolve();
+  assert.equal(row().render.outline, '#123456');
+  viewer.select(a.faces(face));
+  await Promise.resolve();
+  assert.equal(faceColor(), lighterHex('#123456'));
+  assert.equal(lineColor(), lighterHex('#123456'));
+  viewer.set({ selectedColors: { orange: '#abcdef' } });
+  await Promise.resolve();
+  assert.equal(faceColor(), '#abcdef');
+  assert.equal(lineColor(), '#abcdef');
+  viewer.set({ surfaceGrid: null });
+  await Promise.resolve();
+  assert.equal(faceColor(), '#abcdef');
+});
+
+test('a face and cap in two groups use the active group in both looks', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const face = a.faces(a.faceIds[0]);
+  const section = viewer.addSection({ plane: [0, 0, 1, 0] });
+  const cap = new SectionCap(section, a);
+  viewer.set({ selectedColors: { orange: '#ff0000', blue: '#0000ff' } });
+  viewer.select([face, cap], { group: 'orange' });
+  viewer.select([face, cap], { group: 'blue', add: true });
+  const check = async (color: string) => {
+    await Promise.resolve();
+    const [faces, caps] = renderer.of('setSelectionLook').at(-1) as [
+      Array<{ faceId: string; color: string }>,
+      Array<{ color: string }>,
+    ];
+    assert.deepEqual(
+      faces.map((f) => [f.faceId, f.color]),
+      [[a.faceIds[0], color]],
+    );
+    assert.deepEqual(
+      caps.map((c) => c.color),
+      [color],
+    );
+    const rows = renderer.of('setStyles').at(-1)?.[2] as InstanceStyle[];
+    assert.equal(
+      rows.find((r) => r.path === a.path)?.faces.find((f) => f.id === a.faceIds[0])?.style.color,
+      color,
+    );
+  };
+  await check('#ff0000');
+  const looks = renderer.of('setSelectionLook').length;
+  viewer.selectionGroup = 'blue';
+  assert.ok(renderer.of('setSelectionLook').length > looks);
+  await check('#0000ff');
+  viewer.selectionGroup = 'green'; // With no active match, the most recently selected group wins.
+  await check('#0000ff');
+  viewer.dispose();
+});
+
+test('the active group keeps a shared selected edge in the grid look', async () => {
+  const { viewer, renderer, session } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const body = [...(session.models.get('shown')?.bodies.values() ?? [])][0];
+  assert.ok(body);
+  const faces = [...body.faces.values()];
+  const first = faces.find((f) =>
+    f.edges?.some((edge) => faces.some((other) => other !== f && other.edges?.includes(edge))),
+  );
+  assert.ok(first);
+  const second = faces.find(
+    (f) => f !== first && f.edges?.some((edge) => first.edges?.includes(edge)),
+  );
+  assert.ok(second);
+  const shared = first.edges?.find((edge) => second.edges?.includes(edge));
+  assert.ok(shared);
+  viewer.set({ surfaceGrid: {} });
+  viewer.select(a.faces(first.id), { group: 'orange' });
+  viewer.select(a.faces(second.id), { group: 'blue', add: true });
+  await Promise.resolve();
+  const row = (renderer.of('setStyles').at(-1)?.[2] as InstanceStyle[]).find(
+    (r) => r.path === a.path,
+  );
+  assert.equal(row?.edges.find((e) => e.ids.includes(shared))?.color, selectedHex('orange'));
+});
+
+test("section handle hover follows the active group's highlight palette", () => {
+  const { viewer, renderer } = make();
+  const hover = () => renderer.of('setSectionHandleHover').at(-1)?.[0];
+  assert.equal(hover(), groupHex('orange'));
+  viewer.set({ highlightColors: { orange: '#123456', blue: '#abcdef' } });
+  assert.equal(hover(), '#123456');
+  viewer.selectionGroup = 'blue';
+  assert.equal(hover(), '#abcdef');
+  viewer.set({ highlightColors: {} });
+  assert.equal(hover(), groupHex('blue'));
 });
 
 test('selection events include the current group and all groups', async () => {
@@ -962,9 +1188,18 @@ test('a whole model can be selected, and fitted to', async () => {
   );
 });
 
-test('the spin option follows a spin the reader stopped', () => {
+test('the spin option and spinchange follow a spin the reader stopped', (t) => {
+  t.mock.method(performance, 'now', () => 1000);
   const { viewer, renderer } = make();
+  const changes: boolean[] = [];
+  viewer.on('spinchange', (event) => {
+    assert.equal(event.type, 'spinchange');
+    assert.equal(event.target, viewer);
+    changes.push(event.spin);
+  });
   viewer.set({ spin: true });
+  viewer.set({ spin: true });
+  assert.deepEqual(changes, [true]);
   assert.equal(viewer.settings.spin, true);
   renderer.send({
     type: 'keydown',
@@ -977,10 +1212,125 @@ test('the spin option follows a spin the reader stopped', () => {
     metaKey: false,
   });
   assert.equal(viewer.settings.spin, false, 'Space stops the spin');
+  assert.deepEqual(changes, [true, false]);
   viewer.set({ theme: 'light' });
+  assert.deepEqual(changes, [true, false]);
   assert.equal(viewer.settings.spin, false, 'setting another option leaves it stopped');
   viewer.set({ spin: true });
   assert.equal(viewer.settings.spin, true, 'spin: true starts it again');
+  viewer.set({ spin: false });
+  viewer.set({ spin: false });
+  assert.deepEqual(changes, [true, false, true, false]);
+  viewer.dispose();
+});
+
+test('disposal stops spin, notifies before clearing listeners, and finishes if one throws', (t) => {
+  t.mock.method(performance, 'now', () => 1000);
+  const { viewer, renderer } = make();
+  const changes: boolean[] = [];
+  viewer.on('spinchange', ({ spin }) => {
+    changes.push(spin);
+    assert.equal(viewer.settings.spin, spin);
+    if (!spin) throw new Error('listener failed');
+  });
+  viewer.set({ spin: true });
+  assert.throws(() => viewer.dispose(), /listener failed/);
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(viewer.settings.spin, false);
+  assert.ok(renderer.disposed);
+  viewer.dispose();
+  assert.deepEqual(changes, [true, false]);
+});
+
+test('a throwing spin listener cannot stop frames or later transitions', (t) => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const { viewer, renderer } = make();
+  const changes: boolean[] = [];
+  const off = viewer.on('spinchange', ({ spin }) => {
+    changes.push(spin);
+    throw new Error('listener failed');
+  });
+  assert.throws(() => viewer.set({ spin: true }), /listener failed/);
+  const before = viewer.camera.toJSON();
+  renderer.tick(now);
+  now += 100;
+  renderer.tick(now);
+  assert.notDeepEqual(viewer.camera.toJSON(), before);
+  assert.equal(viewer.settings.spin, true);
+  assert.throws(() => viewer.set({ spin: false }), /listener failed/);
+  assert.throws(() => viewer.set({ spin: true }), /listener failed/);
+  off();
+  viewer.set({ spin: false });
+  assert.deepEqual(changes, [true, false, true]);
+  viewer.dispose();
+});
+
+test('spinchange reports Escape and frame steps only when the spin changes', (t) => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const { viewer, renderer } = make();
+  const changes: boolean[] = [];
+  viewer.on('spinchange', ({ spin }) => changes.push(spin));
+  viewer.set({ spin: true });
+  renderer.tick(1000);
+  assert.deepEqual(changes, [true]);
+  renderer.send(keyInput('keydown', 'Escape'));
+  assert.deepEqual(changes, [true, false]);
+  viewer.set({ spin: true });
+  now = 2000;
+  renderer.tick(now);
+  assert.deepEqual(changes, [true, false, true]);
+  renderer.send(keyInput('keydown', ' '));
+  assert.deepEqual(changes, [true, false, true, false]);
+  viewer.dispose();
+});
+
+test('viewer chrome options reach the port at creation and on set without changing selection groups', () => {
+  const { viewer, renderer } = make();
+  assert.deepEqual(
+    [
+      renderer.viewerControls?.sectionPanel,
+      renderer.viewerControls?.groupDots,
+      renderer.viewerControls?.cursor,
+    ],
+    [true, true, true],
+  );
+  viewer.set({ sectionPanel: false, groupDots: false, cursor: false });
+  assert.deepEqual(
+    [
+      renderer.viewerControls?.sectionPanel,
+      renderer.viewerControls?.groupDots,
+      renderer.viewerControls?.cursor,
+    ],
+    [false, false, false],
+  );
+  viewer.selectionGroup = 'green';
+  assert.equal(viewer.selectionGroup, 'green');
+  viewer.set({ sectionPanel: true, groupDots: true, cursor: true });
+  assert.deepEqual(
+    [
+      renderer.viewerControls?.sectionPanel,
+      renderer.viewerControls?.groupDots,
+      renderer.viewerControls?.cursor,
+    ],
+    [true, true, true],
+  );
+  viewer.dispose();
+  const initial = make(new FakeRenderer(), {} as HTMLElement, {
+    sectionPanel: false,
+    groupDots: false,
+    cursor: false,
+  });
+  assert.deepEqual(
+    [
+      initial.renderer.viewerControls?.sectionPanel,
+      initial.renderer.viewerControls?.groupDots,
+      initial.renderer.viewerControls?.cursor,
+    ],
+    [false, false, false],
+  );
+  initial.viewer.dispose();
 });
 
 test('a click selects the face under it, Shift adds and removes, and Escape clears', async () => {

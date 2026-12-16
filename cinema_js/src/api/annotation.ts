@@ -6,6 +6,7 @@
 
 import { invalid } from '../core/errors.ts';
 import { hasReportTheme } from '../ui/theme.ts';
+import { type LeaderBox, type LeaderPlace, layoutLeaders } from './leader-layout.ts';
 
 export type AnnotationOptions = {
   /** The model point the note is about, in the model's frame. */
@@ -30,8 +31,9 @@ export type AnnotationOptions = {
   /**
    * The note's top-left corner in the view, in CSS pixels; by default to the right of the point.
    * For a leader, the start of the shoulder: by default 40 px right of the point and 40 px above
-   * it. The shoulder points away from the point, and to the left when it would pass the view's
-   * right edge.
+   * it. Without a position, the leader is placed with the other visible leaders in the view.
+   * Its shoulder starts 40 px right and above the point when there is room, turns left at the
+   * right edge, or goes below the point when there is no room above.
    */
   position?: { x: number; y: number };
   /** Whether the note has a close button. */
@@ -41,17 +43,23 @@ export type AnnotationOptions = {
 /** What an annotation needs from its viewer. */
 export type AnnotationHost = {
   element: HTMLElement;
+  /** One viewer owns the placement of its leaders, even when another viewer uses the same element. */
+  owner?: object;
+  onDispose?(annotation: Annotation): void;
   screenPosition(point: readonly number[]): { x: number; y: number; visible: boolean };
   onCamera(listener: () => void): () => void;
 };
 
 const SVG = 'http://www.w3.org/2000/svg';
-/** How far right and up a leader's sloping line goes by default, in CSS pixels. */
+/** The first run of an automatic leader's sloping line, in CSS pixels. */
 export const LEADER_RUN = 40;
 /** The space kept between a note or a leader's shoulder and the view's edge, in CSS pixels. */
 const EDGE = 8;
 /** The options a leader does not take. */
 const NOT_FOR_LEADER = ['title', 'headerActions', 'closable', 'maxWidth'] as const;
+
+type LeaderGroup = { leaders: Annotation[]; layingOut: boolean };
+const leaderGroups = new WeakMap<object, LeaderGroup>();
 
 export class Annotation {
   readonly element: HTMLElement;
@@ -63,6 +71,7 @@ export class Annotation {
   private point: readonly number[];
   private position: { x: number; y: number } | undefined;
   private closed = false;
+  private previousKey: string | undefined;
 
   constructor(host: AnnotationHost, options: AnnotationOptions) {
     this.kind = options.kind ?? 'note';
@@ -109,6 +118,12 @@ export class Annotation {
         typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => this.update());
       this.resize?.observe(this.element);
       this.off = host.onCamera(() => this.update());
+      let group = leaderGroups.get(host.owner ?? host);
+      if (!group) {
+        group = { leaders: [], layingOut: false };
+        leaderGroups.set(host.owner ?? host, group);
+      }
+      group.leaders.push(this);
       this.update();
       return;
     }
@@ -189,11 +204,11 @@ export class Annotation {
     if (this.closed) {
       return;
     }
-    const at = this.host.screenPosition(this.point);
     if (this.kind === 'leader') {
-      this.placeLeader(at);
+      this.layoutGroup();
       return;
     }
+    const at = this.host.screenPosition(this.point);
     const desired = this.position ?? { x: at.x + 40, y: at.y - 60 };
     const position = {
       x: Math.max(
@@ -222,39 +237,96 @@ export class Annotation {
       return;
     }
     this.closed = true;
+    this.host.onDispose?.(this);
     this.off();
     this.resize?.disconnect();
     this.element.remove();
     this.line.remove();
+    if (this.kind === 'leader') {
+      const group = leaderGroups.get(this.host.owner ?? this.host);
+      if (group) {
+        group.leaders = group.leaders.filter((leader) => leader !== this);
+        if (group.leaders.length === 0) leaderGroups.delete(this.host.owner ?? this.host);
+        else this.layoutGroup(group);
+      }
+    }
   }
 
   get disposed(): boolean {
     return this.closed;
   }
 
-  /** Draws a leader's line, shoulder and text for the point at `at` in the view. */
-  private placeLeader(at: { x: number; y: number; visible: boolean }): void {
-    const display = at.visible ? '' : 'none';
-    this.line.style.display = display;
-    this.element.style.display = display;
-    if (!at.visible) {
-      return;
-    }
-    // Read after the text is shown again: a hidden element has no width.
-    const shoulder = this.element.offsetWidth;
-    let start = this.position ?? { x: at.x + LEADER_RUN, y: at.y - LEADER_RUN };
-    let right = start.x >= at.x;
-    if (right && start.x + shoulder > this.host.element.clientWidth - EDGE) {
-      right = false;
-      if (!this.position) {
-        start = { x: at.x - LEADER_RUN, y: start.y };
+  /** Reposition this viewer's leaders using their current projected points and text sizes. */
+  private layoutGroup(existing?: LeaderGroup): void {
+    const group = existing ?? leaderGroups.get(this.host.owner ?? this.host);
+    if (!group || group.layingOut) return;
+    group.layingOut = true;
+    try {
+      const automatic: Array<{ leader: Annotation; at: { x: number; y: number } }> = [];
+      const taken: LeaderBox[] = [];
+      for (const leader of group.leaders) {
+        const at = leader.host.screenPosition(leader.point);
+        const display = at.visible ? '' : 'none';
+        leader.line.style.display = display;
+        leader.element.style.display = display;
+        if (!at.visible) continue;
+        if (leader.position) {
+          const box = leader.placeLeader(at, leader.position);
+          taken.push(box);
+        } else {
+          automatic.push({ leader, at });
+        }
       }
+      const places = layoutLeaders(
+        automatic.map(({ leader, at }) => ({
+          x: at.x,
+          y: at.y,
+          width: leader.element.offsetWidth,
+          height: leader.element.offsetHeight,
+          previous: leader.previousKey,
+        })),
+        {
+          bounds: {
+            x: EDGE,
+            y: EDGE,
+            width: Math.max(0, this.host.element.clientWidth - 2 * EDGE),
+            height: Math.max(0, this.host.element.clientHeight - 2 * EDGE),
+          },
+          taken,
+        },
+      );
+      for (let i = 0; i < automatic.length; i++) {
+        const { leader, at } = automatic[i];
+        const place = places[i];
+        leader.previousKey = place.key;
+        leader.drawLeader(at, place);
+      }
+    } finally {
+      group.layingOut = false;
     }
-    const end = right ? start.x + shoulder : start.x - shoulder;
+  }
+
+  /** Draw an explicitly positioned leader, with its existing shoulder direction. */
+  private placeLeader(at: { x: number; y: number }, start: { x: number; y: number }): LeaderBox {
+    const shoulder = this.element.offsetWidth;
+    let right = start.x >= at.x;
+    if (right && start.x + shoulder > this.host.element.clientWidth - EDGE) right = false;
+    const box = {
+      x: right ? start.x : start.x - shoulder,
+      y: start.y - this.element.offsetHeight,
+      width: shoulder,
+      height: this.element.offsetHeight,
+    };
+    this.drawLeader(at, { ...start, right, box, key: '' });
+    return box;
+  }
+
+  private drawLeader(at: { x: number; y: number }, place: LeaderPlace): void {
+    const end = place.right ? place.x + place.box.width : place.x - place.box.width;
     const path = this.line.firstElementChild as SVGPolylineElement;
-    path.setAttribute('points', `${at.x},${at.y} ${start.x},${start.y} ${end},${start.y}`);
-    this.element.style.left = `${Math.min(start.x, end)}px`;
-    this.element.style.top = `${start.y - this.element.offsetHeight}px`;
+    path.setAttribute('points', `${at.x},${at.y} ${place.x},${place.y} ${end},${place.y}`);
+    this.element.style.left = `${place.box.x}px`;
+    this.element.style.top = `${place.box.y}px`;
   }
 
   private drag(bar: HTMLElement): void {

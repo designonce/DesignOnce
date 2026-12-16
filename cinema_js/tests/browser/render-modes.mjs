@@ -888,7 +888,15 @@ try {
       { ...frontRow, face: { ...frontRow.face, ...front } },
       row('#e02020'),
     ]);
-    scene.setSurfaceGrid({ spacing: 4, color: '#8ef6e2', background: '#2b0f14', dim, width: 1 });
+    scene.setBackground('#2b0f14', false);
+    scene.setSurfaceGrid({
+      spacing: 4,
+      color: '#8ef6e2',
+      dim,
+      width: 1,
+      highlightFill: true,
+      handleStyle: 'solid',
+    });
     const read = () => {
       scene.draw();
       const gl = scene.renderer.getContext();
@@ -945,6 +953,156 @@ try {
     inkCount(gone.between) > inkCount(lit.between),
     `a face at opacity 0 in the grid look draws nothing over what is behind: ${JSON.stringify(gone.between)}`,
   );
+
+  // Check both empty canvas pixels and the paper between grid lines on an opaque front face.
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = `width:${W}px;height:${H}px;display:block`;
+  document.body.append(canvas);
+  const scene = new Scene(canvas, '#2b0f14', undefined, true);
+  scene.resize(W, H);
+  scene.setCamera({ direction: [0, 1, 0], up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+  scene.applyChanges(changes);
+  scene.setInstances('m', 'box', [at(0)]);
+  scene.styleInstances('m', 'box', [row('#2040e0')]);
+  scene.setSurfaceGrid({
+    spacing: 4,
+    color: '#8ef6e2',
+    dim: 0,
+    width: 1,
+    highlightFill: true,
+    handleStyle: 'solid',
+  });
+  const face = [192, 155];
+  const corner = [10, 10];
+  const pngPixel = async (blob, [x, y]) => {
+    const bitmap = await createImageBitmap(blob);
+    const layer = document.createElement('canvas');
+    layer.width = W;
+    layer.height = H;
+    const ctx = layer.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    const pixel = [...ctx.getImageData(x, y, 1, 1).data];
+    bitmap.close();
+    return pixel;
+  };
+  const picture = async (options, point) => pngPixel(await capture(scene, options), point);
+  const opaque = await picture({}, face);
+  check(paper(opaque), `the grid face uses the viewer paper: ${opaque}`);
+  const liveRgba = (view, point) => {
+    view.draw();
+    const gl = view.renderer.getContext();
+    const pixel = new Uint8Array(4);
+    gl.readPixels(point[0], H - 1 - point[1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return [...pixel];
+  };
+  scene.setBackground('#345678', false);
+  const changed = liveRgba(scene, face);
+  check(
+    changed[2] > opaque[2] + 40,
+    `changing viewer paper updates the live grid face: ${changed}`,
+  );
+  const capturedColor = await picture({ background: '#a02040' }, face);
+  const restoredColor = liveRgba(scene, face);
+  check(
+    capturedColor[0] > changed[0] + 40 && Math.abs(restoredColor[2] - changed[2]) < 8,
+    `capture colour updates the picture, not the live grid face: ${[capturedColor, restoredColor]}`,
+  );
+  const capturedCorner = await picture({ background: '#a02040' }, corner);
+  check(
+    capturedCorner[0] > changed[0] + 40,
+    `capture colour updates empty space: ${capturedCorner}`,
+  );
+  const alphaBlob = await capture(scene, { alpha: true, background: '#ff0000' });
+  const alphaFace = await pngPixel(alphaBlob, face);
+  const restoredAlpha = liveRgba(scene, face);
+  check(
+    alphaFace[3] < 40 && Math.abs(restoredAlpha[2] - changed[2]) < 8,
+    `alpha capture clears face gaps but restores live paper: ${[alphaFace, restoredAlpha]}`,
+  );
+  const alphaBitmap = await createImageBitmap(alphaBlob);
+  const lineCanvas = new OffscreenCanvas(W, H);
+  const lineContext = lineCanvas.getContext('2d');
+  lineContext.drawImage(alphaBitmap, 0, 0);
+  const line = lineContext.getImageData(185, 140, 30, 30).data;
+  alphaBitmap.close();
+  const softLines = [];
+  for (let i = 0; i < line.length; i += 4) {
+    if (line[i + 3] > 45 && line[i + 3] < 210) softLines.push([...line.slice(i, i + 4)]);
+  }
+  check(
+    softLines.some(([r, g, b]) => r > 100 && g > 195 && b > 175),
+    `a partly covered line keeps its straight colour: ${JSON.stringify(softLines.slice(0, 12))}`,
+  );
+  const alphaCorner = await picture({ alpha: true }, corner);
+  check(alphaCorner[3] === 0, `alpha capture clears empty space: ${alphaCorner}`);
+  scene.setBackground('#345678', true);
+  const clearFace = liveRgba(scene, face);
+  check(clearFace[3] < 40, `changing viewer paper clears the live face gap: ${clearFace}`);
+  const colorOverClear = await picture({ background: '#789abc' }, face);
+  const restoredClearFace = liveRgba(scene, face);
+  const restoredClearCorner = liveRgba(scene, corner);
+  check(
+    restoredClearFace[3] < 40 && restoredClearCorner[3] === 0 && colorOverClear[3] === 255,
+    `transparent viewer and coloured capture use their own paper: ${[restoredClearFace, restoredClearCorner, colorOverClear]}`,
+  );
+  const drawInto = scene.drawInto;
+  scene.drawInto = () => {
+    throw new Error('test draw failure');
+  };
+  let failed = false;
+  try {
+    await capture(scene, { background: '#a02040' });
+  } catch (error) {
+    failed = String(error).includes('test draw failure');
+  } finally {
+    scene.drawInto = drawInto;
+  }
+  check(failed, 'the capture reports a draw error');
+  check(liveRgba(scene, face)[3] < 40, 'a failed capture restores the live grid paper');
+  scene.setSurfaceGrid(null);
+  scene.setBackground('#345678', false);
+  scene.draw();
+  check(blue(readScene(scene)(...face)), 'turning off the grid restores shaded faces');
+  const selectedRow = row('#2040e0');
+  const unselectedFace = readScene(scene)(...face);
+  scene.styleInstances('m', 'box', [
+    { ...selectedRow, faces: mesh.faces.map(({ id }) => ({ id, style: { color: '#12cc35' } })) },
+  ]);
+  scene.draw();
+  const selectedFace = readScene(scene)(...face);
+  check(
+    green(selectedFace) && selectedFace[1] > unselectedFace[1] + 40,
+    `a styled face draws green rather than the previous blue: ${unselectedFace} -> ${selectedFace}`,
+  );
+  scene.renderer.dispose();
+  canvas.remove();
+
+  // Alpha captures also work on a canvas created without alpha, in the standard shaded look.
+  const shaded = drawn([row('#2040e0'), row('#e02020')]);
+  shaded.scene.setInstances('m', 'box', [at(0)]);
+  const shadedOpaque = await pngPixel(await capture(shaded.scene), [200, 150]);
+  const shadedAlpha = await capture(shaded.scene, { alpha: true });
+  const shadedSolid = await pngPixel(shadedAlpha, [200, 150]);
+  const shadedCorner = await pngPixel(shadedAlpha, corner);
+  check(
+    shadedSolid[3] === 255 &&
+      shadedSolid.slice(0, 3).every((v, i) => Math.abs(v - shadedOpaque[i]) < 3) &&
+      shadedCorner[3] === 0,
+    `opaque shaded pixels keep their colour; empty space is clear: ${[shadedOpaque, shadedSolid, shadedCorner]}`,
+  );
+  check(white(liveRgba(shaded.scene, corner)), 'alpha capture restores the opaque live viewer');
+  const translucent = row('#2040e0');
+  translucent.face.opacity = 0.5;
+  shaded.scene.styleInstances('m', 'box', [translucent]);
+  const shadedHalf = await pngPixel(await capture(shaded.scene, { alpha: true }), [200, 150]);
+  check(
+    shadedHalf[3] > 50 &&
+      shadedHalf[3] < 230 &&
+      shadedHalf[2] > 200 &&
+      shadedHalf[2] > shadedHalf[0] + 100,
+    `a translucent shaded face keeps its straight colour: ${shadedOpaque} -> ${shadedHalf}`,
+  );
+  shaded.scene.dispose();
 
   window.__result = { ok: true };
 } catch (error) {

@@ -38,6 +38,9 @@ export type ViewerControls = {
   upAxis: 'z' | 'y';
   selectOnClick: boolean;
   controls: boolean;
+  sectionPanel: boolean;
+  groupDots: boolean;
+  cursor: boolean;
   bindings?: readonly InputBinding[];
 };
 
@@ -147,6 +150,8 @@ export interface RenderPort {
   setBackground(color: string, transparent?: boolean): void;
   /** Draws every body in the surface grid look, or with standard surfaces for `null`. */
   setSurfaceGrid?(look: SurfaceGridLook | null): void;
+  /** Sets the hover colour of outlined section handles. */
+  setSectionHandleHover?(color: string): void;
   /** Shows or hides the ruler, in its unit, and the ground grid, on the plane across `upAxis`. */
   setViewerControls?(options: ViewerControls): void;
   /** Connects the reference toolbar and group UI to the viewer's state. */

@@ -51,6 +51,7 @@ export type NavigationHost = {
   bounds(): Box | null;
   /** Sends pending restyles, so a pick sees them. */
   beforePick(): void;
+  onSpinChange?(spin: boolean): void;
 };
 
 /** The controls in TypeScript, from the page's input. */
@@ -61,6 +62,7 @@ export class PageNavigation implements Navigation {
   private readonly homeSteps = new HomeSteps();
   private animating = false;
   private disposed = false;
+  private lastSpin: boolean;
 
   constructor(host: NavigationHost) {
     this.host = host;
@@ -82,6 +84,7 @@ export class PageNavigation implements Navigation {
       pivot: (point) => port.setOrbitRings(host.options().motionGizmo ? point : null),
     });
     this.controller.spin = host.options().spin;
+    this.lastSpin = this.controller.spin;
     this.animate();
   }
 
@@ -92,6 +95,7 @@ export class PageNavigation implements Navigation {
     if (options.spin !== this.controller.spin) {
       this.controller.spin = options.spin;
       this.animate();
+      this.spinChanged();
     }
   }
 
@@ -99,6 +103,7 @@ export class PageNavigation implements Navigation {
     this.controller.stop();
     const timing = SMOOTHING[smoothing(this.host.options())];
     this.moves.to(view, kind === 'roll' ? timing.rollMs : timing.viewMs);
+    this.spinChanged();
   }
 
   home(): HomeStep | null {
@@ -119,7 +124,10 @@ export class PageNavigation implements Navigation {
 
   preparePress(press: CameraPress): CameraGesture {
     this.moves.cancel();
-    return this.controller.preparePress(press);
+    const gesture = this.controller.preparePress(press);
+    this.animate();
+    this.spinChanged();
+    return gesture;
   }
 
   action(action: CameraCommand, now: number): void {
@@ -157,16 +165,26 @@ export class PageNavigation implements Navigation {
         this.controller.action(action as CameraAction, now);
     }
     this.animate();
+    this.spinChanged();
   }
 
   flushPending(now: number): void {
     this.controller.flushPending(now);
     this.animate();
+    this.spinChanged();
   }
 
   stop(): void {
     this.moves.cancel();
     this.controller.stop();
+    this.spinChanged();
+  }
+
+  private spinChanged(): void {
+    const spin = this.controller.spin;
+    if (spin === this.lastSpin) return;
+    this.lastSpin = spin;
+    this.host.onSpinChange?.(spin);
   }
 
   get spinning(): boolean {
@@ -174,7 +192,11 @@ export class PageNavigation implements Navigation {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.moves.cancel();
+    this.controller.stop();
+    this.spinChanged();
   }
 
   /** Runs the controls' eased moves, spin and smoothed input, one step a frame, while any runs. */
@@ -183,11 +205,19 @@ export class PageNavigation implements Navigation {
       return;
     }
     this.animating = true;
-    this.host.port.animate((now) => {
+    const step = (now: number): boolean => {
       const more = !this.disposed && this.controller.step(now);
       this.animating = more;
+      try {
+        this.spinChanged();
+      } catch (error) {
+        // A port may drop a frame callback that throws. Keep the next frame scheduled.
+        if (more) this.host.port.animate(step);
+        throw error;
+      }
       return more;
-    });
+    };
+    this.host.port.animate(step);
   }
 
   /** The home view: Cinema's isometric view for the up axis. */

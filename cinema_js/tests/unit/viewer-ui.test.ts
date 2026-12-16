@@ -230,6 +230,55 @@ test('section panel synchronizes without writes and sliders distinguish input fr
     controls.dispose();
   }));
 
+test('the viewer cursor rule includes tools and overrides their inline cursor styles', () =>
+  dom((holder) => {
+    const controls = new OverlayControls(
+      holder,
+      {} as HTMLCanvasElement,
+      () => undefined,
+      () => {},
+      () => {},
+    );
+    const head = holder.ownerDocument.head as unknown as Element;
+    assert.match(
+      head.children[0].textContent,
+      /\.golf-viewer-ui\.golf-no-cursor, \.golf-viewer-ui\.golf-no-cursor \* \{cursor:none !important\}/,
+    );
+    controls.dispose();
+  }));
+
+test('disabling the section panel closes it and blocks later openings without removing the section', () =>
+  dom((holder, root) => {
+    const controls = new OverlayControls(
+      holder,
+      {} as HTMLCanvasElement,
+      () => undefined,
+      () => {},
+      () => {},
+    );
+    const section = new Section(
+      { sectionsChanged: () => {}, dropSection: () => {} },
+      { name: 'cut', plane: [0, 0, 1, 0] },
+    );
+    controls.setSectionUi({
+      state: () => ({ section, userOn: true, bounds: null, pivot: [0, 0, 0] }),
+      toggle: () => true,
+      edit: () => {},
+    });
+    const panel = root.find('golf-section-panel')[0];
+    controls.refreshSectionUi(true);
+    assert.equal(panel.style.display, 'flex');
+    controls.setSectionPanel(false);
+    assert.equal(panel.style.display, 'none');
+    controls.refreshSectionUi(true);
+    assert.equal(panel.style.display, 'none');
+    assert.equal(controls.section.getAttribute('aria-pressed'), 'true');
+    controls.setSectionPanel(true);
+    controls.refreshSectionUi(true);
+    assert.equal(panel.style.display, 'flex');
+    controls.dispose();
+  }));
+
 test('reference choices use outer SVG hits below the cube, pressed buttons and tool lifetime', () =>
   dom((holder, root) => {
     const controls = new OverlayControls(
@@ -325,6 +374,29 @@ test('dots appear after the first selection and pick the group', () =>
     assert.equal(buttons[1].getAttribute('aria-pressed'), 'true');
     assert.equal(root.find('golf-group-dots')[0].hidden, false);
     dots.dispose();
+  }));
+
+test('group dots hide and restore their inline flex display on existing and later widgets', () =>
+  dom((holder, root) => {
+    let group: GroupColour = 'orange';
+    for (let i = 0; i < 2; i++) {
+      const dots = new GroupDots(
+        holder,
+        () => group,
+        (next) => {
+          group = next;
+        },
+        () => true,
+      );
+      dots.setVisible(false);
+      assert.equal(root.find('golf-group-dots')[0].style.display, 'none');
+      dots.update();
+      (dots.element.children[1] as unknown as Element).click();
+      assert.equal(group, 'green');
+      dots.setVisible(true);
+      assert.equal(root.find('golf-group-dots')[0].style.display, 'flex');
+      dots.dispose();
+    }
   }));
 
 test('the group dots contain no Box select button', () =>

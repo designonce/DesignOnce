@@ -30,6 +30,7 @@ export interface ViewerEventMap {
   hover: Base<'hover'> & { hits: readonly ViewerHit[] };
   themechange: Base<'themechange'> & { theme: 'light' | 'dark' };
   camerachange: Base<'camerachange'> & { camera: Camera };
+  spinchange: Base<'spinchange'> & { spin: boolean };
   change: Base<'change'> & { model: Model };
   sectionchange: Base<'sectionchange'> & {
     section: Section;

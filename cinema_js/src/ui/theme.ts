@@ -43,6 +43,7 @@ export function uiToken(element: HTMLElement, name: string): string {
 export const REVISION_THUMB = 12;
 
 const styles = /* css */ `
+.golf-viewer-ui.golf-no-cursor, .golf-viewer-ui.golf-no-cursor * {cursor:none !important}
 .golf-viewer-ui .golf-inspection.golf-section-panel {z-index:4;max-width:calc(100% - 16px)}
 .golf-viewer-ui .golf-section-axes,.golf-viewer-ui .golf-section-checks {display:flex;gap:8px;margin:6px 0}
 .golf-viewer-ui .golf-section-checks label {display:flex;align-items:center;gap:4px}

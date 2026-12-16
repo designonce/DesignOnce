@@ -13,7 +13,6 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { look as cinemaLook } from '../core/look.ts';
 import type { SurfaceGridLook } from '../core/surface-grid.ts';
 import { type TransformInput, threeControl } from './transform-input.ts';
 
@@ -39,26 +38,32 @@ export class SectionHandles {
   private readonly camera: () => OrthographicCamera | PerspectiveCamera;
   private readonly element: HTMLElement;
   private readonly redraw: () => void;
-  /** The surface grid look the arrows are drawn in, as outlines; `null` for three's solid arrows. */
   private look: SurfaceGridLook | null = null;
+  private hoverColor = '#ff7300';
 
-  /**
-   * Draws the arrows in the surface grid look, as outlines in its line colour and the highlight
-   * colour under the pointer; `null` draws three's solid blue and yellow arrows.
-   */
+  /** Applies the chosen arrow style to existing and future handles. */
   setLook(look: SurfaceGridLook | null): void {
     this.look = look;
     for (const h of this.handles) for (const c of h.controls) this.style(c);
     this.redraw();
   }
 
+  /** Sets the active group's hover colour for outlined handles, including handles made later. */
+  setHoverColor(color: string): void {
+    this.hoverColor = color;
+    for (const h of this.handles) for (const c of h.controls) this.style(c);
+    this.redraw();
+  }
+
   private style(controls: TransformControls): void {
-    const look = this.look;
-    if (look) controls.setColors(look.color, look.color, look.color, cinemaLook.highlight);
-    else controls.setColors(0xff0000, 0x00ff00, 0x0000ff, 0xffff00);
+    const outline = this.look?.handleStyle === 'outline';
+    if (this.look?.handleStyle === 'outline') {
+      const color = this.look.color;
+      controls.setColors(color, color, color, this.hoverColor);
+    } else controls.setColors(0xff0000, 0x00ff00, 0x0000ff, 0xffff00);
     controls.getHelper().traverse((part) => {
       if (part instanceof Mesh && part.material instanceof MeshBasicMaterial) {
-        part.material.wireframe = look !== null;
+        part.material.wireframe = outline;
       }
     });
   }

@@ -89,6 +89,62 @@ test('hover shows the face under the cursor', async () => {
   viewer.dispose();
 });
 
+test('hover and box preview use the active highlight colour, not the selected colour', async () => {
+  const { viewer, renderer, move } = await setup();
+  viewer.set({ highlightColors: { orange: '#123456' }, selectedColors: { orange: '#abcdef' } });
+  move(200, 150);
+  renderer.tick(1);
+  assert.equal(renderer.of('setHover').at(-1)?.[1], '#123456');
+  const pointer = (type: 'pointerdown' | 'pointermove', x: number, y: number) =>
+    renderer.send({
+      type,
+      id: 1,
+      device: 'mouse',
+      x,
+      y,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+  pointer('pointerdown', 1, 1);
+  pointer('pointermove', 399, 299);
+  renderer.tick(2);
+  assert.equal(renderer.of('setBoxPreview').at(-1)?.[1], '#123456');
+  viewer.dispose();
+});
+
+test('changing highlight colours redraws an active box without another pointer move', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
+  const { viewer, renderer } = await setup();
+  const pointer = (type: 'pointerdown' | 'pointermove', x: number, y: number) =>
+    renderer.send({
+      type,
+      id: 1,
+      device: 'mouse',
+      x,
+      y,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+  pointer('pointerdown', 1, 1);
+  pointer('pointermove', 399, 299);
+  renderer.tick(1000);
+  const before = renderer.of('setBoxPreview').length;
+  assert.ok(before > 0);
+  viewer.set({ highlightColors: { orange: '#123456' } });
+  renderer.tick(1016);
+  assert.ok(renderer.of('setBoxPreview').length > before);
+  assert.equal(renderer.of('setBoxPreview').at(-1)?.[1], '#123456');
+  viewer.dispose();
+});
+
 test('hover clears when the pointer leaves the canvas', async () => {
   const { viewer, renderer, move } = await setup();
   move(200, 150);

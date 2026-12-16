@@ -46,6 +46,12 @@ export type ViewerOptions = {
   motionGizmo: boolean;
   measure: boolean;
   assemblyTree: boolean;
+  /** Show the section panel when a section is activated. Sections and handles still work when false. */
+  sectionPanel: boolean;
+  /** Show selection group buttons. Groups remain available through code and keys. */
+  groupDots: boolean;
+  /** Show the viewer's mouse pointer, including over its tools. Input is unchanged when false. */
+  cursor: boolean;
   /**
    * A click selects the face under the cursor, and a click off the model clears the selection.
    * Shift and click adds the face or removes it. A left drag draws a box and selects every face that is fully
@@ -66,26 +72,27 @@ export type ViewerOptions = {
   rulerUnit: 'mm' | 'cm' | 'm' | 'in';
   theme: 'auto' | 'light' | 'dark';
   /**
-   * The colour behind the models; the theme's when empty. `transparent` shows the page behind the
-   * canvas, and needs the option when the viewer is made, as the canvas is then made transparent.
+   * The colour behind the models in both looks; the theme's when empty. `transparent` shows the
+   * page behind the canvas, and needs the option when the viewer is made.
    */
   background: string;
   /**
    * Draws every face as lines a fixed distance apart along its own surface, on a plain background,
    * as a CAD program's wireframe does; `null` (the default) draws shaded surfaces. Lines behind
    * surfaces show fainter, and the outline of curved faces and the CAD edges in full. Every key is
-   * optional (`SURFACE_GRID_DEFAULTS`). A `transparent` background needs the option when the
-   * viewer is made.
+   * optional; the line colour follows the theme unless specified. `handleStyle: 'outline'` draws
+   * section arrows as outlines in the line colour; solid RGB arrows are the default.
    */
   surfaceGrid: SurfaceGridOptions | null;
   /**
-   * The colour selected faces and section caps draw in, for each selection group named; a group
-   * not named draws in its colour made lighter.
+   * The colour of everything selected in each named group: faces, their lines and contours,
+   * edges, marks, caps and instance or node outlines. Unnamed groups keep each look's colours.
    */
   selectedColors: GroupColors;
   /**
-   * The colour each selection group named highlights in: the hover, the box preview, and in the
-   * standard look selected faces; a group not named keeps its own colour.
+   * The colour under the pointer on faces, caps, grid lines and outlined section handles,
+   * and the box preview. Without an explicit selected colour, selected items retain their
+   * existing look-specific colours derived from this highlight colour.
    */
   highlightColors: GroupColors;
 };
@@ -116,6 +123,9 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   motionGizmo: true,
   measure: true,
   assemblyTree: true,
+  sectionPanel: true,
+  groupDots: true,
+  cursor: true,
   selectOnClick: true,
   xraySelect: false,
   inclusiveSelect: false,
@@ -153,6 +163,9 @@ const KINDS: Record<keyof ViewerOptions, Kind> = {
   motionGizmo: 'boolean',
   measure: 'boolean',
   assemblyTree: 'boolean',
+  sectionPanel: 'boolean',
+  groupDots: 'boolean',
+  cursor: 'boolean',
   selectOnClick: 'boolean',
   xraySelect: 'boolean',
   inclusiveSelect: 'boolean',

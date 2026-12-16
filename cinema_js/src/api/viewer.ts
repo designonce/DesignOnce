@@ -29,7 +29,7 @@ import type { CameraCommand } from '../core/resolve-camera.ts';
 import { boxCentre, projectToPlane } from '../core/section-controls.ts';
 import type { Shape } from '../core/shapes.ts';
 import { StyleTable } from '../core/style.ts';
-import { SURFACE_GRID_DEFAULTS, type SurfaceGridLook } from '../core/surface-grid.ts';
+import { resolveSurfaceGrid, type SurfaceGridLook } from '../core/surface-grid.ts';
 import { toVec3, Vec3, type Vec3Input } from '../core/vec3.ts';
 import type { Box, ViewName } from '../core/views.ts';
 import {
@@ -314,6 +314,7 @@ export class Viewer implements ModelHost, SectionHost {
   private modifiers = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
   private readonly copyClaims = new Set<() => boolean>();
   private readonly events: Events;
+  private readonly annotations = new Set<Annotation>();
   private readonly showing = new Set<string>();
   private revision: RevisionController | null = null;
 
@@ -355,6 +356,8 @@ export class Viewer implements ModelHost, SectionHost {
     if (this.options.theme === 'auto' && !this.disposed) {
       this.sendBackground();
       this.port.setTheme(this.themeName());
+      if (this.options.surfaceGrid && this.options.surfaceGrid.color === undefined)
+        this.port.setSurfaceGrid?.(this.surfaceGridLook(this.options));
     }
   };
   private warnedThree = false;
@@ -526,7 +529,7 @@ export class Viewer implements ModelHost, SectionHost {
   private cameraMoved = false;
   private automaticFit = false;
   private trackingCamera = false;
-  /** Whether the canvas was made able to be transparent (`background` or `surfaceGrid`'s). */
+  /** Whether the canvas was made able to be transparent. */
   private alphaCanvas = false;
   private fitBox: Box | undefined;
   private fitAspect: number | undefined;
@@ -594,9 +597,7 @@ export class Viewer implements ModelHost, SectionHost {
       );
     }
     // Only a canvas made transparent can show a transparent background.
-    this.alphaCanvas =
-      this.options.background.trim() === 'transparent' ||
-      this.options.surfaceGrid?.background?.trim() === 'transparent';
+    this.alphaCanvas = this.options.background.trim() === 'transparent';
     this.port = make(element, { alpha: this.alphaCanvas });
     this.treeState = new ViewerTree(
       () =>
@@ -776,6 +777,7 @@ export class Viewer implements ModelHost, SectionHost {
     });
     this.sendBackground();
     this.port.setSurfaceGrid?.(this.surfaceGridLook(this.options));
+    this.port.setSectionHandleHover?.(this.highlightOf(this.selectionGroup));
     for (const group of GROUP_COLOURS) {
       this.highlightOf(group, this.options);
       this.selectedColorOf(group, this.options);
@@ -944,6 +946,7 @@ export class Viewer implements ModelHost, SectionHost {
       options: () => this.options,
       bounds: () => this.bounds(),
       beforePick: () => this.sendStyles(),
+      onSpinChange: (spin) => this.events.emit('spinchange', { spin }),
     });
   }
 
@@ -957,8 +960,13 @@ export class Viewer implements ModelHost, SectionHost {
     const bindingChange = options.bindings !== undefined;
     const prepared = bindingChange ? this.bindingState.prepare(options.bindings) : null;
     const before = this.options;
-    const look = next.surfaceGrid !== before.surfaceGrid ? this.surfaceGridLook(next) : undefined;
-    if (next.background !== before.background) this.backgroundOf(next);
+    const look =
+      next.surfaceGrid !== before.surfaceGrid ||
+      (next.theme !== before.theme && next.surfaceGrid && next.surfaceGrid.color === undefined)
+        ? this.surfaceGridLook(next)
+        : undefined;
+    if (next.background !== before.background || next.theme !== before.theme)
+      this.backgroundOf(next);
     // Each colour is read now, so a bad one changes nothing.
     for (const group of GROUP_COLOURS) {
       this.highlightOf(group, next);
@@ -976,6 +984,8 @@ export class Viewer implements ModelHost, SectionHost {
     }
     this.options = next;
     if (look !== undefined) this.port.setSurfaceGrid?.(look);
+    if (next.highlightColors !== before.highlightColors)
+      this.port.setSectionHandleHover?.(this.highlightOf(this.selectionGroup));
     if (
       next.selectedColors !== before.selectedColors ||
       next.highlightColors !== before.highlightColors ||
@@ -984,6 +994,8 @@ export class Viewer implements ModelHost, SectionHost {
       if (this.hoveredFace || this.hoveredCap)
         this.showHover(this.hoveredFace, true, this.hoveredCap);
       this.drawSelection();
+      if (next.highlightColors !== before.highlightColors && this.boxDrag?.active)
+        this.previewBox();
       for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
     }
     if (prepared) {
@@ -1021,7 +1033,10 @@ export class Viewer implements ModelHost, SectionHost {
       next.ruler !== before.ruler ||
       next.rulerUnit !== before.rulerUnit ||
       next.grid !== before.grid ||
-      next.upAxis !== before.upAxis
+      next.upAxis !== before.upAxis ||
+      next.sectionPanel !== before.sectionPanel ||
+      next.groupDots !== before.groupDots ||
+      next.cursor !== before.cursor
     ) {
       this.port.setViewerControls?.({ ...next, bindings: this.bindings.effectiveBindings });
     }
@@ -1596,14 +1611,18 @@ export class Viewer implements ModelHost, SectionHost {
     if (globalThis.getComputedStyle?.(this.element).position === 'static') {
       this.element.style.position = 'relative';
     }
-    return new Annotation(
+    const annotation = new Annotation(
       {
         element: this.element,
+        owner: this,
         screenPosition: (point) => this.screenPosition(point as Vec3Input),
         onCamera: (listener) => this.on('camerachange', listener),
+        onDispose: (annotation) => this.annotations.delete(annotation),
       },
       options,
     );
+    this.annotations.add(annotation);
+    return annotation;
   }
 
   /** Draws every body's edges behind surfaces too, fainter, or stops. */
@@ -1692,6 +1711,8 @@ export class Viewer implements ModelHost, SectionHost {
     if (!GROUP_COLOURS.includes(colour)) throw invalid('group', 'must be orange, green or blue');
     if (this.currentGroup === colour) return;
     this.currentGroup = colour;
+    this.port.setSectionHandleHover?.(this.highlightOf(colour));
+    this.drawSelection();
     if (this.boxDrag?.active) this.previewBox();
     if (this.hoveredFace || this.hoveredCap)
       this.showHover(
@@ -1952,7 +1973,7 @@ export class Viewer implements ModelHost, SectionHost {
     }
   }
 
-  /** The colour a group's selected faces and caps draw in; throws for a colour it cannot read. */
+  /** The colour of selected face overlays and caps; throws for a colour it cannot read. */
   private selectedColorOf(group: GroupColour, options: ViewerOptions): string {
     const color = options.selectedColors[group];
     return color
@@ -1967,13 +1988,15 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   /**
-   * The colour of selected edges and of selected faces' edges and outlines: the group's selected
-   * colour in the surface grid look, where faces draw as lines, else the group colour.
+   * The colour of selected faces' lines, edges and contours and of selected edges and marks.
+   * Without an explicit selection colour, each look keeps its existing colour.
    */
   private selectedLineColor(group: GroupColour): string {
-    return this.options.surfaceGrid
+    return this.options.selectedColors[group]
       ? this.selectedColorOf(group, this.options)
-      : this.highlightOf(group);
+      : this.options.surfaceGrid
+        ? lighterHex(this.highlightOf(group))
+        : this.highlightOf(group);
   }
 
   /** Sends the selected faces and caps to the drawing layer, to draw as the hover draws. */
@@ -1982,9 +2005,14 @@ export class Viewer implements ModelHost, SectionHost {
     const offset = this.viewerPlane ? 1 : 0;
     const faces: Array<{ model: string; path: string; faceId: string; color: string }> = [];
     const caps: Array<{ model: string; path: string; section: number; color: string }> = [];
+    const seen = new Set<string>();
     for (const item of this.selected) {
-      if (!item.entity) continue;
-      const color = this.selectedColorOf(item.group, this.options);
+      if (!item.entity || (!item.entity.startsWith('Face') && !item.entity.startsWith(CAP)))
+        continue;
+      const key = JSON.stringify([item.model, item.path, item.entity]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const color = this.selectedColorOf(this.groupFor(item) ?? item.group, this.options);
       if (item.entity.startsWith('Face')) {
         faces.push({ model: item.model, path: item.path, faceId: item.entity, color });
       } else if (item.entity.startsWith(CAP)) {
@@ -2178,17 +2206,24 @@ export class Viewer implements ModelHost, SectionHost {
     this.inputRouter.dispose();
     this.bindingState.dispose();
     this.copyClaims.clear();
-    this.navigation.dispose();
-    this.stopReferences();
-    this.referenceTool.dispose();
-    this.stopReferenceUi();
-    this.events.clear();
     try {
-      this.referenceStore.clear();
+      this.navigation.dispose();
     } finally {
-      this.referenceVisibility.clear();
-      this.port.dispose();
-      endSession(this.session);
+      try {
+        for (const annotation of [...this.annotations]) annotation.dispose();
+        this.stopReferences();
+        this.referenceTool.dispose();
+        this.stopReferenceUi();
+      } finally {
+        this.events.clear();
+        try {
+          this.referenceStore.clear();
+        } finally {
+          this.referenceVisibility.clear();
+          this.port.dispose();
+          endSession(this.session);
+        }
+      }
     }
   }
 
@@ -2642,7 +2677,7 @@ export class Viewer implements ModelHost, SectionHost {
             id,
             style: {
               color: selectedFaces.includes(id)
-                ? this.highlightOf(
+                ? this.selectedLineColor(
                     this.groupFor({ model, path: node.path, entity: id }) ?? 'orange',
                   )
                 : e.color || s.color || pageColor || faceColors.get(id) || own,
@@ -2687,7 +2722,7 @@ export class Viewer implements ModelHost, SectionHost {
               (selected &&
                 (!prior.selected ||
                   group === this.selectionGroup ||
-                  prior.style.color !== this.highlightOf(this.selectionGroup)))
+                  prior.style.color !== this.selectedLineColor(this.selectionGroup)))
             ) {
               faceEdges.set(edgeId, { style, selected });
             }
@@ -2769,7 +2804,12 @@ export class Viewer implements ModelHost, SectionHost {
             computedMaterial: s.computedMaterial,
             outline:
               !this.measureTool.on && this.outlineGroup(model, node.path)
-                ? this.highlightOf(this.outlineGroup(model, node.path) as GroupColour)
+                ? this.options.selectedColors[this.outlineGroup(model, node.path) as GroupColour]
+                  ? this.selectedColorOf(
+                      this.outlineGroup(model, node.path) as GroupColour,
+                      this.options,
+                    )
+                  : this.highlightOf(this.outlineGroup(model, node.path) as GroupColour)
                 : s.outline === 'none'
                   ? null
                   : s.outline,
@@ -2785,28 +2825,15 @@ export class Viewer implements ModelHost, SectionHost {
 
   // The rest is private.
 
-  /**
-   * The `surfaceGrid` option with every key set and its colours as `#rrggbb`; throws for a colour
-   * it cannot read, or a transparent background on a canvas that was not made transparent.
-   */
+  /** The resolved grid look, with its default line colour taken from the active theme. */
   private surfaceGridLook(options: ViewerOptions): SurfaceGridLook | null {
     const grid = options.surfaceGrid;
     if (!grid) return null;
-    const look = { ...SURFACE_GRID_DEFAULTS, ...grid };
-    const transparent = look.background.trim() === 'transparent';
-    if (transparent && !this.alphaCanvas) {
-      throw invalid(
-        'surfaceGrid.background',
-        'transparent needs the option when the viewer is made, as createViewer(element, { surfaceGrid })',
-      );
-    }
-    return {
-      ...look,
-      color: parseColor(look.color, 'surfaceGrid.color', this.colorNames),
-      background: transparent
-        ? 'transparent'
-        : parseColor(look.background, 'surfaceGrid.background', this.colorNames),
-    };
+    const look = resolveSurfaceGrid(
+      grid,
+      this.themeName(options) === 'dark' ? '#d5dce5' : '#1a1a1f',
+    );
+    return { ...look, color: parseColor(look.color, 'surfaceGrid.color', this.colorNames) };
   }
 
   private treeOutlineColor(strength: number): string {
@@ -2846,13 +2873,13 @@ export class Viewer implements ModelHost, SectionHost {
     if (option && !transparent) {
       return { color: parseColor(option, 'background', this.colorNames), transparent };
     }
-    return { color: this.themeName() === 'dark' ? '#181a20' : '#f2efe9', transparent };
+    return { color: this.themeName(options) === 'dark' ? '#181a20' : '#f2efe9', transparent };
   }
 
   /** The theme in effect: the option, or for `auto` the page's colour scheme, then the system's. */
-  themeName(): 'light' | 'dark' {
-    if (this.options.theme !== 'auto') {
-      return this.options.theme;
+  themeName(options: ViewerOptions = this.options): 'light' | 'dark' {
+    if (options.theme !== 'auto') {
+      return options.theme;
     }
     const parent = this.element?.parentElement;
     const scheme =

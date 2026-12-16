@@ -36,6 +36,9 @@ export class GroupDots {
     parent.append(this.element);
     this.update();
   }
+  setVisible(on: boolean): void {
+    this.element.style.display = on ? 'flex' : 'none';
+  }
   update(): void {
     for (const child of this.element.children) {
       const button = child as HTMLButtonElement;

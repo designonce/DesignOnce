@@ -29,7 +29,7 @@ export function groupHex(colour: GroupColour): string {
   }
 }
 
-/** A selection colour as selected faces and caps draw it: lighter than the hover's. */
+/** The lighter default group colour for a selection, before any custom highlight colour. */
 export function selectedHex(colour: GroupColour): string {
   return lighterHex(groupHex(colour));
 }

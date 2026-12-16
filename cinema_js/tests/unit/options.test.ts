@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { ViewerError } from '../../src/core/errors.ts';
 import { checkOptions, defaultOptions } from '../../src/core/options.ts';
 import { StyleTable } from '../../src/core/style.ts';
+import { resolveSurfaceGrid } from '../../src/core/surface-grid.ts';
 
 const invalid = (name: string) => (e: unknown) =>
   e instanceof ViewerError && e.code === 'InvalidValue' && e.message.includes(name);
@@ -17,19 +18,58 @@ test('the surface grid option is off by default and checks its keys', () => {
   assert.equal(checkOptions({ surfaceGrid: null }, on, false).surfaceGrid, null);
   const unfilled = checkOptions({ surfaceGrid: { highlightFill: false } }, defaultOptions, false);
   assert.deepEqual(unfilled.surfaceGrid, { highlightFill: false });
+  assert.equal(resolveSurfaceGrid({}, '#abcdef').handleStyle, 'solid');
+  for (const handleStyle of ['solid', 'outline'] as const) {
+    assert.equal(
+      checkOptions({ surfaceGrid: { handleStyle } }, defaultOptions, false).surfaceGrid
+        ?.handleStyle,
+      handleStyle,
+    );
+  }
   for (const bad of [
     true,
     { spacing: 0 },
     { width: -1 },
     { dim: 2 },
     { color: 3 },
+    { background: '#123456' },
+    { background: 'transparent' },
     { highlightFill: 1 },
+    { handleStyle: 'wire' },
+    { handleStyle: null },
     { spacing: 2, extra: 1 },
   ]) {
     assert.throws(
       () => checkOptions({ surfaceGrid: bad }, defaultOptions, false),
       invalid('surfaceGrid'),
     );
+  }
+  for (const creating of [true, false]) {
+    assert.throws(
+      () => checkOptions({ surfaceGrid: { background: '#123456' } }, defaultOptions, creating),
+      (error: unknown) =>
+        invalid('surfaceGrid.background')(error) &&
+        (error as Error).message.includes('is not an option'),
+    );
+    assert.throws(
+      () => checkOptions({ surfaceGrid: { background: 'transparent' } }, defaultOptions, creating),
+      invalid('surfaceGrid.background'),
+    );
+    assert.equal(
+      checkOptions({ background: '#123456' }, defaultOptions, creating).background,
+      '#123456',
+    );
+  }
+});
+
+test('viewer chrome options default on and accept only booleans at creation and in set', () => {
+  for (const name of ['sectionPanel', 'groupDots', 'cursor'] as const) {
+    assert.equal(defaultOptions[name], true);
+    for (const creating of [true, false]) {
+      assert.equal(checkOptions({ [name]: false }, defaultOptions, creating)[name], false);
+      for (const bad of ['none', 0, null])
+        assert.throws(() => checkOptions({ [name]: bad }, defaultOptions, creating), invalid(name));
+    }
   }
 });
 

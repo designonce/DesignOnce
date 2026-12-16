@@ -17,8 +17,8 @@
 // - a face with no known surface: planes across the body's x, y and z, each faded out where the
 //   face lies along it.
 //
-// A body draws three passes over its triangles. The front pass is opaque: it writes depth, the
-// background colour and the lines, and an outline where the surface turns away from the view. The
+// A body draws three passes over its triangles. The front pass writes depth, the
+// viewer background colour (or transparent paper) and the lines, and an outline where the surface turns away from the view. The
 // behind pass draws in Three.js's transparent pass, after every opaque surface, only where its
 // depth is behind what is drawn, so lines on hidden surfaces show at `dim` strength. The
 // see-through pass draws the lines and outline of faces with an opacity below 1, which the front
@@ -192,13 +192,17 @@ export class GridUniforms {
   readonly gridPaperAlpha = { value: 1 };
   readonly gridDim = { value: 0.35 };
 
-  set(look: SurfaceGridLook): void {
+  set(look: SurfaceGridLook, paper: string): void {
     this.gridSpacing.value = look.spacing;
     this.gridInk.value.set(look.color);
-    const transparent = look.background === 'transparent';
-    this.gridPaper.value.set(transparent ? '#000000' : look.background);
-    this.gridPaperAlpha.value = transparent ? 0 : 1;
+    this.setPaper(paper);
     this.gridDim.value = look.dim;
+  }
+
+  setPaper(paper: string): void {
+    const transparent = paper === 'transparent';
+    this.gridPaper.value.set(transparent ? '#000000' : paper);
+    this.gridPaperAlpha.value = transparent ? 0 : 1;
   }
 }
 

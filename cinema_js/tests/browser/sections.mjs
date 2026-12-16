@@ -310,6 +310,33 @@ try {
   // The handle can be taken by either half of its arrow, from either side of the plane: the arrow
   // runs along x through pixel (200, 150), and the camera's own position is at the target there.
   const controls = handled.sections.handles.handles[0].controls[0];
+  const materials = () => {
+    const result = [];
+    controls.getHelper().traverse((part) => {
+      if (part.isMesh && part.material?.isMeshBasicMaterial) result.push(part.material);
+    });
+    return result;
+  };
+  const gridLook = { spacing: 5, color: '#2255aa', dim: 0.35, width: 1.25, highlightFill: true };
+  handled.setSurfaceGrid({ ...gridLook, handleStyle: 'solid' });
+  check(
+    materials().every((m) => !m.wireframe),
+    'the grid look uses solid arrows by default',
+  );
+  handled.setSurfaceGrid({ ...gridLook, handleStyle: 'outline' });
+  check(
+    materials().every((m) => m.wireframe),
+    'outlined arrows use wireframe materials',
+  );
+  handled.setSectionHandleHover('#abcdef');
+  const colors = materials().map((m) => `#${m.color.getHexString()}`);
+  check(colors.includes('#2255aa'), `outlined arrows use the grid line colour: ${colors}`);
+  check(colors.includes('#abcdef'), `outlined arrows use the active highlight colour: ${colors}`);
+  handled.setSurfaceGrid(null);
+  check(
+    materials().every((m) => !m.wireframe),
+    'the standard look restores solid arrows',
+  );
   const pointer = (type, x, y) => ({
     type,
     id: 1,

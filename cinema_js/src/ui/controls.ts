@@ -361,9 +361,14 @@ export class OverlayControls {
     this.sectionPanel.connect(host);
     this.refreshSectionUi();
   }
+  private sectionPanelEnabled = true;
+  setSectionPanel(on: boolean): void {
+    this.sectionPanelEnabled = on;
+    if (!on) this.sectionPanel.close();
+  }
   refreshSectionUi(open = false): void {
     this.section.setAttribute('aria-pressed', String(this.sectionUi?.state().userOn ?? false));
-    this.sectionPanel.refresh(open);
+    this.sectionPanel.refresh(open && this.sectionPanelEnabled);
   }
 
   show(on: boolean, _camera?: Camera, actions?: CubeActions): void {

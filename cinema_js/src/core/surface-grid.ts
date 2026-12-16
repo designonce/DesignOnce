@@ -11,35 +11,39 @@ import { invalid } from './errors.ts';
 export type SurfaceGridOptions = {
   /** The distance between lines along each surface, in mm. */
   spacing?: number;
-  /** The colour of the lines and the CAD edges. */
+  /** The colour of the lines and the CAD edges; the active theme's edge colour by default. */
   color?: string;
-  /** The colour behind the model, or `transparent`. */
-  background?: string;
   /** How bright lines behind a surface are, from 0 (not drawn) to 1 (as bright as the rest). */
   dim?: number;
   /** The width of the lines in CSS pixels. */
   width?: number;
   /**
    * Whether a hovered or selected face also gets the translucent fill of the other looks, under
-   * its lines drawn in the highlight colour.
+   * its lines drawn in the hover or selected colour.
    */
   highlightFill?: boolean;
+  /** Solid RGB arrows, or outlined arrows in the grid line colour. */
+  handleStyle?: 'solid' | 'outline';
 };
 
-/** The look as the scene draws it: every key set, colours as `#rrggbb` or `transparent`. */
+/** The look as the scene draws it: every key set, its colour as `#rrggbb`. */
 export type SurfaceGridLook = Required<SurfaceGridOptions>;
 
-/** The values a key that is not given takes: the retro site's colours. */
-export const SURFACE_GRID_DEFAULTS: Readonly<SurfaceGridLook> = Object.freeze({
+/** The defaults other than line colour; the viewer takes that colour from its theme. */
+const GRID_DEFAULTS = {
   spacing: 5,
-  color: '#8ef6e2',
-  background: '#2b0f14',
   dim: 0.35,
   width: 1.25,
   highlightFill: true,
-});
+  handleStyle: 'solid' as const,
+};
 
-const KEYS = ['spacing', 'color', 'background', 'dim', 'width', 'highlightFill'];
+/** Fills in the numeric defaults and the line colour supplied for the active theme. */
+export function resolveSurfaceGrid(grid: SurfaceGridOptions, themeColor: string): SurfaceGridLook {
+  return { ...GRID_DEFAULTS, ...grid, color: grid.color ?? themeColor };
+}
+
+const KEYS = ['spacing', 'color', 'dim', 'width', 'highlightFill', 'handleStyle'];
 
 /** Checks the `surfaceGrid` option: `null` (off) or an object of `SurfaceGridOptions`. */
 export function checkSurfaceGrid(value: unknown): SurfaceGridOptions | null {
@@ -67,11 +71,17 @@ export function checkSurfaceGrid(value: unknown): SurfaceGridOptions | null {
   if (fill !== undefined && typeof fill !== 'boolean') {
     throw invalid('surfaceGrid.highlightFill', `needs true or false, not ${JSON.stringify(fill)}`);
   }
-  for (const key of ['color', 'background']) {
-    const v = options[key];
-    if (v !== undefined && typeof v !== 'string') {
-      throw invalid(`surfaceGrid.${key}`, `needs a CSS colour, not ${JSON.stringify(v)}`);
-    }
+  if (
+    options.handleStyle !== undefined &&
+    !['solid', 'outline'].includes(options.handleStyle as string)
+  ) {
+    throw invalid(
+      'surfaceGrid.handleStyle',
+      `needs solid or outline, not ${JSON.stringify(options.handleStyle)}`,
+    );
+  }
+  if (options.color !== undefined && typeof options.color !== 'string') {
+    throw invalid('surfaceGrid.color', `needs a CSS colour, not ${JSON.stringify(options.color)}`);
   }
   return Object.freeze({ ...options }) as SurfaceGridOptions;
 }

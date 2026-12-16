@@ -41,6 +41,13 @@ export type {
 export { golf } from './api/golf.ts';
 export type { GroupColour, SelectedObject, SelectionGroup, SelectOptions } from './api/groups.ts';
 export type { Keyframe } from './api/keyframes.ts';
+export {
+  type LeaderBox,
+  type LeaderInput,
+  type LeaderLayoutOptions,
+  type LeaderPlace,
+  layoutLeaders,
+} from './api/leader-layout.ts';
 export { type LinkOptions, link } from './api/link.ts';
 export type {
   Instance,
@@ -222,11 +229,7 @@ export { type OccurrenceRef, sameOccurrence } from './core/occurrence.ts';
 export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
 export type { StyleOptions, StyleRead } from './core/style.ts';
-export {
-  SURFACE_GRID_DEFAULTS,
-  type SurfaceGridLook,
-  type SurfaceGridOptions,
-} from './core/surface-grid.ts';
+export type { SurfaceGridLook, SurfaceGridOptions } from './core/surface-grid.ts';
 export { Vec3 } from './core/vec3.ts';
 export { VIEW_NAMES, type ViewName } from './core/views.ts';
 export type { InspectMeasurement, InspectReport } from './kernel/inspect.ts';

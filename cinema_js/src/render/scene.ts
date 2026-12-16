@@ -472,11 +472,22 @@ export class Scene {
   /** Whether the canvas is clear behind the models, where the surface grid look sets no colour. */
   transparentBackground = false;
 
-  /** The colour behind the models: the surface grid look's, else `background`; or `transparent`. */
+  /** The colour behind the models in either look. */
   get paper(): string {
-    return (
-      this.surfaceGrid?.background ?? (this.transparentBackground ? 'transparent' : this.background)
-    );
+    return this.transparentBackground ? 'transparent' : this.background;
+  }
+
+  /** Changes the live paper, including the paper drawn between grid lines on faces. */
+  setBackground(color: string, transparent: boolean): void {
+    this.background = color;
+    this.transparentBackground = transparent;
+    this.setGridPaper(this.paper);
+    this.redraw();
+  }
+
+  /** Sets the paper drawn on grid faces; capture restores the live paper after drawing. */
+  setGridPaper(paper: string): void {
+    this.gridUniforms.setPaper(paper);
   }
 
   /**
@@ -541,10 +552,14 @@ export class Scene {
     }
   }
 
+  setSectionHandleHover(color: string): void {
+    this.sections.handles?.setHoverColor(color);
+  }
+
   setSurfaceGrid(look: SurfaceGridLook | null): void {
     const was = this.surfaceGrid;
     this.surfaceGrid = look;
-    if (look) this.gridUniforms.set(look);
+    if (look) this.gridUniforms.set(look, this.paper);
     this.sections.handles?.setLook(look);
     if (!was !== !look) {
       for (const body of this.bodies.values()) {

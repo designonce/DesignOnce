@@ -49,8 +49,19 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   with middle drag, show a scale ruler (`ruler`) and a ground grid (`grid`), and draw over the page
   with a transparent background (`background: 'transparent'`, given when the viewer is made).
 - draw every face as a CAD wireframe (`surfaceGrid`): lines a fixed distance apart in mm along each
-  surface, on a plain or transparent background, with lines behind faces fainter; colours and
-  opacity the page sets show on the lines (`examples/surface-grid.html`; DESIGN.md section 5.9).
+  surface, with lines behind faces fainter. Lines and paper follow the light or dark theme by
+  default; set `surfaceGrid.color` for line colour and the viewer's `background` for paper in both
+  looks. Give `background: 'transparent'` when creating the viewer to show the page behind it.
+  Colours and opacity the page sets show on the lines. Section arrows stay solid red, green and blue
+  by default; `surfaceGrid.handleStyle: 'outline'` draws them as outlines in the line colour, with
+  the active group's highlight colour under the pointer (`examples/surface-grid.html`; DESIGN.md
+  section 5.9).
+
+`sectionPanel`, `groupDots` and `cursor` are boolean viewer options, all `true` by default and
+changeable with `viewer.set({ sectionPanel: false, groupDots: false, cursor: false })`.
+`sectionPanel: false` closes the section panel and prevents it opening; sections and handles still
+work. `groupDots: false` hides the selection group buttons; keys and code can still choose groups.
+`cursor: false` hides the mouse pointer over the viewer and its tools without changing input.
 
 Selection: by default, hover colours the visible part of the face under the cursor and draws its
 boundary edges through the model in the current group colour. A click selects the face. Shift-click
@@ -62,22 +73,29 @@ key change updates a stationary box before the next draw. Set the modes from cod
 `viewer.inclusiveSelect` and `viewer.xraySelect`, in the constructor, or with
 `viewer.set({ inclusiveSelect: true, xraySelect: true })`. During a box drag, the edges of the faces
 that it will select show in the current group colour, also through the model. Selected face edges
-use the group colour and a wider line. The dots set `viewer.selectionGroup`. `viewer.select(face)`
-replaces selections in every group. Use `viewer.select(face, { group: 'green', add: true })` to
-retain other selections without changing the active group. `viewer.select(null)` clears all groups.
-`viewer.selectionGroups` lists orange, green and blue, including empty groups. Use
-`viewer.selectionGroupOf(face)` to find a selected face's group. Pointer clicks replace only the
-active group. `viewer.hovered` returns a copied public face hit, independent of the face highlight.
-Subscribed `hover` events work while the reference tool is on. `pick` and `hover` events carry typed
-hit arrays; `selectionchange` carries the selection, active group and all three groups.
+use their selected colour and a wider line. The dots set `viewer.selectionGroup`.
+`viewer.select(face)` replaces selections in every group. Use
+`viewer.select(face, { group: 'green', add: true })` to retain other selections without changing the
+active group. `viewer.select(null)` clears all groups. `viewer.selectionGroups` lists orange, green
+and blue, including empty groups. Use `viewer.selectionGroupOf(face)` to find a selected face's
+group. Pointer clicks replace only the active group. `viewer.hovered` returns a copied public face
+hit, independent of the face highlight. Subscribed `hover` events work while the reference tool is
+on. `pick` and `hover` events carry typed hit arrays; `selectionchange` carries the selection,
+active group and all three groups. `viewer.settings.spin` reports whether the camera is spinning,
+including after reader input stops it. `viewer.on('spinchange', ({ spin }) => …)` fires once
+whenever that value changes, whether by `viewer.set({ spin })` or by the camera controls.
 
 A section's cap hides what is behind it from the pointer. Hovering a cap highlights every cap of
 that body, and a click selects the cap as a `SectionCap`: its `section` and `instance`, not where
 the plane is, so it stays selected while the section moves and goes when the section is removed.
-`viewer.select(new SectionCap(section, instance))` selects one from code. Selected caps, and in the
-surface grid look selected faces, draw as the hover does, in a lighter group colour. The option
-`selectedColors` (`{ orange: '#ffd000' }`) sets that colour for each group it names, and
-`highlightColors` sets the colour each group hovers and highlights in.
+`viewer.select(new SectionCap(section, instance))` selects one from code. `highlightColors[g]` sets
+the colour under the pointer (faces, caps, grid lines and outlined section handles) and of the box
+preview. `selectedColors[g]` sets the colour of everything selected in group `g`: faces (including
+grid lines), their edges and contours, selected edges and marks, caps, and instance or node
+outlines. Without `selectedColors[g]`, the standard look keeps the highlight colour for faces, edges
+and outlines and its lighter colour for caps; the grid look uses the lighter highlight colour except
+for instance outlines, which use the highlight colour. Solid section arrows remain red, green and
+blue, turning yellow under the pointer.
 
 For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
 before the kernel loads. The reference carries the assembly root and the ordered placement IDs.
@@ -372,6 +390,30 @@ points, labels or dimensions in model millimetres. Use `null` to remove the grou
 `style` with a CSS colour, optional opacity, width in CSS pixels, dash, depth, halo and lighting.
 Labels follow the camera. The report walkthrough uses this API rather than access to a Three.js
 group.
+
+## Leader placement
+
+`layoutLeaders(leaders, options)` places drafting-leader text in a caller-chosen CSS-pixel
+coordinate system. Each leader is `{ x, y, width, height, previous? }`: `x` and `y` are its model
+point, `width` includes its horizontal shoulder, `height` is its measured text height, and
+`previous` is the last returned `key`. `options.bounds` is `{ x, y, width, height }` for candidate
+text boxes. `avoid` is an optional list of points that text and leader lines try to avoid. `taken`
+is an optional list of text boxes that new text tries not to overlap. `unit` is 25 by default and
+`pad` is one quarter of `unit` by default. Negative or non-finite sizes throw `InvalidValue`.
+
+It returns one `{ x, y, right, box, key }` for each input, in input order. `x` and `y` are the
+shoulder's start, `right` says which way the shoulder runs, `box` is the text box, and `key` can be
+passed back as `previous` to favour the same place on the next layout. The function chooses places
+inside `bounds` where possible and tries to avoid the supplied points and boxes. If no candidate
+fits, it returns the upper-right fallback outside `bounds`; overlap is penalized, not forbidden. A
+page that draws leaders in its own canvas can call it with its measured text sizes and draw the
+returned places itself.
+
+`viewer.annotate({ kind: 'leader' })` uses the same layout when `position` is omitted. Visible
+automatic leaders in one viewer are placed together in creation order. A leader with `position`
+stays at that shoulder position, and its text box is reserved for automatic leaders. A single
+automatic leader with room starts 40 CSS px right and above its point, moves left at the right edge,
+and goes below the point when it has no room above.
 
 ## Navigation
 
