@@ -40,6 +40,8 @@ class CargoSelectionTest(unittest.TestCase):
             "    directory = Path(os.environ['CARGO_TARGET_DIR']) / 'cargo-timings'\n"
             "    directory.mkdir(parents=True, exist_ok=True)\n"
             "    (directory / 'cargo-timing.html').write_text(sys.argv[1])\n"
+            "if sys.argv[1] == 'doc':\n"
+            "    print('doc flags', os.environ.get('RUSTDOCFLAGS', ''), file=sys.stderr)\n"
             "if sys.argv[1] == os.getenv('FAIL_COMMAND'):\n"
             "    sys.exit(42)\n",
         )
@@ -66,6 +68,8 @@ class CargoSelectionTest(unittest.TestCase):
         }
         env.pop("CI_TEST_TARGETS", None)
         env.pop("CI_CARGO_TIMINGS_DIR", None)
+        env.pop("CI_CARGO_SOURCE_ONLY", None)
+        env.pop("RUSTDOCFLAGS", None)
         env["CARGO_TARGET_DIR"] = str(self.root / "target")
         if extra_env:
             env.update(extra_env)
@@ -83,11 +87,23 @@ class CargoSelectionTest(unittest.TestCase):
         check = next(call for call in calls if call[0] == "check")
         doc = next(call for call in calls if call[0] == "doc")
         self.assertIn("--all-targets", check)
+        self.assertNotIn("--emit=dep-info", result.stderr)
         for call in (check, doc):
             self.assertIn("--workspace", call)
             self.assertIn("--locked", call)
             self.assertFalse(any(arg.startswith("--exclude") for arg in call))
             self.assertNotIn("--timings", call)
+
+    def test_source_only_checks_default_targets_and_doc_warnings(self):
+        result, calls = self.run_ci("cargo", extra_env={"CI_CARGO_SOURCE_ONLY": "true", "RUSTDOCFLAGS": "-Dwarnings"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check, doc, publish = calls
+        self.assertNotIn("--all-targets", check)
+        self.assertIn("--workspace", check)
+        self.assertIn("--no-deps", doc)
+        self.assertIn("--workspace", doc)
+        self.assertIn("doc flags -Dwarnings --emit=dep-info", result.stderr)
+        self.assertIn("--dry-run", publish)
 
     def test_each_cargo_report_survives_a_doc_failure(self):
         logs = self.root / "logs"

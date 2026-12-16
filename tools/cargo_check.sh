@@ -26,9 +26,11 @@ check() {
   fi
   json=$("$@" --locked --workspace --message-format=json) || status=$?
   if [[ -n "$timings_dir" && -f "$report" ]]; then
-    # Preserve partial timings even when Cargo or the diagnostic check fails.
-    mkdir -p "$timings_dir" && cp "$report" "$timings_dir/cargo-$phase.html" ||
+    # Move the latest link within the checkout. Cargo retains its timestamped copy.
+    echo "cargo $phase exited, collecting timings"
+    mkdir -p "$timings_dir" && mv "$report" "$timings_dir/cargo-$phase.html" ||
       echo "Could not save cargo $phase timings" >&2
+    echo "cargo $phase timing collection finished, reading diagnostics"
   fi
   local diagnostics
   diagnostics=$(jq -r 'select(.reason == "compiler-message") | .message.rendered' <<<"$json")
@@ -40,11 +42,21 @@ check() {
   return "$status"
 }
 
-# --all-targets: tests, examples and benches too, as Buck only builds what its targets name.
+# Source-only PRs already run affected tests under Buck. Keep checking the workspace
+# and rustdoc diagnostics, but skip extra Cargo targets and writing HTML.
+targets=(--all-targets)
+if [[ ${CI_CARGO_SOURCE_ONLY:-} == true ]]; then
+  echo "Source-only PR: checking default targets and skipping rustdoc HTML"
+  targets=()
+fi
 echo "==> cargo check"
-check cargo check --all-targets
+check cargo check "${targets[@]}"
 echo "==> cargo doc"
-check cargo doc --no-deps
+if [[ ${CI_CARGO_SOURCE_ONLY:-} == true ]]; then
+  RUSTDOCFLAGS="${RUSTDOCFLAGS:+$RUSTDOCFLAGS }--emit=dep-info" check cargo doc --no-deps
+else
+  check cargo doc --no-deps
+fi
 
 # A dry run of `cargo publish`, without building each package: crates.io's checks of each published
 # crate's manifest and dependencies.

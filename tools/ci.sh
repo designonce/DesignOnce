@@ -70,7 +70,7 @@ for part in "${parts[@]}"; do
       ;;
     cargo)
       step "Cargo: check and document with no warning, and package the published crates"
-      # For users without Buck: cargo check of every target and cargo doc with no warning, then a
+      # For users without Buck: cargo check and cargo doc with no warning, then a
       # dry run of `cargo publish` (crates.io's checks of each manifest and its dependencies). The
       # tests run under Buck; building them with Cargo as well needs more memory than CI's 8 GiB
       # pods have.
