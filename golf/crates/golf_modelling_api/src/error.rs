@@ -159,6 +159,27 @@ impl ModelError {
         self
     }
 
+    pub(crate) fn collect_selection(self, failure: &mut Option<Self>) {
+        let Some(first) = failure else {
+            *failure = Some(self);
+            return;
+        };
+        if first.kind == self.kind {
+            first.entities.extend(self.entities);
+            first.debug_record_keys.extend(self.debug_record_keys);
+            let mut operands = std::mem::take(&mut first.operand_indices).into_vec();
+            operands.extend(self.operand_indices.into_vec());
+            first.operand_indices = operands.into_boxed_slice();
+        }
+    }
+
+    // A discarded planning copy has no operand in the public operation.
+    pub(crate) fn provisional(mut self) -> Self {
+        self.entities.fill(None);
+        self.operand_indices.fill(None);
+        self
+    }
+
     /// Attach a supplied selection directly, even when it belongs to another history.
     pub(crate) fn selection(self, handle: impl Into<crate::EntityHandle>) -> Self {
         self.selections([handle.into()])

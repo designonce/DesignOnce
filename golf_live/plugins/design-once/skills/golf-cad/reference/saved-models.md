@@ -332,6 +332,10 @@ the two local axles once.
 
 ## Run the machine example
 
+This fixture uses bare parts and assemblies to exercise target dependencies, snapshots and
+replacement with no feature consumers. For a design project, follow the
+[roller example](#four-rollers-one-shared-definition) and carry named features with each model.
+
 Start in a new project. Keep its generated `[project]` pin and environment. Replace the
 `[tool.golf]` section and its subtables with this configuration. Keep other sections, including the
 package and wheel index configuration.

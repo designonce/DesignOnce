@@ -428,7 +428,7 @@ test('a thread a part records is drawn on its body in the body s own frame', asy
   // The body's own frame puts the rod's ends at z 0 and 10.
   assert.deepEqual([changes[0].bounds.min[2], changes[0].bounds.max[2]], [0, 10]);
   assert.deepEqual(changes[0].threads, []);
-  const thread = part.thread(
+  const edit = part.thread(
     part.faces().of_kind(part, golf.SurfaceKind.Cylinder),
     'M6',
     undefined,
@@ -437,6 +437,8 @@ test('a thread a part records is drawn on its body in the body s own frame', asy
     undefined,
     undefined,
   );
+  const [group] = edit.groups();
+  const thread = group.thread();
   if (!thread) throw new Error('the thread is recorded');
   const id = thread.debug_record_key().text();
   const faces = thread

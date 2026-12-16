@@ -1283,7 +1283,7 @@ impl Part {
 
     /// Records the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, on the cylinder
     /// the faces make, outside a shaft or inside a hole, as the faces' material is, and returns
-    /// it. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
+    /// one group with its annotation. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
     /// step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
     /// must be the thread's. `length` is how far it goes, by default to the other end;
     /// `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
@@ -1303,7 +1303,7 @@ impl Part {
         far_finish: Option<api::ThreadEnd>,
         through: Option<Point3>,
         start: Option<&api::Edge>,
-    ) -> api::Result<api::CosmeticThread> {
+    ) -> api::Result<api::ThreadEdit> {
         let options = api::ThreadOptions {
             start: start.copied(),
             length,
@@ -1317,6 +1317,7 @@ impl Part {
     /// faces make, with the options `thread` takes. A standard thread raises
     /// `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
     /// that cuts through a wall is refused and the part is unchanged.
+    /// The returned `ThreadEdit` has one group for the groove and its chamfer faces.
     #[bind(edit)]
     #[allow(clippy::too_many_arguments)]
     fn cut_thread(
@@ -1328,7 +1329,7 @@ impl Part {
         far_finish: Option<api::ThreadEnd>,
         through: Option<Point3>,
         start: Option<&api::Edge>,
-    ) -> api::Result<api::Changes> {
+    ) -> api::Result<api::ThreadEdit> {
         let options = api::ThreadOptions {
             start: start.copied(),
             length,
@@ -1340,7 +1341,7 @@ impl Part {
 
     /// A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
     /// through the part, with the thread recorded from the location for `thread_depth` or all of
-    /// it; returns the threads in location order. `entry` is how the thread ends at the
+    /// it; returns one group per location in input order. `entry` is how the thread ends at the
     /// location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
     /// crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
     /// ridge.
@@ -1352,7 +1353,7 @@ impl Part {
         depth: Option<f64>,
         thread_depth: Option<f64>,
         entry: Option<api::ThreadEnd>,
-    ) -> api::Result<Vec<api::CosmeticThread>> {
+    ) -> api::Result<api::ThreadEdit> {
         self.tapped_hole(&locations, spec, depth, thread_depth, entry)
     }
 
@@ -1376,14 +1377,15 @@ impl Part {
     /// threads, or JIS B 1001 class 4 for `ExtraCoarse`; ASME B18.2.8 for unified ones), or
     /// `diameter` where given, which must be larger than the thread's major diameter and is for
     /// threads of one size. External threads raise `InvalidArgumentError`, as do sizes the
-    /// standard does not list.
+    /// standard does not list. The returned `ThreadEdit` has one group per input thread with
+    /// the new `clearance_faces()`.
     #[bind(edit)]
     fn bore_clearance(
         &mut self,
         threads: Vec<api::CosmeticThread>,
         #[bind(default = api::ClearanceFit::Medium)] fit: api::ClearanceFit,
         diameter: Option<f64>,
-    ) -> api::Result<api::Changes> {
+    ) -> api::Result<api::ThreadEdit> {
         let size = match diameter {
             Some(diameter) => api::ClearanceSize::Diameter(diameter),
             None => api::ClearanceSize::Fit(fit),
@@ -1410,12 +1412,13 @@ impl Part {
     /// Cuts the grooves of `threads`, or of every recorded thread where None or empty, and
     /// removes their records, in one edit: each on the cylinder as it is now, ending as it was
     /// recorded. A groove that cuts through a wall raises `InvalidArgumentError`
-    /// naming its thread, and the part is unchanged.
+    /// naming its thread, and the part is unchanged. The returned `ThreadEdit` groups the flanks,
+    /// major and minor faces and run-out by input thread.
     #[bind(edit)]
     fn model_threads(
         &mut self,
         threads: Option<Vec<api::CosmeticThread>>,
-    ) -> api::Result<api::Changes> {
+    ) -> api::Result<api::ThreadEdit> {
         self.model_threads(&threads.unwrap_or_default())
     }
 

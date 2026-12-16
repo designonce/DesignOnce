@@ -88,14 +88,15 @@ whenever that value changes, whether by `viewer.set({ spin })` or by the camera 
 A section's cap hides what is behind it from the pointer. Hovering a cap highlights every cap of
 that body, and a click selects the cap as a `SectionCap`: its `section` and `instance`, not where
 the plane is, so it stays selected while the section moves and goes when the section is removed.
-`viewer.select(new SectionCap(section, instance))` selects one from code. `highlightColors[g]` sets
-the colour under the pointer (faces, caps, grid lines and outlined section handles) and of the box
-preview. `selectedColors[g]` sets the colour of everything selected in group `g`: faces (including
-grid lines), their edges and contours, selected edges and marks, caps, and instance or node
-outlines. Without `selectedColors[g]`, the standard look keeps the highlight colour for faces, edges
-and outlines and its lighter colour for caps; the grid look uses the lighter highlight colour except
-for instance outlines, which use the highlight colour. Solid section arrows remain red, green and
-blue, turning yellow under the pointer.
+`viewer.select(new SectionCap(section, instance))` selects one from code. Both selection and group
+lookup require a section that still belongs to that viewer. `highlightColors[g]` sets the colour
+under the pointer (faces, caps, grid lines and outlined section handles) and of the box preview.
+`selectedColors[g]` sets the colour of everything selected in group `g`: faces (including grid
+lines), their edges and contours, selected edges and marks, caps, and instance or node outlines.
+Without `selectedColors[g]`, the standard look keeps the highlight colour for faces, edges and
+outlines and its lighter colour for caps; the grid look uses the lighter highlight colour except for
+instance outlines, which use the highlight colour. Solid section arrows remain red, green and blue,
+turning yellow under the pointer.
 
 For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
 before the kernel loads. The reference carries the assembly root and the ordered placement IDs.

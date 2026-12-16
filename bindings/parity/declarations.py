@@ -189,10 +189,14 @@ def javascript(text):
         )
         if name in {"Face", "Edge", "Vertex", "CosmeticThread"}:
             drop = drop | {"toString"}  # Python exposes the same text through __repr__.
-        if name == "PlacedPart":
-            for accessor in ("part", "location", "bodies", "occurrence_ref"):
-                if members.get(accessor) == []:
-                    members[accessor] = None
+        # Both placement types expose Python properties as zero-argument JS methods.
+        accessors = {
+            "PlacedPart": ("part", "location", "bodies", "occurrence_ref"),
+            "PlacedThreadReport": ("occurrence_ref", "threads"),
+        }
+        for accessor in accessors.get(name, ()):
+            if members.get(accessor) == []:
+                members[accessor] = None
         classes[name] = {m: a for m, a in members.items() if m not in drop}
     functions = {
         m.group(1): js_arguments(argument_text(text, m.end(1))) for m in re.finditer(r"export function (\w+)\(", text)

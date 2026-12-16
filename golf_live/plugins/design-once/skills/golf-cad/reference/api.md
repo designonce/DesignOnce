@@ -1,5 +1,6 @@
 # golf's API in scripts
 
+- [Edit results](#edit-results)
 - [Parts](#parts)
 - [Sketches, in their plane (XY unless placed)](#sketches-in-their-plane-xy-unless-placed)
 - [Features](#features)
@@ -19,27 +20,45 @@
 Lengths are in millimetres, angles in degrees, and points and vectors are tuples. Use methods such
 as `part.name()`, `box.min()` and `mesh.points()`. Named constants such as `Axis.Z` are attributes.
 
-A Part edit changes the receiver and returns nothing. After `alias = plate`, an edit through either
-name changes the same part. To keep both versions, call `branch = plate.fork()` and select from the
-branch before editing it. A handle follows its entity through later edits of the same part: a trim,
-fillet or move keeps it, a split leads it to every piece, and a merge to the one result.
-`handle.resolve(part)` lists what it became: one handle, the pieces, or none where an edit removed
-it. An edit of one entity raises `AmbiguousError` for a split handle and `NotFoundError` for a
-removed one; resolve it first. On a fork, call `handle.resolve(fork)` to get the fork's handles. If
-you catch a failed edit, you can continue with the same part. `handle.stable_id()`, such as
-`Face#3@` and the history's key, stays the same while edits continue the entity. A fork and each
-load have their own. `part.flatten_tracking()` shortens what resolving reads after many edits,
-without changing any result.
+Topology edits change the part in place. Capture the returned `Changes` or the operation result with
+`changes()`. Keep the part in its own variable. Transforms and metadata setters can return `None`.
+After `alias = plate`, an edit through either name changes the same part. To keep both versions,
+call `branch = plate.fork()` and select from the branch before editing it. A handle follows its
+entity through later edits of the same part: a trim, fillet or move keeps it, a split leads it to
+every piece, and a merge to the one result. `handle.resolve(part)` lists what it became: one handle,
+the pieces, or none where an edit removed it. An edit of one entity raises `AmbiguousError` for a
+split handle and `NotFoundError` for a removed one; resolve it first. On a fork, call
+`handle.resolve(fork)` to get the fork's handles. If you catch a failed edit, you can continue with
+the same part. `handle.stable_id()`, such as `Face#3@` and the history's key, stays the same while
+edits continue the entity. A fork and each load have their own. `part.flatten_tracking()` shortens
+what resolving reads after many edits, without changing any result.
 
 ```python
-def build():
+from dataclasses import dataclass
+
+from golf_py import Axis, FaceList, Location, Part
+
+
+@dataclass
+class BracketFeatures:
+    rounds: FaceList
+    holes: list[FaceList]
+
+
+@dataclass
+class Bracket:
+    part: Part
+    features: BracketFeatures
+
+
+def build() -> Bracket:
     plate = Part.cuboid(40, 30, 5)
-    plate.fillet(plate.edges().parallel_to(plate, Axis.Z), 3)
+    plate.set_name("bracket")
+    rounds = plate.fillet(plate.edges().parallel_to(plate, Axis.Z), 3)
     corners = [Location.translation(x, y, 2.5) for x in (-15, 15) for y in (-10, 10)]
-    plate.hole(corners, radius=2)
-    boss = Part.cylinder(6, 10, at=Location.translation(0, 0, 7.5))
-    plate.fuse(boss)
-    return {"bracket": plate}
+    drilled = plate.hole(corners, radius=2)
+    holes = [drilled.faces(i) for i in range(drilled.num_holes())]
+    return Bracket(plate, BracketFeatures(rounds.treatment_faces(), holes))
 ```
 
 For the choice between `diff`, `compare_entities`, `match_faces`, assembly movement, `contacts`,
@@ -302,39 +321,63 @@ rounded_faces = rounding.treatment_faces()
   `golf render` draw it as a drawing does: the cylinder shaded along the helix, with a circle at
   each end. `mesh()` leaves it out. `model_threads` cuts the grooves.
 
+  `thread`, `tapped_hole`, `cut_thread`, `model_threads` and `bore_clearance` return a `ThreadEdit`.
+  Use `edit.changes()` for the whole operation. `edit.groups()` gives a `ThreadGroup` per location
+  or selected thread in input order. Repeated selections repeat the group and cut once. With no
+  selection, modelling uses `part.threads()` order. Save the handles you need with your part.
+
+  ```python
+  plate = Part.cuboid(24, 12, 6)
+  tap = plate.tapped_hole([Location.translation(x, 0, 3) for x in (-6, 6)], "M4")
+  left, right = tap.groups()
+  clearance = plate.bore_clearance([left.thread()]).groups()[0].clearance_faces()
+  groove = plate.model_threads([right.thread()]).groups()[0]
+  flanks = groove.flanks()
+  ```
+
+  Each group lists the faces the tools left, by role. Use `drill_faces()` and `chamfer_faces()` for
+  drilling and finishing, `clearance_faces()` for opening a bore, and `flanks()`, `major_faces()`,
+  `minor_faces()` and `run_out()` for a cut groove. Unused lists are empty. `group.thread()` gives
+  the new `CosmeticThread` for a tap or annotation and `None` otherwise.
+
   - `Part.threaded_rod("M6", 20, at=None, ends=None)`: a rod along z, centred like `cylinder`,
     threaded all along. Its thread is `rod.threads()[0]`. `ends=ThreadEnd.Chamfer` chamfers both
     ends now.
 
   - `plate.tapped_hole([Location.translation(0, 0, top)], "M6", depth=None, thread_depth=None, entry=None)`:
-    a hole at the minor diameter placed as `hole` places it, threaded from the location. It returns
-    a `CosmeticThread` for each location. `entry=ThreadEnd.Chamfer` chamfers the hole's mouth now. A
-    rod and a hole of one spec at one location fit: the ridge's middle and the groove's are on the
-    location's +x.
+    a hole at the minor diameter placed as `hole` places it, threaded from the location. It gives
+    one group per location. `entry=ThreadEnd.Chamfer` chamfers the hole's mouth now. A rod and a
+    hole of one spec at one location fit: the ridge's middle and the groove's are on the location's
+    +x.
 
   - `part.thread(faces, "M6")` threads an existing cylinder, outside a shaft or inside a hole, and
-    returns its `CosmeticThread`. `faces` may be a `Hole` from `part.features().holes()`, which
-    threads its narrowest cylinder step. The diameter must suit the thread (an M6 shaft is 5.82 to
-    6, an M6 hole 4.917 to 5.153), and the message says the range when it does not. Keyword options:
-    `length`, `start` (a circle edge at the end to start from), `start_finish` and `far_finish`
+    gives one group. `faces` may be a `Hole` from `part.features().holes()`, which threads its
+    narrowest cylinder step. The diameter must suit the thread (an M6 shaft is 5.82 to 6, an M6 hole
+    4.917 to 5.153), and the message says the range when it does not. Keyword options: `length`,
+    `start` (a circle edge at the end to start from), `start_finish` and `far_finish`
     (`ThreadEnd.Through`, `RunOut` or `Chamfer`; `Chamfer` cuts its chamfer now), `through` (a point
     the middle of a ridge passes through). When cut, the groove runs through an open end, also
     through a chamfer or fillet, and runs out over its last pitch against a shoulder, a hole's floor
     or part-way; `ThreadEnd.Through` stops it square there instead.
 
   - `part.cut_thread(faces, spec)` cuts a custom groove (`ThreadSpec.custom`) at once, with the
-    options of `thread`, and returns `Changes`. `thread` refuses a custom groove.
+    options of `thread`, and gives one group. `thread` refuses a custom groove.
 
   - `part.threads()` lists the part's cosmetic threads. A `CosmeticThread`, such as
     `CosmeticThread(1v1)`, follows its cylinder through later edits, as a face handle does:
     `resolve(part)`, `spec(part)`, `side(part)`, `faces(part)`, `axis(part)`, `band(part)` (a tuple:
     where it starts and stops along the axis) and `length(part)`.
 
+  - For `model_threads` and `bore_clearance`, each input selects one annotation. Several faces of a
+    split cylinder can share one annotation. To select several annotations from a single handle,
+    pass `thread.resolve(part)` as the list.
+
   - `part.model_threads()` cuts every recorded thread, `part.model_threads([thread])` only those
     given, in one edit; `part.with_threads_modelled()` gives a cut copy and leaves the part as it
-    is. An edit that removes all of a thread's cylinder drops its record:
-    `changes.dropped_threads()` lists it. A cut with a threaded tool, such as a bolt, records the
-    fitting thread in the part: `edit.threads_made()` lists it.
+    is. Find the annotations consumed by modelling in `edit.changes().removed().threads()`. An edit
+    that removes all of a thread's cylinder drops its record: `edit.changes().dropped_threads()`
+    lists it. A cut with a threaded tool, such as a bolt, records the fitting thread in the part:
+    `edit.threads_made()` lists it.
 
   - `spec.clearance_diameter(fit=ClearanceFit.Medium)` gives the clearance hole for a bolt (`Fine`,
     `Medium` or `Coarse`): ISO 273's for metric (M6 is 6.4, 6.6 or 7), ASME B18.2.8's close, normal
@@ -344,8 +387,8 @@ rounded_faces = rounding.treatment_faces()
 
   - `part.bore_clearance(threads, fit=ClearanceFit.Medium, diameter=None)` opens internal threads to
     clearance holes in one edit: every narrower cylinder on the thread's axis is bored out, and the
-    records are dropped and listed in `changes.dropped_threads()`. `diameter` must be larger than
-    the major diameter, for threads of one size.
+    records are listed in `edit.changes().dropped_threads()`. `diameter` must be larger than the
+    major diameter, for threads of one size.
 
   - A bolted joint: a bolt clamps only the parts it passes through freely. Tap the hole in every
     part (or cut it with the bolt), then open it with `bore_clearance` in every part but the last:
@@ -369,9 +412,10 @@ rounded_faces = rounding.treatment_faces()
     with a warning such as `M1.6 thread on a Ø3 face does not fit`: any file's threads are checked
     as `part.thread` checks them.
 
-  - `part.possible_threads()` lists the plain cylinders that may be threads, as most programs write
-    threads to STEP files: a `PossibleThread` with `faces()`, `side()`, `axis()`, `diameter()`,
-    `length()` and `guesses()`, the strongest first. Each `ThreadGuess` has `spec()`, `strength()`
+  - `part.possible_threads()` checks every owner, including tools outside the product. It lists the
+    plain cylinders that may be threads, as most programs write threads to STEP files: a
+    `PossibleThread` with `faces()`, `side()`, `axis()`, `diameter()`, `length()` and `guesses()`,
+    the strongest first. Each `ThreadGuess` has `spec()`, `strength()`
     (`ThreadGuessStrength.Strong`, `Likely` or `Possible`), `reasons()` (each a `ThreadReason` with
     `kind()`, a `ThreadReasonKind`, and a line of `text()`) and `length()` (a callout's depth, or
     `None`). The reasons are the diameter (the thread's minor diameter, tap drill or major
@@ -381,9 +425,11 @@ rounded_faces = rounding.treatment_faces()
     `part.thread(t.faces(), t.guesses()[0].spec())`; check `Likely` and `Possible` guesses against
     the design documents or the user first. Cylinders with a thread are not listed, so an accepted
     one drops out. A found `Hole`'s `possible_thread()` is the `PossibleThread` on its faces.
-    `assembly.possible_threads()` gives a list for each placed part, in `iter_placed_parts()` order,
-    and adds `MatingPart`: a bolt and the hole it sits in whose sizes both fit one thread are
-    `Strong`.
+    `assembly.possible_threads()` returns one `PlacedThreadReport` per placement in
+    `iter_placed_parts()` order. Use `assembly.resolve_occurrence(report.occurrence_ref).part` with
+    the face handles in `report.threads`. Only placed bodies supply candidates or mating evidence.
+    An empty placement gives an empty list. A bolt and the hole it sits in that both fit one thread
+    get `MatingPart` evidence and a `Strong` guess.
 
   - `ThreadSpec.named("Tr20x4", left_handed=True, starts=2)`, `.with_class("6g")`,
     `.with_allowance(0.2)` for printed parts, `.pitch()`, `.lead()`,

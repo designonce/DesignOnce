@@ -92,11 +92,10 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
-    def possible_threads(self) -> list[list[PossibleThread]]:
-        """The possible threads of each placed part, in `iter_placed_parts` order, as
-        `Part.possible_threads` gives them, with the evidence of mating parts: a hole of one placed
-        part and a shaft of another on one axis whose diameters both fit a thread make it `Strong`
-        in both.
+    def possible_threads(self) -> list[PlacedThreadReport]:
+        """One report per placement in `iter_placed_parts` order. Use `report.occurrence_ref` to
+        locate the part for `report.threads`. Only placed bodies contribute candidates or mating
+        evidence. Face handles refer to the definition.
         """
     def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
@@ -118,6 +117,12 @@ class OccurrenceRef:
     def root(self) -> str: ...
     @property
     def path(self) -> tuple[str, ...]: ...
+
+class PlacedThreadReport:
+    @property
+    def occurrence_ref(self) -> OccurrenceRef: ...
+    @property
+    def threads(self) -> list[PossibleThread]: ...
 
 class PlacedPart:
     @property
@@ -653,6 +658,24 @@ class Drilled:
         """The number of locations supplied to the edit."""
     def faces(self, location_index: int) -> FaceList:
         """Faces of the hole at the given location index, including any surviving caps."""
+
+class ThreadEdit:
+    """One threading commit, including any drilling and finishing."""
+    def changes(self) -> Changes: ...
+    def groups(self) -> list[ThreadGroup]:
+        """One group per input in caller order. Repeated inputs share the same resulting handles."""
+
+class ThreadGroup:
+    """Handles for one cylinder, location or thread. Unused face roles are empty."""
+    def thread(self) -> CosmeticThread | None:
+        """The new annotation when recording or tapping. None for physical cuts."""
+    def major_faces(self) -> FaceList: ...
+    def minor_faces(self) -> FaceList: ...
+    def flanks(self) -> FaceList: ...
+    def run_out(self) -> FaceList: ...
+    def drill_faces(self) -> FaceList: ...
+    def chamfer_faces(self) -> FaceList: ...
+    def clearance_faces(self) -> FaceList: ...
 
 class EdgeTreatment:
     """A fillet or chamfer edit."""
@@ -1468,10 +1491,10 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> CosmeticThread:
+    def thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> ThreadEdit:
         """Records the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, on the cylinder
         the faces make, outside a shaft or inside a hole, as the faces' material is, and returns
-        it. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
+        one group with its annotation. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
         step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
         must be the thread's. `length` is how far it goes, by default to the other end;
         `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
@@ -1483,18 +1506,19 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def cut_thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> Changes:
+    def cut_thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> ThreadEdit:
         """Cuts the groove of `spec`, a custom groove from `ThreadSpec.custom`, into the cylinder the
         faces make, with the options `thread` takes. A standard thread raises
         `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
         that cuts through a wall is refused and the part is unchanged.
+        The returned `ThreadEdit` has one group for the groove and its chamfer faces.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None, entry: ThreadEnd | None = None) -> list[CosmeticThread]:
+    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None, entry: ThreadEnd | None = None) -> ThreadEdit:
         """A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
         through the part, with the thread recorded from the location for `thread_depth` or all of
-        it; returns the threads in location order. `entry` is how the thread ends at the
+        it; returns one group per location in input order. `entry` is how the thread ends at the
         location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
         crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
         ridge.
@@ -1508,7 +1532,7 @@ class Part:
         along +x. `ends` is how the thread ends at both ends: `ThreadEnd.Chamfer` chamfers them
         now. `threads()` gives the recorded thread.
         """
-    def bore_clearance(self, threads: CosmeticThread | Sequence[CosmeticThread], fit: ClearanceFit = ClearanceFit.Medium, diameter: float | None = None) -> Changes:
+    def bore_clearance(self, threads: CosmeticThread | Sequence[CosmeticThread], fit: ClearanceFit = ClearanceFit.Medium, diameter: float | None = None) -> ThreadEdit:
         """Opens each of `threads`, internal threads of this part, to a clearance hole for its bolt,
         in one edit: every cylinder on its axis narrower than the hole, from end to end of the run
         of such cylinders, is bored out, and the thread's record is removed and listed in
@@ -1516,7 +1540,8 @@ class Part:
         threads, or JIS B 1001 class 4 for `ExtraCoarse`; ASME B18.2.8 for unified ones), or
         `diameter` where given, which must be larger than the thread's major diameter and is for
         threads of one size. External threads raise `InvalidArgumentError`, as do sizes the
-        standard does not list.
+        standard does not list. The returned `ThreadEdit` has one group per input thread with
+        the new `clearance_faces()`.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -1531,11 +1556,12 @@ class Part:
         `thread(t.faces(), g.spec())` without asking; check `Likely` and `Possible` guesses against
         design documents or the user first. An accepted thread is not listed again.
         """
-    def model_threads(self, threads: CosmeticThread | Sequence[CosmeticThread] | None = None) -> Changes:
+    def model_threads(self, threads: CosmeticThread | Sequence[CosmeticThread] | None = None) -> ThreadEdit:
         """Cuts the grooves of `threads`, or of every recorded thread where None or empty, and
         removes their records, in one edit: each on the cylinder as it is now, ending as it was
         recorded. A groove that cuts through a wall raises `InvalidArgumentError`
-        naming its thread, and the part is unchanged.
+        naming its thread, and the part is unchanged. The returned `ThreadEdit` groups the flanks,
+        major and minor faces and run-out by input thread.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """

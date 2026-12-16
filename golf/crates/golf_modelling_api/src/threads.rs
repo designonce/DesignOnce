@@ -6,6 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::collections::HashSet;
 
+use golf_core::geometry::Curve;
+use golf_core::geometry::Surface;
+use golf_core::part::Entity;
 use golf_core::part::FaceKey;
 use golf_core::part::ThreadBound;
 use golf_core::part::ThreadKey;
@@ -614,10 +617,22 @@ impl<const N: usize> ThreadFaces for &[ModellingFace; N] {
 }
 
 impl ThreadFaces for &crate::Hole {
-    fn thread_faces(self, part: &Part, operation: &'static str) -> Result<Vec<ModellingFace>> {
+    fn thread_faces(self, _: &Part, operation: &'static str) -> Result<Vec<ModellingFace>> {
         self.thread_step(operation)?
-            .iter()
-            .map(|id| part.face(id))
+            .into_iter()
+            .map(|id| {
+                self.face_handles
+                    .iter()
+                    .find(|f| f.id() == id)
+                    .copied()
+                    .ok_or_else(|| {
+                        ModelError::invalid(
+                            operation,
+                            "detect the hole on the part before threading it",
+                        )
+                        .with_entities([id])
+                    })
+            })
             .collect()
     }
 }
@@ -662,7 +677,7 @@ impl crate::Hole {
 impl Part {
     /// Records the thread `spec` on the cylinder the faces make, or on a hole's narrowest
     /// cylinder step, over all of it: outside a shaft or inside a hole, as the faces' material is,
-    /// and returns it. The faces stay plain cylinders; [`model_threads`](Self::model_threads) cuts
+    /// and returns its group. The faces stay plain cylinders; [`model_threads`](Self::model_threads) cuts
     /// the groove.
     ///
     /// The faces' diameter must be the thread's: for an external thread from the smallest major
@@ -679,7 +694,7 @@ impl Part {
         &mut self,
         faces: impl ThreadFaces,
         spec: impl IntoThreadSpec,
-    ) -> Result<ModellingThread> {
+    ) -> Result<ThreadEdit> {
         self.thread_with(faces, spec, &ThreadOptions::default())
     }
 
@@ -705,7 +720,7 @@ impl Part {
         faces: impl ThreadFaces,
         spec: impl IntoThreadSpec,
         options: &ThreadOptions,
-    ) -> Result<ModellingThread> {
+    ) -> Result<ThreadEdit> {
         let operation = "thread";
         let spec = spec.into_thread_spec().map_err(|e| e.during(operation))?;
         if spec.standard().is_none() {
@@ -714,17 +729,10 @@ impl Part {
                 "a custom groove has no designation to record: cut it with cut_thread",
             ));
         }
-        let faces = faces.thread_faces(self, operation)?;
+        let faces = self.thread_selection(operation, faces)?;
         let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
         let placed = self.place_thread(operation, &faces, spec, Placement::Options(options))?;
-        let mut added = self.record_placed(operation, &inputs, &[], vec![placed])?;
-        added.pop().ok_or_else(|| {
-            ModelError::new(
-                crate::ErrorKind::Failed,
-                operation,
-                "the thread was not recorded",
-            )
-        })
+        self.record_placed(operation, &inputs, &[], vec![placed])
     }
 
     /// Cuts the custom groove `spec` into the cylinder the faces make, as
@@ -747,7 +755,7 @@ impl Part {
         faces: impl ThreadFaces,
         spec: impl IntoThreadSpec,
         options: &ThreadOptions,
-    ) -> Result<crate::Changes> {
+    ) -> Result<ThreadEdit> {
         let operation = "cut_thread";
         let spec = spec.into_thread_spec().map_err(|e| e.during(operation))?;
         if spec.standard().is_some() {
@@ -760,11 +768,11 @@ impl Part {
                 ),
             ));
         }
-        let faces = faces.thread_faces(self, operation)?;
+        let faces = self.thread_selection(operation, faces)?;
         let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
         let placed = self.place_thread(operation, &faces, spec, Placement::Options(options))?;
         let cuts = self.cut_plan(operation, &placed)?;
-        self.cut_threads(operation, &inputs, &[], &[(None, cuts)], &[])
+        self.cut_threads(operation, &inputs, &[(None, cuts)], &[])
     }
 
     /// Cuts a hole of the thread's minor diameter at each location, along the location's -z,
@@ -772,7 +780,7 @@ impl Part {
     /// its thread from the location for `thread_depth`, or for all of the hole where `None`, as
     /// [`thread`](Self::thread) does. `entry` is how the thread ends at the location, as
     /// [`ThreadOptions::ends`] says; [`ThreadEnd::Chamfer`] chamfers each hole's mouth. Returns
-    /// the threads in location order.
+    /// one group per location in input order.
     ///
     /// On the location's xy plane, the middle of the thread's groove lies along the location's +x,
     /// where [`threaded_rod`](Self::threaded_rod) puts the middle of its ridge: a rod and a hole of
@@ -791,7 +799,7 @@ impl Part {
         depth: Option<f64>,
         thread_depth: Option<f64>,
         entry: Option<ThreadEnd>,
-    ) -> Result<Vec<ModellingThread>> {
+    ) -> Result<ThreadEdit> {
         let operation = "tapped_hole";
         let spec = spec.into_thread_spec().map_err(|e| e.during(operation))?;
         if let Some(t) = thread_depth {
@@ -808,7 +816,9 @@ impl Part {
         // The threads are placed in a copy drilled as this part will be, then the holes are cut
         // and the threads recorded on the same faces in one edit.
         let mut drilled = self.fork().map_err(|e| e.during(operation))?;
-        drilled.edit_session(operation, &[], |op| cut_tools(op, &holes))?;
+        drilled
+            .edit_session(operation, &[], |op| cut_tools(op, &holes))
+            .map_err(ModelError::provisional)?;
         let placed = locations
             .iter()
             .map(|location| {
@@ -825,7 +835,8 @@ impl Part {
                     },
                 )
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()
+            .map_err(ModelError::provisional)?;
         self.record_placed(operation, &[], &holes, placed)
     }
 
@@ -899,22 +910,18 @@ impl Part {
     /// - [`WrongPart`](crate::ErrorKind::WrongPart) and [`NotFound`](crate::ErrorKind::NotFound)
     ///   for threads that are not this part's.
     /// - [`Failed`](crate::ErrorKind::Failed) where the result fails the kernel's checks.
-    pub fn model_threads(&mut self, threads: &[ModellingThread]) -> Result<crate::Changes> {
+    pub fn model_threads(&mut self, threads: &[ModellingThread]) -> Result<ThreadEdit> {
         let operation = "model_threads";
-        let keys = match threads.is_empty() {
-            true => self.part().threads().map(|(key, _)| key).collect(),
-            false => {
-                let mut keys = threads
-                    .iter()
-                    .map(|thread| thread.key_at(self, operation))
-                    .collect::<Result<Vec<_>>>()?;
-                keys.sort();
-                keys.dedup();
-                keys
-            }
+        let all;
+        let selected = if threads.is_empty() {
+            all = self.threads();
+            &all[..]
+        } else {
+            threads
         };
+        let (keys, order) = self.thread_inputs(operation, selected)?;
         if keys.is_empty() {
-            return Ok(crate::Changes::default());
+            return Ok(ThreadEdit::default());
         }
         let cuts = keys
             .iter()
@@ -924,11 +931,37 @@ impl Part {
                 Placed::of(note)
                     .and_then(|placed| self.cut_plan(operation, &placed))
                     .map(|cuts| (Some(id), cuts))
-                    .map_err(|e| e.with_entities([id]))
+                    .map_err(|e| e.input_records(self, [id]))
             })
             .collect::<Result<Vec<_>>>()?;
         let inputs = cuts.iter().filter_map(|(id, _)| *id).collect::<Vec<_>>();
-        self.cut_threads(operation, &inputs, &[], &cuts, &keys)
+        self.cut_threads(operation, &inputs, &cuts, &keys)
+            .map(|edit| edit.in_order(&order))
+    }
+
+    // Cut each live annotation once, even if several inputs now identify it.
+    fn thread_inputs(
+        &self,
+        operation: &'static str,
+        threads: &[ModellingThread],
+    ) -> Result<(Vec<ThreadKey>, Vec<usize>)> {
+        let mut keys = Vec::new();
+        let mut positions = std::collections::HashMap::new();
+        let mut order = Vec::with_capacity(threads.len());
+        let mut failure = None;
+        for thread in threads {
+            match thread.key_at(self, operation) {
+                Ok(key) => order.push(*positions.entry(key).or_insert_with(|| {
+                    keys.push(key);
+                    keys.len() - 1
+                })),
+                Err(error) => error.selection(*thread).collect_selection(&mut failure),
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok((keys, order))
     }
 
     /// A copy of the part with every thread's groove cut, as [`model_threads`](Self::model_threads)
@@ -957,58 +990,72 @@ impl Part {
         Ok(copy)
     }
 
-    /// Cuts the holes `holes`, then records the placed threads and cuts their chamfers, in one
-    /// edit, and returns the threads in order.
     fn record_placed(
         &mut self,
         operation: &'static str,
         inputs: &[EntityId],
         holes: &[Part],
         placed: Vec<Placed>,
-    ) -> Result<Vec<ModellingThread>> {
+    ) -> Result<ThreadEdit> {
         let mut chamfers = Vec::new();
         let notes = placed
             .into_iter()
             .map(|mut p| {
-                chamfers.append(&mut p.chamfers);
+                chamfers.push(std::mem::take(&mut p.chamfers));
                 p.note(operation)
             })
             .collect::<Result<Vec<_>>>()?;
         let count = notes.len();
-        let before = self
-            .part()
-            .tracked::<ThreadNote>()
-            .map(|(_, id)| id)
-            .collect::<std::collections::HashSet<_>>();
-        self.edit_session(operation, inputs, |op| {
+        let mut recorded = Vec::new();
+        let changes = self.edit_tracked(operation, inputs, |op| {
+            op.expect_new_threads(count);
             cut_tools(op, holes)?;
-            record_notes(op, notes)?;
-            cut_tools(op, &chamfers)
+            recorded = record_notes(op, notes)?;
+            chamfers.iter().try_for_each(|group| cut_tools(op, group))
         })?;
-        // The new threads' identities are given out in the order they were recorded; a chamfer
-        // cut keeps them, though it may give a thread a new key.
+        // Finishing keeps a new annotation's key. Reused slots can put the new stable IDs
+        // in a different order from the locations, so use the batch's insertion order.
         let at = self.part().key();
-        let mut made = self
+        let ids = self
             .part()
             .tracked::<ThreadNote>()
-            .filter(|(_, id)| !before.contains(id))
-            .map(|(key, id)| (id, key))
-            .collect::<Vec<_>>();
-        made.sort();
-        if made.len() != count {
-            return Err(ModelError::new(
-                crate::ErrorKind::Failed,
-                operation,
-                format!(
-                    "{count} threads were recorded, but the part has {} new threads",
-                    made.len()
-                ),
-            ));
-        }
-        Ok(made
+            .collect::<std::collections::HashMap<_, _>>();
+        let groups = recorded
             .into_iter()
-            .map(|(id, key)| ModellingThread::restored(at, key, id))
-            .collect())
+            .zip(&chamfers)
+            .enumerate()
+            .map(|(i, (key, tools))| {
+                Ok(ThreadGroup {
+                    thread: Some(ModellingThread::restored(
+                        at,
+                        key,
+                        *ids.get(&key).ok_or_else(|| {
+                            ModelError::new(
+                                crate::ErrorKind::Failed,
+                                operation,
+                                "thread identity missing after finishing",
+                            )
+                        })?,
+                    )),
+                    drill_faces: tool_faces(self, holes.get(i)),
+                    chamfer_faces: tool_faces(self, tools),
+                    ..ThreadGroup::default()
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ThreadEdit { changes, groups })
+    }
+
+    fn thread_selection(
+        &self,
+        operation: &'static str,
+        input: impl ThreadFaces,
+    ) -> Result<Vec<ModellingFace>> {
+        let supplied = input.thread_faces(self, operation)?;
+        let (keys, _) = self.face_keys(operation, &supplied)?;
+        keys.into_iter()
+            .map(|key| ModellingFace::new(self.part(), key))
+            .collect()
     }
 
     /// The part's cylinder faces of `radius` about the location's z axis.
@@ -1055,7 +1102,7 @@ impl Part {
         placement: Placement<'_>,
     ) -> Result<Placed> {
         let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
-        let with_inputs = |e: ModelError| e.with_entities(inputs.iter().copied());
+        let with_inputs = |e: ModelError| e.input_records(self, inputs.iter().copied());
         if spec.is_taper() {
             return Err(with_inputs(ModelError::unsupported(
                 operation,
@@ -1234,34 +1281,45 @@ impl Part {
                     past,
                     phase: placed.groove,
                 };
-                let tools = plan
-                    .tools(operation)
-                    .and_then(|tools| {
-                        tools
-                            .into_iter()
-                            .map(|mut tool| tool.move_by(&at).map(|()| tool))
-                            .collect::<Result<Vec<_>>>()
-                    })
+                let (mut tools, chamfers) =
+                    plan.tools(operation).map_err(|e| e.during(operation))?;
+                tools
+                    .iter_mut()
+                    .try_for_each(|tool| tool.move_by(&at))
                     .map_err(|e| e.during(operation))?;
                 Ok(ThreadCut {
+                    selected: faces
+                        .iter()
+                        .copied()
+                        .filter(|f| bore.faces.contains(&f.id()))
+                        .collect(),
+                    // A near-nominal shaft or bore keeps its measured radius unless turned.
+                    crest: profile.turn.unwrap_or(profile.face),
+                    peak: placed
+                        .spec
+                        .standard()
+                        .map(|s| crest(s, bore.side).peak)
+                        .unwrap_or(profile.close),
+                    root: profile.close - profile.sense * profile.depth,
+                    side: bore.side,
                     tools,
+                    chamfers,
                     depth: profile.depth + profile.turned,
                 })
             })
             .collect()
     }
 
-    /// Removes the records `removed`, cuts the holes `holes`, then cuts each thread's grooves from
+    /// Removes the records `removed` and cuts each thread's grooves from
     /// the part, in one edit. A groove that cuts the part into more solids is refused, naming its
     /// thread where it has one, and the part is left as it was.
     fn cut_threads(
         &mut self,
         operation: &'static str,
         inputs: &[EntityId],
-        holes: &[Part],
         threads: &[(Option<EntityId>, Vec<ThreadCut>)],
         removed: &[ThreadKey],
-    ) -> Result<crate::Changes> {
+    ) -> Result<ThreadEdit> {
         let mut split = None;
         let result = self.edit_tracked(operation, inputs, |op| {
             // The records go first: the cuts would otherwise carry them onto what is left of
@@ -1273,7 +1331,6 @@ impl Part {
                     .try_for_each(|&key| batch.remove_thread(key))?;
                 batch.materialize()?;
             }
-            cut_tools(op, holes)?;
             let solids = op.part()?.bodies().count();
             for (id, cuts) in threads {
                 for cut in cuts {
@@ -1301,9 +1358,22 @@ impl Part {
                         mm(depth)
                     ),
                 )
-                .with_entities(id.map_or_else(|| inputs.to_vec(), |id| vec![id])))
+                .input_records(self, id.map_or_else(|| inputs.to_vec(), |id| vec![id])))
             }
-            None => result,
+            None => {
+                let changes = result?;
+                let groups = threads
+                    .iter()
+                    .map(|(_, cuts)| {
+                        let mut group = ThreadGroup::default();
+                        for cut in cuts {
+                            cut.add_faces(self, &mut group);
+                        }
+                        group
+                    })
+                    .collect();
+                Ok(ThreadEdit { changes, groups })
+            }
         }
     }
 
@@ -1352,7 +1422,7 @@ impl Part {
                 operation,
                 format!("the faces to thread must make one cylinder: {why}"),
             )
-            .with_entities(ids.iter().copied())
+            .selections(faces.iter().copied().map(crate::EntityHandle::Face))
         };
         let [first, rest @ ..] = faces else {
             return Err(ModelError::invalid(operation, "no faces to thread"));
@@ -1569,12 +1639,14 @@ impl Part {
                 let start = match &options.start {
                     None => 0,
                     Some(edge) => {
+                        let key = edge.key_at(self, operation)?;
+                        let edge = ModellingEdge::new(self.part(), key)?;
                         let wrong = || {
                             ModelError::invalid(
                                 operation,
                                 "the start edge must be a circle round an end of the cylinder",
                             )
-                            .with_entities([edge.id()])
+                            .selection(edge)
                         };
                         if edge.kind(self)? != CurveKind::Circle
                             || edge
@@ -1631,7 +1703,7 @@ fn not_cylinder(operation: &'static str, part: &Part, face: &ModellingFace) -> R
             face.id()
         ),
     )
-    .with_entities([face.id()]))
+    .selection(*face))
 }
 
 /// How far past an open end of a hole [`Part::bore_clearance`]'s tool reaches, as a share of the
@@ -1665,7 +1737,7 @@ impl Part {
     /// Opens each of the internal `threads` to a clearance hole, as for the parts a bolt passes
     /// through, in one edit: every hole's cylinder on the thread's axis that is narrower than the
     /// clearance hole is bored to it over its length, and through the open ends of the hole. The
-    /// threads' records go, and the result's
+    /// threads' records go, and the edit's changes field
     /// [`dropped_threads`](crate::Changes::dropped_threads) lists them.
     ///
     /// # Errors
@@ -1681,12 +1753,21 @@ impl Part {
         &mut self,
         threads: &[ModellingThread],
         size: impl Into<ClearanceSize>,
-    ) -> Result<crate::Changes> {
+    ) -> Result<ThreadEdit> {
         let operation = "bore_clearance";
         let size = size.into();
-        let notes = threads
+        let (keys, order) = self.thread_inputs(operation, threads)?;
+        let notes = keys
             .iter()
-            .map(|thread| Ok((thread.id(), thread.note(self, operation)?.clone())))
+            .map(|&key| {
+                Ok((
+                    EntityId::of(EntityKind::Thread, key),
+                    self.part()
+                        .thread(key)
+                        .map_err(|e| failed(operation, e))?
+                        .clone(),
+                ))
+            })
             .collect::<Result<Vec<_>>>()?;
         let nominal = |note: &ThreadNote| note.spec.basic_diameters(ThreadSide::External).major;
         let name = |note: &ThreadNote| ThreadSpec(Groove::Standard(note.spec)).name();
@@ -1701,7 +1782,7 @@ impl Part {
                      holes a bolt passes through"
                 ),
             )
-            .with_entities([*id]));
+            .input_records(self, [*id]));
         }
         if let ClearanceSize::Diameter(diameter) = size {
             positive(operation, &[diameter])?;
@@ -1719,7 +1800,7 @@ impl Part {
                         name(other)
                     ),
                 )
-                .with_entities(notes.iter().map(|(id, _)| *id)));
+                .input_records(self, notes.iter().map(|(id, _)| *id)));
             }
         }
         let mut tools = Vec::new();
@@ -1728,7 +1809,7 @@ impl Part {
             let diameter = match size {
                 ClearanceSize::Fit(fit) => spec
                     .clearance_diameter(fit)
-                    .map_err(|e| e.during(operation).with_entities([*id]))?,
+                    .map_err(|e| e.during(operation).input_records(self, [*id]))?,
                 ClearanceSize::Diameter(diameter) => diameter,
             };
             if diameter <= nominal(note) {
@@ -1742,16 +1823,26 @@ impl Part {
                         mm(nominal(note))
                     ),
                 )
-                .with_entities([*id]));
+                .input_records(self, [*id]));
             }
             let frame = Plane::from_location(&Location::from_pose(*note.frame.raw())?);
-            tools.extend(self.clearance_tools(operation, &frame, diameter / 2.)?);
+            tools.push(self.clearance_tools(operation, &frame, diameter / 2.)?);
         }
         let inputs = notes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         if inputs.is_empty() {
-            return Ok(crate::Changes::default());
+            return Ok(ThreadEdit::default());
         }
-        self.edit_tracked(operation, &inputs, |op| cut_tools(op, &tools))
+        let changes = self.edit_tracked(operation, &inputs, |op| {
+            tools.iter().try_for_each(|group| cut_tools(op, group))
+        })?;
+        let groups = tools
+            .iter()
+            .map(|group| ThreadGroup {
+                clearance_faces: tool_faces(self, group),
+                ..ThreadGroup::default()
+            })
+            .collect();
+        Ok(ThreadEdit { changes, groups }.in_order(&order))
     }
 
     /// The cylinders that bore every hole about the frame's z axis narrower than `radius` to it:
@@ -1891,12 +1982,138 @@ fn half_angle(form: Form) -> f64 {
     (form.flank_angle() / 2.).to_radians()
 }
 
+/// The results of one threading operation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadEdit {
+    /// All changes, including drilling and finishing.
+    pub changes: crate::Changes,
+    /// One group per input, in caller order, including repeated inputs.
+    pub groups: Vec<ThreadGroup>,
+}
+
+impl ThreadEdit {
+    fn in_order(mut self, order: &[usize]) -> Self {
+        if self.groups.len() != order.len() {
+            self.groups = order.iter().map(|&i| self.groups[i].clone()).collect();
+        }
+        self
+    }
+}
+
+/// Handles for one cylinder, drilling location or selected thread. Unused roles are empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadGroup {
+    /// The new annotation when recording a thread or tapping a hole.
+    pub thread: Option<ModellingThread>,
+    /// Faces left by the drill, including a blind floor.
+    pub drill_faces: Vec<ModellingFace>,
+    /// Surviving faces of the finishing chamfers.
+    pub chamfer_faces: Vec<ModellingFace>,
+    /// Faces of the opened clearance bore.
+    pub clearance_faces: Vec<ModellingFace>,
+    /// The sides of the physical groove.
+    pub flanks: Vec<ModellingFace>,
+    /// Faces at the larger diameter.
+    pub major_faces: Vec<ModellingFace>,
+    /// Faces at the smaller diameter.
+    pub minor_faces: Vec<ModellingFace>,
+    /// Faces where the groove rises out of the material.
+    pub run_out: Vec<ModellingFace>,
+}
+
+fn tool_faces<'a>(part: &Part, tools: impl IntoIterator<Item = &'a Part>) -> Vec<ModellingFace> {
+    let keys = tools
+        .into_iter()
+        .map(|p| p.part().key())
+        .collect::<HashSet<_>>();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    crate::edits::source_faces(part, |key, entity| {
+        keys.contains(&key) && matches!(entity, Entity::Face(_))
+    })
+    .iter()
+    .copied()
+    .collect()
+}
+
 /// A thread planned on a part, to cut from it.
 struct ThreadCut {
+    selected: Vec<ModellingFace>,
+    crest: f64,
+    /// A round crest's peak lies beyond the flat cut across it.
+    peak: f64,
+    root: f64,
+    side: ThreadSide,
     /// The solids to cut, in order, in the part's frame.
     tools: Vec<Part>,
+    chamfers: std::ops::Range<usize>,
     /// How far below the cylinder's face the groove reaches.
     depth: f64,
+}
+
+impl ThreadCut {
+    fn add_faces(&self, part: &Part, result: &mut ThreadGroup) {
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| tool.part().key())
+            .collect::<HashSet<_>>();
+        let faces = crate::edits::source_faces(part, |key, entity| {
+            matches!(entity, Entity::Face(_))
+                && (tools.contains(&key)
+                    || self.selected.iter().any(|face| {
+                        face.read_at() == key && Entity::Face(face.selected_key()) == entity
+                    }))
+        });
+        result
+            .chamfer_faces
+            .extend(tool_faces(part, &self.tools[self.chamfers.clone()]));
+        let (crest, root) = match self.side {
+            ThreadSide::External => (&mut result.major_faces, &mut result.minor_faces),
+            ThreadSide::Internal => (&mut result.minor_faces, &mut result.major_faces),
+        };
+        for &face in faces.iter() {
+            let Ok(record) = part.part().face_record(face.selected_key()) else {
+                continue;
+            };
+            match record.surface_local().geometry.as_ref() {
+                Surface::Cylinder(c)
+                    if (c.radius() - self.crest).abs() <= rounding::of(self.crest) =>
+                {
+                    crest.push(face)
+                }
+                Surface::Cylinder(c)
+                    if (c.radius() - self.root).abs() <= rounding::of(self.root) =>
+                {
+                    root.push(face)
+                }
+                // Only the tapered run-out sweeps introduce radial drift.
+                Surface::Helicoid(h) if h.drift() != 0. => result.run_out.push(face),
+                Surface::Helicoid(h) => {
+                    // The rounded crest and root of a Whitworth profile follow circular arcs.
+                    let profile = h.profile();
+                    if let Curve::Circle(circle) = profile.curve() {
+                        let centre = (profile.isometry() * Point2::ZERO).x;
+                        let reaches = |radius: f64| {
+                            ((centre - radius).abs() - circle.radius()).abs()
+                                <= rounding::of(centre.abs().max(radius))
+                        };
+                        if reaches(self.root) {
+                            root.push(face);
+                            continue;
+                        }
+                        if reaches(self.peak) {
+                            crest.push(face);
+                            continue;
+                        }
+                    }
+                    result.flanks.push(face);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// How a thread is placed on its cylinder.
@@ -2445,7 +2662,7 @@ impl Plan<'_> {
     }
 
     /// The tools to cut, in order, in the frame's coordinates.
-    fn tools(&self, operation: &'static str) -> Result<Vec<Part>> {
+    fn tools(&self, operation: &'static str) -> Result<(Vec<Part>, std::ops::Range<usize>)> {
         let p = self.profile;
         let (pitch, lead) = (p.pitch, p.lead());
         let [a, b] = self.band;
@@ -2474,7 +2691,9 @@ impl Plan<'_> {
             };
             tools.push(revolved(&outline)?);
         }
+        let start = tools.len();
         tools.extend(self.chamfers()?);
+        let chamfers = start..tools.len();
         let [first, last] = self.sweep(operation)?;
         let height = last - first;
         let turns = |advance: f64| p.hand * 360. * advance / lead;
@@ -2515,7 +2734,7 @@ impl Plan<'_> {
             exit.move_by(&Location::about(&Axis::Z, turns(height))?)?;
             tools.push(exit);
         }
-        Ok(tools)
+        Ok((tools, chamfers))
     }
 }
 

@@ -135,6 +135,48 @@ impl EdgeTreatment {
     }
 }
 
+/// One threading commit, including any drilling and finishing.
+#[class(wraps = api::ThreadEdit, identity_copy)]
+impl ThreadEdit {
+    fn changes(&self) -> api::Changes {
+        self.changes.clone()
+    }
+    /// One group per input in caller order. Repeated inputs share the same resulting handles.
+    fn groups(&self) -> Vec<api::ThreadGroup> {
+        self.groups.clone()
+    }
+}
+
+/// Handles for one cylinder, location or thread. Unused face roles are empty.
+#[class(wraps = api::ThreadGroup, identity_copy)]
+impl ThreadGroup {
+    /// The new annotation when recording or tapping. None for physical cuts.
+    fn thread(&self) -> Option<api::CosmeticThread> {
+        self.thread
+    }
+    fn major_faces(&self) -> ShapeList<api::Face> {
+        self.major_faces.clone().into()
+    }
+    fn minor_faces(&self) -> ShapeList<api::Face> {
+        self.minor_faces.clone().into()
+    }
+    fn flanks(&self) -> ShapeList<api::Face> {
+        self.flanks.clone().into()
+    }
+    fn run_out(&self) -> ShapeList<api::Face> {
+        self.run_out.clone().into()
+    }
+    fn drill_faces(&self) -> ShapeList<api::Face> {
+        self.drill_faces.clone().into()
+    }
+    fn chamfer_faces(&self) -> ShapeList<api::Face> {
+        self.chamfer_faces.clone().into()
+    }
+    fn clearance_faces(&self) -> ShapeList<api::Face> {
+        self.clearance_faces.clone().into()
+    }
+}
+
 /// A drilling edit.
 #[class(wraps = api::Drilled, identity_copy)]
 impl Drilled {

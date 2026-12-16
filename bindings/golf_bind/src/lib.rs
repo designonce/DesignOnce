@@ -96,6 +96,8 @@ golf_bind_macro::module! {
         edits::Continuation,
         edits::CookieCut,
         edits::Drilled,
+        edits::ThreadEdit,
+        edits::ThreadGroup,
         edits::EdgeTreatment,
         edits::EntitySet,
         edits::Made,
@@ -334,11 +336,10 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
-    def possible_threads(self) -> list[list[PossibleThread]]:
-        """The possible threads of each placed part, in `iter_placed_parts` order, as
-        `Part.possible_threads` gives them, with the evidence of mating parts: a hole of one placed
-        part and a shaft of another on one axis whose diameters both fit a thread make it `Strong`
-        in both.
+    def possible_threads(self) -> list[PlacedThreadReport]:
+        """One report per placement in `iter_placed_parts` order. Use `report.occurrence_ref` to
+        locate the part for `report.threads`. Only placed bodies contribute candidates or mating
+        evidence. Face handles refer to the definition.
         """
     def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
@@ -360,6 +361,12 @@ class OccurrenceRef:
     def root(self) -> str: ...
     @property
     def path(self) -> tuple[str, ...]: ...
+
+class PlacedThreadReport:
+    @property
+    def occurrence_ref(self) -> OccurrenceRef: ...
+    @property
+    def threads(self) -> list[PossibleThread]: ...
 
 class PlacedPart:
     @property

@@ -846,6 +846,23 @@ class ArtifactTest(unittest.TestCase):
             self.assertAlmostEqual(face.area(part), 4)
         self.assertEqual(len(cavity.faces()), 6)
 
+    def test_thread_edit_survives_two_saves_without_owning_geometry(self):
+        plate = g.Part.cuboid(30, 20, 10)
+        edit = plate.tapped_hole([g.Location.translation(x, 0, 5) for x in (7, -7)], "M6")
+        loaded, result = self._saved_twice((plate, edit))
+        self.assertEqual(len(result.groups()), 2)
+        for before, after in zip(edit.groups(), result.groups(), strict=True):
+            self.assertEqual(after.thread().resolve(loaded), before.thread().resolve(loaded))
+            self.assertEqual(list(after.drill_faces()), loaded.resolve(list(before.drill_faces())))
+            self.assertEqual(len(after.drill_faces()), 1)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            save_model(folder, edit, {})
+            artifact = ModelArtifact(folder)
+            definitions, _, _ = artifact.geometry.restore()
+            self.assertEqual(len(definitions), 0)
+            self.assertEqual(artifact.load().groups()[0].thread().resolve(plate), [edit.groups()[0].thread()])
+
     def test_detached_split_handle_rejoins_its_last_load_only(self):
         original = g.Part.cuboid(4, 4, 4)
         (body,) = original.bodies()

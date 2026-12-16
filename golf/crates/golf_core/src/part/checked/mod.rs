@@ -203,6 +203,14 @@ pub enum OperationError {
     /// A [`Product`] names an identity the part's history never gave out.
     #[error("the product names an owner identity the part never had")]
     UnknownProductMember,
+    /// The finished operation did not keep the requested number of new threads.
+    #[error("expected {expected} new threads after finishing, found {actual}")]
+    ThreadCount {
+        /// The number requested by the caller.
+        expected: usize,
+        /// The number of new, live thread identities at commit.
+        actual: usize,
+    },
     /// A placement is not finite or not rigid.
     #[error("a placement must be finite and rigid")]
     InvalidPlacement,
@@ -1592,6 +1600,7 @@ pub struct Operation {
     unresolved: BTreeSet<Entity>,
     /// The owners [`Operation::choose_product`] chose, made the product at the commit.
     chosen_product: Option<BTreeSet<Owner>>,
+    expected_new_threads: Option<usize>,
 }
 
 impl Operation {
@@ -1667,6 +1676,7 @@ impl Operation {
             annotations: provenance::AnnotationEvents::default(),
             unresolved: BTreeSet::new(),
             chosen_product: None,
+            expected_new_threads: None,
         }
     }
 
@@ -1869,6 +1879,12 @@ impl Operation {
         Ok(())
     }
 
+    /// Require this many new thread identities to survive all cuts and annotation settlement.
+    /// A mismatch fails the commit before the revision is published.
+    pub fn expect_new_threads(&mut self, count: usize) {
+        self.expected_new_threads = Some(count);
+    }
+
     /// The new version of the part, with the map from the source part's keys to its keys.
     ///
     /// # Errors
@@ -1885,7 +1901,14 @@ impl Operation {
         }
         self.working.check_ownership()?;
         self.retain_owner_history(None)?;
-        self.working.tracking = Arc::new(self.committed_tracking()?);
+        let tracking = Arc::new(self.committed_tracking()?);
+        if let Some(expected) = self.expected_new_threads {
+            let actual = tracking.new_threads_since(&self.working.tracking);
+            if actual != expected {
+                return self.fail(OperationError::ThreadCount { expected, actual });
+            }
+        }
+        self.working.tracking = tracking;
         if let Some(owners) = self.chosen_product.take() {
             let members = owners
                 .into_iter()

@@ -1127,9 +1127,38 @@ def a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten():
 a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten()
 
 
+def thread_reports_follow_placements_without_owning_geometry():
+    shaft = golf_py.Part.cylinder(3, 30)
+    box = golf_py.Part.cuboid(4, 4, 4, golf_py.Location.translation(20, 0, 0))
+    definition = golf_py.Part.union([shaft, box])
+    shaft_body, box_body = definition.bodies()
+    definition.set_product([box_body], [], [])
+    assembly = golf_py.Assembly()
+    assembly.place(definition, "product")
+    assembly.place(definition, "shaft", bodies=[shaft_body])
+    assembly.place(definition, "empty", bodies=[])
+    assembly.place(definition, "box", bodies=[box_body])
+    reports = assembly.possible_threads()
+    assert [r.occurrence_ref for r in reports] == [p.occurrence_ref for p in assembly.iter_placed_parts()]
+    assert [len(r.threads) for r in reports] == [0, 1, 0, 0]
+    (face,) = reports[1].threads[0].faces()
+    assert face.resolve(definition) == [face]
+    ref = weakref.ref(definition)
+    del definition, assembly
+    assert ref() is None
+
+
+thread_reports_follow_placements_without_owning_geometry()
+
+
 def a_cosmetic_thread_follows_its_part_and_pickles_with_it():
     part = golf_py.Part.cuboid(20, 10, 10)
-    first, second = part.tapped_hole([golf_py.Location.translation(x, 0, 5) for x in (-5, 5)], "M4")
+    edit = part.tapped_hole([golf_py.Location.translation(x, 0, 5) for x in (-5, 5)], "M4")
+    first, second = [group.thread() for group in edit.groups()]
+    assert [len(group.drill_faces()) for group in edit.groups()] == [1, 1]
+    restored, saved = pickle.loads(pickle.dumps((part, edit)))
+    assert saved.groups()[1].thread().resolve(restored) == [restored.threads()[1]]
+    assert saved.groups()[0].drill_faces()[0].resolve(restored) == edit.groups()[0].drill_faces()[0].resolve(restored)
     assert part.threads() == [first, second]
     assert first.stable_id().startswith("Thread#"), first.stable_id()
     part.move_by(golf_py.Location.translation(0, 0, 1))
@@ -1137,7 +1166,11 @@ def a_cosmetic_thread_follows_its_part_and_pickles_with_it():
     loaded_first, loaded = pickle.loads(pickle.dumps((first, part)))
     (loaded_first,) = loaded_first.resolve(loaded)
     assert loaded_first.spec(loaded).designation() == "M4"
-    changes = part.model_threads([first])
+    cut = part.model_threads([first])
+    changes = cut.changes()
+    assert len(cut.groups()[0].flanks()) == 2
+    detached = pickle.loads(pickle.dumps(cut))
+    assert detached.groups()[0].flanks()[0].resolve(part) == [cut.groups()[0].flanks()[0]]
     assert changes.removed().threads() == [first]
     assert part.threads() == [second]
     assert first.resolve(part) == []

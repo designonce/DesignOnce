@@ -93,6 +93,21 @@ impl OccurrenceRef {
 }
 
 #[pyclass(module = "golf_py", frozen)]
+struct PlacedThreadReport {
+    #[pyo3(get)]
+    occurrence_ref: OccurrenceRef,
+    threads: Vec<api::PossibleThread>,
+}
+
+#[pymethods]
+impl PlacedThreadReport {
+    #[getter]
+    fn threads(&self) -> Vec<py::PossibleThread> {
+        self.threads.iter().cloned().map(Into::into).collect()
+    }
+}
+
+#[pyclass(module = "golf_py", frozen)]
 pub(super) struct PlacedPart {
     #[pyo3(get)]
     pub(super) part: Py<py::Part>,
@@ -506,21 +521,25 @@ impl Assembly {
         PartIterator::new(slf, false)
     }
 
-    /// The possible threads of each placed part, in `iter_placed_parts` order: one list for
-    /// each, in the part's own coordinates, as `Part.possible_threads` gives them, with the
-    /// evidence of mating parts: a hole of one placed part and a shaft of another on one axis,
-    /// along a shared length, whose diameters both fit a thread make it `Strong` in both.
-    fn possible_threads(slf: &Bound<'_, Self>) -> PyResult<Vec<Vec<py::PossibleThread>>> {
+    /// One report per placement in `iter_placed_parts` order. Use `report.occurrence_ref` to
+    /// locate the part for `report.threads`. Only placed bodies contribute candidates or mating
+    /// evidence. Face handles refer to the definition.
+    fn possible_threads(slf: &Bound<'_, Self>) -> PyResult<Vec<PlacedThreadReport>> {
         let py = slf.py();
         let mut iterator = PartIterator::new(slf, false);
         let mut placed = Vec::new();
         while let Some(item) = iterator.__next__(py)? {
             let item = item.bind(py).cast::<PlacedPart>()?.borrow();
-            placed.push((item.part.clone_ref(py), item.location));
+            placed.push((
+                item.part.clone_ref(py),
+                item.location,
+                item.bodies.clone(),
+                item.occurrence_ref.clone(),
+            ));
         }
         let parts = placed
             .iter()
-            .map(|(part, _)| {
+            .map(|(part, ..)| {
                 part.bind(py)
                     .try_borrow()
                     .map_err(|_| super::part_in_use("possible_threads"))
@@ -529,12 +548,16 @@ impl Assembly {
         let input = parts
             .iter()
             .zip(&placed)
-            .map(|(part, (_, location))| (&part.0, *location))
+            .map(|(part, (_, location, bodies, _))| (&part.0, *location, bodies.as_deref()))
             .collect::<Vec<_>>();
         Ok(api::possible_threads_placed(&input)
             .map_err(error)?
             .into_iter()
-            .map(|threads| threads.into_iter().map(Into::into).collect())
+            .zip(&placed)
+            .map(|(threads, (_, _, _, reference))| PlacedThreadReport {
+                threads,
+                occurrence_ref: reference.clone(),
+            })
             .collect())
     }
 
@@ -925,6 +948,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Assembly>()?;
     m.add_class::<Placement>()?;
     m.add_class::<PlacedPart>()?;
+    m.add_class::<PlacedThreadReport>()?;
     m.add_class::<OccurrenceRef>()?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_placed_part, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_pickle_assembly, m)?)?;

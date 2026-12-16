@@ -257,9 +257,21 @@ fn a_hole_s_features_name_its_possible_thread() {
 fn a_bolt_in_a_hole_of_its_tap_drill_is_strongly_its_thread_in_both() {
     let plate = block(5., None);
     let bolt = Part::cylinder(3., 30., None).expect("a bolt");
-    let placed =
-        possible_threads_placed(&[(&plate, Location::IDENTITY), (&bolt, located(0., 0., 5.))])
-            .expect("possible threads");
+    let placed = possible_threads_placed(&[
+        (&plate, Location::IDENTITY, None),
+        (&bolt, located(0., 0., 5.), None),
+    ])
+    .expect("possible threads");
+    let separate = possible_threads_placed(&[
+        (&plate, Location::IDENTITY, None),
+        (&bolt, located(0., 0., 5.), Some(&[])),
+    ])
+    .expect("empty placement");
+    assert_eq!(
+        summary(&separate[0]),
+        summary(&plate.possible_threads().expect("plate alone"))
+    );
+    assert!(separate[1].is_empty());
     assert_eq!(
         summary(&placed[0]),
         [(ThreadSide::Internal, 5., guesses(&[("M6", Strong)]))]

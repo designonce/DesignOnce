@@ -1682,13 +1682,7 @@ export class Viewer implements ModelHost, SectionHost {
   select(targets: Selectable | readonly Selectable[] | null, options: SelectOptions = {}): void {
     this.check();
     const list = targets === null ? [] : Array.isArray(targets) ? targets : [targets as Selectable];
-    for (const target of list) {
-      const wrapper =
-        target instanceof Selection || target instanceof SectionCap ? target.instance : target;
-      const model =
-        wrapper instanceof Model ? wrapper : wrapper instanceof Node ? wrapper.model : null;
-      if (model) this.resolveOwner(model);
-    }
+    for (const target of list) this.checkSelectable(target);
     if (list.length === 0) {
       this.clearSelection();
       return;
@@ -1730,12 +1724,18 @@ export class Viewer implements ModelHost, SectionHost {
     for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
   }
 
-  /** The most recent group containing the item, preferring the current group. */
-  selectionGroupOf(item: Selectable): GroupColour | undefined {
+  private checkSelectable(item: Selectable): void {
+    if (item instanceof SectionCap && !this.sectionList.includes(item.section))
+      throw invalid('section cap', 'needs an active section of this viewer');
     const wrapper = item instanceof Selection || item instanceof SectionCap ? item.instance : item;
     const model =
       wrapper instanceof Model ? wrapper : wrapper instanceof Node ? wrapper.model : null;
     if (model) this.resolveOwner(model);
+  }
+
+  /** The most recent group containing the item, preferring the current group. */
+  selectionGroupOf(item: Selectable): GroupColour | undefined {
+    this.checkSelectable(item);
     const items = selectionItems(item);
     const groups = items.map((target) => this.groupFor(target));
     return groups.includes(this.selectionGroup)

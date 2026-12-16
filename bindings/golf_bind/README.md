@@ -56,9 +56,10 @@ language-specific exceptions.
 
 ## Features
 
-`part.features(chord=0.1, angle=15.0)` returns `Features` in both languages. Chord is in mm and
-angle in degrees; both must be positive and finite. They control mesh preparation, not detection
-thresholds. Preparation failures raise modelling errors.
+`part.features()` returns `Features` for the selected product. Defaults are 0.1 mm chord, 15 degrees
+and occlusion enabled. Chord and angle control mesh preparation and must be positive and finite.
+Check `status()` and `occlusion_status()` before assuming full coverage. A partial report can still
+supply handles. Invalid input raises a modelling error.
 
 `thin_walls()`, `holes()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()` return
 lists. Holes and thin walls keep face handles, the analysed part key and their measurements. In
@@ -86,15 +87,16 @@ Add it to its class's description, then rewrite the stub:
 ```rust
 #[class(wraps = api::Part, list)]
 impl Part {
-    /// The edges rounded to `radius`.
-    fn fillet(&self, edges: Vec<api::Edge>, radius: f64) -> api::Result<api::Part> {
+    /// Round the selected edges and return the treatment faces and changes.
+    #[bind(edit)]
+    fn fillet(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<api::EdgeTreatment> {
         self.fillet(&edges, radius)
     }
 }
 ```
 
-- The method body is written against the API's own types. `self` is the wrapped value, here an
-  `&api::Part`.
+- The method body is written against the API's own types. `self` is the wrapped value, here a
+  `&mut api::Part`.
 - A class taken by reference (`&api::Axis`) is a class; a wrapped type taken by value (`api::Keep`)
   is an enumeration.
 - The wrapper of `api::X` is the class `X`; a selection `ShapeList<api::X>` is `XList`. A class is
@@ -103,7 +105,8 @@ impl Part {
   (`generic::PathSplineBuilder` for `api::SplineBuilder<Vector3>`).
 - A Boolean takes its tools as `&api::Part` or `Vec<&api::Part>`. The bindings borrow the tool
   values for the call. When a Part is also the target of a named edit, its tool argument reads a
-  snapshot of the original model. Named edits return nothing. A JavaScript `PartList` keeps
+  snapshot of the original model. Return `Changes` or a result with `changes()` and the handles for
+  each role. For example, `EdgeTreatment` exposes `treatment_faces()`. A JavaScript `PartList` keeps
   snapshots on insertion and gives independent forks on extraction.
 - Doc comments become the doc strings of both bindings and the stub, so they describe what golf
   does.

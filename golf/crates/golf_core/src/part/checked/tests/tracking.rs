@@ -12,6 +12,29 @@ use crate::geometry::ProfileWire;
 
 const POINTS: [Point3; 4] = [Point3::ZERO, Point3::X, Point3::new(1., 1., 0.), Point3::Y];
 
+#[test]
+fn missing_thread_aborts_the_whole_revision() {
+    let Square {
+        mut part, edges, ..
+    } = square();
+    let before = part.key();
+    let failed: Result<((), ChangeMap), OperationError> = part.edit(|op| {
+        op.split_edge(edges[0], Umm(0.5))?;
+        op.expect_new_threads(1);
+        Ok(())
+    });
+    assert!(matches!(
+        failed,
+        Err(OperationError::ThreadCount {
+            expected: 1,
+            actual: 0
+        })
+    ));
+    assert_eq!(part.key(), before);
+    part.edit(|op| op.split_edge(edges[0], Umm(0.5)))
+        .expect("original edge remains editable");
+}
+
 struct Square {
     part: Part,
     face: FaceKey,

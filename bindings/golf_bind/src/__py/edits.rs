@@ -91,6 +91,39 @@ pickled_groups! {
             changes: changes.0,
             treatment_faces: faces.0,
         };
+    ThreadEdit, _reduce_thread_edit, _restore_thread_edit,
+        |e| (py::Changes(e.changes.clone()), e.groups.iter().cloned().map(py::ThreadGroup).collect::<Vec<_>>()),
+        |changes: py::Changes, groups: Vec<py::ThreadGroup>| api::ThreadEdit {
+            changes: changes.0,
+            groups: clones(groups, |g| g.0),
+        };
+    ThreadGroup, _reduce_thread_group, _restore_thread_group,
+        |e| (
+            e.thread.map(py::CosmeticThread),
+            py_handles(&e.major_faces, py::Face),
+            py_handles(&e.minor_faces, py::Face),
+            py_handles(&e.flanks, py::Face),
+            py_handles(&e.run_out, py::Face),
+            py_handles(&e.drill_faces, py::Face),
+            py_handles(&e.chamfer_faces, py::Face),
+            py_handles(&e.clearance_faces, py::Face)
+        ),
+        |thread: Option<py::CosmeticThread>, major_faces: Vec<py::Face>,
+         minor_faces: Vec<py::Face>,
+         flanks: Vec<py::Face>,
+         run_out: Vec<py::Face>,
+         drill_faces: Vec<py::Face>,
+         chamfer_faces: Vec<py::Face>,
+         clearance_faces: Vec<py::Face>| api::ThreadGroup {
+            thread: thread.map(|t| t.0),
+            major_faces: clones(major_faces, |f| f.0),
+            minor_faces: clones(minor_faces, |f| f.0),
+            flanks: clones(flanks, |f| f.0),
+            run_out: clones(run_out, |f| f.0),
+            drill_faces: clones(drill_faces, |f| f.0),
+            chamfer_faces: clones(chamfer_faces, |f| f.0),
+            clearance_faces: clones(clearance_faces, |f| f.0),
+        };
     Drilled, _reduce_drilled, _restore_drilled,
         |e| (
             py::Changes(e.changes.clone()),

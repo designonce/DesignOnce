@@ -44,6 +44,39 @@ Use `stable_id()` within a history and `revision_id()` for an exact version. Kee
 examples only. Error handles, volatile keys and operand indices align even when a handle is
 unavailable.
 
+## Implementing edits
+
+- Every in-place topology edit returns `Changes` or a result with `changes()` for the entire
+  commit. A no-op returns empty changes. Failure leaves the part unchanged. Whole-part transforms
+  and metadata setters can return nothing.
+- Return named handles for the roles the operation knows. Use committed geometry and recorded
+  sources. Preserve one group per input in caller order, including empty groups.
+- Resolve selections on the supplied operand before comparing records. Expand splits and
+  deduplicate merges for lists. Reject deleted inputs, ambiguous single selections, unknown
+  provenance and wrong parts. For resolution errors report the failing
+  input handle. For geometry errors report the resolved handles in diagnostic order.
+- Expose the same result methods and enums in Python and JavaScript. Check parity, generated
+  declarations and error cases. Test saving results alone and with the part through both pickle
+  paths. A result alone must never save geometry.
+
+## Python, Golf JS and Cinema JS
+
+- Define shared edits in `golf_bind` with `#[bind(edit)]` and a mutable receiver. Regenerate
+  `bindings/python/golf_py.pyi` with `buck2 run oss//bindings/golf_bind:stub`. Check Python and
+  JS together in `oss//bindings/parity:test-parity` and search Cinema tests and examples for callers.
+- Keep the part variable. Bind the result separately. For example, after `edit = part.thread(...)`,
+  `edit.groups()[0].thread()` gives the annotation and `edit.changes()` describes the edit.
+  Test repeated inputs, empty groups and input order after deleted records free storage slots.
+- Use Python for editable assembly definitions. Golf JS can inspect imported assembly occurrences.
+  Check generated signatures for arrays versus typed lists. Match placement references by value
+  with `golf.same_occurrence(a, b)` in Golf JS and `sameOccurrence(a, b)` in Cinema.
+- Cinema selections belong to a viewer. Use `viewer.selectionFromHit(hit)` and `viewer.inspect`
+  for a current pick. Re-pick after a geometry or tree commit. Keep the occurrence reference
+  separate from the definition's entity handle. Never pass a display ID as a tracking ID.
+- Keep the [CAD reference](../../../golf_live/plugins/design-once/skills/golf-cad/reference/api.md)
+  and [viewer reference](../../../golf_live/plugins/design-once/skills/golf-pages/reference/cinema-api.md)
+  aligned with examples and the agent guide.
+
 ## Builder return values
 
 Use two module-level dataclasses in generated projects and examples. Return the part alongside a

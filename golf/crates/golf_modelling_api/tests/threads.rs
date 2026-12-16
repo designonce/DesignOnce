@@ -320,6 +320,9 @@ fn a_blind_tapped_hole_runs_out_above_its_floor() {
         .tapped_hole(&[located(0., 0., 10.)], "M8x1", Some(5.), Some(0.2), None)
         .expect_err("a thread shorter than its run-out");
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert_eq!(error.debug_record_keys.len(), 1);
+    assert_eq!(error.entities, [None]);
+    assert_eq!(&*error.operand_indices, &[None]);
     assert_eq!(block.faces().len(), 6, "{error}");
     assert_eq!(block.threads(), vec![], "{error}");
     // Through stops the thread square at both ends inside the hole: from its floor at z = -2.
@@ -345,6 +348,15 @@ fn a_blind_tapped_hole_runs_out_above_its_floor() {
         (low + 2.).abs() <= ON_FACE && (high - 7.).abs() <= ON_FACE,
         "{low} to {high}"
     );
+}
+
+#[test]
+fn an_unturned_shaft_keeps_its_crest_faces_within_the_join_tolerance() {
+    let mut shaft = Part::cylinder(4.00000001, 12., None).expect("a shaft");
+    let faces = faces_of(&shaft, SurfaceKind::Cylinder);
+    shaft.thread(&faces, "M8").expect("an M8 thread");
+    let edit = shaft.model_threads(&[]).expect("cut the groove");
+    assert!(!edit.groups[0].major_faces.is_empty());
 }
 
 #[test]
@@ -532,10 +544,14 @@ fn the_other_series_cut_their_forms() {
         ("G1/8", "Rp1/8", 8.),
         ("Tr16x4", "Tr16x4", 16.),
     ] {
-        let rod = modelled(
-            &Part::threaded_rod(outside, length, None, None)
-                .unwrap_or_else(|e| panic!("{outside}: {e}")),
-        );
+        let mut rod = Part::threaded_rod(outside, length, None, None)
+            .unwrap_or_else(|e| panic!("{outside}: {e}"));
+        let edit = rod.model_threads(&[]).expect("cut the groove");
+        let group = &edit.groups[0];
+        assert!(!group.flanks.is_empty(), "{outside}");
+        assert!(!group.major_faces.is_empty(), "{outside}");
+        assert!(!group.minor_faces.is_empty(), "{outside}");
+        assert!(group.run_out.is_empty(), "{outside}");
         assert_one_valid_solid(&rod, outside);
         let mut block = Part::cuboid(30., 30., 10., None).expect("a block");
         block
@@ -573,10 +589,30 @@ fn a_custom_groove_is_cut_into_a_shaft() {
             "a custom groove has no designation to record: cut it with cut_thread"
         )
     );
+    let mut finished = Part::cylinder(10., 40., None).expect("shaft");
+    let sides = faces_of(&finished, SurfaceKind::Cylinder);
+    let end = finished
+        .cut_thread(
+            &sides,
+            &spec,
+            &ThreadOptions {
+                ends: [Some(ThreadEnd::Chamfer), None],
+                ..Default::default()
+            },
+        )
+        .expect("chamfered custom groove");
+    assert_eq!(
+        end.groups[0].chamfer_faces,
+        faces_of(&finished, SurfaceKind::Cone)
+    );
+    assert!(!end.groups[0].chamfer_faces.is_empty());
     let changes = shaft
         .cut_thread(&faces, &spec, &ThreadOptions::default())
         .expect("the groove cut");
-    assert_eq!(changes.dropped_threads, vec![]);
+    assert_eq!(changes.changes.dropped_threads, vec![]);
+    assert_eq!(changes.groups.len(), 1);
+    assert_eq!(changes.groups[0].flanks.len(), 4);
+    assert_eq!(changes.groups[0].thread, None);
     assert_eq!(shaft.threads(), vec![]);
     assert_one_valid_solid(&shaft, "square-threaded shaft");
     let radii = cylinder_radii(&shaft);
@@ -635,6 +671,39 @@ fn thread_specs_refuse_what_the_standards_do_not_list() {
 }
 
 #[test]
+fn threading_validates_each_successor_of_a_split_face_once() {
+    let mut rod = Part::cylinder(3., 10., None).expect("M6 blank");
+    let side = faces_of(&rod, SurfaceKind::Cylinder)[0];
+    rod.split(&Plane::XY, Keep::Both)
+        .expect("two separate halves");
+    let halves = side.resolve(&rod).expect("the two cylinder walls");
+    assert_eq!(halves.len(), 2);
+    let error = rod
+        .thread(&[side, halves[0]], "M6")
+        .expect_err("disconnected cylinders");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    assert_eq!(
+        error.entities,
+        [Some(halves[0].into()), Some(halves[1].into())]
+    );
+    assert_eq!(side.resolve(&rod).expect("the unchanged halves"), halves);
+}
+
+#[test]
+fn threading_names_the_removed_selection() {
+    let mut rod = Part::cylinder(3., 10., None).expect("M6 blank");
+    let side = faces_of(&rod, SurfaceKind::Cylinder)[0];
+    let cap = faces_of(&rod, SurfaceKind::Plane)[0];
+    rod.bodies()[0].remove(&mut rod).expect("remove the body");
+    let error = rod
+        .thread(&[side, cap], "M6")
+        .expect_err("deleted cylinder");
+    assert_eq!(error.kind, ErrorKind::NotFound);
+    assert_eq!(error.entities, [Some(side.into()), Some(cap.into())]);
+    assert_eq!(&*error.operand_indices, &[Some(0), Some(0)]);
+}
+
+#[test]
 fn thread_refuses_faces_that_do_not_take_the_thread() {
     let mut rod = Part::cylinder(4., 10., None).expect("an 8 mm rod");
     let faces = faces_of(&rod, SurfaceKind::Cylinder);
@@ -647,6 +716,23 @@ fn thread_refuses_faces_that_do_not_take_the_thread() {
         "{error}"
     );
     let planes = faces_of(&rod, SurfaceKind::Plane);
+    let other = Part::cylinder(4., 10., None).expect("other rod");
+    let edge = other.edges()[0];
+    let wrong = rod
+        .thread_with(
+            &faces,
+            "M8",
+            &ThreadOptions {
+                start: Some(edge),
+                ..Default::default()
+            },
+        )
+        .expect_err("another rod");
+    assert_eq!(
+        (wrong.kind, wrong.operation),
+        (ErrorKind::WrongPart, "thread")
+    );
+    assert_eq!(wrong.entities, [Some(edge.into())]);
     let error = rod.thread(&planes[..1], "M8").expect_err("a plane");
     assert_eq!(
         (error.kind, error.operation, error.message.clone()),
@@ -660,6 +746,7 @@ fn thread_refuses_faces_that_do_not_take_the_thread() {
         )
     );
     assert_eq!(error.debug_record_keys, vec![planes[0].id()]);
+    assert_eq!(error.entities, [Some(planes[0].into())]);
     // thread_with's errors name the operation Python and JavaScript call it by.
     let error = rod
         .thread_with(&planes[..1], "M8", &ThreadOptions::default())
@@ -864,6 +951,56 @@ fn a_short_bore_chamfered_at_both_ends_is_threaded_into_both_chamfers() {
         &modelled(&after),
         "chamfered first or last",
     );
+}
+
+#[test]
+fn tapping_after_clearance_keeps_location_order() {
+    let mut plate = Part::cuboid(40., 20., 10., None).expect("plate");
+    let tap = |plate: &mut Part, y| {
+        plate
+            .tapped_hole(
+                &[located(8., y, 5.), located(-8., y, 5.)],
+                "M4",
+                None,
+                None,
+                Some(ThreadEnd::Chamfer),
+            )
+            .expect("two taps")
+    };
+    tap(&mut plate, -5.);
+    let old = plate.threads();
+    plate
+        .bore_clearance(&plate.threads(), ClearanceFit::Medium)
+        .expect("free both slots");
+    for error in [
+        plate.model_threads(&old).expect_err("removed threads"),
+        plate
+            .bore_clearance(&old, ClearanceFit::Medium)
+            .expect_err("removed threads"),
+    ] {
+        assert_eq!(error.kind, ErrorKind::NotFound);
+        assert_eq!(error.entities, [Some(old[0].into()), Some(old[1].into())]);
+    }
+    let edit = tap(&mut plate, 5.);
+    assert_eq!(edit.groups.len(), 2);
+    for (group, x) in edit.groups.iter().zip([8., -8.]) {
+        assert_eq!(
+            group
+                .thread
+                .expect("tap")
+                .axis(&plate)
+                .expect("axis")
+                .origin()
+                .x,
+            x
+        );
+        assert_eq!(group.drill_faces.len(), 1);
+        assert_eq!(group.chamfer_faces.len(), 1);
+        for face in [group.drill_faces[0], group.chamfer_faces[0]] {
+            let axis = face.axis(&plate).expect("face").expect("cylinder or cone");
+            assert!((axis.origin().x - x).abs() <= ON_FACE);
+        }
+    }
 }
 
 #[test]
@@ -1467,6 +1604,9 @@ fn a_thread_s_handle_names_it_and_models_it_alone() {
         shaft
             .thread_with(&side, "M6", &options)
             .expect("an M6 thread")
+            .groups[0]
+            .thread
+            .expect("recorded thread")
     };
     let first = thread_from(low);
     let second = thread_from(high);
@@ -1494,12 +1634,37 @@ fn a_thread_s_handle_names_it_and_models_it_alone() {
             None,
         )
         .expect("two tapped holes");
-    assert_eq!(holes.len(), 2);
+    assert_eq!(holes.groups.len(), 2);
     let x = holes
+        .groups
         .iter()
+        .map(|group| group.thread.expect("recorded thread"))
         .map(|t| t.axis(&plate).expect("an axis").origin().x)
         .collect::<Vec<_>>();
     assert_eq!(x, [8., -8.]);
+    let [a, b] = holes.groups.as_slice() else {
+        panic!("two groups")
+    };
+    let a = a.thread.expect("first");
+    let b = b.thread.expect("second");
+    let cut = plate
+        .model_threads(&[b, a, b])
+        .expect("two physical grooves");
+    assert_eq!(cut.groups.len(), 3);
+    assert_eq!(cut.groups[0], cut.groups[2]);
+    assert_eq!(cut.changes.removed.threads.len(), 2);
+    for (group, x) in cut.groups.iter().zip([-8., 8., -8.]) {
+        assert_eq!(group.flanks.len(), 2);
+        assert_eq!(group.major_faces.len(), 1);
+        assert_eq!(group.minor_faces.len(), 1);
+        let axis = group.major_faces[0]
+            .axis(&plate)
+            .expect("live face")
+            .expect("cylinder");
+        assert!((axis.origin().x - x).abs() <= RADIUS);
+    }
+    let empty = plate.model_threads(&[]).expect("all already modelled");
+    assert_eq!(empty, golf_modelling_api::ThreadEdit::default());
 }
 
 #[test]
@@ -2282,6 +2447,8 @@ fn a_chamfered_end_is_cut_when_the_thread_is_recorded() {
     let thread = rod
         .thread_with(&side, "M6", &options)
         .expect("an M6 thread with chamfered ends");
+    assert_eq!(thread.groups[0].chamfer_faces.len(), 2);
+    let thread = thread.groups[0].thread.expect("recorded thread");
     // The chamfers are cut now; the cylinder stays plain, with the thread recorded on it.
     assert_eq!(faces_of(&rod, SurfaceKind::Cone).len(), 2);
     assert_eq!(rod.threads(), vec![thread]);
@@ -2316,7 +2483,9 @@ fn a_rod_s_ends_and_a_tapped_hole_s_entry_are_the_thread_s_ends() {
     };
     rod.thread_with(&side, "M6", &options)
         .expect("an M6 thread");
-    assert_same_solid(&modelled(&run_out), &modelled(&rod), "run out at both ends");
+    let edit = rod.model_threads(&[]).expect("cut the groove");
+    assert!(!edit.groups[0].run_out.is_empty());
+    assert_same_solid(&modelled(&run_out), &rod, "run out at both ends");
 
     // A chamfered entry: one cone at the hole's mouth, the thread short of the plate's top by it.
     let size = chamfer_size("M6", ThreadSide::Internal);
@@ -2331,7 +2500,12 @@ fn a_rod_s_ends_and_a_tapped_hole_s_entry_are_the_thread_s_ends() {
         )
         .expect("a tapped hole with a chamfered entry");
     assert_eq!(faces_of(&plate, SurfaceKind::Cone).len(), 1);
-    let length = threads[0].length(&plate).expect("a length");
+    assert_eq!(threads.groups[0].chamfer_faces.len(), 1);
+    let length = threads.groups[0]
+        .thread
+        .expect("thread")
+        .length(&plate)
+        .expect("a length");
     assert!((length - (10. - size)).abs() <= RADIUS, "{length}");
     assert_one_valid_solid(&modelled(&plate), "tapped with a chamfered entry");
 }
@@ -2349,7 +2523,19 @@ fn thread_takes_a_hole_and_threads_its_narrowest_cylinder() {
     let [hole] = &found.holes[..] else {
         panic!("one hole: {:?}", found.holes);
     };
-    let thread = plate.thread(hole, "M6").expect("the hole threaded M6");
+    let mut other = Part::cuboid(20., 20., 10., None).expect("another plate");
+    other
+        .counter_bore_hole(&[located(0., 0., 5.)], minor, 5., 3., None)
+        .expect("a matching bore");
+    let error = other.thread(hole, "M6").expect_err("another history");
+    assert_eq!(error.kind, ErrorKind::WrongPart);
+    assert!(other.threads().is_empty());
+    let thread = plate
+        .thread(hole, "M6")
+        .expect("the hole threaded M6")
+        .groups[0]
+        .thread
+        .expect("recorded thread");
     assert_eq!(
         thread.faces(&plate).expect("its faces"),
         cylinder_faces(&plate, minor)
@@ -2370,7 +2556,10 @@ fn thread_takes_a_hole_and_threads_its_narrowest_cylinder() {
     };
     let thread = imported
         .thread(hole, "M6")
-        .expect("the imported hole threaded");
+        .expect("the imported hole threaded")
+        .groups[0]
+        .thread
+        .expect("recorded thread");
     assert_eq!(
         thread.faces(&imported).expect("its faces"),
         cylinder_faces(&imported, minor)
@@ -2463,7 +2652,13 @@ fn plate_tapped_m6_and_m8() -> (Part, [ModellingThread; 2]) {
     let m8 = plate
         .tapped_hole(&[located(8., 0., 10.)], "M8", None, None, None)
         .expect("an M8 tapped hole");
-    (plate, [m6[0], m8[0]])
+    (
+        plate,
+        [
+            m6.groups[0].thread.expect("M6"),
+            m8.groups[0].thread.expect("M8"),
+        ],
+    )
 }
 
 /// Asserts that the part's cylinders have the radii `expected`, ascending.
@@ -2482,7 +2677,7 @@ fn bore_clearance_opens_tapped_holes_to_their_clearance_holes() {
         .bore_clearance(&threads, ClearanceFit::Medium)
         .expect("both holes opened");
     // The records are dropped and reported, as the revision before the edit names them.
-    assert_eq!(changes.dropped_threads, threads.to_vec());
+    assert_eq!(changes.changes.dropped_threads, threads.to_vec());
     assert_eq!(plate.threads(), vec![]);
     assert_radii(&plate, &[3.3, 4.5]);
     let volume = 30. * 20. * 10. - std::f64::consts::PI * (3.3_f64.powi(2) + 4.5_f64.powi(2)) * 10.;
@@ -2498,7 +2693,7 @@ fn bore_clearance_opens_tapped_holes_to_their_clearance_holes() {
     let changes = plate
         .bore_clearance(&[m6], ClearanceSize::Diameter(6.5))
         .expect("the M6 hole opened");
-    assert_eq!(changes.dropped_threads, vec![m6]);
+    assert_eq!(changes.changes.dropped_threads, vec![m6]);
     assert_eq!(plate.threads().len(), 1);
     let m8 = ThreadSpec::named("M8").expect("M8");
     let tap = m8
@@ -2513,11 +2708,15 @@ fn bore_clearance_opens_a_unified_tapped_hole_to_asme_b18_2_8s_hole() {
     let mut plate = Part::cuboid(30., 20., 10., Some(&located(0., 0., 5.))).expect("a plate");
     let tapped = plate
         .tapped_hole(&[located(0., 0., 10.)], "1/4-20 UNC", None, None, None)
-        .expect("a 1/4-20 tapped hole");
+        .expect("a 1/4-20 tapped hole")
+        .groups[0]
+        .thread
+        .expect("recorded thread");
     let changes = plate
-        .bore_clearance(&tapped, ClearanceFit::Coarse)
+        .bore_clearance(&[tapped], ClearanceFit::Coarse)
         .expect("the hole opened");
-    assert_eq!(changes.dropped_threads, tapped);
+    assert_eq!(changes.changes.dropped_threads, [tapped]);
+    assert_eq!(changes.groups[0].clearance_faces.len(), 1);
     // The loose hole, 0.297 inch.
     assert_radii(&plate, &[0.297 * 25.4 / 2.]);
     assert_one_valid_solid(&plate, "plate with a 1/4 inch clearance hole");
@@ -2529,7 +2728,7 @@ fn bore_clearance_opens_a_tapped_hole_to_jis_b_1001s_class_4_hole() {
     let changes = plate
         .bore_clearance(&[m6, m8], ClearanceFit::ExtraCoarse)
         .expect("both holes opened");
-    assert_eq!(changes.dropped_threads, vec![m6, m8]);
+    assert_eq!(changes.changes.dropped_threads, vec![m6, m8]);
     // Class 4: 7.8 for M6, 10 for M8.
     assert_radii(&plate, &[3.9, 5.]);
     assert_one_valid_solid(&plate, "plate with class 4 clearance holes");
@@ -2581,9 +2780,12 @@ fn bore_clearance_opens_the_whole_stepped_hole_of_a_part_threaded_bolt() {
     let mut plate = Part::cuboid(20., 20., 10., Some(&located(0., 0., 5.))).expect("a plate");
     let threads = plate
         .tapped_hole(&[located(0., 0., 10.)], "M6", None, Some(6.), None)
-        .expect("an M6 hole tapped 6 deep");
+        .expect("an M6 hole tapped 6 deep")
+        .groups[0]
+        .thread
+        .expect("recorded thread");
     plate
-        .bore_clearance(&threads, ClearanceFit::Fine)
+        .bore_clearance(&[threads], ClearanceFit::Fine)
         .expect("the hole opened");
     assert_radii(&plate, &[3.2]);
     let volume = 20. * 20. * 10. - std::f64::consts::PI * 3.2_f64.powi(2) * 10.;

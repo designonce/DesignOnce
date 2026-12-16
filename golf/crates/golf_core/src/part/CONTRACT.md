@@ -183,7 +183,8 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   frames of the threads on its faces only; mirroring reflects each frame and keeps its spec, hand
   included. Snapshots, forks and scoped edits keep them; a fork of some owners keeps the threads on
   their faces, with those faces only. `golf_ops::settle` carries threads through edits that rebuild
-  faces.
+  faces. An operation can call `expect_new_threads(n)` before finishing. Commit counts new live
+  thread identities after tracking. A mismatch fails with `ThreadCount` and publishes no revision.
 - A part keeps face notes (`geometry::FaceNote`): text a file gave about some faces, a callout or
   the faces' name, in a table of their own with `FaceNoteKey`s and tracked identity
   (`TrackedKind::FaceNote`, `Entity::FaceNote`). `face_note(key)` reads one and `face_notes()` lists

@@ -566,12 +566,15 @@ export async function run(page) {
     { steps: 6 },
   );
   await page.mouse.up();
-  await page.waitForFunction((plane) => {
+  // A selection post from mid-drag may still be in flight. The new toolbar section starts
+  // at the box centre, and its slider gives the signed offset from that centre in mm.
+  const offset = Number(await sharedOffset.inputValue());
+  check(Math.abs(offset) > 1e-6, 'drag changes the section offset');
+  await page.waitForFunction((distance) => {
     const record = window.__stageRequests.findLast((event) => event.action === 'selection')?.value;
-    return (
-      record?.sections[0]?.on && JSON.stringify(record.sections[0].plane) !== JSON.stringify(plane)
-    );
-  }, initialSection.plane);
+    const section = record?.sections[0];
+    return section?.on && Math.abs(section.plane[3] - distance) < 1e-6;
+  }, initialSection.plane[3] + offset);
   const movedSection = await page.evaluate(
     () =>
       window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0],
@@ -1445,6 +1448,7 @@ export async function run(page) {
     viewer.camera.fit();
     window.__boxFixture = {
       viewer,
+      hoverOverlay: () => viewer.three.scene.getObjectByName(`hover\u0000${model.name}`),
       large: model.find('large'),
       small: model.find('small'),
       largeTop: large.faces().highest(large, golf.Axis.Z).to_array()[0].debug_record_key().text(),
@@ -1497,7 +1501,7 @@ export async function run(page) {
   check(
     await page.evaluate(() => {
       const scene = window.__boxFixture.viewer.three.scene;
-      const overlay = scene.getObjectByName('hover');
+      const overlay = window.__boxFixture.hoverOverlay();
       const edgeOrders = [];
       scene.traverse((object) => {
         // Ordinary edge layers; preview contours draw at the preview order, like the preview edges.
@@ -1534,7 +1538,7 @@ export async function run(page) {
     'ViewCube enables references',
   );
   check(
-    await page.evaluate(() => !window.__boxFixture.viewer.three.scene.getObjectByName('hover')),
+    await page.evaluate(() => !window.__boxFixture.hoverOverlay()),
     'ViewCube clears the face hover highlight immediately',
   );
   const hints = page.locator('#box-fixture .golf-controls-hint');
@@ -1840,8 +1844,7 @@ export async function run(page) {
   check(
     await page.evaluate(() => {
       const v = window.__boxFixture.viewer;
-      const draw = v.three.scene;
-      return v.measureTool.on && v.selection.length > 0 && !draw.getObjectByName('hover');
+      return v.measureTool.on && v.selection.length > 0 && !window.__boxFixture.hoverOverlay();
     }),
     'measure keeps the selection without a hover',
   );
@@ -2265,8 +2268,7 @@ export async function run(page) {
         previous = now;
       }
       pointer('pointerup', centreX, 0, button);
-      if (viewer.three.scene.getObjectByName('hover'))
-        throw Error('orbit left a face hover highlight');
+      if (window.__boxFixture.hoverOverlay()) throw Error('orbit left a face hover highlight');
       return times.sort((a, b) => a - b)[30];
     };
     const off = await run(false);

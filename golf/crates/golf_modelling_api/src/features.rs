@@ -79,7 +79,7 @@ pub struct ThinWall {
 }
 
 /// A drilled or bored hole: steps of a bore about one axis, from its entry to its far end.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hole {
     /// The hole's axis, through its entry and pointing into it.
     pub axis: Axis,
@@ -107,6 +107,25 @@ pub struct Hole {
     /// guesses at the hole's thread. Saved feature details leave it out.
     #[serde(skip)]
     pub possible_thread: Option<crate::PossibleThread>,
+    // Live selection evidence. Binding pickles rebind their own handle table separately.
+    #[serde(skip)]
+    pub(crate) face_handles: Vec<crate::ModellingFace>,
+}
+
+// Compare report values. The handles authorize a selection on one history and change on load.
+impl PartialEq for Hole {
+    fn eq(&self, other: &Self) -> bool {
+        self.axis == other.axis
+            && self.kind == other.kind
+            && self.diameter == other.diameter
+            && self.depth == other.depth
+            && self.sections == other.sections
+            && self.faces == other.faces
+            && self.entry_occluded == other.entry_occluded
+            && self.exit_occluded == other.exit_occluded
+            && self.thread == other.thread
+            && self.possible_thread == other.possible_thread
+    }
 }
 
 /// The kind of one step of a [`Hole`] along its axis, which sets the [`HoleSection`] fields that
@@ -416,6 +435,11 @@ impl Part {
         let mut details = result.project(&machined, &groups);
         let possible = self.possible_threads()?;
         for hole in &mut details.holes {
+            hole.face_handles = hole
+                .faces
+                .iter()
+                .map(|id| self.face(id))
+                .collect::<Result<_>>()?;
             hole.possible_thread = possible
                 .iter()
                 .find(|thread| {
@@ -643,6 +667,7 @@ impl FeatureDetails {
                     exit_occluded: hole.exit_occluded,
                     thread: hole.thread.and_then(|i| threads.get(i).cloned()),
                     possible_thread: None,
+                    face_handles: Vec::new(),
                 })
                 .collect(),
             threads,

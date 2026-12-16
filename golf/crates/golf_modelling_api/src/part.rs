@@ -1772,13 +1772,13 @@ impl Part {
             operation,
             edges
                 .iter()
-                .map(|edge| (edge.id(), edge.keys_at(self, operation))),
+                .map(|edge| ((*edge).into(), edge.keys_at(self, operation))),
         )?;
         let (vertices, vertex_ids) = expanded(
             operation,
             vertices
                 .iter()
-                .map(|vertex| (vertex.id(), vertex.keys_at(self, operation))),
+                .map(|vertex| ((*vertex).into(), vertex.keys_at(self, operation))),
         )?;
         let ids = [face_ids, edge_ids, vertex_ids].concat();
         let entities = golf_ops::Entities {
@@ -2114,7 +2114,7 @@ impl Part {
             operation,
             edges
                 .iter()
-                .map(|edge| (edge.id(), edge.keys_at(self, operation))),
+                .map(|edge| ((*edge).into(), edge.keys_at(self, operation))),
         )
     }
 
@@ -2127,7 +2127,7 @@ impl Part {
             operation,
             faces
                 .iter()
-                .map(|face| (face.id(), face.keys_at(self, operation))),
+                .map(|face| ((*face).into(), face.keys_at(self, operation))),
         )
     }
 
@@ -2882,31 +2882,24 @@ pub(crate) fn projected_cuts(
 /// no entity, naming every such handle.
 pub(crate) fn expanded<K: Copy + Ord>(
     operation: &'static str,
-    handles: impl Iterator<Item = (EntityId, Result<Vec<K>>)>,
+    handles: impl Iterator<Item = (crate::EntityHandle, Result<Vec<K>>)>,
 ) -> Result<(Vec<K>, Vec<EntityId>)> {
     let mut keys = Vec::new();
     let mut seen = BTreeSet::new();
     let mut ids = Vec::new();
     let mut failure: Option<ModelError> = None;
-    for (id, resolved) in handles {
+    for (handle, resolved) in handles {
+        let id = handle.debug_record_key();
         ids.push(id);
         let resolved = resolved.and_then(|found| {
             if found.is_empty() {
-                crate::topology::single(&found, id, operation)?;
+                crate::topology::single(&found, id, operation).map_err(|e| e.selection(handle))?;
             }
             Ok(found)
         });
-        match (resolved, &mut failure) {
-            (Ok(found), _) => keys.extend(found.into_iter().filter(|key| seen.insert(*key))),
-            (Err(error), Some(first)) if first.kind == error.kind => {
-                first.entities.extend(error.entities);
-                first.debug_record_keys.extend(error.debug_record_keys);
-                let mut operands = std::mem::take(&mut first.operand_indices).into_vec();
-                operands.extend(error.operand_indices.into_vec());
-                first.operand_indices = operands.into_boxed_slice();
-            }
-            (Err(_), Some(_)) => {}
-            (Err(error), None) => failure = Some(error),
+        match resolved {
+            Ok(found) => keys.extend(found.into_iter().filter(|key| seen.insert(*key))),
+            Err(error) => error.collect_selection(&mut failure),
         }
     }
     match failure {

@@ -946,6 +946,23 @@ test('a selected section cap stays selected as its section moves, and goes with 
   assert.deepEqual(looks().at(-1), [[], []]);
 });
 
+test('section caps require a live section of the selecting viewer', async () => {
+  const { viewer } = make();
+  const other = make().viewer;
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const instance = viewer.shown.find('a') as Instance;
+  const section = viewer.addSection({ plane: [1, 0, 0, 0] });
+  const removed = new SectionCap(section, instance);
+  section.remove();
+  const foreign = new SectionCap(other.addSection({ plane: [1, 0, 0, 0] }), instance);
+  viewer.select(instance);
+  for (const cap of [removed, foreign]) {
+    assert.throws(() => viewer.select([instance, cap]), ViewerError);
+    assert.throws(() => viewer.selectionGroupOf(cap), ViewerError);
+    assert.deepEqual(viewer.selection, [instance]);
+  }
+});
+
 test('selected faces go to the drawing layer in the lighter selection colour', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');

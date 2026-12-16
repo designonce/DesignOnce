@@ -575,6 +575,15 @@ struct Transitions {
 }
 
 impl Tracking {
+    pub(super) fn new_threads_since(&self, previous: &Self) -> usize {
+        let first_new = previous.graph(TrackedKind::Thread).nodes.len() as u64;
+        self.graph(TrackedKind::Thread)
+            .live
+            .values()
+            .filter(|&&id| id >= first_new)
+            .count()
+    }
+
     fn graph(&self, kind: TrackedKind) -> &Graph {
         &self.graphs[kind as usize]
     }

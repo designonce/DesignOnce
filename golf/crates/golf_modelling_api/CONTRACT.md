@@ -87,7 +87,8 @@ attribution. Repeated materialisations have distinct histories.
   the cosmetic thread on the hole's faces, as `threads` lists it, and `possible_thread` the possible
   thread on them, as `Part::possible_threads` lists it, if any. Saved feature details leave
   `possible_thread` out. A `Hole` is faces `thread` takes: its narrowest cylinder step, the steps
-  within the join tolerance of its diameter.
+  within the join tolerance of its diameter. Raw Rust feature serialization omits the face handles.
+  Detect the hole again before threading it from a deserialized Rust report.
 - `threads` holds modelled threads and the threads the part records (`ThreadKind::Cosmetic`), which
   golf_features' contract describes. A cosmetic thread's `cosmetic` is the id of its record. A
   thread of helicoid faces, as `sweep_helical` makes, reports its side, hand, pitch, starts, flank
@@ -957,9 +958,17 @@ attribution. Repeated materialisations have distinct histories.
   the class of the other side that pairs with the tool's (`6g` and `6H`, `2A` and `2B`; none for
   none). The tool placed back is a thread fit. `Record::made_threads` names each such thread with
   the tool's thread. `overlap` and `diff` compare the parts' space and cut no mating threads.
-- `thread` and `thread_with` return the recorded thread and `tapped_hole` one for each location, in
-  order. `threaded_rod` returns the part, whose `threads()` give its thread. A `ThreadEnd::Chamfer`
-  end is chamfered in the edit that records the thread.
+- A `ThreadEdit` holds the whole edit's `changes` and ordered `groups`. Each `ThreadGroup` holds
+  handles only. `thread` and `thread_with` give one group, `tapped_hole` one per location. Each
+  gives the new `thread` and any `drill_faces` and `chamfer_faces`. Recording and chamfering commit
+  together. Losing a new annotation fails the edit. `threaded_rod` returns the part.
+- `cut_thread` gives one group. `model_threads` and `bore_clearance` give one per input thread in
+  input order, processing repeats once. Each input must resolve to one annotation. A cylinder split
+  across faces can still carry one annotation. If a handle resolves to several annotations, pass the
+  resolved handles explicitly. Modelling all uses the part's thread order. These groups have no new
+  annotation. They give the groove's `flanks`, `major_faces`, `minor_faces` and `run_out`, plus
+  `chamfer_faces` for a custom cut with chamfered ends, or the bore's `clearance_faces`. Unused
+  roles are empty.
 - `Changes::dropped_threads` lists the edited part's threads an edit dropped, as handles of the part
   before it, and `BooleanEdit::threads_made` the threads a cut made to mate with a tool's.
 - `ThreadSpec::clearance_diameter(fit)` is the clearance hole by `ClearanceFit` (`Fine`, `Medium`,
@@ -975,12 +984,12 @@ attribution. Repeated materialisations have distinct histories.
   the major diameter and is refused for threads of more than one size. External threads are refused.
 - `model_threads(threads)` cuts the grooves of the threads given, or of all of them for an empty
   slice, and removes their records, in one edit: an error leaves the part as it was, and an error of
-  one thread names it. Each thread is cut on its faces as they are then, from the band, ends and
-  phase recorded. Where the faces left are several pieces, each piece is cut over its part of the
-  band. A piece's end at an end of the band, or at the cylinder's end where the band ran to it, ends
-  as asked; any other end runs on through an open end and stops square at one that is not.
-  `with_threads_modelled()` gives a copy with every thread modelled, kept with the part until it
-  changes.
+  one thread names it. Consumed records appear in `changes.removed.threads`. Each thread is cut on
+  its faces as they are then, from the band, ends and phase recorded. Where the faces left are
+  several pieces, each piece is cut over its part of the band. A piece's end at an end of the band,
+  or at the cylinder's end where the band ran to it, ends as asked; any other end runs on through an
+  open end and stops square at one that is not. `with_threads_modelled()` gives a copy with every
+  thread modelled, kept with the part until it changes.
 - The groove is a helical sweep (`Sketch::sweep_helical`) of the side's maximum-material profile,
   every start in one sketch, cut from the part in one edit: an error leaves the part as it was. At
   an open end, where the faces past the end (a chamfer or fillet that does not rise above an
@@ -1006,12 +1015,13 @@ attribution. Repeated materialisations have distinct histories.
 
 ## Possible threads
 
-- `Part::possible_threads` lists the part's plain cylinders that may be threads: faces of one radius
-  about one axis, neighbouring each other, that turn at least 270° round it in all and that `thread`
-  takes, on no recorded thread and in no thread `golf_features::modelled_threads` finds. Each
-  `PossibleThread` has its faces, side, axis (from the faces' lowest end along it), diameter, length
-  and guesses; one with no guess is left out. Possible threads come strongest guess first, then in
-  the order of their first faces.
+- `Part::possible_threads` searches every owner, including construction geometry outside the
+  product. It lists the part's plain cylinders that may be threads: faces of one radius about one
+  axis, neighbouring each other, that turn at least 270° round it in all and that `thread` takes, on
+  no recorded thread and in no thread `golf_features::modelled_threads` finds. Each `PossibleThread`
+  has its faces, side, axis (from the faces' lowest end along it), diameter, length and guesses; one
+  with no guess is left out. Possible threads come strongest guess first, then in the order of their
+  first faces.
 - A guess (`ThreadGuess`) is a listed thread with a `ThreadGuessStrength` and its `ThreadReason`s,
   each a `ThreadReasonKind` and a line of text. Guesses from the size alone are of metric and
   unified threads whose cosmetic diameters (golf_threads' `Spec::cosmetic_diameters`, within the
@@ -1035,10 +1045,13 @@ attribution. Repeated materialisations have distinct histories.
   (M6's 7.8 is M9's, M12's 15 M16x1's).
 - Guesses come strongest first, then coarse pitches before fine, metric before unified, and in
   listed order, size guesses before those only the file gave.
-- `possible_threads_placed` gives each placed part's possible threads, in its own coordinates, and
-  adds `MatingPart` (`Strong`) to a hole of one part and a shaft of another whose axes agree within
-  the larger of their tolerances, that share some length along it, for each thread whose cosmetic
-  diameters take both.
+- `possible_threads_placed` checks only the placement's chosen bodies or, without a selection, its
+  product. Empty placements have empty results and supply no mating evidence. Face handles belong to
+  the original definition. Python and JS return one report per placement with `occurrence_ref` and
+  `threads`. The search uses each part's own coordinates for the results and adds `MatingPart`
+  (`Strong`) to a hole of one part and a shaft of another whose axes agree within the larger of
+  their tolerances, that share some length along it, for each thread whose cosmetic diameters take
+  both.
 - `ModellingFace::notes` gives the face notes on a face; `Part::source` the part's name and the
   program its STEP file names. A thread recorded on a possible thread's faces leaves it out of the
   next call.

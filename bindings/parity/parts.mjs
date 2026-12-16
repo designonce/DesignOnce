@@ -1103,7 +1103,8 @@ const defaults = {
 function cosmeticThreadValues() {
   const keys = (threads) => threads.to_array().map((t) => t.debug_record_key().text());
   const part = g.Part.cuboid(20, 10, 10);
-  const holes = part.tapped_hole(list(g.LocationList, [at(-5, 0, 5), at(5, 0, 5)]), "M4", undefined, 6);
+  const taps = part.tapped_hole(list(g.LocationList, [at(-5, 0, 5), at(5, 0, 5)]), "M4", undefined, 6).groups();
+  const holes = taps.map((group) => group.thread());
   const rod = g.Part.threaded_rod("M3", 6, at(0, 0, 3));
   const threads = rod.threads();
   if (threads.length !== 1) throw new Error("the rod has one thread");
@@ -1122,33 +1123,41 @@ function cosmeticThreadValues() {
         .map((f) => f.debug_record_key().text()),
     ];
   };
-  const recorded = holes.to_array().map((t) => facts(t, part));
-  const changes = part.model_threads(list(g.CosmeticThreadList, [holes.get(0)]));
+  const recorded = holes.map((t) => facts(t, part));
+  const cut = part.model_threads(list(g.CosmeticThreadList, [holes[0]]));
+  const changes = cut.changes();
   const chamfered = g.Part.threaded_rod("M3", 6, at(0, 0, 3), g.ThreadEnd.Chamfer);
   const plate = g.Part.cuboid(10, 10, 6);
   plate.tapped_hole(list(g.LocationList, [at(0, 0, 3)]), "M3");
   const bolt = g.Part.threaded_rod("M3", 10);
   const shaft = g.Part.cylinder(1.5, 6);
   const cylinder = shaft.faces().of_kind(shaft, g.SurfaceKind.Cylinder);
-  const shaftThread = shaft.thread(cylinder, "M3", undefined, g.ThreadEnd.Chamfer);
+  const shaftGroup = shaft.thread(cylinder, "M3", undefined, g.ThreadEnd.Chamfer).groups()[0];
+  const shaftThread = shaftGroup.thread();
   const m4 = g.ThreadSpec.named("M4");
   const drilled = g.Part.cuboid(10, 10, 6);
   drilled.hole(list(g.LocationList, [at(0, 0, 3)]), m4.minor_diameter(g.ThreadSide.Internal) / 2);
   const [hole] = drilled.features().holes().to_array();
-  const holeThread = drilled.thread(hole, m4);
+  const holeThread = drilled.thread(hole, m4).groups()[0].thread();
   const opened = g.Part.cuboid(20, 10, 6);
-  const tapped = opened.tapped_hole(list(g.LocationList, [at(-5, 0, 3), at(5, 0, 3)]), "M3");
-  const cleared = opened.bore_clearance(list(g.CosmeticThreadList, [tapped.get(0)]));
-  const widened = opened.bore_clearance(list(g.CosmeticThreadList, [tapped.get(1)]), g.ClearanceFit.Medium, 3.6);
+  const tapped = opened.tapped_hole(list(g.LocationList, [at(-5, 0, 3), at(5, 0, 3)]), "M3").groups().map((group) => group.thread());
+  const opening = opened.bore_clearance(list(g.CosmeticThreadList, [tapped[0], tapped[0]]));
+  const cleared = opening.changes();
+  const widened = opened.bore_clearance(list(g.CosmeticThreadList, [tapped[1]]), g.ClearanceFit.Medium, 3.6).changes();
   const cutPlate = g.Part.cuboid(10, 10, 6);
   const made = cutPlate.cut(bolt).threads_made();
   const rods = list(g.PartList, [rod]);
   return [
     recorded,
+    taps.map((group) => group.drill_faces().length),
+    shaftGroup.chamfer_faces().length,
+    opening.groups().map((group) => keys(group.clearance_faces())),
+    cut.groups().map((group) => [group.major_faces().length, group.minor_faces().length, group.run_out().length]),
     facts(threads.get(0), rod),
     keys(changes.removed().threads()),
+    cut.groups()[0].flanks().to_array().map((f) => f.debug_record_key().text()),
     keys(part.threads()),
-    holes.get(0).resolve(part).length,
+    holes[0].resolve(part).length,
     [chamfered.threads().length, chamfered.faces().length, rod.with_threads_modelled().faces().length],
     [shaftThread.toString(), shaft.threads().length, shaft.faces().length],
     [
@@ -1206,10 +1215,14 @@ function possibleThreadValues() {
   const found = facts(plate);
   const bolt = g.Part.cylinder(3, 30);
   const pair = g.import_assembly(g.export_transfer(new g.Group("pair").with_part(plate).with_part(bolt)));
-  const placed = pair
-    .possible_threads()
-    .map((threads) =>
-      threads.flatMap((t) =>
+  const reports = pair.possible_threads();
+  const instances = pair.iter_placed_parts();
+  if (!reports.every((r, i) => g.same_occurrence(r.occurrence_ref(), instances[i].occurrence_ref()))) {
+    throw new Error("thread report occurrence mismatch");
+  }
+  const placed = reports
+    .map((report) =>
+      report.threads().to_array().flatMap((t) =>
         t
           .guesses()
           .to_array()

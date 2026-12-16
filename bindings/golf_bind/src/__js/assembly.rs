@@ -88,6 +88,25 @@ pub fn import_assembly(bytes: &[u8]) -> Result<Assembly, JsValue> {
         .map_err(crate::__js::error)
 }
 
+/// The thread candidates of a placement, in its definition's coordinates.
+#[wasm_bindgen]
+pub struct PlacedThreadReport {
+    reference: api::OccurrenceRef,
+    threads: Vec<api::PossibleThread>,
+}
+
+#[wasm_bindgen]
+impl PlacedThreadReport {
+    #[wasm_bindgen(unchecked_return_type = "OccurrenceRef")]
+    pub fn occurrence_ref(&self) -> JsValue {
+        occurrence_ref(&self.reference)
+    }
+
+    pub fn threads(&self) -> crate::possible_threads::JsPossibleThreadList {
+        crate::possible_threads::JsPossibleThreadList(self.threads.clone())
+    }
+}
+
 /// A part at one placement. The part and its transform are available separately.
 #[wasm_bindgen]
 pub struct PlacedPart {
@@ -146,24 +165,22 @@ impl Assembly {
         Ok(placed)
     }
 
-    /// The possible threads of each placed part, in `iter_placed_parts` order: one array of
-    /// `PossibleThread` for each, in the part's own coordinates, as `Part.possible_threads` gives
-    /// them, with the evidence of mating parts: a hole of one placed part and a shaft of another on
-    /// one axis, along a shared length, whose diameters both fit a thread make it `Strong` in both.
-    pub fn possible_threads(&self) -> Result<Array, JsValue> {
+    /// One report per placement in `iter_placed_parts` order. Only placed bodies contribute
+    /// candidates or mating evidence. Each report gives its occurrence and the possible threads
+    /// in the definition's coordinates.
+    pub fn possible_threads(&self) -> Result<Vec<PlacedThreadReport>, JsValue> {
         let placed = self.iter_placed_parts()?;
         let parts = placed
             .iter()
-            .map(|p| (p.part.as_ref(), p.location))
+            .map(|p| (p.part.as_ref(), p.location, p.bodies.as_deref()))
             .collect::<Vec<_>>();
         let found = api::possible_threads_placed(&parts).map_err(crate::__js::error)?;
         Ok(found
             .into_iter()
-            .map(|threads| {
-                threads
-                    .into_iter()
-                    .map(|t| JsValue::from(js::PossibleThread::from(t)))
-                    .collect::<Array>()
+            .zip(placed)
+            .map(|(threads, item)| PlacedThreadReport {
+                reference: item.reference,
+                threads,
             })
             .collect())
     }

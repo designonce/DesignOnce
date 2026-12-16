@@ -297,7 +297,7 @@ impl Part {
     ///
     /// [`Failed`](crate::ErrorKind::Failed) where the part's faces cannot be read.
     pub fn possible_threads(&self) -> Result<Vec<PossibleThread>> {
-        let cylinders = cylinders(self)?;
+        let cylinders = cylinders(self, |_| true)?;
         let mates = vec![Vec::new(); cylinders.len()];
         possible(self, &cylinders, &mates)
     }
@@ -310,17 +310,51 @@ impl Part {
 /// # Errors
 ///
 /// The errors of [`Part::possible_threads`].
-pub fn possible_threads_placed(parts: &[(&Part, Location)]) -> Result<Vec<Vec<PossibleThread>>> {
+pub fn possible_threads_placed(
+    parts: &[(&Part, Location, Option<&[crate::ModellingBody]>)],
+) -> Result<Vec<Vec<PossibleThread>>> {
     let cylinders = parts
         .iter()
-        .map(|(part, _)| cylinders(part))
+        .map(|&(part, _, bodies)| {
+            use golf_core::part::Owner;
+            let owners = match bodies {
+                None => part.product_owners(OP)?,
+                Some(bodies) => {
+                    let mut owners = Vec::new();
+                    for body in bodies {
+                        owners.extend(
+                            body.resolve(part)?
+                                .iter()
+                                .map(|body| Owner::Body(body.key())),
+                        );
+                    }
+                    owners
+                }
+            };
+            let mut shells = Vec::new();
+            for owner in owners {
+                shells.extend(
+                    part.part()
+                        .owner_shells(owner)
+                        .map_err(|e| crate::topology::failed(OP, e))?,
+                );
+            }
+            if shells.is_empty() {
+                return Ok(Vec::new());
+            }
+            let members = part
+                .part()
+                .shell_members(shells)
+                .map_err(|e| crate::topology::failed(OP, e))?;
+            cylinders(part, |face| members.faces.contains(&face.selected_key()))
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut mates = cylinders
         .iter()
         .map(|c| vec![Vec::new(); c.len()])
         .collect::<Vec<_>>();
-    for (a, (part_a, at_a)) in parts.iter().enumerate() {
-        for (b, (part_b, at_b)) in parts.iter().enumerate() {
+    for (a, (part_a, at_a, _)) in parts.iter().enumerate() {
+        for (b, (part_b, at_b, _)) in parts.iter().enumerate() {
             if a == b {
                 continue;
             }
@@ -363,7 +397,7 @@ pub fn possible_threads_placed(parts: &[(&Part, Location)]) -> Result<Vec<Vec<Po
         .iter()
         .zip(&cylinders)
         .zip(&mates)
-        .map(|(((part, _), cylinders), mates)| possible(part, cylinders, mates))
+        .map(|(((part, _, _), cylinders), mates)| possible(part, cylinders, mates))
         .collect()
 }
 
@@ -389,7 +423,7 @@ impl Cylinder {
 
 /// The part's plain cylinders that go most of the way round, carry no thread, and make one
 /// cylinder each that [`Part::thread`] takes, in the order of their first faces.
-fn cylinders(part: &Part) -> Result<Vec<Cylinder>> {
+fn cylinders(part: &Part, included: impl Fn(&ModellingFace) -> bool) -> Result<Vec<Cylinder>> {
     let kernel = part.part();
     let mut threaded = kernel
         .threads()
@@ -398,7 +432,7 @@ fn cylinders(part: &Part) -> Result<Vec<Cylinder>> {
     let (modelled, _) = golf_features::modelled_threads(kernel);
     threaded.extend(modelled.iter().flat_map(golf_features::Thread::faces));
     let mut free = Vec::new();
-    for face in part.faces().iter() {
+    for face in part.faces().iter().filter(|face| included(face)) {
         if face.kind(part)? == SurfaceKind::Cylinder && !threaded.contains(&face.key_at(part, OP)?)
         {
             free.push(*face);

@@ -953,7 +953,8 @@ def marks_values():
 
 def cosmetic_thread_values():
     part = g.Part.cuboid(20, 10, 10)
-    holes = part.tapped_hole([at(-5, 0, 5), at(5, 0, 5)], "M4", None, 6)
+    taps = part.tapped_hole([at(-5, 0, 5), at(5, 0, 5)], "M4", None, 6).groups()
+    holes = [group.thread() for group in taps]
     rod = g.Part.threaded_rod("M3", 6, at(0, 0, 3))
     (thread,) = rod.threads()
 
@@ -970,29 +971,37 @@ def cosmetic_thread_values():
         ]
 
     recorded = [facts(t, part) for t in holes]
-    changes = part.model_threads([holes[0]])
+    cut = part.model_threads([holes[0]])
+    changes = cut.changes()
     chamfered = g.Part.threaded_rod("M3", 6, at(0, 0, 3), g.ThreadEnd.Chamfer)
     plate = g.Part.cuboid(10, 10, 6)
     plate.tapped_hole([at(0, 0, 3)], "M3")
     bolt = g.Part.threaded_rod("M3", 10)
     shaft = g.Part.cylinder(1.5, 6)
     cylinder = shaft.faces().of_kind(shaft, g.SurfaceKind.Cylinder)
-    shaft_thread = shaft.thread(cylinder, "M3", None, g.ThreadEnd.Chamfer)
+    shaft_group = shaft.thread(cylinder, "M3", None, g.ThreadEnd.Chamfer).groups()[0]
+    shaft_thread = shaft_group.thread()
     m4 = g.ThreadSpec.named("M4")
     drilled = g.Part.cuboid(10, 10, 6)
     drilled.hole([at(0, 0, 3)], m4.minor_diameter(g.ThreadSide.Internal) / 2, None)
     (hole,) = drilled.features().holes()
-    hole_thread = drilled.thread(hole, m4)
+    hole_thread = drilled.thread(hole, m4).groups()[0].thread()
     opened = g.Part.cuboid(20, 10, 6)
-    tapped = opened.tapped_hole([at(-5, 0, 3), at(5, 0, 3)], "M3")
-    cleared = opened.bore_clearance([tapped[0]])
-    widened = opened.bore_clearance([tapped[1]], g.ClearanceFit.Medium, 3.6)
+    tapped = [group.thread() for group in opened.tapped_hole([at(-5, 0, 3), at(5, 0, 3)], "M3").groups()]
+    opening = opened.bore_clearance([tapped[0], tapped[0]])
+    cleared = opening.changes()
+    widened = opened.bore_clearance([tapped[1]], g.ClearanceFit.Medium, 3.6).changes()
     cut_plate = g.Part.cuboid(10, 10, 6)
     made = cut_plate.cut(bolt).threads_made()
     return [
         recorded,
+        [len(group.drill_faces()) for group in taps],
+        len(shaft_group.chamfer_faces()),
+        [[f.debug_record_key().text() for f in group.clearance_faces()] for group in opening.groups()],
+        [[len(group.major_faces()), len(group.minor_faces()), len(group.run_out())] for group in cut.groups()],
         facts(thread, rod),
         [t.debug_record_key().text() for t in changes.removed().threads()],
+        [f.debug_record_key().text() for f in cut.groups()[0].flanks()],
         [t.debug_record_key().text() for t in part.threads()],
         len(holes[0].resolve(part)),
         [len(chamfered.threads()), len(chamfered.faces()), len(rod.with_threads_modelled().faces())],
@@ -1047,8 +1056,12 @@ def possible_thread_values():
     pair.place(plate)
     pair.place(bolt)
     placed = [
-        [[guess.spec().designation(), str(guess.strength()).split(".")[-1]] for t in threads for guess in t.guesses()]
-        for threads in pair.possible_threads()
+        [
+            [guess.spec().designation(), str(guess.strength()).split(".")[-1]]
+            for t in report.threads
+            for guess in t.guesses()
+        ]
+        for report in pair.possible_threads()
     ]
     (thread,) = plate.possible_threads()
     plate.thread(thread.faces(), thread.guesses()[0].spec())

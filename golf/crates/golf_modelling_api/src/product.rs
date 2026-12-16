@@ -41,21 +41,21 @@ impl Part {
                 .iter()
                 .map(|b| {
                     (
-                        b.id(),
+                        (*b).into(),
                         b.keys_at(self, OPERATION)
                             .map(|keys| keys.into_iter().map(Owner::Body).collect()),
                     )
                 })
                 .chain(sheets.iter().map(|s| {
                     (
-                        s.id(),
+                        (*s).into(),
                         s.keys_at(self, OPERATION)
                             .map(|keys| keys.into_iter().map(Owner::Sheet).collect()),
                     )
                 }))
                 .chain(wireframes.iter().map(|w| {
                     (
-                        w.id(),
+                        (*w).into(),
                         w.keys_at(self, OPERATION)
                             .map(|keys| keys.into_iter().map(Owner::Wireframe).collect()),
                     )
