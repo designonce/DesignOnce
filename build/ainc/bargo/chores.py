@@ -142,6 +142,7 @@ GENERATED = [":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", ":(glob)**/third_pa
 
 
 PR_SKIP_FLAGS = {
+    "binding_declarations": "BARGO_CI_SKIP_BINDING_DECLARATIONS",
     "generated files": "BARGO_CI_SKIP_CARGO_SYNC",
     "plugin_marketplaces": "BARGO_CI_SKIP_PLUGIN_MARKETPLACES",
 }

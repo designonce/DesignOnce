@@ -24,15 +24,15 @@ user's choice. When given a model, the agent shows it in the renderer before rev
 | Codex on a remote workspace                      | A Site after user approval, or rendered images in chat     |
 | ChatGPT Chat                                     | Unsupported: it cannot run golf; use Codex or ChatGPT Work |
 
-| Path                         | What                                                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- |
-| `crates/golf_live_protocol/` | Requests and replies as Rust types, the phases and their time limits, error kinds                   |
-| `crates/golf_session/`       | Sessions, runs, metrics, validation reports, topology listings, STL and GLB files, the renderer     |
-| `crates/golf_live/`          | The `golf-live` binary: the command line, the worker's supervision, the project folder              |
-| `crates/golf_guidance/`      | The plugin skills and references served by `docs`, and the page assets and `AGENTS.md` section      |
-| `plugins/design-once/`       | Five plugin skills: `golf` routes tasks and `design-once` manages installation and channels         |
-| `worker/golf_live_worker/`   | The worker, in Python: runs scripts with `golf_py` and answers requests with its `Session`          |
-| `tests/`                     | The end-to-end tests (`:test-server`) and the scripts they run, including ones that fail on purpose |
+| Path                         | What                                                                                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `crates/golf_live_protocol/` | Requests and replies as Rust types, the phases and their time limits, error kinds                                            |
+| `crates/golf_session/`       | Sessions, runs, metrics, validation reports, topology listings, STL and GLB files, the renderer                              |
+| `crates/golf_live/`          | The `golf-live` binary: the command line, the worker's supervision, the project folder                                       |
+| `crates/golf_guidance/`      | The plugin skills and references served by `docs`, and the page assets and `AGENTS.md` section                               |
+| `plugins/design-once/`       | Five plugin skills: `golf` routes tasks and `design-once` manages installation and channels                                  |
+| `worker/golf_live_worker/`   | The worker, in Python: runs scripts with `golf_py` and answers requests with its `Session`                                   |
+| `tests/`                     | The end-to-end tests (`:test-server` and `:test-saved-inputs`) and the scripts they run, including ones that fail on purpose |
 
 ## Build a project
 
@@ -390,7 +390,8 @@ model with. `golf-live` and `dist` refuse `-m debug`.
 | `crates/golf_live:golf-live-unittest` | Settings, the project file and its lock, the guidance                                                 |
 | `bargo lint api_documentation`        | `golf docs api` mentions each class, method and function of `golf_py.pyi` scripts use                 |
 | `worker:test-worker`                  | Model and report publication, and worker requests through pipes                                       |
-| `tests:test-server`                   | The command line end to end, build and analysis failures, and saved-model queries                     |
+| `tests:test-server`                   | The command line, local hosting, publication and project pytest integration                           |
+| `tests:test-saved-inputs`             | Saved-model queries, build and analysis failures, and session recovery                                |
 | `oss//bindings/parity:test-parity`    | The same session through `golf_py` and `golf_js` gives the same replies                               |
 
 ## Example workflows
@@ -541,6 +542,11 @@ unreachable because of DNS, a connection failure, or an explicit block. Stop on 
 missing version, incompatible wheel, bad hash, or invalid metadata.
 
 ### npm packages
+
+Full and beta wheels carry the npm version and SHA-256 hashes in `live/runtime.json`. The release
+build hashes the optimized files before removing them from the wheel. Branch wheels keep those files
+so they work without a matching npm publication. Dev wheels, including the ones built by ordinary CI
+tests, keep the wasm-bindgen output and its inline fallback and skip wasm-opt.
 
 The same optimized `oss//cinema_js:shipping_dist` build stages two public packages:
 `@design-once/golf-js` contains `golf_js.js`, `golf_js_bg.wasm` and the base64 fallback

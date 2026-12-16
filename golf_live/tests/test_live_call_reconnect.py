@@ -16,10 +16,11 @@ import threading
 import time
 import unittest
 
-from live_call_support import DIST, GOLF, HELD, OTHER_BUILD, OWN, LiveCallBase, Proxy, environment
+from live_call_support import DIST, GOLF, HELD, OTHER_BUILD, OWN, LiveCallBase, Proxy, environment, opens_own_live
 
 
 class LiveCallReconnect(LiveCallBase):
+    @opens_own_live
     def test_a_held_call_publishes_its_start_phases_and_result(self):
         args, env, gate = self.gated_comparison()
         run = self.start(*args, env=env)
@@ -48,6 +49,7 @@ class LiveCallReconnect(LiveCallBase):
         )
         self.assertNotIn("phase", self.state()["threads"][0]["activity"][0])
 
+    @opens_own_live
     def test_a_slow_cli_phase_reader_does_not_delay_the_result(self):
         args, env, gate = self.gated_comparison()
         proxy = self.proxy(call=["phase_stall"])
@@ -64,8 +66,8 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(run.returncode, 0, out + err)
         self.assert_recorded_outcome(json.loads(out))
 
+    @opens_own_live
     def test_hosted_codex_restart_reuses_key_for_authenticated_probe(self):
-        self.stop_live()
         cert = self.root / "ca.pem"
         tls_key = self.root / "ca.key"
         subprocess.run(
@@ -182,11 +184,11 @@ class LiveCallReconnect(LiveCallBase):
             finally:
                 server.shutdown()
 
+    @opens_own_live
     def test_an_owner_that_exits_while_the_caller_reconnects_keeps_the_page_until_it_has_the_outcome(self):
         claude = subprocess.Popen(["sleep", "600"])
         self.addCleanup(lambda: claude.poll() is None and claude.kill())
         env = {**HELD, "CLAUDE_PID": str(claude.pid), "GOLF_LIVE_TEST_OWNER_POLL": "0.05"}
-        self.stop_live()
         self.live = self.open_live(env)
         # The caller's connection ends once the call is accepted, and its lookup comes 2.5 s
         # later: the comparison ends meanwhile with no caller to give its outcome to.
@@ -250,9 +252,9 @@ class LiveCallReconnect(LiveCallBase):
         self.assertNotEqual(self.opened["generation"], generation)
         self.assertEqual(self.opened["build"], OTHER_BUILD)
 
+    @opens_own_live
     def test_two_opens_at_once_leave_the_serving_ones_token_and_start_one_worker(self):
-        self.stop_live()
-        (self.root / ".golf/live/live-call-token").unlink()
+        self.assertFalse((self.root / ".golf/live/live-call-token").exists())
         env, folder = self.wrapper("GOLF_TEST_LAUNCHES")
         opens = [
             subprocess.Popen(
@@ -282,6 +284,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(compared["worker"], "held")
         self.assertEqual(launches.read_text().splitlines(), ["start"])
 
+    @opens_own_live
     def test_build_and_export_while_the_held_worker_compares_other_files(self):
         args, env, gate = self.gated_comparison()
         compare = self.start(*args, env=env)
@@ -302,6 +305,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(compare.returncode, 0, err)
         self.assertEqual(json.loads(out)["worker"], "held")
 
+    @opens_own_live
     def test_a_quiet_phase_longer_than_the_silence_limit_keeps_the_call(self):
         args, env, gate = self.gated_comparison(GOLF_LIVE_TEST_HEARTBEAT="0.25")
         proxy = self.proxy()
@@ -355,6 +359,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(proxy.seen.count("message"), 2)
         self.assertEqual(json.dumps(self.state()).count("Sent once"), 1, self.state())
 
+    @opens_own_live
     def test_a_reconnect_within_five_seconds_keeps_the_call(self):
         args, env, gate = self.gated_comparison()
         proxy = self.proxy(call=["accepted"], lookup=["delay"])
@@ -369,6 +374,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assert_recorded_outcome(json.loads(out))
         self.assertEqual(proxy.seen.count("lookup"), 1)
 
+    @opens_own_live
     def test_a_caller_gone_past_the_grace_period_cancels_the_call_and_keeps_what_was_saved(self):
         args, env, gate = self.gated_comparison(GOLF_LIVE_TEST_GONE="1")
         run = self.start(*args, env=env)
@@ -388,6 +394,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assertEqual(entries[0]["result"]["error"]["kind"], "cancelled")
         self.assertFalse(list((self.root / "build").rglob("manifest.json")))
 
+    @opens_own_live
     def test_a_live_process_that_stops_leaves_the_outcome_unknown(self):
         args, env, gate = self.gated_comparison()
         run = self.start(*args, env={**env, "GOLF_LIVE_TEST_RECONNECT": "0.5"})
@@ -400,6 +407,7 @@ class LiveCallReconnect(LiveCallBase):
         self.assertIn("(call ", error["message"])
         self.assertIn("live activity", error["message"])
 
+    @opens_own_live
     def test_feature_link_uses_saved_geometry_while_the_worker_is_busy(self):
         args, env, gate = self.gated_comparison()
         compare = self.start(*args, env=env)

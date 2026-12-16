@@ -92,6 +92,7 @@ class Project:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+# Register new test classes in the test-server or test-saved-inputs group in BUCK.
 class InitializedProject(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

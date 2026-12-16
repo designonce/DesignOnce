@@ -5,7 +5,7 @@
 
 # Runs golf-live end to end with a real worker.
 # GOLF_PARASOLID_FIXTURES names the directory with the Parasolid fixtures.
-#   ./check.sh GOLF_LIVE GOLF_PY_SO WORKER_DIR
+#   ./check.sh GOLF_LIVE GOLF_PY_SO WORKER_DIR [TEST ...]
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 scratch="$(mktemp -d)"
@@ -17,7 +17,9 @@ export GOLF_LIVE_RENDERER=cpu
 export GOLF_RENDERER=cpu
 # `golf render --cpu-fallback` draws with golf_render, whatever browser the host has.
 export GOLF_RENDER_BROWSER=none
-export GOLF_PARASOLID_FIXTURES="$(cd "$GOLF_PARASOLID_FIXTURES" && pwd)"
+if [[ -n "${GOLF_PARASOLID_FIXTURES:-}" ]]; then
+    export GOLF_PARASOLID_FIXTURES="$(cd "$GOLF_PARASOLID_FIXTURES" && pwd)"
+fi
 export PYTHONPATH="$scratch/module:$(cd "$3" && pwd)"
 # The worker sources are a Buck output; bytecode written there would change what later builds see.
 export PYTHONDONTWRITEBYTECODE=1

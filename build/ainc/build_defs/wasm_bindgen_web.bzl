@@ -16,7 +16,7 @@
 #
 # Output: a directory with `<out_name>.js`, `<out_name>_bg.wasm` and `snippets/`. Sub-targets
 # `[js]`, `[bg.wasm]`, `[raw.wasm]` (the rustc output before wasm-bindgen) and, with `opt_level`
-# other than "0", `[unopt.wasm]` (the wasm-bindgen output before wasm-opt).
+# other than "0", `[unopt]` (the wasm-bindgen directory before wasm-opt) and `[unopt.wasm]` (its module).
 
 load("@oss//build/ainc/toolchains:wasm.bzl", "kmart_wasm")
 
@@ -119,6 +119,7 @@ def _wasm_bindgen_web(ctx: AnalysisContext, src_dep: Dependency) -> (Artifact, d
         "snippets": snippets,
     })
     sub_targets["bg.wasm"] = [DefaultInfo(default_output = opt_wasm)]
+    sub_targets["unopt"] = [DefaultInfo(default_output = out)]
     sub_targets["unopt.wasm"] = [DefaultInfo(default_output = bg_wasm)]
     return final, sub_targets
 

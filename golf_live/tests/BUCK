@@ -47,27 +47,41 @@ filegroup(
     srcs = {name + "-py3-none-any.whl": ":" + name + "-wheel" for name, _, _digest in _PYTEST_WHEELS},
 )
 
-# Project CLI, local hosting and artifact publication with a real worker.
-sh_test(
-    name = "test-server",
-    test = "check.sh",
-    args = [
-        "$(location oss//golf_live/crates/golf_live:golf-live)",
-        "$(location oss//bindings/python/golf_py:golf_py-linux)",
-        "$(location oss//golf_live/worker:sources)",
-    ],
-    resources = ["test_server.py"],
-    env = {
-        "GOLF_SKILL_MARKDOWN": "$(location oss//golf_live:plugin-skill-markdown)",
-        "GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)",
-        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
-        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
-        # A distribution, whose worker reports the build: analysis results are reused only there.
-        "GOLF_DIST": "$(location :release-dist)",
-        "GOLF_PARASOLID_FIXTURES": "$(location oss//golf/crates/golf_test_data:parasolid-fixtures)",
-        "GOLF_RUNTIME_INVENTORY": "$(location oss//golf_live/crates/golf_guidance:example-runtime-files.txt)",
-    },
-)
+# Each class owns its SDK and project template. Run the two groups independently
+# so saved-model queries can overlap CLI and project pytest checks.
+[
+    sh_test(
+        name = name,
+        test = "check.sh",
+        args = [
+            "$(location oss//golf_live/crates/golf_live:golf-live)",
+            "$(location oss//bindings/python/golf_py:golf_py-linux)",
+            "$(location oss//golf_live/worker:sources)",
+        ] + classes,
+        resources = ["test_server.py"],
+        env = {
+            "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+            "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+            # A distribution whose executable and worker report the same build.
+            "GOLF_DIST": "$(location :release-dist)",
+        } | fixtures,
+    )
+    for name, classes, fixtures in [
+        (
+            "test-server",
+            ["test_server.CommandLine", "test_server.ProjectPytest"],
+            {"GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)"},
+        ),
+        (
+            "test-saved-inputs",
+            ["test_server.SavedInputs"],
+            {
+                "GOLF_SKILL_MARKDOWN": "$(location oss//golf_live:plugin-skill-markdown)",
+                "GOLF_PARASOLID_FIXTURES": "$(location oss//golf/crates/golf_test_data:parasolid-fixtures)",
+            },
+        ),
+    ]
+]
 
 python_test(
     name = "test-example-prepare",

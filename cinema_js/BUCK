@@ -170,16 +170,19 @@ wasm_bindgen_web_release(
     strip_debug = True,
 )
 
+# Every channel except dev must ship optimized assets.
+DEV = read_root_config("golf_live", "channel", "dev") == "dev"
+
 python_test(
     name = "shipping_test",
     srcs = ["tests/shipping_test.py"],
     base_module = "",
     deps = ["oss//build/ainc/build_defs:wasm_sections"],
     env = {
-        "SHIPPING_DIST": "$(location :shipping_dist)",
-        "LIVE_ASSETS": "$(location :live_assets)",
+        "LIVE_ASSETS": "$(location oss//golf_live:live)",
         "EXAMPLE_COMPONENTS": "$(location oss//golf_live/crates/golf_guidance:example-components)",
         "UNOPT_WASM": "$(location :golf_shipping[unopt.wasm])",
+        "EXPECT_OPTIMIZED": "0" if DEV else "1",
     },
 )
 
@@ -204,8 +207,11 @@ filegroup(
     for name, package in [
         ("golf_js", "oss//bindings/wasm/golf_js:golf_js-web"),
         ("golf_shipping", ":golf_shipping"),
+        ("golf_dev", ":golf_shipping[unopt]"),
     ]
 ]
+
+MINIFIED_FLAGS = "--bundle --format=esm --target=es2022 --minify --alias:three/examples=$(location :three)/examples --alias:three=$(location :three)/build/three.module.js"
 
 # The library as one ES module, with three included, so a page imports one file; the kernel's worker
 # and golf for the page sit beside it.
@@ -240,9 +246,10 @@ filegroup(
             "oss//bindings/wasm/golf_js:golf_js-web",
             ":golf_js_wasm",
         ),
+        ("dev_dist", MINIFIED_FLAGS, ":golf_shipping[unopt]", ":golf_dev_wasm"),
         (
             "shipping_dist",
-            "--bundle --format=esm --target=es2022 --minify --alias:three/examples=$(location :three)/examples --alias:three=$(location :three)/build/three.module.js",
+            MINIFIED_FLAGS,
             ":golf_shipping",
             ":golf_shipping_wasm",
         ),
@@ -878,22 +885,25 @@ genrule(
 export_file(name = "system_recording_fixture", src = "tests/fixtures/system_recording_v1.json")
 
 # Assets for the live page and the renderer-only stage, including their runtime.
-genrule(
-    name = "live_assets",
-    srcs = ["examples/live.html", "examples/live.js", "examples/render-capture.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", "examples/live.css", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
-    out = "live",
-    cmd = " && ".join([
-        "mkdir -p $OUT",
-        "cp -R $(location :shipping_dist)/. $OUT/",
-        "cp $SRCDIR/examples/live.html $SRCDIR/examples/live.js $SRCDIR/examples/render-capture.js $SRCDIR/examples/stage.html $SRCDIR/examples/stage.js $SRCDIR/examples/golf-feed.js $SRCDIR/examples/live.css $OUT/",
-        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
-        "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
-        "cp $(location oss//golf_live/crates/golf_guidance:report_style) $OUT/report-style.css",
-    ]),
-    default_target_platform = "oss//build/platforms:wasm32",
-    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
-    visibility = ["PUBLIC"],
-)
+[
+    genrule(
+        name = name,
+        srcs = ["examples/live.html", "examples/live.js", "examples/render-capture.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", "examples/live.css", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
+        out = "live",
+        cmd = " && ".join([
+            "mkdir -p $OUT",
+            "cp -R $(location {})/. $OUT/".format(dist),
+            "cp $SRCDIR/examples/live.html $SRCDIR/examples/live.js $SRCDIR/examples/render-capture.js $SRCDIR/examples/stage.html $SRCDIR/examples/stage.js $SRCDIR/examples/golf-feed.js $SRCDIR/examples/live.css $OUT/",
+            "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
+            "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
+            "cp $(location oss//golf_live/crates/golf_guidance:report_style) $OUT/report-style.css",
+        ]),
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+        visibility = ["PUBLIC"],
+    )
+    for name, dist in [("live_assets", ":shipping_dist"), ("dev_live_assets", ":dev_dist")]
+]
 
 sh_binary(
     name = "serve_script",

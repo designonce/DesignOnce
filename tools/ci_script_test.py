@@ -34,7 +34,14 @@ class CargoSelectionTest(unittest.TestCase):
             f"#!{sys.executable}\n"
             "import json, os, sys\n"
             "with open(os.environ['CARGO_CALLS'], 'a') as output:\n"
-            "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n",
+            "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if '--timings' in sys.argv and sys.argv[1] != os.getenv('NO_REPORT'):\n"
+            "    from pathlib import Path\n"
+            "    directory = Path(os.environ['CARGO_TARGET_DIR']) / 'cargo-timings'\n"
+            "    directory.mkdir(parents=True, exist_ok=True)\n"
+            "    (directory / 'cargo-timing.html').write_text(sys.argv[1])\n"
+            "if sys.argv[1] == os.getenv('FAIL_COMMAND'):\n"
+            "    sys.exit(42)\n",
         )
 
     def executable(self, name, contents):
@@ -58,6 +65,8 @@ class CargoSelectionTest(unittest.TestCase):
             "GITHUB_OUTPUT": str(github_output),
         }
         env.pop("CI_TEST_TARGETS", None)
+        env.pop("CI_CARGO_TIMINGS_DIR", None)
+        env["CARGO_TARGET_DIR"] = str(self.root / "target")
         if extra_env:
             env.update(extra_env)
         result = subprocess.run(["bash", os.environ["CI_SCRIPT"], *parts], env=env, capture_output=True, text=True)
@@ -78,6 +87,22 @@ class CargoSelectionTest(unittest.TestCase):
             self.assertIn("--workspace", call)
             self.assertIn("--locked", call)
             self.assertFalse(any(arg.startswith("--exclude") for arg in call))
+            self.assertNotIn("--timings", call)
+
+    def test_each_cargo_report_survives_a_doc_failure(self):
+        logs = self.root / "logs"
+        result, calls = self.run_ci("cargo", extra_env={"CI_CARGO_TIMINGS_DIR": str(logs), "FAIL_COMMAND": "doc"})
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["check", "doc"])
+        self.assertEqual((logs / "cargo-check.html").read_text(), "check")
+        self.assertEqual((logs / "cargo-doc.html").read_text(), "doc")
+
+    def test_missing_doc_report_does_not_reuse_check_timings(self):
+        logs = self.root / "logs"
+        result, calls = self.run_ci("cargo", extra_env={"CI_CARGO_TIMINGS_DIR": str(logs), "NO_REPORT": "doc"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((logs / "cargo-doc.html").exists())
+        self.assertNotIn("--timings", calls[-1])
 
     def test_published_crates_are_packaged_without_uploading(self):
         result, calls = self.run_ci()

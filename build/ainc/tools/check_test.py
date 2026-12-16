@@ -15,27 +15,37 @@ FAKE_BUCK2 = """#!/usr/bin/env bash
 case "$1" in
   root) echo "$FAKE" ;;
   bxl)
-    shift; printf '%s\\n' "$@" > "$FAKE/bxl_args"
-    printf '%s\\n' "$*" >> "$FAKE/bxl_calls"
+    shift
     case "$*" in
-      *--use-clippy=true*) cat "$FAKE/clippy_out" 2>/dev/null ;;
-      *) cat "$FAKE/bxl_out" 2>/dev/null ;;
+      *--use-clippy=true*) kind=clippy ;;
+      *) kind=bxl ;;
     esac
-    exit "$(cat "$FAKE/bxl_exit" 2>/dev/null || echo 0)" ;;
+    printf '%s\\n' "$@" > "$FAKE/${kind}_args"
+    printf '%s\\n' "$*" >> "$FAKE/bxl_calls"
+    if [[ "$kind" = bxl && -f "$FAKE/require_overlap" ]]; then
+      for i in {1..1000}; do
+        [[ -f "$FAKE/clippy_args" && -f "$FAKE/doc_query" && -f "$FAKE/python_query" ]] && break
+        sleep 0.01
+      done
+      [[ -f "$FAKE/clippy_args" && -f "$FAKE/doc_query" && -f "$FAKE/python_query" ]] || exit 1
+    fi
+    cat "$FAKE/${kind}_out" 2>/dev/null
+    exit "$(cat "$FAKE/${kind}_exit" 2>/dev/null || echo 0)" ;;
   audit)
     if [ "$2" = config ]; then echo '{"ainc.ci_cells": "root oss"}'
     else printf 'header\\nroot//pkg:target\\n'; fi ;;
   uquery)
     case "$2" in
       *rust_library*) printf '%s\\n' "$2" > "$FAKE/doc_query"; cat "$FAKE/doc_uquery_out" 2>/dev/null || true ;;
-      *) cat "$FAKE/uquery_out" 2>/dev/null || true ;;
+      *) touch "$FAKE/python_query"; cat "$FAKE/uquery_out" 2>/dev/null || true ;;
     esac ;;
   build)
     case "$*" in
       *"[doc]"*)
         shift; printf '%s\\n' "$@" > "$FAKE/doc_build_args"
         exit "$(cat "$FAKE/doc_build_exit" 2>/dev/null || echo 0)" ;;
-      *) cat "$FAKE/build_out" 2>/dev/null || true ;;
+      *) cat "$FAKE/build_out" 2>/dev/null
+        exit "$(cat "$FAKE/build_exit" 2>/dev/null || echo 0)" ;;
     esac ;;
   *) echo "fake buck2: unexpected $*" >&2; exit 2 ;;
 esac
@@ -91,10 +101,11 @@ class CheckSh(unittest.TestCase):
         self.assertEqual(self.run_check(), 1)
 
     def test_default_targets_and_clippy_flag(self):
-        self.run_check("--clippy")
+        self.assertEqual(self.run_check("--clippy"), 0)
         args = self.bxl_args()
         self.assertEqual(args[args.index("--target") + 1], "root//... + oss//...")
-        self.assertIn("--use-clippy=true", args)
+        self.assertNotIn("--use-clippy=true", args)
+        self.assertIn("--use-clippy=true", (self.fake / "clippy_args").read_text().splitlines())
 
     def test_clippy_also_checks_compiler_warnings_in_other_configurations(self):
         warning = self.write("warning.txt", "warning: unused Windows constant\n")
@@ -102,8 +113,29 @@ class CheckSh(unittest.TestCase):
         self.assertEqual(self.run_check("--clippy"), 1)
         calls = (self.fake / "bxl_calls").read_text().splitlines()
         self.assertEqual(len(calls), 2)
-        self.assertNotIn("--use-clippy=true", calls[0])
-        self.assertIn("--use-clippy=true", calls[1])
+        self.assertEqual(sum("--use-clippy=true" in call for call in calls), 1)
+
+    def test_checks_overlap(self):
+        self.write("require_overlap", "")
+        self.assertEqual(self.run_check("--clippy"), 0)
+
+    def test_clippy_failure_does_not_hide_other_diagnostics(self):
+        self.write("clippy_exit", "1")
+        warning = self.write("warning.txt", "warning: unused constant\n")
+        self.write("bxl_out", f"{warning}\n")
+        self.write("uquery_out", "oss//pkg:lib\n")
+        types = self.write("types.json", '{"errors": [{"description": "wrong type"}]}')
+        self.write("build_out", f"oss//pkg:lib[typecheck] {types}\n")
+        env = dict(os.environ, FAKE=str(self.fake), PATH=f"{self.fake / 'bin'}:{os.environ['PATH']}")
+        result = subprocess.run(["bash", self.check_sh, "--clippy"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Clippy BXL failed", result.stderr)
+        self.assertIn("unused constant", result.stdout)
+        self.assertIn("wrong type", result.stdout)
+
+    def test_clippy_failure_alone_fails(self):
+        self.write("clippy_exit", "1")
+        self.assertEqual(self.run_check("--clippy"), 1)
 
     def test_clippy_warnings_fail_after_a_clean_compiler_check(self):
         warning = self.write("clippy.txt", "warning: redundant closure\n")
@@ -115,6 +147,11 @@ class CheckSh(unittest.TestCase):
         self.run_check("//example/... + oss//golf/...")
         args = self.bxl_args()
         self.assertEqual(args[args.index("--target") + 1], "root//example/... + oss//golf/...")
+
+    def test_failed_python_build_without_diagnostics_fails(self):
+        self.write("uquery_out", "oss//build/ainc/python:lib\n")
+        self.write("build_exit", "1")
+        self.assertEqual(self.run_check("--clippy"), 1)
 
     def test_python_type_errors_fail(self):
         self.write("uquery_out", "oss//build/ainc/python:lib\n")
@@ -131,7 +168,9 @@ class CheckSh(unittest.TestCase):
     def test_rust_targets_are_documented(self):
         self.write("doc_uquery_out", "oss//golf:golf\n")
         self.assertEqual(self.run_check(), 0)
-        self.assertIn("oss//golf:golf[doc]", (self.fake / "doc_build_args").read_text().splitlines())
+        args = (self.fake / "doc_build_args").read_text().splitlines()
+        self.assertIn("oss//golf:golf[doc]", args)
+        self.assertEqual(args[args.index("--materializations") + 1], "none")
 
     def test_test_binaries_are_not_documented(self):
         self.run_check()

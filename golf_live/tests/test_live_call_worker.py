@@ -12,7 +12,7 @@ import subprocess
 import time
 import unittest
 
-from live_call_support import GOLF, HELD, OTHER_BUILD, OWN, LiveCallBase
+from live_call_support import GOLF, HELD, OTHER_BUILD, OWN, LiveCallBase, opens_own_live
 
 
 class LiveCallWorker(LiveCallBase):
@@ -300,6 +300,7 @@ class LiveCallWorker(LiveCallBase):
             self.assertNotIn("fingerprint", entry["result"])
             self.assertNotIn(str(self.root), json.dumps(entry["result"]))
 
+    @opens_own_live
     def test_a_command_with_another_worker_environment_or_setting_gets_a_new_worker(self):
         path = {"PATH": HELD["PATH"] + os.pathsep + str(self.root)}
         self.assert_worker_restarts(
@@ -371,9 +372,11 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(result["inputs"], {"model": built["fingerprint"]})
         self.assert_saved_model(built)
 
+    @opens_own_live
     def test_another_home_folder_gets_a_new_worker(self):
         self.assert_worker_restarts([({}, ()), ({"HOME": str(self.gate())}, ())])
 
+    @opens_own_live
     def test_a_python_startup_variable_gets_a_new_worker(self):
         self.assert_worker_restarts([({}, ()), ({"PYTHONOPTIMIZE": "1"}, ()), ({}, ())])
 
@@ -424,9 +427,9 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(code, 0, err)
         self.assertEqual(retry["worker"], "held")
 
+    @opens_own_live
     def test_changed_settings_can_start_a_worker_after_failed_warmup(self):
         env, gate = self.wrapper("GOLF_TEST_FAIL_FIRST", "GOLF_TEST_LAUNCHES")
-        self.stop_live()
         self.live = self.open_live(env)
         deadline = time.monotonic() + 30
         while not Path(env["GOLF_TEST_FAIL_FIRST"]).exists():
@@ -438,9 +441,9 @@ class LiveCallWorker(LiveCallBase):
         self.assertNotIn("worker_warning", reply)
         self.assertEqual((gate / "golf_test_launches").read_text().splitlines(), ["start", "start"])
 
+    @opens_own_live
     def test_fresh_worker_compares_files_without_rebuilding_saved_models(self):
         env, gate = self.wrapper("GOLF_TEST_LAUNCHES")
-        self.stop_live()
         self.live = self.open_live(env)
         built, code, err = self.golf("build", env=env)
         self.assertEqual(code, 0, err)
@@ -589,10 +592,10 @@ class LiveCallWorker(LiveCallBase):
             self.assertIn("another golf build", result["build_warning"])
         self.assert_comparison_activity(2)
 
+    @opens_own_live
     def test_idle_worker_is_replaced_before_the_next_comparison(self):
         env, folder = self.wrapper("GOLF_TEST_LAUNCHES", "GOLF_TEST_WORKER_PID")
         env["GOLF_LIVE_TEST_WORKER_IDLE"] = "0.5"
-        self.stop_live()
         self.live = self.open_live(env)
         args = self.comparison_args()
         first, code, err = self.golf(*args, env=env)
@@ -616,6 +619,7 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(len(launches.read_text().splitlines()), first_count + 1)
         self.assert_comparison_activity(2)
 
+    @opens_own_live
     def test_a_call_that_waits_for_the_start_keeps_its_worker_past_the_idle_time(self):
         env, gate = self.wrapper("GOLF_TEST_START_GATE", "GOLF_TEST_LAUNCHES")
         loop_base = gate / "loop"
@@ -624,7 +628,6 @@ class LiveCallWorker(LiveCallBase):
             GOLF_TEST_COMPARE_GATE=str(gate),
             GOLF_LIVE_TEST_LOOP_FILE=str(loop_base),
         )
-        self.stop_live()
         self.live = self.open_live(env)
         proxy = self.proxy()
         args = self.comparison_args()
@@ -648,9 +651,9 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(run.returncode, 0, out + err)
         self.assertEqual(json.loads(out)["worker"], "held")
 
+    @opens_own_live
     def test_a_worker_that_fails_to_start_is_reported_and_the_next_command_starts_one(self):
         env, _ = self.wrapper("GOLF_TEST_FAIL_FIRST")
-        self.stop_live()
         self.live = self.open_live(env)
         args = self.comparison_args()
         compared, code, stderr = self.golf(*args, env=env)
@@ -664,9 +667,9 @@ class LiveCallWorker(LiveCallBase):
         self.assertEqual(retry["worker"], "held")
         self.assertNotIn("worker_warning", retry)
 
+    @opens_own_live
     def test_a_fresh_worker_does_not_take_the_failed_start(self):
         env, _ = self.wrapper("GOLF_TEST_FAIL_FIRST")
-        self.stop_live()
         self.live = self.open_live(env)
         compared, code, stderr = self.golf(*self.comparison_args(), "--fresh-worker", env=env)
         self.assertEqual(code, 0, stderr)

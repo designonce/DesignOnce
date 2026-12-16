@@ -34,14 +34,24 @@ sh_binary(
 )
 
 # The TypeScript declarations come from wasm-bindgen's real linked package.
+_DECLARATION_ARGS = [
+    "$(exe oss//bindings/golf_bind:stub)",
+    "$(location oss//bindings/python:golf_py.pyi)",
+    "$(location :golf_js-node)",
+]
+
 command_alias(
     name = "lint-declarations",
     exe = ":lint-declarations-bin",
-    args = [
-        "$(exe oss//bindings/golf_bind:stub)",
-        "$(location oss//bindings/python:golf_py.pyi)",
-        "$(location :golf_js-node)",
-    ],
+    args = _DECLARATION_ARGS,
+)
+
+# Share the Node package with test-parity and let affected test selection follow the inputs.
+sh_test(
+    name = "test-binding-declarations",
+    test = "lint.sh",
+    args = _DECLARATION_ARGS,
+    resources = ["declarations.py"],
 )
 
 python_library(

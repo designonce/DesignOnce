@@ -21,6 +21,11 @@ Run one check with, for example, `bargo lint api_documentation`. The binding che
 package because wasm-bindgen produces the authoritative TypeScript declarations. It does not execute
 the Python or JavaScript modelling API; runtime parity remains a test.
 
+On pull requests the exported repository checks declarations through
+`oss//bindings/parity:test-binding-declarations`. Buck selects it when its inputs change and shares
+the Node package with the runtime parity test. The private checkout also runs the lint for changes
+outside public product sources. Local chores and pushes keep the lint.
+
 Both repositories register checks in `[ainc_lints]` in `build/shared.buckconfig` (under `oss/` in
 the private repository). Keep validators with the code they validate. Unit tests exercise their
 parsers and rules on fixtures; checkout validation belongs in these commands.

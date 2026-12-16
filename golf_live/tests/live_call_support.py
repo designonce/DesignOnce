@@ -303,6 +303,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
+def opens_own_live(test):
+    """This test starts its own server with custom settings or competing open calls."""
+    test.opens_own_live = True
+    return test
+
+
 class LiveCallBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -312,26 +318,40 @@ class LiveCallBase(unittest.TestCase):
         uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
         cls.step_files = scratch / "assemblies"
         subprocess.run([os.environ["GOLF_COMPARE_INPUTS"], str(cls.step_files)], check=True)
-        cls.project_venv = scratch / "venv"
-        subprocess.run([sys.executable, "-m", "venv", "--without-pip", cls.project_venv], check=True)
+        venv = scratch / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
         with wheel.open("rb") as src:
             digest = hashlib.file_digest(src, "sha256").hexdigest()
-        cls.init_env = dict(
-            OWN,
-            GOLF_DEV_WHEEL=str(wheel),
-            GOLF_DEV_WHEEL_SHA256=digest,
-            UV_OFFLINE="true",
-            XDG_CACHE_HOME=str(scratch / "cache"),
-            PATH=os.pathsep.join([str(uv.parent), OWN["PATH"]]),
+        cls.template = scratch / "fixture"
+        cls.template.mkdir()
+        subprocess.run(
+            [GOLF, "--project", str(cls.template), "init", "--venv", str(venv)],
+            env=dict(
+                OWN,
+                GOLF_DEV_WHEEL=str(wheel),
+                GOLF_DEV_WHEEL_SHA256=digest,
+                UV_OFFLINE="true",
+                XDG_CACHE_HOME=str(scratch / "cache"),
+                PATH=os.pathsep.join([str(uv.parent), OWN["PATH"]]),
+            ),
+            stdout=subprocess.DEVNULL,
+            check=True,
+            timeout=300,
         )
+        (cls.project_src,) = venv.rglob("golf_project_src.pth")
+        if Path(cls.project_src.read_text().strip()) != (cls.template / "src").resolve():
+            raise AssertionError("golf init did not register the template sources")
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        _, code, _ = self.golf("init", "--venv", str(self.project_venv), env=self.init_env)
-        self.assertEqual(code, 0)
-        self.live = self.open_live(HELD)
+        # The folder name determines the package name. Only the venv is shared within
+        # this class, whose tests run sequentially. Point it at each fresh source tree.
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(shutil.copytree(self.template, parent / self.template.name, symlinks=True))
+        self.project_src.write_text(str((self.root / "src").resolve()) + "\n")
+        self.live = None
         self.addCleanup(self.stop_live)
+        if not getattr(getattr(self, self._testMethodName), "opens_own_live", False):
+            self.live = self.open_live(HELD)
 
     def open_live(self, env, golf=GOLF):
         """A `golf live open` that serves the page, once it has printed its status."""
@@ -368,6 +388,8 @@ class LiveCallBase(unittest.TestCase):
                 continue
 
     def stop_live(self):
+        if self.live is None:
+            return
         if self.live.poll() is None:
             os.killpg(self.live.pid, signal.SIGKILL)
         self.live.wait(timeout=10)

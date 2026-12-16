@@ -25,9 +25,11 @@ WHEEL_BUILD_ID = BUILD_ID + " --worker $(location oss//golf_live/worker:sources)
 # The live page and Cinema JS, built for the browser whatever platform golf-live is built for.
 configured_alias(
     name = "live",
-    actual = "oss//cinema_js:live_assets",
+    # Dev wheels bundle the real module before wasm-opt. Branch deployments bundle the
+    # optimized module, and full/beta wheels record hashes of the optimized npm files.
+    actual = "oss//cinema_js:dev_live_assets" if CHANNEL == "dev" else "oss//cinema_js:live_assets",
     platform = "oss//build/platforms:wasm32-release",
-    visibility = ["oss//golf_live/tests:"],
+    visibility = ["oss//cinema_js:shipping_test", "oss//golf_live/tests:"],
 )
 
 python_binary(
@@ -164,7 +166,7 @@ binary_wheels(
 filegroup(
     name = "plugin-skill-markdown",
     srcs = {path[len("plugins/design-once/skills/"):]: path for path in glob(["plugins/design-once/skills/**/*.md"])},
-    visibility = ["oss//golf_live/crates/golf_guidance:", "oss//golf_live/tests:test-server"],
+    visibility = ["oss//golf_live/crates/golf_guidance:", "oss//golf_live/tests:test-saved-inputs"],
 )
 
 filegroup(

@@ -31,11 +31,16 @@ class ShippingTest(unittest.TestCase):
                 name,
             )
 
-    def test_optimized_wasm_and_inline_fallback_are_the_same_module(self):
-        runtime = Path(os.environ["SHIPPING_DIST"])
+    def test_wasm_and_inline_fallback_are_the_same_module(self):
+        runtime = Path(os.environ["LIVE_ASSETS"])
         wasm = (runtime / "golf_js_bg.wasm").read_bytes()
-        stripped_wasm(wasm, forbid_debug=True)
-        self.assertLess(len(wasm), Path(os.environ["UNOPT_WASM"]).stat().st_size)
+        original = Path(os.environ["UNOPT_WASM"])
+        optimized = os.environ["EXPECT_OPTIMIZED"] == "1"
+        stripped_wasm(wasm, forbid_debug=optimized)
+        if optimized:
+            self.assertLess(len(wasm), original.stat().st_size)
+        else:
+            self.assertEqual(wasm, original.read_bytes())
         inline = (runtime / "golf_js_wasm.js").read_text()
         match = re.fullmatch(r'export default "([A-Za-z0-9+/=]+)";\s*', inline)
         self.assertIsNotNone(match)

@@ -16,7 +16,7 @@ import threading
 import time
 import unittest
 
-from live_call_support import DIST, GOLF, HELD, OWN, LiveCallBase, environment
+from live_call_support import DIST, GOLF, HELD, OWN, LiveCallBase, environment, opens_own_live
 
 
 class LiveCallRoutes(LiveCallBase):
@@ -207,8 +207,8 @@ class LiveCallRoutes(LiveCallBase):
         self.assertNotIn("live_warning", built)
         self.assert_build_activity(built)
 
+    @opens_own_live
     def test_stop_hook_reconnects_after_live_process_restart(self):
-        self.stop_live()
         claude = self.root / "claude.sh"
         claude.write_text("#!/bin/sh\necho '2.1.325 (Claude Code)'\n")
         claude.chmod(0o755)
@@ -257,8 +257,8 @@ class LiveCallRoutes(LiveCallBase):
             hook.stdout.close()
             hook.stderr.close()
 
+    @opens_own_live
     def test_stop_hook_wait_delivers_page_event_over_file_queue(self):
-        self.stop_live()
         claude = self.root / "claude.sh"
         claude.write_text("#!/bin/sh\necho '2.1.325 (Claude Code)'\n")
         claude.chmod(0o755)
@@ -411,8 +411,8 @@ class LiveCallRoutes(LiveCallBase):
         reply, code, stderr = self.golf("live", "status")
         self.assertEqual((code, reply["generation"]), (0, status["generation"]), stderr)
 
+    @opens_own_live
     def test_missing_page_files_leave_a_command_route_running(self):
-        self.stop_live()
         binary = self.root / "bin" / "golf-live"
         binary.parent.mkdir()
         shutil.copy2(GOLF, binary)
@@ -470,8 +470,8 @@ class LiveCallRoutes(LiveCallBase):
         stopped, code, stderr = self.golf("live", "stop", env=OWN)
         self.assertEqual((code, stopped["stopped"]), (0, True), stderr)
 
+    @opens_own_live
     def test_open_without_tcp_serves_queue_and_check_separates_transport_page_and_wake(self):
-        self.stop_live()
         self.live = subprocess.Popen(
             [GOLF, "--project", str(self.root), "live", "open"],
             env=environment(GOLF_LIVE_TEST_NO_TCP="1"),
@@ -531,10 +531,10 @@ class LiveCallRoutes(LiveCallBase):
         self.assertEqual(status["hook_settings"], str(other / ".claude/settings.local.json"))
         self.assertIn("outside this golf project", status["hook_note"])
 
+    @opens_own_live
     def test_private_network_open_uses_shared_command_route(self):
         if subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode != 0:
             self.skipTest("unshare -rn is unavailable")
-        self.stop_live()
         self.live = subprocess.Popen(
             ["unshare", "-rn", GOLF, "--project", str(self.root), "live", "open"],
             env=environment(CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_REMOTE="true", CLAUDE_CODE_SESSION_ID="cloud"),
@@ -621,9 +621,9 @@ class LiveCallRoutes(LiveCallBase):
         self.assertNotIn("worker_warning", ran)
         self.assert_build_activity(ran)
 
+    @opens_own_live
     def test_a_live_process_in_a_sandbox_offers_no_calls(self):
-        self.stop_live()
-        (self.root / ".golf/live/live-call-token").unlink()
+        self.assertFalse((self.root / ".golf/live/live-call-token").exists())
         self.live = self.open_live(OWN)
         _, (status,) = self.agent_status()
         self.assertEqual(status["call"], None)
@@ -698,8 +698,8 @@ class LiveCallRoutes(LiveCallBase):
         self.assertNotEqual(self.opened.get("already_running"), True, self.opened)
         self.assertEqual(holder.poll(), 0)
 
+    @opens_own_live
     def test_a_command_from_another_session_runs_and_says_so(self):
-        self.stop_live()
         self.live = self.open_live({**HELD, "CLAUDE_CODE_SESSION_ID": "a"})
         other = {**HELD, "CLAUDE_CODE_SESSION_ID": "b"}
         note = "not shown on the live page: it belongs to another agent session"
@@ -723,8 +723,8 @@ class LiveCallRoutes(LiveCallBase):
         self.assertEqual(proxy.seen.count("call"), 0)
         self.assert_build_activity(ran)
 
+    @opens_own_live
     def test_a_page_nothing_uses_stops_where_no_claude_code_process_owns_it(self):
-        self.stop_live()
         loop_base = self.gate() / "loop"
         self.live = self.open_live(
             {
@@ -739,8 +739,8 @@ class LiveCallRoutes(LiveCallBase):
         self.assertIsNone(self.live.poll())
         self.wait_until_stopped(15)
 
+    @opens_own_live
     def test_a_command_in_its_own_process_keeps_an_unused_page_up_until_it_finishes(self):
-        self.stop_live()
         gate = self.gate()
         loop_base = gate / "loop"
         self.write(
@@ -782,10 +782,10 @@ class LiveCallRoutes(LiveCallBase):
             self.assert_build_activity(built)
         self.wait_until_stopped(15)
 
+    @opens_own_live
     def test_the_page_stops_when_its_claude_code_process_ends(self):
         claude = subprocess.Popen(["sleep", "600"])
         self.addCleanup(lambda: claude.poll() is None and claude.kill())
-        self.stop_live()
         loop_base = self.gate() / "loop"
         self.live = self.open_live(
             {
@@ -803,8 +803,8 @@ class LiveCallRoutes(LiveCallBase):
         claude.wait()
         self.wait_until_stopped(15)
 
+    @opens_own_live
     def test_another_session_stops_the_page_only_with_force(self):
-        self.stop_live()
         self.live = self.open_live({**HELD, "CLAUDE_CODE_SESSION_ID": "a"})
         other = {**HELD, "CLAUDE_CODE_SESSION_ID": "b", "CLAUDE_PID": str(os.getppid())}
         opened = subprocess.run(

@@ -85,6 +85,22 @@ class RunAndUndo(unittest.TestCase):
 
 
 class PullRequestChecks(unittest.TestCase):
+    def test_declaration_test_replaces_only_the_pr_check(self):
+        check = unittest.mock.Mock(return_value=True)
+        with (
+            patch.dict(os.environ, BARGO_CI_SKIP_BINDING_DECLARATIONS="1", GITHUB_EVENT_NAME="pull_request"),
+            patch.object(chores.cells, "project_root", return_value=Path(".")),
+            patch.object(chores, "dirty_files", return_value=[]),
+            patch.object(chores, "chores", return_value=[chores.Chore("binding_declarations", check)]),
+        ):
+            self.assertTrue(chores.run(chores.Level.CHECK))
+            check.assert_not_called()
+            self.assertTrue(chores.run(chores.Level.SAFE))
+            check.assert_called_once_with(chores.Level.SAFE)
+            os.environ["GITHUB_EVENT_NAME"] = "push"
+            self.assertTrue(chores.run(chores.Level.CHECK))
+            check.assert_called_with(chores.Level.CHECK)
+
     def test_only_selected_checks_are_skipped_and_reported(self):
         calls = []
         names = ["generated files", "plugin_marketplaces", "other"]

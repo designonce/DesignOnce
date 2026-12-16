@@ -40,20 +40,62 @@ TARGET_SET=$(sed -E 's#(^|[ (,])//#\1root//#g' <<<"$TARGET_SET")
 ANY_BUILDS_FAILED=false
 ANY_DIAGNOSTICS=false
 
-# Run the bxl first, so a failure to run it is not mistaken for "no diagnostics".
-if ! FILES=$(buck2 bxl oss//build/ainc/tools/warn.bxl:warn -- --target "$TARGET_SET" "${BXL_ARGS[@]}"); then
-  redecho "buck2 bxl oss//build/ainc/tools/warn.bxl:warn failed" >&2
-  exit 1
-fi
+# Only the rustdoc exit status matters. Leave generated HTML on the remote workers.
+check_docs() {
+  local documented docs
+  # Exclude test binaries (rustdoc runs doctests for them) and skip incompatible platforms.
+  if ! documented=$(buck2 uquery "kind('^(rust_library|rust_binary)\$', $TARGET_SET) - attrfilter(rustc_flags, '--test', $TARGET_SET)"); then
+    redecho "buck2 uquery for Rust targets to document failed" >&2
+    return 1
+  fi
+  [[ -n "$documented" ]] || return 0
+  mapfile -t docs < <(sed 's/$/[doc]/' <<<"$documented")
+  buck2 build --console simple --materializations none --keep-going --skip-incompatible-targets "${docs[@]}" >&2
+}
 
-# Clippy checks one configuration per crate. Compiler diagnostics also cover the configurations
+python_types() {
+  local typed typechecks
+  if ! typed=$(buck2 uquery "attrfilter(typing, True, $TARGET_SET)"); then
+    redecho "buck2 uquery for typed Python targets failed" >&2
+    return 1
+  fi
+  [[ -n "$typed" ]] || return 0
+  mapfile -t typechecks < <(sed 's/$/[typecheck]/' <<<"$typed")
+  buck2 build --console simple "${typechecks[@]}" --show-full-output
+}
+
+# Let Buck share dependencies across the four checks. Keep their results separate
+# so concurrent commands cannot interleave file names or Bargo's JSON diagnostics.
+results=$(mktemp -d) || exit 1
+trap 'rm -rf "$results"' EXIT
+warn=(buck2 bxl --console simple oss//build/ainc/tools/warn.bxl:warn -- --target "$TARGET_SET" "${BXL_ARGS[@]}")
+"${warn[@]}" > "$results/compiler" &
+compiler_pid=$!
+# Clippy checks one configuration per crate. The compiler also checks configurations
 # selected by wrappers such as wasm_bindgen and the Windows cross-builds.
 if $USE_CLIPPY; then
-  if ! CLIPPY_FILES=$(buck2 bxl oss//build/ainc/tools/warn.bxl:warn -- --target "$TARGET_SET" "${BXL_ARGS[@]}" --use-clippy=true); then
-    redecho "buck2 bxl oss//build/ainc/tools/warn.bxl:warn failed" >&2
-    exit 1
+  "${warn[@]}" --use-clippy=true > "$results/clippy" &
+  clippy_pid=$!
+fi
+check_docs &
+docs_pid=$!
+python_types > "$results/python" &
+python_pid=$!
+
+FILES=""
+if wait "$compiler_pid"; then
+  FILES=$(< "$results/compiler")
+else
+  redecho "Compiler diagnostics BXL failed" >&2
+  ANY_BUILDS_FAILED=true
+fi
+if $USE_CLIPPY; then
+  if wait "$clippy_pid"; then
+    FILES+=$'\n'"$(< "$results/clippy")"
+  else
+    redecho "Clippy BXL failed" >&2
+    ANY_BUILDS_FAILED=true
   fi
-  FILES+=$'\n'"$CLIPPY_FILES"
 fi
 
 # Loop over each filename the bxl gives us
@@ -102,41 +144,23 @@ while IFS= read -r file; do
   fi
 done <<< "$FILES"
 
-# rustdoc: the [doc] sub-target of every Rust library and binary, but test binaries (built with
-# --test), for which rustdoc runs doctests and writes no docs. The toolchain gives rustdoc
-# -Dwarnings, so a warning fails the build and buck2 prints it; a cached build had no warnings.
-# The query also lists targets that need what this machine lacks, such as Apple's SDK; they are
-# skipped, as `//...` skips them.
-if ! DOCUMENTED=$(buck2 uquery "kind('^(rust_library|rust_binary)\$', $TARGET_SET) - attrfilter(rustc_flags, '--test', $TARGET_SET)"); then
-  redecho "buck2 uquery for Rust targets to document failed" >&2
+if ! wait "$docs_pid"; then
+  yellowecho "Rust documentation check failed" >&2
   ANY_BUILDS_FAILED=true
-elif [[ -n "$DOCUMENTED" ]]; then
-  mapfile -t DOCS < <(sed 's/$/[doc]/' <<<"$DOCUMENTED")
-  if ! buck2 build --keep-going --skip-incompatible-targets "${DOCS[@]}" >&2; then
-    yellowecho "rustdoc warnings or errors above" >&2
-    ANY_BUILDS_FAILED=true
-  fi
 fi
-
-# Python type checks: the [typecheck] sub-target of every Python target with `typing = True`. Its
-# build succeeds even when there are type errors; the errors are in the JSON it writes.
-if ! TYPED=$(buck2 uquery "attrfilter(typing, True, $TARGET_SET)"); then
-  redecho "buck2 uquery for typed Python targets failed" >&2
+if ! wait "$python_pid"; then
+  redecho "Python type check build failed" >&2
   ANY_BUILDS_FAILED=true
-elif [[ -n "$TYPED" ]]; then
-  mapfile -t TYPECHECKS < <(sed 's/$/[typecheck]/' <<<"$TYPED")
-  if ! RESULTS=$(buck2 build "${TYPECHECKS[@]}" --show-full-output); then
-    ANY_BUILDS_FAILED=true
-  fi
-  while read -r target path; do
-    [[ -n "$path" ]] || continue
-    if [[ $(jq '.errors | length' "$path") != 0 ]]; then
-      yellowecho "Type errors: $target" >&2
-      jq -r '.errors[] | tostring' "$path"
-      ANY_DIAGNOSTICS=true
-    fi
-  done <<< "$RESULTS"
 fi
+# Buck can succeed even when the JSON reports type errors.
+while read -r target path; do
+  [[ -n "$path" ]] || continue
+  if [[ $(jq '.errors | length' "$path") != 0 ]]; then
+    yellowecho "Type errors: $target" >&2
+    jq -r '.errors[] | tostring' "$path"
+    ANY_DIAGNOSTICS=true
+  fi
+done < "$results/python"
 
 # Exit with code 1 if any file had content, otherwise exit with code 0
 if $ANY_BUILDS_FAILED; then

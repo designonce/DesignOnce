@@ -171,7 +171,11 @@ class ReleaseTest(unittest.TestCase):
         command = run.call_args_list[-1].args[0]
         self.assertEqual(command[command.index("--branch") + 1], "feature-foo")
         self.assertIn("golf_live.channel=branch-feature-foo", command)
-        self.assertIn("golf_live.channel=branch-feature-foo", run.call_args_list[0].args[0])
+        build, check, _ = run.call_args_list
+        self.assertIn("golf_live.channel=branch-feature-foo", build.args[0])
+        self.assertEqual(build.args[0][:2], ["buck2", "build"])
+        self.assertEqual(check.args[0], ["buck2", "test", *build.args[0][2:-1], "oss//cinema_js:shipping_test"])
+        self.assertTrue(check.kwargs["check"])
         for call in run.call_args_list:
             self.assertIn("golf.cadmpeg=false", call.args[0])
 

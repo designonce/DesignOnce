@@ -13,8 +13,23 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Runs a Cargo command and fails if it fails or reports any rustc or rustdoc diagnostic.
 check() {
-  local json status=0
+  local json status=0 phase=$2
+  local timings_dir=${CI_CARGO_TIMINGS_DIR:-}
+  local report="${CARGO_TARGET_DIR:-target}/cargo-timings/cargo-timing.html"
+  if [[ -n "$timings_dir" ]]; then
+    # Cargo overwrites this link for each command. Discard any restored copy first.
+    if rm -f "$report"; then
+      set -- "$@" --timings
+    else
+      timings_dir=
+    fi
+  fi
   json=$("$@" --locked --workspace --message-format=json) || status=$?
+  if [[ -n "$timings_dir" && -f "$report" ]]; then
+    # Preserve partial timings even when Cargo or the diagnostic check fails.
+    mkdir -p "$timings_dir" && cp "$report" "$timings_dir/cargo-$phase.html" ||
+      echo "Could not save cargo $phase timings" >&2
+  fi
   local diagnostics
   diagnostics=$(jq -r 'select(.reason == "compiler-message") | .message.rendered' <<<"$json")
   if [ -n "$diagnostics" ]; then
