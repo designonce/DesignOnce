@@ -158,8 +158,10 @@ def build(model: Plate, radius: float) -> BossedPlate:
     return BossedPlate(part, model.features, BossFeatures(cap, boss.walls()))
 ```
 
-Edits return handles for the geometry they identify. Use the result's `changes()` to find other
-affected topology and retain input handles when a later stage needs to resolve their successors. See
+Topology edits mutate the supplied part. Keep the returned `Changes` or use the result's
+`changes()`. Prefer the result's named handles for features, such as `treatment_faces()` after a
+fillet or `groups()[i].thread()` after tapping. Keep groups in input order and retain input handles
+when a later stage needs to resolve their successors. See
 [edit results](reference/api.md#edit-results).
 
 Register both options in `pyproject.toml`. Run `golf build small-boss` and `golf build large-boss`.

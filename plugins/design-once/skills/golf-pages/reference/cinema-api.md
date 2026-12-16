@@ -5,6 +5,7 @@
 - [Curve styles](#curve-styles)
 - [Section views, notes and measurements](#section-views-notes-and-measurements)
 - [Switching between models](#switching-between-models)
+- [A separate page kernel](#a-separate-page-kernel)
 - [Camera](#camera)
 - [Showing faces inside a part](#showing-faces-inside-a-part)
 - [Own shapes](#own-shapes)
@@ -18,11 +19,12 @@ feed's generation changes. The `bundle.json` path below is for a **static folder
 `golf bundle` (or a review/spin starter). `.golf/pages/shared/page.js` uses:
 
 ```js
-import { createViewer } from './cinema.js';
+import { createViewer, SectionCap, sameOccurrence } from './cinema.js';
 const viewer = createViewer(document.querySelector('#stage'), { theme: 'auto' });
 const { model: saved } = await (await fetch('./bundle.json')).json();
 const model = await viewer.load(saved.path);
-const plate = model.find('bodyB');
+const [plate] = model.findAll('bodyB');
+if (!plate) throw new Error('Expected a placed body named bodyB');
 ```
 
 Model files supply part, body and face colours. Page styles override them; `style(null)` restores
@@ -30,18 +32,41 @@ file colours. Use `createViewer(element, { modelColours: false })` to draw files
 
 ## Parts and faces
 
+For a pointer hit, use the actual hit object from the viewer. A copied object loses the viewer's
+revision check. A geometry or tree commit invalidates earlier hits and their selections.
+
+```js
+viewer.on('pick', ({ hits }) => {
+  const hit = hits.find(h => h.model === model.name && h.kind === 'face');
+  if (!hit) return;
+  const face = viewer.selectionFromHit(hit);
+  viewer.select(face);
+  if (hit.occurrenceRef) {
+    const owners = model.resolveOccurrence(hit.occurrenceRef);
+    console.log(owners.map(owner => owner.path));
+  }
+});
+```
+
+Use `await viewer.inspect(face)` for a current selection. For a ray in model space use
+`viewer.pickRay(origin, direction)`. Transfer hits can carry an `occurrenceRef` before the kernel
+loads. Compare two references with `sameOccurrence(a, b)`. A reference identifies a placement, which
+can have several rendered owners. It does not select a face on its own. For a known record, take
+`faceId` from the current instance or matching inspection. Verify the instance and ID again after
+changes. A Python `stable_id()` is not a display ID.
+
 | Call                                                          | Gives                                                                      |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `model.find('Mounting Plate')`                                | The instance or node of that name; `findAll(name)` gives every match       |
 | `instance.group`                                              | The group that contains the part                                           |
-| `instance.faceIds`                                            | The ids of the part's faces, such as `Face(12v4)`, as `inspect` gave them  |
-| `instance.centre()`, `instance.centre('Face(12v4)')`          | The middle of the part, or of one face, placed in the model, CAD mm        |
+| `instance.faceIds`                                            | The face IDs drawn on this instance in this version                        |
+| `instance.centre()`, `instance.centre(faceId)`                | The middle of the part, or of one face, placed in the model, CAD mm        |
 | `instance.bounds()`                                           | `{min, max}` of the part, placed                                           |
-| `instance.faces(['Face(12v4)'])`                              | A selection, for `inspect` and `style`                                     |
+| `instance.faces([faceId])`                                    | A selection, for `inspect` and `style`                                     |
 | `selection.style({ color: '#d64541' })`                       | Colours those faces; `style(null)` clears it                               |
 | `selection.style({ side: 'double' })`                         | Draws those faces seen from either side; the others keep the part's side   |
 | `instance.groups`                                             | Every group the part is in, the outermost first, such as a STEP file's     |
-| `instance.body`                                               | Its body in the file: instances with one body are copies of one part       |
+| `instance.body`                                               | Shared body index in this transfer, when available                         |
 | `viewer.tree.state`                                           | The selected model/occurrence and explicitly hidden targets                |
 | `viewer.tree.select({ model: model.name, path: plate.path })` | Highlights an occurrence without changing face selection                   |
 | `viewer.tree.hide({ model: model.name }, true)`               | Hides the model and its descendants in the tree, without editing its style |
@@ -73,6 +98,14 @@ face's group. Pointer clicks replace only the active group.
 `viewer.on('pick', event => ...)` and `viewer.on('hover', event => ...)` report typed hit arrays.
 `viewer.hovered` returns a hit with a copied point. Subscribed hover works while the reference tool
 is active. Faces highlight by default.
+
+Set `highlightColors` for hover and box previews and `selectedColors` for selected geometry,
+including caps and outlines. Both accept group overrides like `{ orange: '#ffd000' }`. Use
+`surfaceGrid.handleStyle: 'outline'` for outlined section arrows in the grid look.
+`viewer.set({ sectionPanel: false, groupDots: false })` hides those controls while keeping section
+handles and programmatic selection available. `cursor: false` hides the pointer. Use
+`viewer.settings.spin` and `viewer.on('spinchange', ({ spin }) => ...)` to keep a custom spin button
+in sync when camera input stops rotation.
 
 Add a reference with `viewer.addReference({ kind: 'point', model, at: [1, 2, 3] })`. The `model` is
 a shown `Model` or its name. The returned handle has `name`, `kind`, `model`, `removed`, detached
@@ -129,16 +162,15 @@ copying a reference.
 
 ## Curve styles
 
-Use `instance.faces('Face(12v4)').style({ borderCurves: true })` to target a face's real CAD
-boundary edges and its contour. The contour is the surface's outline as seen from the camera. It is
-drawn where no real CAD edge bounds the surface and is separate from CAD edges. A model, node or
-instance can pass this style to every face. `borderCurves: false` on a face cancels the inherited
-style. Selection still targets that face's contour. A face fill colour, an instance `outline` and a
-style on one CAD edge do not enable contours. Default CAD edges remain visible when `borderCurves`
-is false.
+Use `instance.faces(faceId).style({ borderCurves: true })` to target a face's real CAD boundary
+edges and its contour. The contour is the surface's outline as seen from the camera. It is drawn
+where no real CAD edge bounds the surface and is separate from CAD edges. A model, node or instance
+can pass this style to every face. `borderCurves: false` on a face cancels the inherited style.
+Selection still targets that face's contour. A face fill colour, an instance `outline` and a style
+on one CAD edge do not enable contours. Default CAD edges remain visible when `borderCurves` is
+false.
 
-Use
-`instance.faces('Face(12v4)').style({ borderCurves: true, curveShape: 'tube', tubeRadius: 0.5 })` to
+Use `instance.faces(faceId).style({ borderCurves: true, curveShape: 'tube', tubeRadius: 0.5 })` to
 request a tube for real CAD boundary curves. `tubeRadius` is a positive radius in model millimetres.
 A child can inherit a radius. If you set the shape in a separate call, set the radius first. Invalid
 radius and shape writes do not change the target. `strokeWidth` remains a CSS-pixel width for line
@@ -160,13 +192,23 @@ Removing the style restores thin lines.
 
 ## Section views, notes and measurements
 
-A section view clips the picture and caps closed bodies; the model does not change.
+A section view clips the picture and caps closed bodies. To select a cap, pass
+`new SectionCap(section, instance)` to `viewer.select`. It follows the plane as it moves. Selection
+and group lookup both require an active section and instance from that viewer.
+
+For a label with a shoulder line, use
+`viewer.annotate({ kind: 'leader', point: plate.centre(), content: 'Plate' })`. Omit `position` to
+lay out visible leaders together, or set the shoulder in CSS pixels with `position: { x, y }`. For a
+custom canvas use `layoutLeaders` from Cinema with measured text sizes. Its placement key is only a
+hint for the next layout.
+
+The example uses two face IDs from the current plate.
 
 ```js
 const section = viewer.addSection({ plane: [0, 1, 0, 16.5] }); // keep where n·p >= d, CAD mm; capped
 section.remove();                                              // show the whole model again
 const note = viewer.annotate({
-  point: plate.centre('Face(12v4)'),  // a model point; the note's line follows it as the camera moves
+  point: plate.centre(faceId),  // a model point; the note's line follows it as the camera moves
   title: 'Datum',
   content: 'Locates the Z extrusion',  // text, or an element
   closable: true,
@@ -174,7 +216,7 @@ const note = viewer.annotate({
 note.setPoint(plate.centre());
 note.dispose();
 
-const { values } = await viewer.inspect(plate.faces(['Face(12v4)']), plate.faces(['Face(3v1)']));
+const { values } = await viewer.inspect(plate.faces(faceId), plate.faces(otherFaceId));
 ```
 
 `viewer.addSection({ name: 'cut-a', plane: [0, 0, 1, 2] })` gives a section with an optional unique
@@ -304,7 +346,24 @@ not expose a page-wide binding. The prepared module keeps its init and base64 so
 ```js
 import init, * as golf from './golf_js.js';
 await init();
+
+const shaft = golf.Part.cylinder(3, 10);
+const sides = shaft.faces().of_kind(shaft, golf.SurfaceKind.Cylinder);
+const edit = shaft.thread(sides, 'M6');
+const thread = edit.groups()[0].thread();
+if (thread) console.log(thread.faces(shaft).to_array().map(face => face.stable_id()));
 ```
+
+Keep the part separate from the edit result, as in the
+[Python API](../../golf-cad/reference/api.md#edit-results). Use named result handles and
+`edit.changes()` for the complete change. Check the method signature for typed lists versus arrays.
+Compare handles with `a.equals(b)` after resolving both on the same part.
+
+Use Python to edit the saved assembly. In Golf JS, `golf.import_assembly(bytes)` reads an assembly
+transfer for queries. Match a placement to a thread report with
+`golf.same_occurrence(placed.occurrence_ref(), report.occurrence_ref())`. Read its candidates with
+`report.threads().to_array()`. Use explicit input slots when measuring several placements. A page
+kernel edit does not update the saved build or the viewer.
 
 This is a separate kernel instance; viewer measurements do not need it. `golf page prepare` supplies
 `golf_js.js` at the viewer's version. Do not replace it or add kernel files.
@@ -339,7 +398,7 @@ changes the viewer theme. The measure and reference buttons change tools, not ke
 
 `viewer.on('camerachange', fn)` runs `fn` after each camera move. `viewer.on('pick', fn)` runs `fn`
 on each click with `hits`, nearest first: each has `instance` (an instance's `path`), `kind`
-(`face`, `edge` or `vertex`), `id` and `point`.
+(`face`, `edge`, `mark` or `vertex`), `id` and `point`.
 
 ## Showing faces inside a part
 
@@ -348,7 +407,7 @@ solid, seen from either side, as golf's `render` does for highlighted faces:
 
 ```js
 part.style({ opacity: 0.3 });
-part.faces(['Face(12v4)']).style({ color: '#d64541', opacity: 1, side: 'double' });
+part.faces([faceId]).style({ color: '#d64541', opacity: 1, side: 'double' });
 ```
 
 A tour step's `faces` are drawn this way.

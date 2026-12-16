@@ -64,10 +64,13 @@ the authored page directory. For static reports, see
 
 For modelling and geometry commands read [golf-cad](../golf-cad/SKILL.md); for comparisons,
 engineering conclusions and what remains unchecked read [golf-review](../golf-review/SKILL.md). For
-review evidence use golf-review; face IDs belong to their model version, so verify them before
-highlighting or editing. Hosted pages show the feature but ask and answer in **chat**, never in page
-forms or threads. The local question/wake route requires verification. Before acting on “this face”,
-read the [selection rules](reference/feed-and-components.md#selection-sharing).
+review evidence use golf-review. Turn a current Cinema hit into a selection with
+`viewer.selectionFromHit(hit)`. Keep its `occurrenceRef` for repeated parts. Re-pick after a model
+commit. Use Python feature handles for edits and
+[Cinema selections](reference/cinema-api.md#parts-and-faces) for display and measurement. Hosted
+pages show the feature but ask and answer in **chat**, never in page forms or threads. The local
+question/wake route requires verification. Before acting on “this face”, read the
+[selection rules](reference/feed-and-components.md#selection-sharing).
 
 ## Deliver for this session
 
