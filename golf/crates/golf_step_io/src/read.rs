@@ -120,6 +120,8 @@ pub struct ReadReport {
     pub faces: usize,
     /// Faces left out, each with a warning.
     pub faces_skipped: usize,
+    /// Warnings for validated cavity orientation repairs that lost no geometry.
+    pub voids_reversed: usize,
     /// Edges read.
     pub edges: usize,
     /// NURBS edges found to be lines, circular arcs, elliptical arcs or helices.
@@ -163,6 +165,7 @@ impl ReadReport {
     fn add(&mut self, other: &ReadReport) {
         self.faces += other.faces;
         self.faces_skipped += other.faces_skipped;
+        self.voids_reversed += other.voids_reversed;
         self.edges += other.edges;
         self.recognised += other.recognised;
         self.surfaces_recognised += other.surfaces_recognised;
@@ -691,17 +694,81 @@ fn load_part(
             Some(&tolerance) => tolerance,
             None => default_tolerance(data, units.length, options.max_length),
         });
+    let geometry = Geometry {
+        data,
+        units,
+        tolerance,
+        max_length: options.max_length,
+        search_limit: options.search_limit,
+    };
+    let read =
+        |reverse: &HashSet<Id>| read_solid(geometry, colors, stated, solid, notes, rep, reverse);
+    let original = read(&HashSet::new());
+    let Ok(part) = &original.part else {
+        return original;
+    };
+    if part.shells().count() < 2 || original.report.faces_skipped != 0 {
+        return original;
+    }
+    let Ok(entity) = data.entity(solid) else {
+        return original;
+    };
+    if entity.record("BREP_WITH_VOIDS").is_none() {
+        return original;
+    }
+    let Ok(shells) = solid_shells(entity) else {
+        return original;
+    };
+    // Some writers reverse both the faces and the ORIENTED_CLOSED_SHELL. The builder
+    // adds shells in file order. Only use that correspondence for a complete solid.
+    if part.bodies().count() != 1 || part.shells().count() != shells.len() {
+        return original;
+    }
+    let reversed: Vec<_> = shells
+        .iter()
+        .zip(part.shells())
+        .filter_map(|(&(id, kind), (key, _))| {
+            (kind == ShellKind::Void && matches!(part.shell_faces_out(key), Ok(Some(true))))
+                .then_some(id)
+        })
+        .collect();
+    if reversed.is_empty() {
+        return original;
+    }
+    // Rebuild from the same records so loops, coedges and face normals turn together.
+    let mut repaired = read(&reversed.iter().copied().collect());
+    if repaired.report.faces != original.report.faces
+        || repaired.report.faces_skipped != 0
+        || !repaired.part.as_ref().is_ok_and(|p| {
+            p.bodies().count() == 1 && p.shells().count() == shells.len() && p.validate().is_empty()
+        })
+    {
+        return original;
+    }
+    repaired.report.voids_reversed = reversed.len();
+    repaired.warnings.extend(
+        reversed
+            .into_iter()
+            .map(|id| problem(id, Problem::ReversedVoid)),
+    );
+    repaired
+}
+
+fn read_solid(
+    geometry: Geometry<'_>,
+    colors: &HashMap<Id, Colour>,
+    stated: Option<f64>,
+    solid: Id,
+    notes: &crate::notes::FileNotes,
+    rep: Option<Id>,
+    reverse: &HashSet<Id>,
+) -> Loaded {
+    let data = geometry.data;
+    let tolerance = geometry.tolerance;
     let mut warnings = Vec::new();
     let mut report = ReadReport::default();
     let mut placed = Vec::new();
     let part = (|| {
-        let geometry = Geometry {
-            data,
-            units,
-            tolerance,
-            max_length: options.max_length,
-            search_limit: options.search_limit,
-        };
         let entity = data.entity(solid).at(solid)?;
         let shells = solid_shells(entity)?;
         if entity.is("FACETED_BREP")
@@ -721,7 +788,7 @@ fn load_part(
         let batch = operation.batch().at(solid)?;
         let mut builder =
             BodyBuilder::new(batch, geometry, colors, stated.unwrap_or(tolerance), made);
-        builder.add_shells(&shells).at(solid)?;
+        builder.add_shells(&shells, reverse).at(solid)?;
         let mut color_of = vec![solid];
         color_of.extend(shells.iter().map(|&(s, _)| s));
         let read_faces = std::mem::take(&mut builder.faces);

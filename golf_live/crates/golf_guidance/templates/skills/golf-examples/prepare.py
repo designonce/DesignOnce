@@ -653,7 +653,7 @@ def _assemble(
     shutil.copyfile(skill / "shared" / "layout.css", destination / "layout.css")
     shutil.copyfile(skill / workflow / f"{workflow}.js", destination / f"{workflow}.js")
     shutil.copyfile(skill / "style.css", destination / "style.css")
-    components = ("viewer.js", "revisions.js", "selection.js")
+    components = ("viewer.js", "revisions.js", "assembly-comparison.js", "selection.js")
     (destination / "components").mkdir()
     for name in components:
         shutil.copyfile(skill / "components" / name, destination / "components" / name)

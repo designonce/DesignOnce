@@ -278,7 +278,7 @@ class PreparationTest(unittest.TestCase):
             (skill / folder).mkdir(parents=True)
         (skill / "shared/page.js").write_text("page.js")
         (skill / "components").mkdir()
-        for name in ["viewer.js", "revisions.js", "selection.js"]:
+        for name in ["viewer.js", "revisions.js", "assembly-comparison.js", "selection.js"]:
             (skill / "components" / name).write_text(name)
         (skill / "shared/layout.css").write_text("layout")
         (skill / "style.css").write_text(":root {--paper: white;}")
@@ -402,7 +402,7 @@ class PreparationTest(unittest.TestCase):
         for name in self.names:
             self.assertEqual((page / name).read_bytes(), (self.bundle / name).read_bytes())
         published = json.loads((page / "publish.json").read_text())["files"]
-        for name in ["viewer.js", "revisions.js", "selection.js"]:
+        for name in ["viewer.js", "revisions.js", "assembly-comparison.js", "selection.js"]:
             self.assertEqual((page / "components" / name).read_text(), name)
             self.assertIn(f"components/{name}", published)
         self.assertEqual(

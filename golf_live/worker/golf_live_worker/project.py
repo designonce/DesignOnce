@@ -388,6 +388,36 @@ def _execute(project, command, entry, models, params, output, imports, job):
         raise
 
 
+def _catalog_sources(project, paths, provenance):
+    sources = {name: None for name in paths}
+    candidates = dict(project.models)
+    if project.targets:
+        candidates.update(
+            {
+                name: str(path)
+                for name, path in project.targets.outputs.items()
+                if project.targets.operations[name] == "build"
+            }
+        )
+        snapshots = project.targets.snapshots
+        if snapshots.is_dir():
+            candidates.update({"snapshot:" + path.name: str(path) for path in snapshots.iterdir() if path.is_dir()})
+    registry = project.root / ".golf/outputs/build"
+    if registry.is_dir():
+        configured_paths = {(project.root / path).resolve() for path in candidates.values()}
+        for record in registry.glob("*.json"):
+            path = json.loads(record.read_text())
+            if (project.root / path).resolve() not in configured_paths:
+                candidates.setdefault(path, path)
+    for name in paths:
+        # Named builds execute from pinned cache paths, not their logical source paths.
+        resolved = (project.root / provenance["input_paths"][name]).resolve()
+        matches = [key for key, candidate in candidates.items() if (project.root / candidate).resolve() == resolved]
+        if len(matches) == 1:
+            sources[name] = matches[0]
+    return sources
+
+
 def _invoke(project, entry, paths, params, file_modules, destination, provenance, imports, publication, job):
     _progress("prepare")
     function = project.entry(entry)
@@ -404,14 +434,14 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
             start = time.perf_counter()
             try:
                 snapshot = project.load_model(path)
-                loaded[path] = snapshot, snapshot.load()
+                loaded[path] = snapshot, *snapshot.load_with_display()
             except Exception as error:
                 raise ValueError(
                     f"Cannot load {provenance['input_paths'].get(name or 'model', path)}: {error}"
                 ) from error
             if job:
                 job["observed"]["load_seconds"][name] = time.perf_counter() - start
-        snapshot, value = loaded[path]
+        snapshot, value, _ = loaded[path]
         provenance["inputs"][name or "model"] = snapshot.manifest["fingerprint"]
         if origins is not None:
             try:
@@ -462,41 +492,18 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
         if entry == "golf_live_worker.revisions:compare":
             from . import revisions
 
-            sources = {name: None for name in paths}
-            candidates = dict(project.models)
-            if project.targets:
-                candidates.update(
-                    {
-                        name: str(path)
-                        for name, path in project.targets.outputs.items()
-                        if project.targets.operations[name] == "build"
-                    }
-                )
-                snapshots = project.targets.snapshots
-                if snapshots.is_dir():
-                    candidates.update(
-                        {"snapshot:" + path.name: str(path) for path in snapshots.iterdir() if path.is_dir()}
-                    )
-            registry = project.root / ".golf/outputs/build"
-            if registry.is_dir():
-                configured_paths = {(project.root / path).resolve() for path in candidates.values()}
-                for record in registry.glob("*.json"):
-                    path = json.loads(record.read_text())
-                    if (project.root / path).resolve() not in configured_paths:
-                        candidates.setdefault(path, path)
-            for name in paths:
-                # Named builds execute from pinned cache paths, not their logical source paths.
-                resolved = (project.root / provenance["input_paths"][name]).resolve()
-                matches = [
-                    key for key, candidate in candidates.items() if (project.root / candidate).resolve() == resolved
-                ]
-                if len(matches) == 1:
-                    sources[name] = matches[0]
+            sources = _catalog_sources(project, paths, provenance)
             previous, revisions._input_sources = revisions._input_sources, sources
             try:
                 value = function(*bound.args, **bound.kwargs)
             finally:
                 revisions._input_sources = previous
+        elif publication is not None and len(paths) >= 2:
+            from .assembly_comparison import bind_inputs
+
+            displays = {name: loaded[path][2] for name, path in paths.items()}
+            with bind_inputs(displays, provenance["inputs"], lambda: _catalog_sources(project, paths, provenance)):
+                value = function(*bound.args, **bound.kwargs)
         else:
             value = function(*bound.args, **bound.kwargs)
     _progress("export")

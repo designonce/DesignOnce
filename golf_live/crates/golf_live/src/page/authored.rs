@@ -561,6 +561,7 @@ pub(super) fn prepare(
         "components/viewer.js",
         "components/selection.js",
         "components/revisions.js",
+        "components/assembly-comparison.js",
     ]
     .into_iter()
     .chain(live::PAGE_FILES)

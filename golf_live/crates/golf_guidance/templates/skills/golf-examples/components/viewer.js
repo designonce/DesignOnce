@@ -4,6 +4,7 @@
 import { createPresenter, createViewer } from '../cinema.js';
 import { boundedRendererReason, rendererFailureMessage, runtimeAcknowledgement, shareSelection } from './selection.js';
 import { createRevisions, revisionReport } from './revisions.js';
+import { assemblyComparisonReport, createAssemblyComparison } from './assembly-comparison.js';
 
 // The manifest is a page file, not geometry in the feed. A failed image is removed from the list.
 function stillsForCatalog(manifest, catalog) {
@@ -133,7 +134,7 @@ export async function loadViewer({ stage, message, version, fingerprint, theme =
  * live's stage (`follow.js`), shows running builds and what they change, and says which saved
  * models to show (`follow.shows(entry)`): those of the target tree the agent works on.
  */
-export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true, follow } = {}) {
+export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true, comparisons = true, follow } = {}) {
   let lastDisplay;
   let pendingDisplay;
   let disposed = false;
@@ -267,7 +268,7 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     return response.json();
   };
   const stop = showProject(stage, read, (path) => fromFeed() ? feed.projectGeometry(path) : new URL(path.replace(/^\//, ''), feed.resourceBase).href, {
-    feed, viewer, selection, visibility, suspension, revisions, follow, poll: feed.host === 'local', report,
+    feed, viewer, selection, visibility, suspension, revisions, comparisons, follow, poll: feed.host === 'local', report,
     subscribe: (refresh, failure) => feed.subscribe?.((_, change) => {
       if (change.type === 'error' && change.source === 'catalog' && feed.host === 'artifact') failure(change.error);
       else if (change.type !== 'error' && fromFeed()) refresh(change.type === 'state_changed');
@@ -309,7 +310,7 @@ function keepHidden(previous, next, playback) {
 }
 
 /** Show published project geometry in its authored placement and follow completed builds. */
-function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, poll, report, follow }) {
+function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, comparisons, poll, report, follow }) {
   let viewer;
   let stopped = false;
   let timer;
@@ -331,6 +332,20 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   const cancelFrame = () => { frameWaiter?.(new Error('Frame superseded')); frameWaiter = null; };
   let visible = {};
   let revisionView;
+  let comparisonView;
+  // Report overlays loaded in this refresh that no controller has styled yet.
+  const LOADING = 'report-overlays-loading';
+  const unclaimed = new Set();
+  let loadingShown = false;
+  const hideUnclaimed = () => {
+    // An earlier, interrupted refresh may have left models that are gone since.
+    const current = new Set([...loaded.values()].map((item) => item.drawn));
+    for (const drawn of unclaimed) if (!current.has(drawn)) unclaimed.delete(drawn);
+    if (!unclaimed.size && !loadingShown) return;
+    viewer.setDisplayLayer(LOADING, unclaimed.size
+      ? [...unclaimed].map((target) => ({ target, style: { hidden: true } })) : null);
+    loadingShown = unclaimed.size > 0;
+  };
   let presenterIdentity;
   const health = (error, phase = 'other') => {
     if (stopped) return;
@@ -412,7 +427,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   function setHidden(hidden) {
     if (hidden === hiddenForPlayback) return;
     // Release revision masks before saving authored visibility; restore it before resuming.
-    if (hidden) revisionView?.setSuspended('playback', true);
+    if (hidden) {
+      revisionView?.setSuspended('playback', true);
+      comparisonView?.setSuspended('playback', true);
+    }
     hiddenForPlayback = hidden;
     for (const [key, { drawn }] of loaded) {
       if (JSON.parse(key).length !== 1) continue;
@@ -424,13 +442,23 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         previousVisibility.delete(drawn);
       }
     }
-    if (!hidden) revisionView?.setSuspended('playback', false);
+    if (!hidden) {
+      revisionView?.setSuspended('playback', false);
+      comparisonView?.setSuspended('playback', false);
+    }
   }
   visibility?.(setHidden);
   function ensureViewer() {
     if (!viewer && !stopped) create();
     return viewer;
   }
+  // The page keeps one suspension callback; it reaches both the slider and the comparison.
+  const suspendedFor = new Set();
+  suspension?.((reason, on) => {
+    if (on) suspendedFor.add(reason); else suspendedFor.delete(reason);
+    revisionView?.setSuspended(reason, on);
+    comparisonView?.setSuspended(reason, on);
+  });
   let refreshing = false;
   let requested = false;
   const frame = () => new Promise((resolve, reject) => {
@@ -505,6 +533,12 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         if (!Object.hasOwn(report.summary ?? {}, 'revision_slider')) return [];
         return Object.keys(report.overlays ?? {}).map((key) => JSON.stringify([reportName, key]));
       }));
+      // Comparison overlays are regions and context parts; the comparison controller shows them.
+      const comparisonOverlays = new Set(reports.flatMap(([reportName, report]) => {
+        if (!Object.hasOwn(report.summary ?? {}, 'assembly_comparison')) return [];
+        return Object.keys(report.overlays ?? {}).map((key) => JSON.stringify([reportName, key]));
+      }));
+      const helperOverlays = new Set([...revisionOverlays, ...comparisonOverlays]);
       for (const [name, model] of geometry) {
         const previous = loaded.get(name);
         if (previous?.geometry === model.geometry && viewer.models?.some((item) => item.tokenValue === previous.drawn.tokenValue)) continue;
@@ -537,7 +571,14 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         if (drawn) {
           // The slider's display layers control helpers; a stored hide would hide active regions too.
           if (!revisions && revisionOverlays.has(name)) drawn.hidden = true;
+          if (!comparisons && comparisonOverlays.has(name)) drawn.hidden = true;
           loaded.set(name, { geometry: model.geometry, drawn });
+          // Until the slider or comparison applies its own layers, a new overlay is not drawn. A
+          // disabled controller's overlays are hidden for good above.
+          if ((revisions && revisionOverlays.has(name)) || (comparisons && comparisonOverlays.has(name))) {
+            unclaimed.add(drawn);
+            hideUnclaimed();
+          }
         }
         else loaded.delete(name);
       }
@@ -571,7 +612,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
             identity: { report, overlay, fingerprint: source.fingerprint } });
           // The revision slider shows and hides its own overlays; the tree does not list them.
           viewer.tree?.setModelInfo(item.drawn.name, { label: overlay, report,
-            ...(revisionOverlays.has(key) && { listed: false }) });
+            ...(helperOverlays.has(key) && { listed: false }) });
         }
       }
       // Models loaded during playback must be hidden before they are presented.
@@ -584,6 +625,26 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       presenterIdentity.catalogGeneration = feed.state.generation;
       sharing?.refresh?.();
       if (!revisions) for (const [name, item] of loaded) if (revisionOverlays.has(name)) item.drawn.hidden = true;
+      if (!comparisons) for (const [name, item] of loaded) if (comparisonOverlays.has(name)) item.drawn.hidden = true;
+      if (viewer && comparisons) {
+        const findModel = (artifact) => {
+          const item = loaded.get(JSON.stringify([artifact]));
+          return item && item.geometry === latestCatalog.models?.[artifact]?.geometry ? item.drawn : undefined;
+        };
+        const findOverlay = (report, overlay) => {
+          const item = loaded.get(JSON.stringify([report, overlay]));
+          return item && item.geometry === latestCatalog.reports?.[report]?.overlays?.[overlay]?.geometry ? item.drawn : undefined;
+        };
+        // Pages without a comparison report never build its panel.
+        const hasComparison = reports.some(([, report]) => Object.hasOwn(report.summary ?? {}, 'assembly_comparison'));
+        if (!comparisonView && hasComparison) {
+          comparisonView = createAssemblyComparison({ viewer, stage, catalog, findModel, findOverlay });
+          for (const reason of suspendedFor) comparisonView.setSuspended(reason, true);
+          // One controller draws at a time: a drawing comparison suspends the slider; Off returns it.
+          comparisonView.onActiveChange((on) => revisionView?.setSuspended('comparison', on));
+          if (hiddenForPlayback) comparisonView.setSuspended('playback', true);
+        } else comparisonView?.update(catalog);
+      }
       if (viewer && revisions) {
         const findOverlay = (report, overlay) => {
           const item = loaded.get(JSON.stringify([report, overlay]));
@@ -598,10 +659,14 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         if (!revisionView) {
           revisionView = createRevisions({ viewer, stage, catalog, findOverlay, findSource });
           revisionView.onCommit(() => sharing?.refresh?.());
-          suspension?.((reason, on) => revisionView?.setSuspended(reason, on));
+          for (const reason of suspendedFor) revisionView.setSuspended(reason, true);
           if (hiddenForPlayback) revisionView.setSuspended('playback', true);
+          if (comparisonView?.active) revisionView.setSuspended('comparison', true);
         } else revisionView.update(catalog);
       }
+      // Both controllers have applied their layers: they now decide what the overlays show.
+      unclaimed.clear();
+      hideUnclaimed();
       visible = Object.fromEntries(models.filter(([entry, model]) =>
         loaded.get(JSON.stringify([entry]))?.geometry === model.geometry
       ).map(([entry, model]) => [entry, model.fingerprint]));
@@ -623,13 +688,16 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
           if (current(identity)) health(error);
         }
       }
-      const text = JSON.stringify(catalog.reports ?? {});
+      // Model fingerprints decide whether a comparison is presented or listed here.
+      const text = JSON.stringify([catalog.reports ?? {}, models.map(([entry, model]) => [entry, model.fingerprint])]);
       if (text !== reportText) {
         reportText = text;
         panel?.remove();
         panel = null;
         // The slider presents a revision report; its summary is not repeated here.
-        const listed = reports.filter(([, report]) => !(viewer && revisions && revisionReport(report)));
+        // A presented comparison is shown by its own panel.
+        const listed = reports.filter(([, report]) => !(viewer && revisions && revisionReport(report)) &&
+          !(viewer && comparisons && assemblyComparisonReport(report, catalog)));
         if (listed.length) {
           panel = document.createElement('aside');
           panel.className = 'golf-reports';
@@ -671,6 +739,9 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     cancelFrame();
     window.clearTimeout(timer);
     revisionView?.dispose();
+    comparisonView?.dispose();
+    // A viewer the page owns keeps its models; the loading mask must not stay on them.
+    if (existing && loadingShown) try { viewer.setDisplayLayer(LOADING, null); } catch { /* the page disposed it */ }
     sharing?.dispose();
     if (!existing) viewer?.dispose();
     panel?.remove();

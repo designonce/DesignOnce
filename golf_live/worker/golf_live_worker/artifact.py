@@ -368,7 +368,7 @@ class _ModelReader(pickle.Unpickler):
         positions, bindings = header
         if type(bindings) is not dict or any(type(key) is not str for key in bindings):
             raise pickle.UnpicklingError("invalid Golf handle bindings")
-        parts, assemblies, _ = geometry.restore()
+        parts, assemblies, self.display = geometry.restore()
         # Parts only assemblies reach are stored after those the pickle numbered.
         if (
             type(positions) is not list
@@ -705,4 +705,9 @@ class ModelArtifact:
         }
 
     def load(self):
-        return _ModelReader(self.metadata, self.geometry, self.file_modules, self.load_file_module).load()
+        return self.load_with_display()[0]
+
+    def load_with_display(self):
+        """Restore the value and its exact catalog root together, preserving object identity."""
+        reader = _ModelReader(self.metadata, self.geometry, self.file_modules, self.load_file_module)
+        return reader.load(), reader.display

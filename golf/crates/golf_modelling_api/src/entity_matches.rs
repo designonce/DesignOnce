@@ -527,34 +527,38 @@ impl Part {
             None if options.include_freeform => golf_ops::ComparePose::FitFreeform,
             None => golf_ops::ComparePose::Fit,
         };
-        let comparison = golf_ops::compare_entities(
-            scoped[0].part(),
-            scoped[1].part(),
-            golf_ops::CompareOptions {
-                pose,
-                tolerance: options.tolerance,
-            },
-        )
-        .map_err(|error| match error {
-            CompareError::Alignment(failure) => {
-                let limit = match failure.work.exhausted() {
-                    true => " The search for an alignment reached its work limit.",
-                    false => "",
-                };
-                ModelError::new(
-                    ErrorKind::Alignment,
-                    OPERATION,
-                    format!("{}{limit}", failure.reason),
-                )
-            }
-            CompareError::Op(error) => ModelError::kernel(OPERATION, error, &[]),
-        })?;
-        EntityMatches::new(
-            [self.part(), after.part()],
-            scoped.map(Part::part),
-            comparison,
-        )
+        compare_in_scope([self, after], scoped, pose, options.tolerance)
     }
+}
+
+/// The matches of the records of `scoped`, each a part holding some owners of the matching part
+/// of `parts` with their ids, as `pose` places them. Lookups give handles on `parts`.
+pub(crate) fn compare_in_scope(
+    parts: [&Part; 2],
+    scoped: [&Part; 2],
+    pose: golf_ops::ComparePose,
+    tolerance: Tolerance,
+) -> Result<EntityMatches> {
+    let comparison = golf_ops::compare_entities(
+        scoped[0].part(),
+        scoped[1].part(),
+        golf_ops::CompareOptions { pose, tolerance },
+    )
+    .map_err(|error| match error {
+        CompareError::Alignment(failure) => {
+            let limit = match failure.work.exhausted() {
+                true => " The search for an alignment reached its work limit.",
+                false => "",
+            };
+            ModelError::new(
+                ErrorKind::Alignment,
+                OPERATION,
+                format!("{}{limit}", failure.reason),
+            )
+        }
+        CompareError::Op(error) => ModelError::kernel(OPERATION, error, &[]),
+    })?;
+    EntityMatches::new(parts.map(Part::part), scoped.map(Part::part), comparison)
 }
 
 /// The rows of one kind of a comparison's two sides, and for each side the row of each record
@@ -944,8 +948,8 @@ impl EntityMatches {
                 return Err(ModelError::invalid(
                     operation,
                     format!(
-                        "{id} is not among the owners compared; compare with all_owners to \
-                         include every owner"
+                        "{id} is not among the owners compared; compare with all_owners, or \
+                         choose its owner, to include it"
                     ),
                 )
                 .selection(selection));

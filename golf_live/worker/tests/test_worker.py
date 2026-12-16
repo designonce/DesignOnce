@@ -1109,11 +1109,14 @@ class ScaffoldIndexTest(unittest.TestCase):
         assembly.place(sphere)
         assembly.place(sphere)
         assembly.place(block)
-        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(
+            assembly=assembly, evidence=lambda: g.ImportEvidence(["NotPlaced"])
+        )
         with patch("sys.stderr", new_callable=io.StringIO) as log, self.assertWarns(g.IncompleteFeatureWarning):
             model = namespace["build"](occlusion=True)
         self.assertEqual(log.getvalue().count("Definition 1 (ball)"), 1)
         self.assertIs(model.assembly, assembly)
+        self.assertEqual(model.evidence.warnings, ["NotPlaced"])
         self.assertEqual(model.report.for_part(sphere).status(), g.FeatureStatus.Partial)
         self.assertEqual(model.report.for_part(block).status(), g.FeatureStatus.Complete)
 
@@ -1131,7 +1134,9 @@ class ScaffoldIndexTest(unittest.TestCase):
                 part.set_name(name)
             assembly.place(part)
         assembly.place(parts[0])
-        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(
+            assembly=assembly, evidence=lambda: g.ImportEvidence(["NotPlaced"])
+        )
         for filters, included in [
             ({"whitelist": ["Plate"]}, {0, 1}),
             ({"blacklist": ["Plate"]}, {2, 3}),
@@ -1175,7 +1180,9 @@ class ScaffoldIndexTest(unittest.TestCase):
 
         parts = [definition(str(i)) for i in range(100)]
         assembly = SimpleNamespace(iter_unique_parts=lambda: iter(parts))
-        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(
+            assembly=assembly, evidence=lambda: g.ImportEvidence(["NotPlaced"])
+        )
         namespace["g"] = SimpleNamespace(
             FeatureReport=lambda: SimpleNamespace(add=lambda features: None), FeatureStatus=g.FeatureStatus
         )

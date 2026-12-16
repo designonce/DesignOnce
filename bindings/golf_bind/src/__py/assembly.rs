@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 use golf::part::OccurrenceId;
@@ -172,7 +173,10 @@ impl PlacedPart {
     }
 }
 
-fn location_from_arrays(position: [f64; 3], rotation: [f64; 4]) -> PyResult<api::Location> {
+pub(super) fn location_from_arrays(
+    position: [f64; 3],
+    rotation: [f64; 4],
+) -> PyResult<api::Location> {
     api::Location::from_pose(Isometry3::from_parts(
         Vector3::from_array(position),
         Rotation3::from_array(rotation),
@@ -641,6 +645,48 @@ impl Assembly {
         )))
     }
 
+    /// Matches the parts and placements of this assembly, the earlier revision, with `after`.
+    #[pyo3(signature = (
+        after,
+        assignments = None,
+        *,
+        automatic = true,
+        frame = None,
+        anchor = None,
+        anchor_local = None,
+        before_import = None,
+        after_import = None,
+        options = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn compare_parts(
+        slf: &Bound<'_, Self>,
+        after: &Bound<'_, Self>,
+        assignments: Option<&Bound<'_, super::part_comparison::PartAssignments>>,
+        automatic: bool,
+        frame: Option<&py::Location>,
+        anchor: Option<(PyRef<'_, OccurrenceRef>, PyRef<'_, OccurrenceRef>)>,
+        anchor_local: Option<&py::Location>,
+        before_import: Option<&Bound<'_, PyAny>>,
+        after_import: Option<&Bound<'_, PyAny>>,
+        options: Option<&super::part_comparison::PartMatchOptions>,
+    ) -> PyResult<super::part_comparison::PartMatches> {
+        super::part_comparison::compare_parts(
+            slf,
+            after,
+            super::part_comparison::Request {
+                assignments,
+                automatic,
+                frame: frame.map(|location| location.0),
+                anchor: anchor.map(|(before, after)| (before.0.clone(), after.0.clone())),
+                anchor_local: anchor_local.map(|location| location.0),
+                before_import,
+                after_import,
+                options,
+            },
+        )
+    }
+
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<AssemblyReduction<'py>> {
         Ok((
             py.get_type::<Self>(),
@@ -678,6 +724,105 @@ impl Assembly {
 
     fn __clear__(&mut self) {
         self.children.clear();
+    }
+}
+
+/// One placed part of an assembly, as a comparison reads it.
+pub(super) struct Leaf<'py> {
+    pub(super) reference: api::OccurrenceRef,
+    pub(super) part: Bound<'py, PyAny>,
+    /// The part's frame in the root's frame, composed through every placement on the path.
+    pub(super) world: api::Location,
+    /// The bodies as the placement chose them, or `None` for the part's product.
+    pub(super) bodies: Option<Vec<api::Body>>,
+    /// The placement's name, or the part's where it has none.
+    pub(super) name: Option<String>,
+    /// The name of each placement on the path.
+    pub(super) path_names: Vec<String>,
+}
+
+impl Assembly {
+    /// The root identity a comparison records.
+    pub(super) fn occurrence_id(&self) -> OccurrenceId {
+        self.occurrence_id
+    }
+
+    /// How many placements expanding this assembly gives, nested ones included, counting each
+    /// shared assembly once in `counted`.
+    fn placement_count(
+        slf: &Bound<'_, Self>,
+        depth: usize,
+        counted: &mut HashMap<usize, usize>,
+    ) -> PyResult<usize> {
+        if depth > AssemblyLayout::MAX_DEPTH {
+            return Err(PyValueError::new_err("assembly nesting limit exceeded"));
+        }
+        let key = slf.as_ptr() as usize;
+        if let Some(&count) = counted.get(&key) {
+            return Ok(count);
+        }
+        let py = slf.py();
+        let mut count = 0usize;
+        for child in &slf.try_borrow()?.children {
+            let target = child.bind(py).try_borrow()?.target_ref()?.clone_ref(py);
+            let nested = match target.bind(py).cast::<Self>() {
+                Ok(nested) => Self::placement_count(nested, depth + 1, counted)?,
+                Err(_) => 0,
+            };
+            count = count.saturating_add(1).saturating_add(nested);
+        }
+        counted.insert(key, count);
+        Ok(count)
+    }
+
+    /// Every placed part, depth first in placement order, each with its occurrence reference.
+    pub(super) fn leaves<'py>(slf: &Bound<'py, Self>) -> PyResult<Vec<Leaf<'py>>> {
+        let py = slf.py();
+        let root = slf.try_borrow()?.occurrence_id;
+        let mut leaves = Vec::new();
+        let mut stack = vec![(slf.clone(), Vec::new(), Vec::new(), api::Location::IDENTITY)];
+        if Self::placement_count(slf, 0, &mut HashMap::new())? > AssemblyLayout::MAX_OCCURRENCES {
+            return Err(PyValueError::new_err("assembly occurrence limit exceeded"));
+        }
+        while let Some((assembly, path, names, location)) = stack.pop() {
+            let assembly = assembly.try_borrow()?;
+            let mut nested = Vec::new();
+            for child in &assembly.children {
+                let child = child.bind(py).try_borrow()?;
+                let mut child_path: Vec<OccurrenceId> = path.clone();
+                child_path.push(child.occurrence_id);
+                if child_path.len() > AssemblyLayout::MAX_DEPTH {
+                    return Err(PyValueError::new_err("assembly nesting limit exceeded"));
+                }
+                let mut child_names: Vec<String> = names.clone();
+                child_names.push(child.name.clone().unwrap_or_default());
+                let world = (location * child.location).map_err(error)?;
+                let target = child.target_ref()?.bind(py).clone();
+                match target.cast_into::<Self>() {
+                    Ok(nested_assembly) => {
+                        nested.push((nested_assembly, child_path, child_names, world));
+                    }
+                    Err(target) => {
+                        let part = target.into_inner();
+                        part.cast::<py::Part>()?;
+                        leaves.push(Leaf {
+                            reference: api::OccurrenceRef {
+                                root,
+                                path: child_path,
+                            },
+                            part,
+                            world,
+                            bodies: child.bodies.clone(),
+                            name: child.name.clone(),
+                            path_names: child_names,
+                        });
+                    }
+                }
+            }
+            // Keep placement order: the stack visits the first nested assembly next.
+            stack.extend(nested.into_iter().rev());
+        }
+        Ok(leaves)
     }
 }
 
@@ -1225,7 +1370,7 @@ fn _session_from_snapshot(
 }
 
 #[pyclass(module = "golf_py")]
-struct StepImport {
+pub(super) struct StepImport {
     #[pyo3(get)]
     assembly: Py<Assembly>,
     warnings: Vec<String>,
@@ -1235,6 +1380,16 @@ struct StepImport {
 
 #[pymethods]
 impl StepImport {
+    /// What the import read and left out, to pass to `Assembly.compare_parts`.
+    pub(super) fn evidence(&self) -> super::part_comparison::ImportEvidence {
+        super::part_comparison::ImportEvidence::of(
+            &self.warnings,
+            self.complete,
+            self.report.faces_skipped,
+            self.report.voids_reversed,
+        )
+    }
+
     fn warnings(&self) -> Vec<String> {
         self.warnings.clone()
     }

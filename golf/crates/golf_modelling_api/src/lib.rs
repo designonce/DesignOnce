@@ -64,6 +64,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod assembly_detail;
 mod assembly_import;
 mod clearance;
 mod diff;
@@ -93,6 +94,15 @@ mod spline;
 mod threads;
 mod topology;
 
+pub use assembly_detail::DetailMember;
+pub use assembly_detail::DiffRole;
+pub use assembly_detail::MaterialDiff;
+pub use assembly_detail::MaterialFace;
+pub use assembly_detail::MaterialRegion;
+pub use assembly_detail::MemberEntityMatches;
+pub use assembly_detail::SourceFace;
+pub use assembly_detail::compare_member_entities;
+pub use assembly_detail::material_diff;
 pub use assembly_import::AssemblyImport;
 pub use assembly_import::AssemblyTransferImport;
 pub use clearance::Clash;
@@ -160,6 +170,7 @@ pub use golf_core::geometry::Curvature;
 pub use golf_core::geometry::CurveMoments;
 pub use golf_core::geometry::FrameMode;
 pub use golf_core::part::Colour;
+pub use golf_core::part::Owner;
 pub use golf_ops::FilletArc;
 pub use golf_ops::FilletSection;
 pub use golf_ops::FilletSide;

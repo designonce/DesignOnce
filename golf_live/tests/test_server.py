@@ -1267,6 +1267,93 @@ inputs = { model = "plate_comparison" }
         self.assertEqual(rebuilt["targets"]["plate_comparison"]["status"], "built")
         self.assertEqual(calls.read_text(), "xxx")
 
+    def test_named_assembly_comparison_uses_both_published_inputs(self):
+        # Exercise the public recipe against the actual cached inputs, then replace
+        # each source in turn. Neither view may show geometry from a previous run.
+        skills = Path(os.environ["GOLF_SKILL_MARKDOWN"])
+        recipe = (skills / "golf-review/reference/compare.md").read_text()
+        code = recipe.split("```python\n# src/arm_change.py\n", 1)[1].split("```", 1)[0]
+        (self.root / "src/arm_change.py").write_text(code)
+        # Exercise the helpers as written, including the handles the review will display.
+        for filename in ("cut_view.py", "region_faces.py"):
+            snippet = recipe.split(f"```python\n# src/{filename}\n", 1)[1].split("```", 1)[0]
+            (self.root / "src" / filename).write_text(snippet)
+        (self.root / "src/check_explanations.py").write_text("""
+import golf_py as g
+from cut_view import build
+from region_faces import region_faces
+
+def analyse(before, after):
+    a, b = before.assembly, after.assembly
+    housing = next(a.iter_unique_parts())
+    view = build(housing, g.Part.cylinder(0.5, 10))
+    assert all(face.colour(view.part) is not None for face in view.features.walls)
+    assert all(edge.length(view.part) > 0 for edge in view.features.rim)
+    assert abs(housing.volume() - 48) < 1e-8
+    (pair,) = a.compare_parts(b).placements()
+    rows = list(region_faces(pair, a, b))
+    assert all(area > 0 and source_area > 0 for _, area, _, source_area in rows)
+    return {"walls": len(view.features.walls), "rim": len(view.features.rim),
+            "sides": sorted({source.side for _, _, source, _ in rows})}
+""")
+        with (self.root / "pyproject.toml").open("a") as config:
+            config.write(
+                '\n[tool.golf.models.old-arm]\nentry="original:build"\n'
+                '[tool.golf.models.new-arm]\nentry="revised:build"\n'
+                '[tool.golf.analyses.arm-change]\nentry="arm_change:analyse"\n'
+                'inputs={before="old-arm", after="new-arm"}\nparams={show_housing=true}\n'
+                '[tool.golf.analyses.explain]\nentry="check_explanations:analyse"\n'
+                'inputs={before="old-arm", after="new-arm"}\n'
+            )
+        runtime = {"GOLF_LAUNCHER_PYTHON": str(self.sdk / "bin/python")}
+
+        def build(name, width):
+            filename = "original" if name == "old-arm" else "revised"
+            (self.root / "src" / f"{filename}.py").write_text(
+                "from types import SimpleNamespace\nimport golf_py as g\n"
+                "def build():\n"
+                f"    housing = g.Part.cuboid({width}, 4, 6)\n"
+                "    housing.set_name('Housing')\n"
+                "    arm = g.Assembly('Arm')\n"
+                "    arm.place(housing)\n"
+                "    return SimpleNamespace(assembly=arm, evidence=g.ImportEvidence())\n"
+            )
+            self.command("build", name, env=runtime)
+
+        build("old-arm", 2)
+        build("new-arm", 2)
+        explanation = self.command("analyse", "explain", env=runtime)["result"]
+        self.assertGreater(explanation["walls"], 0)
+        self.assertGreater(explanation["rim"], 0)
+        self.assertEqual(explanation["sides"], ["after", "before"])
+        for name, role in (("old-arm", "before"), ("new-arm", "after")):
+            self.command("analyse", "arm-change", env=runtime)
+            catalog = self.command("context")["catalog"]
+            report = catalog["reports"]["arm-change"]
+            self.assertEqual(report["status"], "complete", report)
+            summary = report["summary"]["assembly_comparison"]
+            self.assertEqual(summary[role]["fingerprint"], catalog["models"][name]["fingerprint"])
+            self.assertIn("comparison", report["overlays"])
+            self.assertEqual(summary["details"][0]["status"], "exact")
+            if role == "before":
+                self.command("site", "init", str(self.root), "--snapshot")
+                site = self.root / "dist"
+                packed = json.loads((site / "golf/project.json").read_bytes())
+                change = packed["reports"]["arm-change"]
+                self.assertEqual(change["summary"]["assembly_comparison"], summary)
+                for source in ("before", "after"):
+                    identity = summary[source]
+                    model = packed["models"][identity["artifact"]]
+                    self.assertEqual(model["fingerprint"], identity["fingerprint"])
+                    self.assertTrue((site / model["geometry"].lstrip("/")).is_file())
+                geometry = change["overlays"]["comparison"]["geometry"]
+                self.assertGreater((site / geometry.lstrip("/")).stat().st_size, 0)
+                self.assertTrue(list(site.rglob("assembly-comparison.js")))
+            build(name, 3)
+            stale = self.command("context")["catalog"]["reports"]["arm-change"]
+            self.assertIn(role, stale["stale_inputs"])
+            self.assertFalse(stale["overlays"])
+
     def test_named_revision_catalog_keeps_published_source_identities(self):
         (self.root / "revision.py").write_text(
             "import golf_py as g\n"

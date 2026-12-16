@@ -137,7 +137,7 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
       controller = viewer.revisions({ stops, pairs, ...(position == null ? {} : { position }) });
       signature = nextSignature;
       controller.setSuspended('playback', suspended.has('playback'));
-      controller.setSuspended('presentation', suspended.has('presentation'));
+      controller.setSuspended('presentation', suspended.has('presentation') || suspended.has('comparison'));
       current = { report: selected, meta };
     } catch (error) { clear(); console.warn('Invalid revision report', selected, error); }
   };
@@ -159,9 +159,14 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
     onCommit(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     update: choose,
     setSuspended(reason, on) {
-      if (!['playback', 'presentation'].includes(reason)) throw new Error(`Unknown suspension: ${reason}`);
+      // `comparison`: an assembly comparison draws the scene, so the slider releases its masks.
+      if (!['playback', 'presentation', 'comparison'].includes(reason)) throw new Error(`Unknown suspension: ${reason}`);
       if (on) suspended.add(reason); else suspended.delete(reason);
-      try { controller?.setSuspended(reason, on); }
+      // Cinema knows playback and presentation; a comparison suspends as a presentation does.
+      const cinemaReason = reason === 'comparison' ? 'presentation' : reason;
+      const cinemaOn = cinemaReason === 'presentation'
+        ? suspended.has('presentation') || suspended.has('comparison') : on;
+      try { controller?.setSuspended(cinemaReason, cinemaOn); }
       catch { clear(); } // Cinema may have disposed the controller when catalog geometry was removed.
       if (suspended.size) setHelpers();
       else if (catalog) choose(catalog);

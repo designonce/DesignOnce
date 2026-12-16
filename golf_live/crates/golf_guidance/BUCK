@@ -93,6 +93,7 @@ genrule(
         "shared/layout.css",
         "components/viewer.js",
         "components/revisions.js",
+        "components/assembly-comparison.js",
         "components/findings.js",
         "components/system-playback.js",
         "components/selection.js",

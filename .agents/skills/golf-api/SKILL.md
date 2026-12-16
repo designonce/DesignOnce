@@ -22,6 +22,32 @@ own geometry. Check Rust, generated bindings, Python wrappers and both pickle pa
   owners. Bind handles through the current load's definition table where available. Never add a
   definition because a handle mentioned its history. Preserve independent edits across loads.
 
+## Accept known inputs before doing expensive work
+
+Design for an agent rerunning the whole script. Take known assignments, scope and alignments as
+inputs before searching. Reserve those uses first and skip the work the caller already settled.
+For example, a known assembly pair with an explicit local fit needs no pose search. An overview
+needs no Boolean. Let the caller request details for selected matches and inspect uncertainty
+before confirming a group. Test the work skipped as well as the result.
+
+## Matching revisions and showing changes
+
+Keep these paths distinct in the bindings, examples and public Golf skills.
+
+- For an edit or fork, save named handles with each model. Resolve them on their own revisions.
+  Capture `BooleanEdit.tool_faces()`, `intersection_edges()` and `changes()` at the operation.
+  An unresolved handle is a finding. Never silently switch to geometric matching.
+- For independent parts, `before.compare_entities(after)` maps handles both ways. Its transform
+  takes after into before. Use `diff` on aligned inputs for material. Keep cosmetic thread
+  annotations separate from material and face correspondence.
+- Match saved assemblies with `compare_parts`. Reuse the selected placement fit for entity and
+  material queries. Return a source side, typed occurrence reference and definition-local handle
+  together. Keep generated faces and bodies on the explicit delta part. Test repeated uses,
+  pickling, both contexts and stale inputs.
+- Keep the [review recipes](../../../golf_live/plugins/design-once/skills/golf-review/reference/compare.md)
+  runnable. Prefer `matches.report` for in-place differences. Verify the viewer highlights only
+  the selected occurrences and restores the user's view.
+
 ## Public identity
 
 Prefer typed handles backed by tracking IDs for public arguments, results and saved selections.

@@ -151,3 +151,115 @@ fn joint_curve_descriptors_filter_pairs_before_the_work_limit() {
     assert!(!result.work.pairs_limited);
     assert_eq!(result.work.proposals, EDGES * 4);
 }
+
+#[test]
+fn a_pose_fit_places_a_moved_box_and_matches_every_vertex_and_edge() {
+    let source = ops::cuboid(20., 12., 8.).expect("positive dimensions").0;
+    let target = common::placed(&source, &motion());
+    let fit = ops::PoseMatcher::new(&source, false)
+        .fit(
+            &ops::PoseMatcher::new(&target, false),
+            MatchOptions::default(),
+        )
+        .expect("boxes fit");
+    let ops::PoseOutcome::Fitted(pose) = fit.outcome else {
+        panic!("a moved box has a pose, found {:?}", fit.outcome);
+    };
+    assert!(pose.covers_both());
+    assert!(!pose.underconstrained);
+    assert!(
+        pose.coverage
+            .iter()
+            .all(|c| c.unmatched_vertices.is_empty())
+    );
+    let corner = Point3::new(20., 12., 8.);
+    assert!((pose.source_to_target * corner).distance(motion() * corner) <= POINT_ROUNDING);
+}
+
+#[test]
+fn a_pose_fit_lists_the_vertices_a_change_adds() {
+    let source = ops::cuboid(20., 12., 8.).expect("positive dimensions").0;
+    let tool = common::placed(
+        &ops::cylinder(2., 10.).expect("a cutting cylinder").0,
+        &Isometry3::translation(5., 4., -1.),
+    );
+    let (changed, _) = common::edit_fork(&source, |part| {
+        ops::boolean(part, &tool, ops::BooleanOp::Cut)
+    })
+    .expect("a through hole");
+    let fit = ops::PoseMatcher::new(&changed, false)
+        .fit(
+            &ops::PoseMatcher::new(&source, false),
+            MatchOptions::default(),
+        )
+        .expect("boxes fit");
+    let ops::PoseOutcome::Fitted(pose) = fit.outcome else {
+        panic!("the boxes share their corners, found {:?}", fit.outcome);
+    };
+    let added = changed.vertices().count() - 8;
+    assert_eq!(pose.coverage[0].unmatched_vertices.len(), added);
+    assert_eq!(
+        pose.coverage[0].vertices,
+        MatchCount {
+            matched: 8,
+            total: 8 + added
+        }
+    );
+    assert!(pose.coverage[1].unmatched_vertices.is_empty());
+    assert!(!pose.covers_both());
+}
+
+#[test]
+fn a_cylinder_pose_leaves_its_turn_free_and_an_edgeless_sphere_has_no_fit() {
+    let cylinder = ops::cylinder(3., 10.).expect("positive cylinder").0;
+    let moved = common::placed(&cylinder, &Isometry3::translation(4., 5., 6.));
+    let fit = ops::PoseMatcher::new(&cylinder, false)
+        .fit(
+            &ops::PoseMatcher::new(&moved, false),
+            MatchOptions::default(),
+        )
+        .expect("cylinders fit");
+    let ops::PoseOutcome::Fitted(pose) = fit.outcome else {
+        panic!("cylinders share their circles, found {:?}", fit.outcome);
+    };
+    assert!(pose.underconstrained);
+    let sphere = ops::sphere(3.).expect("positive sphere").0;
+    let fit = ops::PoseMatcher::new(&sphere, false)
+        .fit(
+            &ops::PoseMatcher::new(&cylinder, false),
+            MatchOptions::default(),
+        )
+        .expect("no edge to fit is not an error");
+    assert_eq!(fit.outcome, ops::PoseOutcome::NoFit);
+    assert!(!fit.work.exhausted());
+}
+
+#[test]
+fn a_pose_search_stopped_by_a_limit_is_incomplete_not_absent() {
+    let source = ops::cuboid(20., 12., 8.).expect("positive dimensions").0;
+    let target = common::placed(&source, &motion());
+    let options = MatchOptions {
+        max_pairs: 0,
+        max_identity_checks: 0,
+        ..MatchOptions::default()
+    };
+    let fit = ops::PoseMatcher::new(&source, false)
+        .fit(&ops::PoseMatcher::new(&target, false), options)
+        .expect("valid options");
+    assert_eq!(fit.outcome, ops::PoseOutcome::Incomplete);
+    assert!(fit.work.exhausted());
+}
+
+#[test]
+fn indexed_pose_matchers_count_shared_descriptions_on_each_side() {
+    let plain = ops::cuboid(20., 12., 8.).expect("positive dimensions").0;
+    let other = ops::cuboid(20., 3., 5.).expect("positive dimensions").0;
+    let matchers = [&plain, &other].map(|p| ops::PoseMatcher::new(p, false));
+    let index = ops::PartCandidateIndex::for_poses(&matchers, MatchOptions::default())
+        .expect("valid options");
+    let hits = index.pose_candidates(&matchers[0], usize::MAX, usize::MAX);
+    assert_eq!(hits.parts, vec![0, 1]);
+    // A description keeps the rounding of its samples, so one length can give two descriptions.
+    assert_eq!(hits.queried, 6);
+    assert_eq!(hits.shared, vec![6, 1]);
+}

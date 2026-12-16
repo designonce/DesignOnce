@@ -100,9 +100,12 @@ view.
 
    Show every visual result on the renderer stage. Never show screenshots or images instead of a
    working 3D view. A failed artifact stage can show prepared still images. If the user explicitly
-   asks for an image file, `golf render --out DIR` can make one. After the first frame, to show any
-   difference between models or revisions, publish a revision report with the built-in entry
-   `golf_live_worker.revisions:compare` and show its slider on the stage.
+   asks for an image file, `golf render --out DIR` can make one. After the first frame, compare
+   assemblies with `compare_parts` and show the requested changes in place with `matches.report`.
+   For edits follow saved handles. For independent parts use `compare_entities` to find features.
+   For aligned part revisions use `golf_live_worker.revisions:compare` and show its slider on the
+   stage. See
+   [how to select and show a change](../golf-review/reference/compare.md#select-and-show-a-change).
 
 5. After the first stage, read [comparison guidance](../golf-review/reference/compare.md) for STEP
    revisions. Continue with only the skill needed for the task:

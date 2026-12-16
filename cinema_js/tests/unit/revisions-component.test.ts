@@ -229,6 +229,18 @@ test('revision catalog uses real sources, empty roles, newest and stable polls',
     assert.equal(f.helpers.has('added'), true);
     f.component.setSuspended('playback', false);
     assert.equal(f.helpers.has('added'), false);
+    // An assembly comparison that draws suspends the slider as a presentation does; the page's
+    // own presentation flag does not release it.
+    f.component.setSuspended('comparison', true);
+    assert.equal(f.suspension.get('presentation'), true);
+    assert.equal(f.helpers.has('added'), true);
+    f.component.setSuspended('presentation', true);
+    f.component.setSuspended('presentation', false);
+    assert.equal(f.suspension.get('presentation'), true, 'the comparison still draws');
+    f.component.setSuspended('comparison', false);
+    assert.equal(f.suspension.get('presentation'), false);
+    assert.equal(f.helpers.has('added'), false);
+    assert.throws(() => f.component.setSuspended('other', true));
     f.catalog.reports.older.status = 'failed';
     f.catalog.reports.newer.status = 'running';
     f.component.update(f.catalog);

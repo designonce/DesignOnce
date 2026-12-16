@@ -8,7 +8,9 @@ use super::MatchOptions;
 use super::PartMatcher;
 use super::descriptors::Description;
 use super::descriptors::Index;
+use super::pose::PoseMatcher;
 use super::prepare::Family;
+use super::prepare::Prepared;
 use crate::OpError;
 
 /// Integer scale for inverse-frequency feature votes used only to rank retrieved parts.
@@ -29,6 +31,11 @@ pub struct CandidateParts {
     pub parts: Vec<usize>,
     /// Retrieved ordinals ordered by inverse-frequency feature support, with ordinal ties.
     pub ranked: Vec<usize>,
+    /// For each entry of [`parts`](Self::parts), how many of the source's distinct edge
+    /// descriptions it shares.
+    pub shared: Vec<usize>,
+    /// The source's distinct edge descriptions that were looked up.
+    pub queried: usize,
     /// Tree nodes, descriptor checks and owner postings visited.
     pub visits: usize,
     /// Whether a limit stopped the search, so a part that shares an edge may be missing.
@@ -48,13 +55,38 @@ impl PartCandidateIndex {
     where
         'b: 'a,
     {
+        Self::from_prepared(parts.into_iter().map(|p| &p.prepared), options)
+    }
+
+    /// Indexes the edges that each pose matcher reads, as [`new`](Self::new) does.
+    ///
+    /// # Errors
+    ///
+    /// [`OpError::Invalid`] when `options` has a negative or not finite slack.
+    pub fn for_poses<'a, 'b>(
+        parts: impl IntoIterator<Item = &'a PoseMatcher<'b>>,
+        options: MatchOptions,
+    ) -> Result<Self, OpError>
+    where
+        'b: 'a,
+    {
+        Self::from_prepared(parts.into_iter().map(|p| &p.matcher.prepared), options)
+    }
+
+    fn from_prepared<'a, 'b>(
+        parts: impl Iterator<Item = &'a Prepared<'b>>,
+        options: MatchOptions,
+    ) -> Result<Self, OpError>
+    where
+        'b: 'a,
+    {
         options.validate()?;
         let mut descriptions = Vec::new();
         let mut owners = Vec::<BTreeSet<usize>>::new();
         let mut unique = BTreeMap::new();
         let mut groups = BTreeMap::<(Family, bool), Vec<usize>>::new();
-        for (owner, part) in parts.into_iter().enumerate() {
-            for edge in &part.prepared.edges {
+        for (owner, part) in parts.enumerate() {
+            for edge in &part.edges {
                 let Some(family) = edge.family else { continue };
                 let group = (family, edge.full(options));
                 let description = Description::new(edge, options);
@@ -90,12 +122,28 @@ impl PartCandidateIndex {
         max_visits: usize,
         max_parts: usize,
     ) -> CandidateParts {
+        self.search(&source.prepared, max_visits, max_parts)
+    }
+
+    /// The parts sharing an edge description with the edges `source` reads, as
+    /// [`candidates`](Self::candidates) finds them.
+    pub fn pose_candidates(
+        &self,
+        source: &PoseMatcher<'_>,
+        max_visits: usize,
+        max_parts: usize,
+    ) -> CandidateParts {
+        self.search(&source.matcher.prepared, max_visits, max_parts)
+    }
+
+    fn search(&self, source: &Prepared<'_>, max_visits: usize, max_parts: usize) -> CandidateParts {
         let mut remaining = max_visits;
         let mut parts = BTreeSet::new();
         let mut queried = BTreeSet::new();
         let mut scores = BTreeMap::<usize, usize>::new();
+        let mut shared = BTreeMap::<usize, usize>::new();
         let mut complete = true;
-        for edge in &source.prepared.edges {
+        for edge in &source.edges {
             let Some(family) = edge.family else { continue };
             let group = (family, edge.full(self.options));
             let description = Description::new(edge, self.options);
@@ -133,6 +181,7 @@ impl PartCandidateIndex {
             feature.into_iter().for_each(|(owner, score)| {
                 let total = scores.entry(owner).or_default();
                 *total = total.saturating_add(score);
+                *shared.entry(owner).or_default() += 1;
             });
             if !complete {
                 break;
@@ -142,7 +191,12 @@ impl PartCandidateIndex {
         ranked.sort_by(|a, b| scores.get(b).cmp(&scores.get(a)).then(a.cmp(b)));
         CandidateParts {
             ranked,
+            shared: parts
+                .iter()
+                .map(|part| shared.get(part).copied().unwrap_or_default())
+                .collect(),
             parts: parts.into_iter().collect(),
+            queried: queried.len(),
             visits: max_visits - remaining,
             limited: !complete,
         }
@@ -216,6 +270,8 @@ mod tests {
         assert_eq!(index.descriptions.len(), 6);
         let all = index.candidates(&prepared, usize::MAX, usize::MAX);
         assert_eq!(all.parts, (0..COPIES).collect::<Vec<_>>());
+        assert_eq!(all.queried, 6);
+        assert_eq!(all.shared, vec![6; COPIES]);
         assert!(!all.limited);
         let zero = index.candidates(&prepared, 0, COPIES);
         assert_eq!(
@@ -223,6 +279,8 @@ mod tests {
             CandidateParts {
                 parts: vec![],
                 ranked: vec![],
+                shared: vec![],
+                queried: 1,
                 visits: 0,
                 limited: true
             }
@@ -233,12 +291,17 @@ mod tests {
             CandidateParts {
                 parts: vec![0, 1, 2],
                 ranked: vec![0, 1, 2],
+                // The first description matched these owners before the visit limit.
+                shared: vec![1, 1, 1],
+                queried: 1,
                 visits: 5,
                 limited: true
             }
         );
         let capped = index.candidates(&prepared, usize::MAX, 2);
         assert_eq!(capped.parts, vec![0, 1]);
+        assert_eq!(capped.queried, 1);
+        assert_eq!(capped.shared, vec![1, 1]);
         assert!(capped.limited);
     }
 }

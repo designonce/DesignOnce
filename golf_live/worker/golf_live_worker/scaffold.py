@@ -55,6 +55,7 @@ ASSET = Path(__file__).resolve().parents[2] / "assets" / {asset!r}
 class ImportedStep:
     assembly: g.Assembly
     report: g.FeatureReport
+    evidence: g.ImportEvidence
 
 
 def build(
@@ -64,14 +65,15 @@ def build(
 ) -> ImportedStep:
     # Filter recognition by exact definition name. The assembly always keeps every part.
     print(f"Reading {{ASSET}}", file=sys.stderr)
-    assembly = read_step_asset(ASSET).assembly
+    imported = read_step_asset(ASSET)
+    assembly = imported.assembly
     report = g.FeatureReport()
     for index, part in feature_definitions(assembly, whitelist, blacklist):
         features = part.features(occlusion=occlusion)
         report.add(features)
         if features.status() != g.FeatureStatus.Complete:
             print(f"Definition {{index}} ({{part.name()}}): {{features.status()}}", file=sys.stderr)
-    return ImportedStep(assembly, report)
+    return ImportedStep(assembly, report, imported.evidence())
 """
     )
     return source, params

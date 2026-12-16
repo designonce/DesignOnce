@@ -686,3 +686,339 @@ fn mesh_regions_put_back_onto_a_curved_face_do_not_fold() {
         );
     }
 }
+
+mod placed_groups {
+    use golf_modelling_api::DetailMember;
+    use golf_modelling_api::DiffRole;
+    use golf_modelling_api::MatchSide;
+    use golf_modelling_api::MaterialDiff;
+    use golf_modelling_api::material_diff;
+
+    use super::*;
+
+    /// The 20 x 20 x 10 block, and its two 10 x 20 x 10 halves, each about the origin.
+    fn block() -> Part {
+        Part::cuboid(20., 20., 10., None).expect("a block")
+    }
+
+    fn half() -> Part {
+        Part::cuboid(10., 20., 10., None).expect("a half")
+    }
+
+    fn at(x: f64) -> Location {
+        Location::translation(x, 0., 0.).expect("finite location")
+    }
+
+    fn member(part: &Part, pose: Location) -> DetailMember<'_> {
+        DetailMember {
+            part,
+            owners: None,
+            pose,
+        }
+    }
+
+    fn zero(volume: f64) -> bool {
+        volume.abs() <= INTEGRATED * 4000.
+    }
+
+    fn exact(before: &[DetailMember], after: &[DetailMember]) -> MaterialDiff {
+        let options = DiffOptions {
+            method: DiffMethod::Exact,
+            ..DiffOptions::default()
+        };
+        material_diff(before, after, &options).expect("a material diff")
+    }
+
+    #[test]
+    fn a_clean_planar_split_adds_and_removes_nothing_either_way() {
+        let (whole, left, right) = (block(), half(), half());
+        let pieces = [member(&left, at(-5.)), member(&right, at(5.))];
+        let wholes = [member(&whole, Location::IDENTITY)];
+        for (before, after) in [(&wholes[..], &pieces[..]), (&pieces[..], &wholes[..])] {
+            let delta = exact(before, after);
+            let totals = delta.diff.totals();
+            assert!(zero(totals.added) && zero(totals.removed), "{totals:?}");
+            assert!(integrated(totals.common, 4000.));
+            assert!(integrated(delta.volumes[0], 4000.) && integrated(delta.volumes[1], 4000.));
+            assert!(zero(delta.overlap[0]) && zero(delta.overlap[1]));
+            assert!(zero(delta.balance[0]) && zero(delta.balance[1]));
+            assert_eq!(delta.bodies(DiffRole::Common).len(), 1);
+            assert_eq!(delta.unmaterialised(), 0);
+            assert_eq!(delta.part.bodies().len(), delta.regions.len());
+        }
+        // The common top lies on the whole's top and on both pieces' tops.
+        let delta = exact(&wholes, &pieces);
+        let region = &delta.regions[0];
+        assert_eq!(region.role, DiffRole::Common);
+        assert_eq!(region.unattributed, 0);
+        let top = region
+            .faces
+            .iter()
+            .find(|f| {
+                let face = delta
+                    .part
+                    .faces()
+                    .highest(&delta.part, &golf_modelling_api::Axis::Z);
+                face.expect("a top").contains(&f.face)
+            })
+            .expect("the common region's top");
+        let mut sides = top
+            .sources
+            .iter()
+            .map(|s| (s.side, s.member))
+            .collect::<Vec<_>>();
+        sides.sort_by_key(|(side, member)| (side.as_str(), *member));
+        assert_eq!(
+            sides,
+            vec![
+                (MatchSide::After, 0),
+                (MatchSide::After, 1),
+                (MatchSide::Before, 0)
+            ]
+        );
+        let tops = whole
+            .faces()
+            .highest(&whole, &golf_modelling_api::Axis::Z)
+            .expect("a top");
+        assert!(
+            top.sources
+                .iter()
+                .any(|s| s.side == MatchSide::Before && tops.contains(&s.face)),
+            "the source is the whole's own top face"
+        );
+    }
+
+    /// A half with a hole of radius 2 through its middle.
+    fn drilled_half() -> Part {
+        let mut part = half();
+        part.cut(&Part::cylinder(2., 10., None).expect("a pin"))
+            .expect("a hole through the half");
+        part
+    }
+
+    #[test]
+    fn a_split_with_a_new_hole_removes_only_the_hole() {
+        let (whole, left, right) = (block(), half(), drilled_half());
+        let delta = exact(
+            &[member(&whole, Location::IDENTITY)],
+            &[member(&left, at(-5.)), member(&right, at(5.))],
+        );
+        let totals = delta.diff.totals();
+        let hole = PI * 4. * 10.;
+        assert!(integrated(totals.removed, hole), "{totals:?}");
+        assert!(zero(totals.added));
+        let removed = delta
+            .regions
+            .iter()
+            .find(|r| r.role == DiffRole::Removed)
+            .expect("the hole");
+        assert!(removed.body.is_some());
+        // Every region was gathered into the one part, and each face of each lies on a member's.
+        assert_eq!(delta.unmaterialised(), 0);
+        assert_eq!(delta.part.bodies().len(), delta.regions.len());
+        for region in &delta.regions {
+            assert!(!region.faces.is_empty());
+            assert_eq!(region.unattributed, 0, "{:?} region", region.role);
+        }
+        // The hole's wall lies on the drilled half's hole, the second after member.
+        assert!(removed.faces.iter().any(|f| {
+            f.sources
+                .iter()
+                .any(|s| s.side == MatchSide::After && s.member == 1)
+        }));
+    }
+
+    #[test]
+    fn the_mesh_method_keeps_the_regions_and_their_sources() {
+        let (whole, left, right) = (block(), half(), drilled_half());
+        let options = DiffOptions {
+            method: DiffMethod::Mesh,
+            chord: Some(0.01),
+            ..DiffOptions::default()
+        };
+        let delta = material_diff(
+            &[member(&whole, Location::IDENTITY)],
+            &[member(&left, at(-5.)), member(&right, at(5.))],
+            &options,
+        )
+        .expect("a mesh material diff");
+        assert_eq!(delta.diff.method, DiffMethod::Mesh);
+        let removed = delta.bodies(DiffRole::Removed);
+        assert_eq!(removed.len(), 1);
+        let hole = PI * 4. * 10.;
+        assert!((delta.diff.totals().removed - hole).abs() < 0.01 * hole);
+        assert!(
+            delta
+                .regions
+                .iter()
+                .flat_map(|r| &r.faces)
+                .any(|f| !f.sources.is_empty()),
+            "mesh regions name the members' faces"
+        );
+    }
+
+    #[test]
+    fn copies_on_one_side_count_their_shared_volume_once() {
+        let (whole, copy) = (block(), block());
+        let delta = exact(
+            &[member(&whole, Location::IDENTITY)],
+            &[
+                member(&whole, Location::IDENTITY),
+                member(&copy, Location::IDENTITY),
+            ],
+        );
+        assert!(integrated(delta.overlap[1], 4000.));
+        assert!(integrated(delta.volumes[1], 4000.));
+        assert!(zero(delta.diff.totals().added));
+    }
+
+    /// A box `length` long in x, 20 by 10, from `x0` along x.
+    fn slab(x0: f64, length: f64) -> Part {
+        let mut part = Part::cuboid(length, 20., 10., None).expect("a slab");
+        part.move_by(&at(x0 + 0.5 * length)).expect("a move");
+        part
+    }
+
+    #[test]
+    fn bodies_that_overlap_in_one_member_count_their_shared_volume_once() {
+        // Two halves of the block as two bodies of one part, the right one pushed 5 into the left.
+        let mut halves = block();
+        halves
+            .split(
+                &golf_modelling_api::Plane::YZ,
+                golf_modelling_api::Keep::Both,
+            )
+            .expect("two halves");
+        let bodies = halves.bodies();
+        assert_eq!(bodies.len(), 2);
+        let right = bodies
+            .into_iter()
+            .find(|body| {
+                let only = halves.with_only_bodies(&[*body]).expect("one body");
+                only.bounding_box().expect("its box").min.x > -1e-9
+            })
+            .expect("the right half");
+        right.move_by(&mut halves, &at(-5.)).expect("an overlap");
+        let span = slab(-10., 15.);
+        for (before, after) in [(&span, &halves), (&halves, &span)] {
+            let delta = exact(
+                &[member(before, Location::IDENTITY)],
+                &[member(after, Location::IDENTITY)],
+            );
+            let totals = delta.diff.totals();
+            assert!(zero(totals.added) && zero(totals.removed), "{totals:?}");
+            assert!(integrated(totals.common, 3000.));
+            assert!(integrated(delta.volumes[0], 3000.) && integrated(delta.volumes[1], 3000.));
+            let shared = match std::ptr::eq(after, &halves) {
+                true => delta.overlap[1],
+                false => delta.overlap[0],
+            };
+            assert!(integrated(shared, 1000.), "{:?}", delta.overlap);
+            assert!(zero(delta.balance[0]) && zero(delta.balance[1]));
+        }
+    }
+
+    #[test]
+    fn one_part_placed_twice_where_its_placements_overlap_counts_the_overlap_once() {
+        let (whole, span) = (block(), slab(-10., 25.));
+        let delta = exact(
+            &[member(&span, Location::IDENTITY)],
+            &[member(&whole, Location::IDENTITY), member(&whole, at(5.))],
+        );
+        let totals = delta.diff.totals();
+        assert!(zero(totals.added) && zero(totals.removed), "{totals:?}");
+        assert!(integrated(delta.volumes[1], 5000.));
+        assert!(integrated(delta.overlap[1], 3000.));
+        assert!(zero(delta.overlap[0]));
+        assert_eq!(delta.unmaterialised(), 0);
+    }
+
+    #[test]
+    fn a_member_of_mesh_faces_falls_back_to_the_mesh_booleans_and_keeps_every_region() {
+        // A member of mesh faces, as a mesh diff makes them: the exact Booleans refuse it.
+        let mut shifted = block();
+        shifted.move_by(&at(5.)).expect("a move");
+        let options = DiffOptions {
+            method: DiffMethod::Mesh,
+            chord: Some(0.01),
+            ..DiffOptions::default()
+        };
+        let mesh = block()
+            .diff(&shifted, &options)
+            .expect("a mesh diff")
+            .common
+            .remove(0)
+            .part()
+            .expect("a mesh part");
+        let whole = block();
+        let delta = material_diff(
+            &[member(&mesh, Location::IDENTITY)],
+            &[member(&whole, Location::IDENTITY)],
+            &DiffOptions::default(),
+        )
+        .expect("a material diff of a mesh member");
+        assert_eq!(delta.diff.method, DiffMethod::Mesh);
+        assert!(delta.diff.fallback.is_some());
+        assert_eq!(delta.unmaterialised(), 0);
+        assert!(!delta.regions.is_empty());
+        for region in &delta.regions {
+            assert!(region.body.is_some() && region.error.is_none());
+            assert_eq!(
+                region.unattributed,
+                region.faces.iter().filter(|f| f.sources.is_empty()).count()
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_part_placed_at_its_fit_has_no_material_change() {
+        let (before, after) = (block(), block());
+        let mut moved = after;
+        moved.move_by(&at(30.)).expect("a move");
+        let delta = exact(
+            &[member(&before, Location::IDENTITY)],
+            &[member(&moved, at(-30.))],
+        );
+        let totals = delta.diff.totals();
+        assert!(zero(totals.added) && zero(totals.removed));
+    }
+
+    #[test]
+    fn only_the_chosen_bodies_are_compared_and_an_empty_choice_is_refused() {
+        let both = Part::union(&[&block(), &{
+            let mut far = block();
+            far.move_by(&at(50.)).expect("a move");
+            far
+        }])
+        .expect("two blocks");
+        let near = both
+            .bodies()
+            .into_iter()
+            .find(|body| {
+                let only = both.with_only_bodies(&[*body]).expect("one body");
+                only.bounding_box().expect("its box").min.x < 0.
+            })
+            .expect("the near block");
+        let owners = both.selected_owners(Some(&[near])).expect("its owner");
+        let single = block();
+        let chosen = DetailMember {
+            part: &both,
+            owners: Some(&owners),
+            pose: Location::IDENTITY,
+        };
+        let delta = exact(&[chosen], &[member(&single, Location::IDENTITY)]);
+        assert!(integrated(delta.volumes[0], 4000.));
+        assert!(zero(delta.diff.totals().removed));
+        let empty = DetailMember {
+            owners: Some(&[]),
+            ..chosen
+        };
+        let error = material_diff(
+            &[empty],
+            &[member(&single, Location::IDENTITY)],
+            &DiffOptions::default(),
+        )
+        .expect_err("nothing chosen");
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    }
+}

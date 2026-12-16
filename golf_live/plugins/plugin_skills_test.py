@@ -180,13 +180,15 @@ class PluginSkillsTest(unittest.TestCase):
             "Show every visual result on the renderer stage. Never show screenshots or images instead of a "
             "working 3D view. A failed artifact stage can show prepared still images. "
             "If the user explicitly asks for an image file, `golf render --out DIR` can make one. "
-            "After the first frame, to show any difference between models or revisions, "
-            "publish a revision report"
+            "After the first frame, compare assemblies with `compare_parts`"
         )
         self.assertIn(rule, " ".join((skills / "golf/SKILL.md").read_text().split()))
         for name in ("golf", "golf-review", "golf-pages"):
             with self.subTest(skill=name):
-                self.assertIn("golf_live_worker.revisions:compare", (skills / name / "SKILL.md").read_text())
+                guidance = (skills / name / "SKILL.md").read_text()
+                self.assertIn("golf_live_worker.revisions:compare", guidance)
+                self.assertIn("compare_parts", guidance)
+                self.assertIn("matches.report", guidance)
 
         for path in skills.rglob("*.md"):
             text = path.read_text()

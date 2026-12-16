@@ -601,3 +601,166 @@ fn a_handle_split_across_owners_looks_up_only_its_pieces_that_were_compared() {
         [after_left, after_right]
     );
 }
+
+fn moved_by(x: f64) -> Location {
+    Location::translation(x, 0., 0.).expect("finite location")
+}
+
+/// A block about the origin and another 50 along x, as two bodies of one part, with the body of
+/// each.
+fn two_blocks() -> (Part, [golf_modelling_api::ModellingBody; 2]) {
+    let part = Part::union(&[&block(), &block_at(50.)]).expect("two separate blocks");
+    let bodies = part.bodies();
+    assert_eq!(bodies.len(), 2);
+    let near = |body: &golf_modelling_api::ModellingBody| {
+        let only = part.with_only_bodies(&[*body]).expect("one body");
+        only.bounding_box().expect("its box").min.x < 0.
+    };
+    let [a, b] = [bodies[0], bodies[1]];
+    match near(&a) {
+        true => (part, [a, b]),
+        false => (part, [b, a]),
+    }
+}
+
+#[test]
+fn a_scoped_comparison_compares_only_the_chosen_bodies_and_gives_the_original_handles() {
+    let (part, [near, far]) = two_blocks();
+    let owners = part
+        .selected_owners(Some(&[near]))
+        .expect("the body's owner");
+    assert_eq!(owners.len(), 1);
+    let both = part
+        .selected_owners(Some(&[far, near, far]))
+        .expect("both owners");
+    assert_eq!(both.len(), 2, "each owner once, whatever the order");
+    let product = part.selected_owners(None).expect("the product's owners");
+    assert_eq!(product, both);
+    let matches = part
+        .compare_entities_scoped(
+            Some(&owners),
+            &part,
+            Some(&owners),
+            Location::IDENTITY,
+            Tolerance::Default,
+        )
+        .expect("the chosen bodies compare");
+    assert!(matches.complete());
+    let tops = part.faces().highest(&part, &Axis::Z).expect("the tops");
+    assert_eq!(tops.len(), 2);
+    let (chosen, other): (Vec<ModellingFace>, Vec<ModellingFace>) = tops
+        .iter()
+        .partition(|face| matches.forward_faces(&[**face]).is_ok());
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(
+        matches.forward_faces(&[chosen[0]]).expect("a lookup")[0],
+        chosen[0],
+        "the handle is the original part's own"
+    );
+    let error = matches
+        .forward_faces(&[other[0]])
+        .expect_err("the other body was not compared");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+}
+
+#[test]
+fn an_empty_selection_is_refused_and_never_read_as_the_product() {
+    let (part, _) = two_blocks();
+    assert!(
+        part.selected_owners(Some(&[]))
+            .expect("no owners")
+            .is_empty()
+    );
+    let error = part
+        .compare_entities_scoped(
+            Some(&[]),
+            &part,
+            None,
+            Location::IDENTITY,
+            Tolerance::Default,
+        )
+        .expect_err("nothing to compare");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+}
+
+/// A 10 x 20 x 10 half of [`block`] about the origin.
+fn half() -> Part {
+    Part::cuboid(10., 20., 10., None).expect("a half")
+}
+
+#[test]
+fn each_piece_of_a_split_matches_the_whole_under_the_group_transform_alone() {
+    use golf_modelling_api::DetailMember;
+    let whole = block();
+    let (left, right) = (half(), half());
+    // The after assembly is 100 along x from the before one, and the group 20 further.
+    let worlds = [moved_by(115.), moved_by(125.)];
+    let members = |group: Location| -> Vec<(Location, &Part)> {
+        worlds
+            .iter()
+            .zip([&left, &right])
+            .map(|(world, part)| ((group * *world).expect("a pose"), part))
+            .collect()
+    };
+    let compare = |group: Location| {
+        let after = members(group)
+            .into_iter()
+            .map(|(pose, part)| DetailMember {
+                part,
+                owners: None,
+                pose,
+            })
+            .collect::<Vec<_>>();
+        let before = [DetailMember {
+            part: &whole,
+            owners: None,
+            pose: Location::IDENTITY,
+        }];
+        golf_modelling_api::compare_member_entities(&before, &after, Tolerance::Default)
+            .expect("the members compare")
+    };
+    let results = compare(moved_by(-120.));
+    assert_eq!(results.len(), 2);
+    let top = top_of(&whole);
+    for (result, (piece, x)) in results.iter().zip([(&left, -5.), (&right, 5.)]) {
+        let shift = result.matches.transform().position();
+        assert!((shift.x - x).abs() < ROUNDING && shift.y.abs() < ROUNDING);
+        let forward = result.matches.forward_faces(&[top]).expect("a lookup");
+        assert_eq!(forward.to_vec(), vec![top_of(piece)]);
+        let back = result
+            .matches
+            .reverse_faces(&[top_of(piece)])
+            .expect("a lookup");
+        assert_eq!(back.to_vec(), vec![top]);
+    }
+    // The assembly transform alone leaves the pieces 20 away, where the tops share no area.
+    for result in compare(moved_by(-100.)) {
+        assert!(
+            result
+                .matches
+                .forward_faces(&[top])
+                .expect("a lookup")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_group_needs_one_member_on_a_side() {
+    use golf_modelling_api::DetailMember;
+    let part = block();
+    let member = DetailMember {
+        part: &part,
+        owners: None,
+        pose: Location::IDENTITY,
+    };
+    for (before, after) in [
+        (vec![member, member], vec![member, member]),
+        (Vec::<DetailMember>::new(), vec![member]),
+    ] {
+        let error =
+            golf_modelling_api::compare_member_entities(&before, &after, Tolerance::Default)
+                .expect_err("not a pair, split or merge");
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    }
+}

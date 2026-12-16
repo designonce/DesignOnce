@@ -77,6 +77,13 @@ genrule(
 )
 
 genrule(
+    name = "live_assembly_comparison",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "assembly-comparison.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/assembly-comparison.js $OUT",
+)
+
+genrule(
     name = "live_viewer",
     srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
     out = "viewer.js",
@@ -98,13 +105,13 @@ genrule(
 # tsc read as they are.
 genrule(
     name = "tree",
-    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "tsconfig.tests.json", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_system_playback", ":live_selection", ":live_viewer"],
+    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "tsconfig.tests.json", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_assembly_comparison", ":live_system_playback", ":live_selection", ":live_viewer"],
     out = "tree",
     cmd = " && ".join([
         "mkdir -p $OUT/node_modules/@types",
         "cp -RL $SRCDIR/. $OUT/",
         "cp $(location :live_revisions) $(location :live_system_playback) $(location :live_selection) $OUT/examples/",
-        "mkdir -p $OUT/examples/components && cp $(location :live_revisions) $OUT/examples/components/revisions.js && cp $(location :live_viewer) $OUT/examples/components/viewer.js && cp $(location :live_selection) $OUT/examples/components/selection.js",
+        "mkdir -p $OUT/examples/components && cp $(location :live_revisions) $OUT/examples/components/revisions.js && cp $(location :live_assembly_comparison) $OUT/examples/components/assembly-comparison.js && cp $(location :live_viewer) $OUT/examples/components/viewer.js && cp $(location :live_selection) $OUT/examples/components/selection.js",
         "cp $(location :look_ts) $OUT/src/core/look.ts",
         "cp -R $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT/golf_js",
         "cp -R $(location :three) $OUT/node_modules/three",
@@ -365,6 +372,57 @@ local_gpu_test(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+# Meshed before, after and overlay models for the assembly comparison browser test, written by
+# golf_js for Node, and the occurrence of each named placement in them.
+genrule(
+    name = "comparison_fixture",
+    srcs = ["tests/browser/make-comparison-fixture.cjs"],
+    out = "comparison",
+    cmd = "{} $SRCDIR/tests/browser/make-comparison-fixture.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT".format(NODE),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+[
+    genrule(
+        name = "comparison_fixture_" + name.split(".")[0],
+        out = name,
+        cmd = "cp $(location :comparison_fixture)/{} $OUT".format(name),
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    )
+    for name in ["before.golf-transfer", "after.golf-transfer", "overlay.golf-transfer", "refs.json"]
+]
+
+# The shipped project viewer presenting an assembly comparison over meshed models:
+# multi-leaf placements, a shared overlay, proposals, view switching, user hides, a revision slider
+# beside it, staleness and disposal, by display layers, pixels and picks; not run by CI.
+wasm_browser_page(
+    name = "assembly_comparison_page",
+    dist = ":browser_dist",
+    page = "tests/browser/assembly-comparison.html",
+    files = [
+        "tests/browser/assembly-comparison.mjs",
+        ":live_viewer",
+        ":live_selection",
+        ":live_revisions",
+        ":live_assembly_comparison",
+        ":comparison_fixture_before",
+        ":comparison_fixture_after",
+        ":comparison_fixture_overlay",
+        ":comparison_fixture_refs",
+    ],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_assembly_comparison",
+    test = ":assembly_comparison_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
 # Revision control, source stops and edge fading in a real browser; not run by CI.
 wasm_browser_page(
     name = "revisions_page",
@@ -526,7 +584,7 @@ wasm_browser_page(
     name = "stage_page",
     dist = ":browser_dist",
     page = "examples/stage.html",
-    files = ["examples/stage.js", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":transfer_fixture", ":occurrence_fixture_subsets", ":occurrence_fixture_subsets_replaced", ":occurrence_fixture_subsets_emptied"],
+    files = ["examples/stage.js", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":live_assembly_comparison", ":transfer_fixture", ":occurrence_fixture_subsets", ":occurrence_fixture_subsets_replaced", ":occurrence_fixture_subsets_emptied"],
     scenario = "tests/browser/stage.mjs",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
@@ -554,7 +612,7 @@ wasm_browser_page(
     name = "follow_page",
     dist = ":browser_dist",
     page = "examples/stage.html",
-    files = ["examples/stage.js", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":follow_transfers"],
+    files = ["examples/stage.js", "examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":live_assembly_comparison", ":follow_transfers"],
     scenario = "tests/browser/follow.mjs",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
@@ -586,6 +644,7 @@ wasm_browser_page(
         ":live_selection",
         ":live_viewer",
         ":live_revisions",
+        ":live_assembly_comparison",
         ":transfer_fixture",
     ],
     timeout_ms = 120000,
@@ -746,7 +805,7 @@ genrule(
         "cp $(location oss//golf_simulation:robot_recording) $OUT/robot-arm.json",
         "cp $(location :system_recording_fixture) $OUT/system-recording.json",
         "cp $(location :live_revisions) $(location :live_system_playback) $(location :live_selection) $OUT/",
-        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
+        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js && cp $(location :live_assembly_comparison) $OUT/components/assembly-comparison.js",
     ]),
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
@@ -758,13 +817,13 @@ export_file(name = "system_recording_fixture", src = "tests/fixtures/system_reco
 [
     genrule(
         name = name,
-        srcs = ["examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_selection", ":live_viewer"],
+        srcs = ["examples/render-capture.js", "examples/camera-move.js", "examples/live-scan.js", "examples/follow.js", "examples/history.js", "examples/model-state.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_assembly_comparison", ":live_selection", ":live_viewer"],
         out = "live",
         cmd = " && ".join([
             "mkdir -p $OUT",
             "cp -R $(location {})/. $OUT/".format(dist),
             "cp $SRCDIR/examples/render-capture.js $SRCDIR/examples/camera-move.js $SRCDIR/examples/live-scan.js $SRCDIR/examples/follow.js $SRCDIR/examples/history.js $SRCDIR/examples/model-state.js $SRCDIR/examples/stage.html $SRCDIR/examples/stage.js $SRCDIR/examples/golf-feed.js $OUT/",
-            "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
+            "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js && cp $(location :live_assembly_comparison) $OUT/components/assembly-comparison.js",
             "cp $(location :live_selection) $OUT/",
         ]),
         default_target_platform = "oss//build/platforms:wasm32",

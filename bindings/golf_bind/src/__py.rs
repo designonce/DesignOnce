@@ -20,7 +20,9 @@ use pyo3::types::PyType;
 use crate::api;
 
 mod assembly;
+mod assembly_detail;
 pub(crate) mod measurement;
+mod part_comparison;
 pub(crate) use assembly::OccurrenceRef;
 mod reports;
 
@@ -626,6 +628,8 @@ fn saved_text<T: std::str::FromStr>(text: &str) -> PyResult<T> {
 
 pub fn register_pickle(m: &Bound<'_, PyModule>) -> PyResult<()> {
     assembly::register(m)?;
+    assembly_detail::register(m)?;
+    part_comparison::register(m)?;
     measurement::register(m)?;
     reports::register(m)?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_part, m)?)?;

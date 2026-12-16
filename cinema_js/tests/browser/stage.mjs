@@ -72,6 +72,13 @@ export async function init(page) {
       ),
     }),
   );
+  await page.route('**/components/assembly-comparison.js', async (route) =>
+    route.fulfill({
+      response: await page.request.get(
+        `http://127.0.0.1:${new URL(route.request().url()).port}/assembly-comparison.js`,
+      ),
+    }),
+  );
   await page.route('**/components/selection.js', async (route) =>
     route.fulfill({
       contentType: 'text/javascript',

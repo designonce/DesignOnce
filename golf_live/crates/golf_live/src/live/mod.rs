@@ -1654,6 +1654,7 @@ impl Live {
             "components/viewer.js",
             "components/selection.js",
             "components/revisions.js",
+            "components/assembly-comparison.js",
         ]
         .iter()
         .all(|name| folder.join(name).is_file())

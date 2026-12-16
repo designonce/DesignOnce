@@ -7,6 +7,7 @@ mod descriptors;
 mod frames;
 mod index;
 mod part_index;
+mod pose;
 mod prepare;
 mod refine;
 mod reuse;
@@ -23,6 +24,12 @@ use golf_spaces::Isometry3;
 use golf_spaces::Rigid;
 pub use part_index::CandidateParts;
 pub use part_index::PartCandidateIndex;
+pub use pose::FittedPose;
+pub use pose::PoseCheck;
+pub use pose::PoseFit;
+pub use pose::PoseMatcher;
+pub use pose::PoseOutcome;
+pub use pose::SparseCoverage;
 use prepare::Prepared;
 pub use reuse::PartReuse;
 
@@ -587,6 +594,34 @@ impl<'a> PartMatcher<'a> {
             issues,
             true,
         ))
+    }
+
+    /// Sparse evidence at one supplied pose: vertex pairs and whole analytic edges, without
+    /// classifying faces or projecting onto freeform curves.
+    pub(crate) fn classify_sparse_at(
+        &self,
+        target: &PartMatcher<'_>,
+        source_to_target: Rigid<Isometry3>,
+        options: MatchOptions,
+    ) -> Result<Alignment, OpError> {
+        options.validate()?;
+        self.validate_geometry(target)?;
+        let moved = golf_core::part::PlacedPart::in_frame(self.prepared.part, source_to_target)?;
+        let target_frame =
+            golf_core::part::PlacedPart::in_frame(target.prepared.part, Rigid::IDENTITY)?;
+        let complete = [&self.prepared, &target.prepared].iter().all(|p| {
+            p.report
+                .issue_counts
+                .iter()
+                .all(|(kind, _)| matches!(kind, MatchIssueKind::NoFrame))
+        });
+        analytic::classify(
+            [&self.prepared, &target.prepared],
+            [moved.view(), target_frame.view()],
+            source_to_target,
+            options,
+            complete,
+        )
     }
 
     /// Classifies parts at rigid alignments proposed from their supported edge geometry.

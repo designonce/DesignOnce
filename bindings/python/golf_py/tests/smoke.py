@@ -2322,3 +2322,339 @@ def unmatched_entities_and_match_issues_pickle_alone():
 
 
 unmatched_entities_and_match_issues_pickle_alone()
+
+
+def comparison_pair(offset=0.0):
+    """Two independently built revisions: a housing placed twice and a shaft, the after shaft
+    moved by `offset` along x."""
+    assemblies = []
+    for shaft_x in (0.0, offset):
+        housing = golf_py.Part.cuboid(20, 10, 6)
+        shaft = golf_py.Part.cuboid(3, 3, 30)
+        assembly = golf_py.Assembly("machine")
+        assembly.place(housing, "left", golf_py.Location.translation(-30, 0, 0))
+        assembly.place(housing, "right", golf_py.Location.translation(30, 0, 0))
+        assembly.place(shaft, "shaft", golf_py.Location.translation(shaft_x, 0, 0))
+        assemblies.append(assembly)
+    return assemblies
+
+
+def expect_error(kind, action, contains=""):
+    try:
+        action()
+    except kind as error:
+        assert contains in str(error), str(error)
+        return error
+    raise AssertionError(f"expected {kind.__name__}")
+
+
+def compare_parts_matches_unchanged_and_moved_placements():
+    before, after = comparison_pair()
+    matches = before.compare_parts(after)
+    assert matches.automatic and matches.complete
+    assert matches.frame.source == "identity" and matches.frame.anchor is None
+    rows = matches.placements()
+    assert len(rows) == 3 and [row.row for row in rows] == [0, 1, 2]
+    assert all(row.statuses == frozenset({"unchanged"}) for row in rows)
+    before_refs = {placed.occurrence_ref for placed in before.iter_placed_parts()}
+    after_refs = {placed.occurrence_ref for placed in after.iter_placed_parts()}
+    assert {ref for row in rows for ref in row.before} == before_refs
+    assert {ref for row in rows for ref in row.after} == after_refs
+    for row in rows:
+        (old,), (new,) = row.before, row.after
+        assert before.resolve_occurrence(old).location.position() == after.resolve_occurrence(new).location.position()
+    # One housing definition placed twice and one shaft: two part matches, not three.
+    parts = matches.parts()
+    assert sorted(len(part.before) for part in parts) == [1, 2]
+    assert all(part.shape == "one_to_one" and part.status == "accepted" for part in parts)
+    assert matches.unmatched() == [] and matches.hypotheses() == []
+
+    moved_before, moved_after = comparison_pair(offset=5.0)
+    moved = moved_before.compare_parts(moved_after)
+    (shaft,) = [row for row in moved.placements() if "moved" in row.statuses]
+    assert abs(shaft.translation - 5.0) < 1e-9 and abs(shaft.angle) < 1e-12
+    assert shaft.movement is not None
+    ((old, new, local),) = shaft.member_fits()
+    assert (old, new) == (shaft.before[0], shaft.after[0])
+    assert local.position() == shaft.local.position()
+
+
+compare_parts_matches_unchanged_and_moved_placements()
+
+
+def compare_parts_checks_assignments_before_matching():
+    before, after = comparison_pair()
+    housing = before.placements[0].target
+    wrong_side = golf_py.PartAssignments()
+    wrong_side.match_parts(after.placements[0].target, housing)
+    expect_error(golf_py.InvalidArgumentError, lambda: before.compare_parts(after, wrong_side), "before assembly")
+    loose = golf_py.PartAssignments()
+    loose.match_parts(golf_py.Part.cuboid(1, 1, 1), after.placements[0].target)
+    expect_error(golf_py.InvalidArgumentError, lambda: before.compare_parts(after, loose), "not placed")
+    old_ref = next(before.iter_placed_parts()).occurrence_ref
+    new_ref = next(after.iter_placed_parts()).occurrence_ref
+    swapped = golf_py.PartAssignments()
+    swapped.match_placements(new_ref, old_ref)
+    expect_error(golf_py.WrongPartError, lambda: before.compare_parts(after, swapped))
+    expect_error(
+        golf_py.InvalidArgumentError,
+        lambda: before.compare_parts(after, frame=golf_py.Location.IDENTITY, anchor=(old_ref, new_ref)),
+        "not both",
+    )
+    expect_error(
+        golf_py.InvalidArgumentError,
+        lambda: before.compare_parts(after, anchor_local=golf_py.Location.IDENTITY),
+        "anchor",
+    )
+    expect_error(golf_py.InvalidArgumentError, lambda: before.compare_parts(before))
+    # The assignments hold their parts explicitly.
+    pairs = golf_py.PartAssignments()
+    pairs.match_parts(housing, after.placements[0].target, local=golf_py.Location.IDENTITY)
+    assert len(pairs) == 1 and pairs.parts() == [housing, after.placements[0].target]
+    matches = before.compare_parts(after, pairs)
+    (assigned,) = [part for part in matches.parts() if part.status == "assigned"]
+    assert len(assigned.before) == 2 and assigned.local.position() == (0, 0, 0)
+    placement = golf_py.PartAssignments()
+    placement.match_placements(old_ref, new_ref)
+    rows = before.compare_parts(after, placement, automatic=False).placements()
+    assert [row.assigned for row in rows] == [True]
+    expect_error(
+        golf_py.InvalidArgumentError,
+        lambda: golf_py.PartMatchOptions(position_tolerance=-1.0),
+        "positive",
+    )
+
+
+compare_parts_checks_assignments_before_matching()
+
+
+def compare_parts_results_pickle_and_check_their_inputs():
+    before, after = comparison_pair(offset=5.0)
+    evidence = golf_py.ImportEvidence(["skipped a face"], complete=False, faces_skipped=1)
+    matches = before.compare_parts(after, before_import=evidence)
+    assert matches.before_import == evidence and matches.after_import is None
+    assert pickle.loads(pickle.dumps(evidence)) == evidence
+    payload = pickle.dumps(matches)
+    assert b"_restore_part\x94" not in payload and b"_pickle_assembly" not in payload
+    again = pickle.loads(pickle.dumps(pickle.loads(payload)))
+    assert [row.statuses for row in again.placements()] == [row.statuses for row in matches.placements()]
+    assert [row.before for row in again.placements()] == [row.before for row in matches.placements()]
+    assert again.before_import == evidence
+    row = pickle.loads(pickle.dumps(matches.placements()[2]))
+    assert row == matches.placements()[2] and row.statuses == matches.placements()[2].statuses
+    assert matches.placement(2) == matches.placements()[2] != matches.placements()[1]
+    expect_error(IndexError, lambda: matches.placement(3))
+    again.validate(before, after)
+
+    # Saved and loaded inputs still hold what was compared, through repeated saves.
+    loaded_before, loaded_after = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps((before, after)))))
+    again.validate(loaded_before, loaded_after)
+    expect_error(golf_py.WrongPartError, lambda: again.validate(loaded_after, loaded_before))
+    expect_error(golf_py.WrongPartError, lambda: again.validate(golf_py.Assembly("other"), after))
+
+    # Reordering placements changes nothing compared; moving, editing or removing does.
+    loaded_before.reorder(2, 0)
+    again.validate(loaded_before, loaded_after)
+    loaded_before.placements[0].location = golf_py.Location.translation(1, 0, 0)
+    expect_error(golf_py.RefreshRequiredError, lambda: again.validate(loaded_before, loaded_after), "moves")
+    edited_before, edited_after = pickle.loads(pickle.dumps((before, after)))
+    edited_after.placements[2].target.cut(golf_py.Part.cuboid(1, 1, 40))
+    expect_error(golf_py.RefreshRequiredError, lambda: again.validate(edited_before, edited_after), "edited")
+    # An edit followed by an unchanged save is still an edit.
+    resaved_before, resaved_after = pickle.loads(pickle.dumps((edited_before, edited_after)))
+    expect_error(golf_py.RefreshRequiredError, lambda: again.validate(resaved_before, resaved_after), "edited")
+    removed_before, removed_after = pickle.loads(pickle.dumps((before, after)))
+    removed_before.remove(1)
+    expect_error(golf_py.RefreshRequiredError, lambda: again.validate(removed_before, removed_after), "removes")
+
+    # Detail of a row from another comparison is refused before any work.
+    other = before.compare_parts(after)
+    expect_error(
+        golf_py.InvalidArgumentError,
+        lambda: matches.report(before, after, [other.placements()[0]]),
+        "another comparison",
+    )
+    expect_error(golf_py.RefreshRequiredError, lambda: matches.report(edited_before, edited_after))
+
+
+compare_parts_results_pickle_and_check_their_inputs()
+
+
+def import_evidence_from_a_step_import():
+    part = golf_py.Part.cuboid(4, 5, 6)
+    assembly = golf_py.Assembly("one")
+    assembly.place(part, "block")
+    imported = golf_py.import_step(golf_py.export_step(assembly))
+    evidence = imported.evidence()
+    assert evidence.complete and evidence.faces_skipped == 0
+    assert evidence.warnings == imported.warnings()
+    other = golf_py.import_step(golf_py.export_step(assembly))
+    matches = imported.assembly.compare_parts(other.assembly, before_import=imported, after_import=evidence)
+    assert matches.before_import == evidence == matches.after_import
+    expect_error(TypeError, lambda: imported.assembly.compare_parts(other.assembly, before_import=object()))
+
+
+import_evidence_from_a_step_import()
+
+
+def placement_detail_matches_entities_and_material():
+    # A moved shaft: every face matches at the chosen fit and no material changes.
+    before, after = comparison_pair(offset=5.0)
+    matches = before.compare_parts(after)
+    (shaft,) = [row for row in matches.placements() if "moved" in row.statuses]
+    ((old, new, entities),) = shaft.compare_entities(before, after)
+    assert (old, new) == (shaft.before[0], shaft.after[0])
+    old_part = before.resolve_occurrence(old).part
+    new_part = after.resolve_occurrence(new).part
+    new_faces = {face.stable_id() for face in new_part.faces()}
+    for face in old_part.faces():
+        (found,) = entities.forward_faces(face)
+        assert found.stable_id() in new_faces
+    delta = shaft.diff(before, after, method="exact")
+    assert isinstance(delta, golf_py.MaterialDiff)
+    assert abs(delta.totals.added()) < 1e-6 and abs(delta.totals.removed()) < 1e-6
+    assert abs(delta.totals.common() - 270.0) < 1e-6 and delta.method == "exact"
+    assert len(delta.common) == 1 and delta.removed == [] and delta.unmaterialised == 0
+    (region,) = delta.regions
+    assert region.role == "common" and region.unattributed == 0
+    sides = {(source.side, source.member) for face in region.faces for source in face.sources}
+    assert sides == {("before", 0), ("after", 0)}
+    old_ids = {face.stable_id() for face in old_part.faces()}
+    assert all(
+        source.face.stable_id() in old_ids
+        for face in region.faces
+        for source in face.sources
+        if source.side == "before"
+    )
+    again = pickle.loads(pickle.dumps(delta))
+    assert again.totals.common() == delta.totals.common() and len(again.regions) == 1
+    assert again.regions[0].faces[0].sources[0].side == region.faces[0].sources[0].side
+
+    # A split confirmed by assignment: each piece's entities, and no material added or removed.
+    whole = golf_py.Part.cuboid(20, 20, 10)
+    half = golf_py.Part.cuboid(10, 20, 10)
+    one = golf_py.Assembly("one")
+    one.place(whole, "whole")
+    two = golf_py.Assembly("two")
+    two.place(half, "left", golf_py.Location.translation(-5, 0, 0))
+    two.place(half, "right", golf_py.Location.translation(5, 0, 0))
+    (old_ref,) = [placed.occurrence_ref for placed in one.iter_placed_parts()]
+    new_refs = [placed.occurrence_ref for placed in two.iter_placed_parts()]
+    split = golf_py.PartAssignments()
+    split.split_placement(old_ref, new_refs)
+    (group,) = [row for row in one.compare_parts(two, split, automatic=False).placements() if len(row.after) == 2]
+    pairs = group.compare_entities(one, two)
+    assert len(pairs) == 2 and {new for _, new, _ in pairs} == set(new_refs)
+    assert all(old == old_ref and found.complete() for old, _, found in pairs)
+    delta = group.diff(one, two)
+    assert abs(delta.totals.added()) < 1e-6 and abs(delta.totals.removed()) < 1e-6
+    assert abs(delta.totals.common() - 4000.0) < 1e-6
+    assert delta.overlap == (0.0, 0.0) or max(delta.overlap) < 1e-6
+    members = {source.member for face in delta.regions[0].faces for source in face.sources if source.side == "after"}
+    assert members == {0, 1}
+    restored = pickle.loads(pickle.dumps(delta))
+    for face in restored.regions[0].faces:
+        for source in face.sources:
+            assert source.occurrence_ref == (old_ref if source.side == "before" else new_refs[source.member])
+            owner = (one if source.side == "before" else two).resolve_occurrence(source.occurrence_ref)
+            assert source.face.resolve(owner.part)
+    mesh = group.diff(one, two, method="mesh", chord=0.02, angle=10)
+    assert mesh.method == "mesh" and mesh.chord == 0.02
+
+
+placement_detail_matches_entities_and_material()
+
+
+def group_hypotheses_name_only_their_supporting_placements():
+    # Two uses of one servo and one use of another, each remodelled as the same two pieces. The
+    # parts are centred, so each placement adds the offset to the parts' lower corners.
+    before = golf_py.Assembly("servos")
+    servo = golf_py.Part.cuboid(6, 6, 6)
+    taller = golf_py.Part.cuboid(6, 6, 6.2)
+    for x in (0, 50):
+        before.place(servo, None, golf_py.Location.translation(x + 3, 3, 3))
+    before.place(taller, None, golf_py.Location.translation(103, 3, 3.1))
+    after = golf_py.Assembly("servos")
+    case, horn = golf_py.Part.cylinder(2.8, 3), golf_py.Part.cylinder(2, 3)
+    for x in (0, 50, 100):
+        after.place(case, None, golf_py.Location.translation(x + 3, 3, 1.5))
+        after.place(horn, None, golf_py.Location.translation(x + 3, 3, 4.5))
+    old = [placed.occurrence_ref for placed in before.iter_placed_parts()]
+    new = [placed.occurrence_ref for placed in after.iter_placed_parts()]
+    matches = before.compare_parts(after)
+    assert matches.parts() == []
+    rows = [(row.kind, row.before, row.after) for row in matches.hypotheses()]
+    # Each hypothesis names the placements that support it, not every use of its parts.
+    assert rows == [
+        ("replacement", (old[0], old[1]), tuple(new[:4])),
+        ("replacement", (old[2],), tuple(new[4:])),
+    ]
+    saved = pickle.loads(pickle.dumps(matches))
+    assert [(row.kind, row.before, row.after) for row in saved.hypotheses()] == rows
+
+
+group_hypotheses_name_only_their_supporting_placements()
+
+
+def compare_parts_reads_its_inputs_once_and_within_limits():
+    # Two uses of each assembly at every level: 2**20 placed parts from 21 small definitions.
+    level = golf_py.Assembly("leaf")
+    level.place(golf_py.Part.cuboid(1, 1, 1))
+    for depth in range(20):
+        parent = golf_py.Assembly(f"level{depth}")
+        parent.place(level)
+        parent.place(level, None, golf_py.Location.translation(2**depth, 0, 0))
+        level = parent
+    expect_error(ValueError, lambda: level.compare_parts(comparison_pair()[1]), "occurrence limit")
+
+    # Import evidence is read before the assemblies, so what is compared and what a later check
+    # holds against are the same state, even where reading the evidence edits an input.
+    before, after = comparison_pair()
+
+    class MovesTheShaft:
+        is_complete = True
+        faces_skipped = 0
+
+        @property
+        def warnings(self):
+            before.placements[2].location = golf_py.Location.translation(5, 0, 0)
+            return []
+
+    matches = before.compare_parts(after, before_import=MovesTheShaft())
+    (shaft,) = [row for row in matches.placements() if "moved" in row.statuses]
+    assert abs(shaft.translation - 5.0) < 1e-9
+    matches.validate(before, after)
+
+
+compare_parts_reads_its_inputs_once_and_within_limits()
+
+
+def a_placement_assignment_covers_only_the_placements_it_names():
+    def motors():
+        motor = golf_py.Part.cuboid(8, 8, 12)
+        assembly = golf_py.Assembly("arm")
+        for i in range(6):
+            assembly.place(motor, f"motor{i}", golf_py.Location.translation(50 * i, 0, 0))
+        return assembly
+
+    before, after = motors(), motors()
+    old = [placed.occurrence_ref for placed in before.iter_placed_parts()]
+    new = [placed.occurrence_ref for placed in after.iter_placed_parts()]
+    elbow = golf_py.PartAssignments()
+    elbow.match_placements(old[2], new[2], local=golf_py.Location.translation(1, 0, 0))
+    for automatic in (True, False):
+        matches = before.compare_parts(after, elbow, automatic=automatic)
+        (named,) = [row for row in matches.placements() if row.assigned]
+        assert (named.before, named.after) == ((old[2],), (new[2],))
+        assert (named.part.before, named.part.after) == ((old[2],), (new[2],))
+        others = [row for row in matches.placements() if not row.assigned]
+        if automatic:
+            # The override changes nothing for the five motors it does not name.
+            assert [row.statuses for row in others] == [frozenset({"unchanged"})] * 5
+            assert {(row.before, row.after) for row in others} == {((old[i],), (new[i],)) for i in (0, 1, 3, 4, 5)}
+        else:
+            assert others == []
+            assert {ref for part in matches.parts() for ref in part.before} == {old[2]}
+
+
+a_placement_assignment_covers_only_the_placements_it_names()

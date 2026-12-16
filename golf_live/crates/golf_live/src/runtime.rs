@@ -186,6 +186,7 @@ pub(crate) fn test_assets(folder: &Path) {
             "components/viewer.js",
             "components/selection.js",
             "components/revisions.js",
+            "components/assembly-comparison.js",
         ])
     {
         fs::write(folder.join(name), name).expect("fixture runtime file");

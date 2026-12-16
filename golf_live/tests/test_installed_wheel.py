@@ -1099,7 +1099,7 @@ def reassemble(model, component):
     placement.target = component.part
     report = g.FeatureReport()
     report.add(component.features)
-    return type(model)(model.assembly, report)
+    return type(model)(model.assembly, report, model.evidence)
 
 
 def verify(model):
@@ -1894,6 +1894,7 @@ for preserve_ids in (False, True):
     expected_components = {
         "viewer.js",
         "revisions.js",
+        "assembly-comparison.js",
         "findings.js",
         "system-playback.js",
         "selection.js",

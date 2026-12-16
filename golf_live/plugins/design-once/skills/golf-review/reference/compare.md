@@ -21,20 +21,20 @@ identity and world movement.
   classes from the current environment. If a class rename breaks loading, use the matching source
   and runtime. With a compatible runtime, native inspection can still read the geometry.
 
-To show a difference between models or revisions, add a named analysis with
-`entry = "golf_live_worker.revisions:compare"`, ordered `inputs`, and
-`params = { order = ["before", "after"], labels = ["Accepted", "Working"] }`. The ordered inputs can
-contain more than two revisions; confirm their order with the user when unclear. `labels` is
-optional: without it, each stop is named by its input name. Use plain names, with no letter or
-number prefix. Run `golf analyse NAME` and show the renderer stage's slider; it shows actual catalog
-source models at stops. No page JavaScript is required. Each pair in the report's `revision_slider`
-has `skipped`: the regions golf could not draw as parts, which the slider leaves out but the totals
-keep. Report a nonzero `skipped` with the pair's findings. If an artifact view fails, its prepared
-still images show fixed revision stops, not the slider or changed regions. Run `golf page prepare`
-again and republish after the analysis to add these images.
+For whole assemblies use [assembly comparison](#assembly-identity-and-movement). For a series of
+aligned part revisions, add a named analysis with `entry = "golf_live_worker.revisions:compare"`,
+ordered `inputs`, and `params = { order = ["before", "after"], labels = ["Accepted", "Working"] }`.
+The ordered inputs can contain more than two revisions; confirm their order with the user when
+unclear. `labels` is optional: without it, each stop is named by its input name. Use plain names,
+with no letter or number prefix. Run `golf analyse NAME` and show the renderer stage's slider; it
+shows actual catalog source models at stops. No page JavaScript is required. Each pair in the
+report's `revision_slider` has `skipped`: the regions golf could not draw as parts, which the slider
+leaves out but the totals keep. Report a nonzero `skipped` with the pair's findings. If an artifact
+view fails, its prepared still images show fixed revision stops, not the slider or changed regions.
+Run `golf page prepare` again and republish after the analysis to add these images.
 
-For an assembly, verify that `part` in `params` names the intended placed part in each revision: one
-name for every revision, or a list with one name per revision in `order`. Use
+For a slider about a single component, verify that `part` in `params` names the intended placed part
+in each revision: one name for every revision, or a list with one name per revision in `order`. Use
 `revision_report(..., select=...)` when one name is not enough, after independently establishing the
 shared frame. Use separate overlays only to explain a specific finding, not instead of the slider.
 For such an overlay, calculate the difference in the part's frame, apply the selected occurrence's
@@ -200,6 +200,102 @@ extension past the original footprint. Inspect ambiguous alignment before identi
 hole or face. A reverse lookup can include several original faces after a merge. An uncertain lookup
 raises `IncompleteMatchError`. A confirmed absence gives an empty selection.
 
+## Select and show a change
+
+Choose the result that answers the question.
+
+| Question                                         | Use                                                                                                         |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Where did the original feature go after an edit? | Resolve its saved handles on the edited part. Check `edit.changes().continuations()` for splits and merges. |
+| What formed this cut or join?                    | Capture `tool_faces()` and `intersection_edges()` from the Boolean edit.                                    |
+| Which face corresponds across independent parts? | Use `matches.forward_faces(old_faces)` or `reverse_faces`. Keep all pieces.                                 |
+| How much material changed?                       | Use `before.diff(aligned_after)` for parts, or `pair.diff(a, b)` for selected assembly members.             |
+| Where is that change in the machine?             | Return `matches.report(a, b, details=[pair])` from the analysis.                                            |
+
+### Highlight a cut
+
+For a review variant, fork the target once and return the coloured part from its builder. The tool
+and target must use the same coordinates. The same pattern works with `fuse` and `intersect`.
+
+```python
+# src/cut_view.py
+from dataclasses import dataclass
+import golf_py as g
+
+
+@dataclass
+class CutFeatures:
+    walls: g.FaceList
+    rim: g.EdgeList
+    changes: g.Changes
+
+
+@dataclass
+class CutView:
+    part: g.Part
+    features: CutFeatures
+
+
+def build(before: g.Part, tool: g.Part) -> CutView:
+    part = before.fork()
+    edit = part.cut(tool)
+    walls = edit.tool_faces()
+    rim = edit.intersection_edges()
+    for face in walls:
+        part.set_face_colour(face, (1.0, 0.45, 0.1))
+    return CutView(part, CutFeatures(walls, rim, edit.changes()))
+```
+
+Show `part` on the stage. Measure a rim edge with `edge.length(part)`. Keep the tool-derived faces
+separate from other modified faces. A cut can trim a face without creating a new wall. Check
+`view.features.changes.unresolved()` before claiming complete tracking. Cosmetic threads can change
+without changing solid volume. Inspect `edit.threads_made()` and `edit.changes().dropped_threads()`
+when the question involves threads.
+
+### Align independent parts for a Boolean
+
+Check the fit against the intended datum, especially for symmetric parts. When the coordinates
+already agree, use the parts directly. Otherwise, after confirming the fit, transform a copy once.
+
+```python
+aligned = after.fork()
+aligned.move_by(matches.transform())  # after into before
+delta = before.diff(aligned)
+removed_mm3 = delta.totals().removed()
+```
+
+Use `delta.removed()` for the solids. For a mesh region call `region.part_with_sources()` once. Keep
+its `part()` together with its `sources()`. Source rows refer to `before` and `aligned`. For an
+exact region use `region.part()` for display. To relate an original face to the new definition,
+query the entity matches on the original inputs.
+
+### Trace an assembly region
+
+For a stage view alone, request the placement in `matches.report` directly. A separate `pair.diff`
+would repeat the Boolean. For numerical analysis or custom highlighting, the same fit is available
+through the placement. Here `a` and `b` are the two saved assemblies.
+
+```python
+# src/region_faces.py
+def region_faces(pair, a, b):
+    delta = pair.diff(a, b)
+    for region in delta.regions:
+        if region.error:
+            raise ValueError(region.error)
+        for item in region.faces:
+            area = item.face.area(delta.part)
+            for source in item.sources:
+                assembly = a if source.side == "before" else b
+                use = assembly.resolve_occurrence(source.occurrence_ref)
+                yield region.role, area, source, source.face.area(use.part)
+```
+
+The two areas describe the generated face and the whole source face. Several sources can contribute
+to one face. Never sum the generated area once per source. Check `unattributed` and
+`unattributed_reasons` on each region for missing evidence. To find corresponding entities without a
+Boolean, iterate `for old_ref, new_ref, mapping in pair.compare_entities(a, b)` and query the
+mapping with handles from the selected definitions.
+
 ## What changed
 
 - For changed regions, check sections and hole axes in both revisions before naming a feature; added
@@ -227,8 +323,77 @@ raises `IncompleteMatchError`. A confirmed absence gives an empty selection.
 
 ## Assembly identity and movement
 
-After the initial stage, `golf compare-assemblies OLD NEW` takes two STEP files, not saved golf
-version numbers, and compares their definitions and occurrences without changing the current
+Use the assemblies saved by each builder. Keep repeated parts shared. For a STEP builder, keep
+`imported.evidence()` beside `imported.assembly` in the returned dataclass, as in
+[the scaffold](../../golf-cad/reference/workflow.md). For older builders, add this field and rebuild
+to retain warnings. A warning can mean a missing placement even if no faces were skipped.
+
+```toml
+[tool.golf.analyses.arm-change]
+entry = "arm_change:analyse"
+inputs = { before = "old-arm", after = "new-arm" }
+```
+
+```python
+# src/arm_change.py
+def analyse(before, after, show_housing=False):
+    a, b = before.assembly, after.assembly
+    matches = a.compare_parts(
+        b, before_import=before.evidence, after_import=after.evidence
+    )
+    details = []
+    if show_housing:
+        for pair in matches.placements():
+            if len(pair.before) == len(pair.after) == 1 and pair.local is not None:
+                use = a.resolve_occurrence(pair.before[0])
+                if use.part.name() == "Housing":
+                    details.append(pair)
+    return matches.report(a, b, details=details)
+```
+
+1. Run `golf analyse arm-change`. Inspect the overview, import warnings, issues and work counts.
+   Read `matches.parts()` for definitions, `matches.placements()` for uses. One motor used six times
+   can move six different ways. A moved part can also change shape. A search limit or incomplete
+   import leaves open questions about additions and removals.
+2. Check the frame. Both assemblies start in the same world coordinates. If the origin changed,
+   supply `frame=` mapping after into before or `anchor=(old_ref, new_ref)` for one stationary pair.
+   Use a known local fit for a symmetric anchor. Joint motion still counts as movement.
+3. Inspect likely groups with `matches.hypotheses()`. Complementary face coverage supports a split.
+   Spatial overlap alone can also indicate a remodel. Confirm the exact members before computing a
+   grouped difference. Supply known decisions **before** the search on every rerun.
+
+```python
+import golf_py as g
+
+claims = g.PartAssignments()
+claims.split_placement(housing_ref, [left_ref, right_ref])
+claims.match_parts(old_motor, new_motor, local=g.Location.IDENTITY)
+matches = a.compare_parts(b, claims, before_import=before.evidence, after_import=after.evidence)
+```
+
+Use references from the loaded assemblies. Specify identity only when the definition frames already
+agree. For just the declared relationships pass `automatic=False`. With automatic matching on,
+assigning one placement leaves its other instances available. See
+[the API](../../golf-cad/reference/api.md#assembly-comparison).
+
+4. Select the placements that answer the question. For the example, use the actual housing name and
+   run `golf analyse arm-change --param show_housing=true`. Show the stage in both contexts.
+   **Overview** outlines potential groups in purple. Select one to inspect its members. Switch
+   between the two assembly names (or **Before** and **After**) to compare positions. **Details**
+   shows removed, common and added material for the placements you requested. Hiding a source also
+   hides its difference. Choose **Off** to return control to the revision slider.
+
+   An overview with no requested details runs no Booleans. The default `method="auto"` tries an
+   exact partition, then mesh on failure. Pass `method="exact"` to require exact results or
+   `method="mesh", chord=0.02` to request a mesh directly with a 0.02 mm chord. Report the actual
+   deviation and any skipped or failed regions. A missing detail does not imply zero change. A clean
+   split can have zero volume change. If either model changes, rerun the analysis before
+   interpreting the display.
+
+### File-only comparison
+
+For the standalone file report, `golf compare-assemblies OLD NEW` takes two STEP files, not saved
+golf version numbers, and compares their definitions and occurrences without changing the current
 candidate. A definition is a part; an occurrence places it. Keep the original files and provenance.
 Names, boxes and IDs alone cannot identify repeated parts. The CLI report uses lowercase hex strings
 for snapshot `sha256`; the raw Python API `golf_py.compare_assemblies_json` returns a JSON string

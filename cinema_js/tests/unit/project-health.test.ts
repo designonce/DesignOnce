@@ -29,6 +29,10 @@ const source = (
   .replace(
     /from '\.\/revisions.js'/,
     `from '${new URL('../../examples/components/revisions.js', import.meta.url).href}'`,
+  )
+  .replace(
+    /from '\.\/assembly-comparison.js'/,
+    `from '${new URL('../../examples/components/assembly-comparison.js', import.meta.url).href}'`,
   );
 const { openProjectViewer } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`

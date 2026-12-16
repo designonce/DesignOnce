@@ -43,13 +43,14 @@ For a modifier and its input, follow the saved feature handles with `resolve(par
 matching. To find corresponding entities in independent STEP parts, use `compare_entities`. See
 [how to choose and run each comparison](reference/compare.md#choose-how-to-find-a-feature).
 
-After the initial stage, for two **STEP assembly files**, establish identity and placement with
-`golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement
-separately. For saved golf versions, establish identity and shared coordinates from their saved
-scripts/parts instead; `compare-assemblies` does not accept version numbers. Only after a shared
-frame is established, publish a revision report using the built-in entry
-`golf_live_worker.revisions:compare` and show the diff on the renderer stage's slider. Order changed
-regions by size. Read import warnings and report incomplete evidence. Then scale to the request:
+After showing both assemblies, use
+[compare_parts](reference/compare.md#assembly-identity-and-movement) on the saved assemblies. Supply
+known pairs and transforms up front. Inspect movement separately from changes in shape. Use
+`matches.report` to show selected details on the stage. For a specific face or edge, follow
+[the edit result or the source occurrence](reference/compare.md#select-and-show-a-change). For a
+series of aligned part revisions use `golf_live_worker.revisions:compare` and show its slider. Order
+changed regions by size. Read import warnings and report incomplete evidence. Then scale to the
+request:
 
 | Request                                     | Next checks                                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

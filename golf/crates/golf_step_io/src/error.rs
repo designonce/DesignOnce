@@ -112,6 +112,9 @@ pub enum Problem {
         /// The entity's name, as [`Entity::name`](golf_step::Entity::name) gives it.
         name: String,
     },
+    /// A void faced out of the cavity even after applying the shell's orientation.
+    #[error("reversed an outward-facing void shell to enclose the cavity")]
+    ReversedVoid,
     /// A faceted face with more than one bound.
     #[error("a faceted face with holes isn't supported")]
     FacetedHoles,

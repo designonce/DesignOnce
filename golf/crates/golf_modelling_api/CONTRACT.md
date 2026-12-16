@@ -1217,3 +1217,20 @@ attribution. Repeated materialisations have distinct histories.
   Measuring curves and surfaces requires no body meshes.
 - `trusted_solid` asserts that the input is closed, outward and correctly nested. Other inputs can
   report an unchecked signed boundary integral.
+
+## Assembly detail
+
+`compare_member_entities` takes members in one frame and uses the relative transform for each pair.
+Each lookup uses the original part's handles within the selected owners. An empty selection is an
+error. No new alignment search runs.
+
+`material_diff` unites the selected solids on each side, including overlaps within a member.
+Removed, added and common regions use one part in the supplied frame. Volumes refer to the united
+solids. A failed union fails the detail. A failed exact partition can fall back to mesh for the
+whole partition. Report the method, deviation, volume balance and any skipped regions. Numerical
+totals include regions that could not be packed. Source faces, where known, refer to a side and
+member of the input, so repeated placements remain distinguishable. Python exposes the corresponding
+source occurrence through `source.occurrence_ref`. Resolve it on the assembly named by `source.side`
+and read `source.face` on that definition. The source retains no part. Placement differences and
+report details use the same method, chord and angle options as `Part.diff`. A report shares one
+result across equivalent uses and both views.

@@ -240,7 +240,11 @@ impl<'a, 'b> BodyBuilder<'a, 'b> {
     /// Adds shells, each a `CLOSED_SHELL`, an `OPEN_SHELL` or an oriented one, of the kind given.
     /// Every face's surface is read first, so that each edge is split at the poles of the faces
     /// that use it. Fails where finding the faces to collapse needs more than the search limit.
-    pub fn add_shells(&mut self, shells: &[(Id, ShellKind)]) -> Result<(), Problem> {
+    pub fn add_shells(
+        &mut self,
+        shells: &[(Id, ShellKind)],
+        reverse: &HashSet<Id>,
+    ) -> Result<(), Problem> {
         let uses = edge_uses(&self.geometry, shells);
         self.slivers = crate::slivers::find(&self.geometry, shells, &uses, self.sliver_tolerance)?;
         for &(face, width) in &self.slivers.faces {
@@ -275,7 +279,7 @@ impl<'a, 'b> BodyBuilder<'a, 'b> {
                 let faces = faces
                     .into_iter()
                     .filter(|face| !collapsed.contains(face))
-                    .map(|face| self.read_face(face, flip))
+                    .map(|face| self.read_face(face, flip != reverse.contains(&id)))
                     .collect::<Vec<_>>();
                 Ok((id, faces))
             })

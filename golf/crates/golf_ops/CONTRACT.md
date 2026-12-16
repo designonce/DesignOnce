@@ -502,6 +502,14 @@
   in the candidate frame.
 - `classify_at` verifies one supplied rigid frame with the same mapping classifier, including
   edge-free geometry. It reports incomplete classification and does not establish frame uniqueness.
+- `PoseMatcher::fit` finds the best rigid pose of one part on another from lines, circles and
+  ellipses, or every curve with `include_freeform`. Faces are not classified, so its
+  `SparseCoverage` counts vertices and whole edges only, and lists unmatched vertices; it is never a
+  full correspondence. `PoseOutcome` separates a checked pose, `NoFit` after a finished search and
+  `Incomplete` when a limit or an unchecked record stopped it. Poses that score the same as the
+  first are returned in `equivalent`; `underconstrained` reports a free turn. `MatchWork` counts the
+  work. `PoseMatcher::check_at` matches vertices and whole analytic edges at a supplied pose, with
+  no search and no face classification.
 - `PartCandidateIndex` nominates parts from shared invariant curve descriptions, ranks them by
   inverse-frequency support and reports bounded traversal. A nomination is not equivalence.
 - `reuse_signature` nominates exact structural copies. `exact_reuse` confirms supported numeric

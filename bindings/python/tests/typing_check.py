@@ -4,6 +4,7 @@
 """Calls a type checker must accept with golf_py.pyi: one value, a list and a selection where several
 are taken, and a selection used as a sequence. Checked by this target's `[typecheck]`."""
 
+from golf_py import Assembly, ImportEvidence, MaterialDiff, PartAssignments, PartMatches
 from golf_py import FeatureReport, FeatureStatus
 from golf_py import EdgeList, EntityMatches, FaceList, Location, MatchIssue, Part, Plane, UnmatchedEntities, VertexList
 
@@ -57,3 +58,26 @@ summary = (
 codes = [
     (issue.code(), issue.side(), issue.message(), issue.faces(), issue.edges(), issue.vertices()) for issue in issues
 ]
+
+
+before, after = Assembly(), Assembly()
+before.place(part)
+after.place(other)
+claims = PartAssignments()
+claims.match_parts(part, other, local=Location.IDENTITY)
+comparison: PartMatches = before.compare_parts(after, claims, automatic=False, before_import=ImportEvidence())
+for placement in comparison.placements():
+    if placement.before and placement.after:
+        delta: MaterialDiff = placement.diff(before, after, method="auto", chord=0.02, angle=15)
+        for region in delta.regions:
+            for face in region.faces:
+                for origin in face.sources:
+                    owner = before if origin.side == "before" else after
+                    origin.face.resolve(owner.resolve_occurrence(origin.occurrence_ref).part)
+        changed = [body.stable_id() for body in delta.added]
+        new_volume: float = delta.totals.added()
+        for old_ref, new_ref, correspondence in placement.compare_entities(before, after):
+            old_part = before.resolve_occurrence(old_ref).part
+            new_part = after.resolve_occurrence(new_ref).part
+            new_faces: FaceList = correspondence.forward_faces(old_part.faces())
+comparison.report(before, after, details=comparison.placements())

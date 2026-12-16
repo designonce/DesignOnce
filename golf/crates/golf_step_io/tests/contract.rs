@@ -677,6 +677,27 @@ fn a_void_is_written_facing_away_from_it_turned_by_its_oriented_shell_as_occt_wr
     assert!((volume - 936.).abs() <= 1e-9 * 936.);
 }
 
+#[test]
+fn an_outward_void_is_reoriented_and_reported() {
+    let mut text = write(&one_part(box_with_void()), &WriteOptions::default()).expect("box writes");
+    let start = text.find("ORIENTED_CLOSED_SHELL").expect("void");
+    let flag = start + text[start..].find(".F.").expect("shell sense");
+    text.replace_range(flag..flag + 3, ".T.");
+    let result = read(text.as_bytes(), &ReadOptions::default()).expect("box reads");
+    assert_eq!(result.report.voids_reversed, 1);
+    assert!(matches!(
+        result.warnings.as_slice(),
+        [ReadWarning {
+            problem: Problem::ReversedVoid,
+            ..
+        }]
+    ));
+    let (_, part) = result.assembly.parts().next().expect("box");
+    assert!(part.validate().is_empty());
+    assert_eq!(kinds(part), [ShellKind::Outer, ShellKind::Void]);
+    assert!((part.mass_properties().expect("box measures").volume - 936.).abs() < 1e-6);
+}
+
 /// The kinds of the part's shells, in key order.
 fn kinds(part: &golf_core::part::Part) -> Vec<ShellKind> {
     part.shells()

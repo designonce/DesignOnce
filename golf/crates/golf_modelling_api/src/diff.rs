@@ -307,21 +307,10 @@ fn exact(a: &Part, b: &Part, chord: f64, angle: f64) -> Result<Diff> {
             .and_then(|(part, _, _)| Part::from_part(part))
         })
     };
-    let results = [
-        (
-            "a.cut(b)",
-            query("a.cut(b)", a, b, golf_ops::BooleanOp::Cut),
-        ),
-        (
-            "b.cut(a)",
-            query("b.cut(a)", b, a, golf_ops::BooleanOp::Cut),
-        ),
-        (
-            "a.intersect(b)",
-            query("a.intersect(b)", a, b, golf_ops::BooleanOp::Common),
-        ),
-    ];
-    let [removed, added, common] = results.map(|(what, result)| {
+    // A single failure sends the entire partition to the fallback. Avoid tracing the
+    // other intersections when their results would have to be discarded.
+    let checked = |what: &'static str, left: &Part, right: &Part, op| {
+        let result = query(what, left, right, op);
         let part = result.map_err(|e| failed(format!("{what}: {}", e.message)))?;
         match part.validate().first() {
             Some(issue) => Err(failed(format!(
@@ -330,8 +319,10 @@ fn exact(a: &Part, b: &Part, chord: f64, angle: f64) -> Result<Diff> {
             ))),
             None => Ok((what, part)),
         }
-    });
-    let [removed, added, common] = [removed?, added?, common?];
+    };
+    let removed = checked("a.cut(b)", a, b, golf_ops::BooleanOp::Cut)?;
+    let added = checked("b.cut(a)", b, a, golf_ops::BooleanOp::Cut)?;
+    let common = checked("a.intersect(b)", a, b, golf_ops::BooleanOp::Common)?;
     volumes_add_up(a, b, [&removed.1, &added.1, &common.1], chord, angle)?;
     let regions = |(what, part): &(&str, Part)| -> Result<Vec<DiffRegion>> {
         let mut regions = caught(what, || part.solids())?
@@ -1429,6 +1420,11 @@ impl DiffRegion {
                 Some(error.to_string()),
             ),
         }
+    }
+
+    /// Whether the region is a solid of the exact Booleans, rather than a mesh.
+    pub(crate) fn is_exact(&self) -> bool {
+        self.solid.is_some()
     }
 
     /// The exact solid, or a mesh part with one face per source surface.

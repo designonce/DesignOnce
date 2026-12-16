@@ -108,6 +108,12 @@ export async function init(page) {
   await page.route('**/components/revisions.js', async (route) =>
     route.fulfill({ contentType: 'text/javascript', body: await served(route, '/revisions.js') }),
   );
+  await page.route('**/components/assembly-comparison.js', async (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: await served(route, '/assembly-comparison.js'),
+    }),
+  );
   await page.route('**/state', async (route) =>
     route.fulfill({ json: await page.evaluate(() => window.__followState) }),
   );
@@ -386,6 +392,8 @@ export async function run(page) {
   );
   // The user opens the list; the page keeps that choice for later runs.
   await page.locator('.golf-run-card-targets > summary').click();
+  // The browser dispatches toggle in a later task, after the list has opened.
+  await page.waitForFunction(() => localStorage.getItem('golf-live-run-targets') === 'open');
   const placed = await page.evaluate(() => {
     const box = (selector) => document.querySelector(selector).getBoundingClientRect();
     return {

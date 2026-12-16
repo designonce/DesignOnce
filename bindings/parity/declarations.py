@@ -30,6 +30,20 @@ PYTHON_ONLY_FUNCTIONS = {
     "recorded_parts",
 }
 PYTHON_ONLY_CLASSES = {
+    # Python compares authored assemblies. Cinema reads the resulting report and overlays.
+    "ComparisonFrame",
+    "GroupHypothesis",
+    "ImportEvidence",
+    "MaterialDiff",
+    "MaterialFace",
+    "MaterialRegion",
+    "PartAssignments",
+    "PartMatch",
+    "PartMatchOptions",
+    "PartMatches",
+    "PlacementMatch",
+    "SourceFace",
+    "Unmatched",
     "Placement",
     "OccurrenceRef",  # JavaScript exposes a structured-cloneable interface.
     "GolfError",
@@ -78,10 +92,20 @@ PYTHON_ONLY_CLASSES = {
 # Members golf_bind marks `python_only`.
 PYTHON_ONLY_MEMBERS = {
     # JavaScript reads assemblies but does not author or edit placements.
-    "Assembly": {"name", "new", "placements", "place", "remove", "reorder", "fork", "iter_unique_parts"},
+    "Assembly": {
+        "name",
+        "new",
+        "placements",
+        "place",
+        "remove",
+        "reorder",
+        "fork",
+        "iter_unique_parts",
+        "compare_parts",
+    },
     "PlacedPart": {"path", "placed"},
     "Run": {"render", "render_with_features"},
-    "StepImport": {"assembly"},
+    "StepImport": {"assembly", "evidence"},
     "TransferImport": {"assembly"},
 }
 JS_CLASS_MEMBERS = {

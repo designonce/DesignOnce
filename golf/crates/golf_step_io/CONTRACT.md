@@ -9,11 +9,15 @@
 - `read` builds a part for each solid at level 0: vertices, edges with their curves, faces with
   their loops, from solids and shells given simply or as complex instances. A solid's voids are
   `Void` shells and its outer shell `Outer`. A surface model's shells are `Outer`, but where all are
-  closed, each is a void where an odd number of the others hold a point inside one of its faces.
-  Closed shells become bodies. Each open shell, and each shell of a solid whose shells are not all
-  closed, becomes a sheet for each set of its faces that join through edges they share. Wireframe
-  models are not read. Each face's domain fits its pcurves and leaves out its seams when the part's
-  batch installs it, after the gaps between edges and their faces have raised the edges' tolerances.
+  closed, each is a void where an odd number of the others hold a point inside one of its faces. For
+  a complete solid with voids, a void that faces out of its cavity after applying the STEP
+  orientation is reversed only if the corrected solid validates. Each such correction gives a
+  `ReversedVoid` warning and increments `ReadReport.voids_reversed`. These repairs keep every face.
+  An undecidable orientation is left alone. Closed shells become bodies. Each open shell, and each
+  shell of a solid whose shells are not all closed, becomes a sheet for each set of its faces that
+  join through edges they share. Wireframe models are not read. Each face's domain fits its pcurves
+  and leaves out its seams when the part's batch installs it, after the gaps between edges and their
+  faces have raised the edges' tolerances.
 - A seam, an edge a face's loops use once each way, is inside the face. Where the loops turn right,
   against the face's normal, at every corner where they run into or out of a seam, they run the
   wrong way round: the face takes them reversed, as the part of its surface they bound with the seam

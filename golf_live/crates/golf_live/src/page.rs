@@ -2433,6 +2433,7 @@ mod tests {
                 "components/viewer.js",
                 "components/selection.js",
                 "components/revisions.js",
+                "components/assembly-comparison.js",
                 "state.json",
             ] {
                 assert!(

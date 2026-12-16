@@ -681,6 +681,7 @@ impl<'a> Install<'a> {
             "components/viewer.js",
             "components/selection.js",
             "components/revisions.js",
+            "components/assembly-comparison.js",
         ] {
             let bytes = fs::read(runtime.join(name))?;
             if sources.contains_key(name) {
@@ -1757,6 +1758,11 @@ mod tests {
         .expect("viewer.js");
         fs::write(runtime.join("components/selection.js"), "selection.js").expect("selection.js");
         fs::write(runtime.join("components/revisions.js"), "revisions.js").expect("revisions.js");
+        fs::write(
+            runtime.join("components/assembly-comparison.js"),
+            "assembly-comparison.js",
+        )
+        .expect("assembly-comparison.js");
         for name in [
             "cinema.js",
             "golf-feed.js",

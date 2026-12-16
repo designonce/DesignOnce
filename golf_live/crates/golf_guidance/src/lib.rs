@@ -124,6 +124,7 @@ pub const SKILLS: [Skill; 1] = [Skill {
         "style.css",
         "components/viewer.js",
         "components/revisions.js",
+        "components/assembly-comparison.js",
         "components/findings.js",
         "components/system-playback.js",
         "components/selection.js",

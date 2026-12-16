@@ -193,6 +193,37 @@ fn report_lock(folder: &Path) -> io::Result<super::ReadLock> {
     super::ReadLock::open(folder)
 }
 
+// An assembly overlay may show either input in either context. Both sources must
+// still identify the same catalog entries, even when their geometry is identical.
+fn check_comparison(
+    summary: Option<&Value>,
+    provenance: &Inputs,
+    sources: &BTreeMap<String, PathBuf>,
+    root: &Path,
+) -> io::Result<bool> {
+    let Some(comparison) = summary.and_then(|value| value.get("assembly_comparison")) else {
+        return Ok(false);
+    };
+    if comparison["schema"] != 1 {
+        return Err(io::Error::other("Unsupported assembly comparison"));
+    }
+    for side in ["before", "after"] {
+        let source = &comparison[side];
+        let invalid = || io::Error::other(format!("Invalid assembly comparison {side} source"));
+        let input = source["input"].as_str().ok_or_else(invalid)?;
+        let artifact = source["artifact"].as_str().ok_or_else(invalid)?;
+        let digest = source["fingerprint"].as_str().ok_or_else(invalid)?;
+        let expected = provenance.input_paths.get(input).ok_or_else(invalid)?;
+        if provenance.inputs.get(input).map(String::as_str) != Some(digest)
+            || root.join(expected).canonicalize().ok().as_ref()
+                != Some(sources.get(artifact).ok_or_else(invalid)?)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(true)
+}
+
 fn validate_revision_sources(
     summary: Option<&mut Value>,
     provenance: &Inputs,
@@ -290,6 +321,7 @@ fn read(
     )?)?)?);
     let provenance = published.provenance;
     result.inputs = provenance.inputs.clone();
+    let comparison = check_comparison(result.summary.as_ref(), &provenance, sources, root)?;
     validate_revision_sources(result.summary.as_mut(), &provenance, sources, root)?;
     result.command.get_or_insert(provenance.command);
     for (role, digest) in &provenance.inputs {
@@ -320,6 +352,9 @@ fn read(
         if !matches {
             result.stale_inputs.push(role.clone());
         }
+    }
+    if comparison && (result.status != "complete" || !result.stale_inputs.is_empty()) {
+        return Ok(result);
     }
     if result.status != "failed" {
         for (name, overlay) in published.overlays {
@@ -359,6 +394,44 @@ fn read(
 
 #[cfg(test)]
 mod revision_tests {
+    #[test]
+    fn a_comparison_binds_both_inputs_even_with_identical_fingerprints() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mut sources = BTreeMap::new();
+        for name in ["old", "new"] {
+            let path = root.join(name);
+            fs::create_dir(&path)?;
+            sources.insert(name.to_owned(), path.canonicalize()?);
+        }
+        let provenance = Inputs {
+            inputs: BTreeMap::from([("a".into(), "hash".into()), ("b".into(), "hash".into())]),
+            input_paths: BTreeMap::from([("a".into(), "old".into()), ("b".into(), "new".into())]),
+            command: String::new(),
+        };
+        let summary = json!({"assembly_comparison": {
+            "schema": 1,
+            "before": {"input":"a", "artifact":"old", "fingerprint":"hash"},
+            "after": {"input":"b", "artifact":"new", "fingerprint":"hash"}
+        }});
+        assert!(check_comparison(
+            Some(&summary),
+            &provenance,
+            &sources,
+            root
+        )?);
+        for side in ["before", "after"] {
+            for field in ["artifact", "fingerprint", "input"] {
+                let mut bad = summary.clone();
+                bad["assembly_comparison"][side][field] = json!("missing");
+                assert!(check_comparison(Some(&bad), &provenance, &sources, root).is_err());
+            }
+        }
+        sources.insert("new".into(), sources["old"].clone());
+        assert!(check_comparison(Some(&summary), &provenance, &sources, root).is_err());
+        Ok(())
+    }
+
     use serde_json::json;
 
     use super::*;

@@ -22,6 +22,7 @@ from .artifact import _locked, _replace, save_model
 class Overlay:
     geometry: golf_py.Part | golf_py.Assembly
     model: str | None = None
+    chord: float = 0.1
 
 
 @dataclass
@@ -29,6 +30,16 @@ class Report:
     summary: object
     overlays: dict[str, Overlay] = field(default_factory=dict)
     private: object = None
+
+
+def _check_comparison(comparison, inputs):
+    if not isinstance(comparison, dict) or comparison.get("schema") != 1:
+        raise ValueError("Unsupported assembly comparison")
+    for side in ("before", "after"):
+        source = comparison.get(side) or {}
+        role = source.get("input")
+        if role not in inputs or inputs[role] != source.get("fingerprint") or not source.get("artifact"):
+            raise ValueError(f"Assembly comparison does not identify its {side} input")
 
 
 def _json(value):
@@ -149,6 +160,8 @@ class Publication:
         report = value if isinstance(value, Report) else Report(value)
         summary = _json(report.summary)
         inputs = self.provenance["inputs"]
+        if isinstance(report.summary, dict) and "assembly_comparison" in report.summary:
+            _check_comparison(report.summary["assembly_comparison"], inputs)
         generations = self.folder / "generations"
         generations.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=generations, prefix=f".work-{self.token}-") as scratch:
@@ -169,7 +182,7 @@ class Publication:
                     assembly = golf_py.Assembly(name)
                     assembly.place(geometry)
                     geometry = assembly
-                data = golf_py.export_transfer(geometry)
+                data = golf_py.export_transfer(geometry, chord=overlay.chord)
                 golf_py.import_transfer(data)
                 filename = f"overlay-{index}.golf-transfer"
                 (staged / filename).write_bytes(data)
@@ -216,14 +229,20 @@ def read_report(folder, current_inputs):
         generation = folder / "generations" / published["id"]
         provenance = published["provenance"]
         stale = {name for name, digest in provenance["inputs"].items() if current_inputs.get(name) != digest}
+        summary = json.loads((generation / "report.json").read_bytes())
+        comparison = isinstance(summary, dict) and "assembly_comparison" in summary
+        visible = result["status"] != "failed"
+        if comparison:
+            _check_comparison(summary["assembly_comparison"], provenance["inputs"])
+            visible = result["status"] == "complete" and not stale
         result.update(
-            summary=json.loads((generation / "report.json").read_bytes()),
+            summary=summary,
             stale_inputs=sorted(stale),
             command=provenance["command"],
             overlays={
                 name: {"model": overlay["model"], "geometry": (generation / overlay["file"]).read_bytes()}
                 for name, overlay in published["overlays"].items()
-                if overlay["model"] not in stale and result["status"] != "failed"
+                if visible and overlay["model"] not in stale
             },
         )
         return result
