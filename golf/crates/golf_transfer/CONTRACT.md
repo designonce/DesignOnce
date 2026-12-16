@@ -19,16 +19,32 @@
   increasing range and its tolerance. `IdMap::marks` gives the rebuilt marks of each mark id, and a
   restored pickle gives each mark the identity it was saved with. With `Options::meshes`, each mark
   also has a line through points at that tolerance, in the face's frame as an edge line is.
+- A part's `threads`, its tenth field, has a row for each thread the part records on a cylinder and
+  does not model: its id (its key), its faces, its spec (a listed designation, or the ISO form's
+  diameter, pitch, starts, hand and class, each with any allowance), its side, its frame in the
+  part's frame, the cylinder's radius, its band along the frame's z with whether each end follows
+  the cylinder's end, how each end was asked to end, and its phase. Reading rebuilds the kernel's
+  thread from these, gives it those faces, and `IdMap::threads` gives the rebuilt thread of each id;
+  a restored pickle gives each thread the identity it was saved with. For viewers, which have no
+  thread tables, the row also has the designation with its class, the hand, starts and pitch, the
+  band where it is now (an end that follows the cylinder at the end of its faces along the axis),
+  and the major and minor diameters on its side. Reading does not use them.
+- After `threads`, a part's `face_notes` has a row for each text the file the part was read from
+  gave about some of its faces: its id (its key), its faces, its kind (`callout` or `name`) and its
+  text; `IdMap::face_notes` gives the rebuilt note of each id, and a restored pickle gives each note
+  the identity it was saved with. `program`, the last field, is the program that wrote that file, or
+  null. A note on no face, or on a face outside the part's shells, is
+  `RecordError::FaceNoteOutsideShells`.
 - A part's sketches and chains are not in a transfer file, which shows bodies. A saved pickle keeps
   them in its private snapshot (`PartGeometrySnapshot::profiles`), each with its key, plane and
   curves; `to_part_with_slots` restores them with the keys and identities they were saved with, and
   `IdMap::profiles` maps each saved key to its restored one.
 - `Model::read_assembly` and `Part::to_part` rebuild parts with the same geometry, topology,
-  tolerances, colours and marks, check them with `Part::validate` (and `Part::validate_marks` where
-  they have marks), and give an `IdMap` from each file id to all rebuilt keys. A curve or surface
-  has its own depth; a curve on a surface keeps the depth the file gives it. `to_part` returns an
-  owned part. Leaves rebuilt by `read_assembly` share each part that the file lists once. Two
-  records with one id are an error.
+  tolerances, colours, marks and threads, check them with `Part::validate` (and
+  `Part::validate_marks` where they have marks), and give an `IdMap` from each file id to all
+  rebuilt keys. A curve or surface has its own depth; a curve on a surface keeps the depth the file
+  gives it. `to_part` returns an owned part. Leaves rebuilt by `read_assembly` share each part that
+  the file lists once. Two records with one id are an error.
 - `PartChange::between(before, after)` gives the records of `before` that `after`, a later edit of
   the same part, does not have, and the records `after` adds. A replacement geometry record has a
   new key, so it is removed under its old id and added under its new one. References from added
@@ -42,6 +58,11 @@
   as the earlier steps left it. Both ask for the full model.
 - A change has a `marks` row for each face whose marks it changes, by id for an existing face, with
   all the face's marks; a row with no marks clears them. A removed face's marks go with it.
+- A change has a `threads` row for each thread it adds or changes, with all its fields, a face that
+  is not new by id; the row replaces the thread with its id. `Removed::threads` lists the ids of the
+  threads it removes. A thread whose face the changed part does not hold is
+  `ChangeError::ThreadsMissingFace`. Face notes change the same way, with `Removed::face_notes` and
+  `ChangeError::FaceNotesMissingFace`; a change carries the part's current program.
 - A change carries the current part colour, including a cleared colour. It gives a new colour or a
   clear for each recoloured face under its existing id. Both replay and the viewer keep its mesh.
 - Part export requires a committed source. A pending or revoked candidate returns an error.
@@ -92,13 +113,13 @@
   its root and the ordered placement identities along its path. Multiple owner leaves of one placed
   part share that occurrence. An authored layout and its expanded tree agree on placement
   identities. Native and authored changes keep the same root identity.
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 20, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 21, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 20 only. Versions 2 to 19 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 21 only. Versions 2 to 20 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose

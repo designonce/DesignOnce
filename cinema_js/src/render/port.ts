@@ -65,7 +65,7 @@ export function createRenderPort(
   element.append(holder);
   const scene = new Scene(canvas, undefined, undefined, options.alpha ?? false);
   const picks = new PickScene();
-  const faceIds = new FaceIdPass(scene.renderer);
+  const faceIds = new FaceIdPass(scene.renderer, () => scene.gpu.limits);
   scene.beforeDraw.push(() => {
     if (scene.isAnimating) faceIds.invalidate();
   });

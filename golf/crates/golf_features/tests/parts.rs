@@ -365,11 +365,19 @@ fn each_part_s_offset_pairs_groups_and_threads_are_its_recorded_counts() {
     }
 }
 
+/// Fusion 360's modelled threads: chains of cylinders at the major and minor diameters between two
+/// NURBS flanks, which are helicoids within the gaps the reader measured beside them.
 #[test]
-fn a_modelled_thread_is_two_chains_of_cylinders_between_two_flanks() {
-    for (data, major, minor, faces) in [
-        (&golf_test_data::MULTIFEATURE, 10.198, 8.526, 21),
-        (&golf_test_data::S_12_24_UNC_2B, 5.4864, 4.4704, 25),
+fn a_thread_with_nurbs_helicoid_flanks_is_named_by_its_pitch() {
+    for (data, major, minor, faces, designation) in [
+        (&golf_test_data::MULTIFEATURE, 10.198, 8.526, 21, "M10"),
+        (
+            &golf_test_data::S_12_24_UNC_2B,
+            5.4864,
+            4.4704,
+            25,
+            "#12-24 UNC",
+        ),
     ] {
         let part = read(data);
         let machined = machined(&part);
@@ -388,10 +396,19 @@ fn a_modelled_thread_is_two_chains_of_cylinders_between_two_flanks() {
             "{}",
             data.label
         );
-        // Nothing exact gives a NURBS flank's pitch, nor what follows from it.
         assert_eq!(
-            (thread.side, thread.pitch, thread.starts, thread.designation),
-            (golf_threads::Side::Internal, None, None, None),
+            (
+                thread.side,
+                thread.hand,
+                thread.starts,
+                thread.designation.as_ref().map(ToString::to_string)
+            ),
+            (
+                golf_threads::Side::Internal,
+                Some(golf_threads::Hand::Right),
+                Some(1),
+                Some(designation.to_owned())
+            ),
             "{}",
             data.label
         );

@@ -618,6 +618,41 @@ fn every_designation_reads_back_what_it_writes() {
 }
 
 #[test]
+fn a_callout_is_the_designation_or_the_iso_form_s_size_and_class() {
+    let iso = Spec::iso_form(7.3, 1.).expect("a valid ISO form size");
+    let m6 = named("M6-6g");
+    let listed = m6.designation().expect("M6-6g is listed");
+    assert_eq!(m6.callout(), listed.to_string());
+    assert_eq!(iso.callout(), "M7.3x1");
+    assert_eq!(
+        iso.with_class("6g").expect("ISO 965-1 has 6g").callout(),
+        "M7.3x1-6g"
+    );
+}
+
+#[test]
+fn every_spec_reads_back_its_record() {
+    let iso = Spec::iso_form(7.3, 1.).expect("a valid ISO form size");
+    let made = [
+        iso,
+        iso.left_handed(),
+        iso.with_starts(2).expect("an ISO form takes starts"),
+        iso.with_class("6g").expect("ISO 965-1 has 6g at 7.3 x 1"),
+        iso.with_allowance(0.05).expect("a valid allowance"),
+        named("M6-6g")
+            .with_allowance(0.01)
+            .expect("a valid allowance"),
+    ];
+    let listed = Series::ALL
+        .into_iter()
+        .flat_map(Designation::listed)
+        .flat_map(variants);
+    for spec in listed.chain(made) {
+        assert_eq!(Spec::from_record(&spec.record()), Ok(spec), "{spec:?}");
+    }
+}
+
+#[test]
 fn every_spelling_reads_as_its_canonical_form() {
     let spellings = [
         ("M6", "M6"),
@@ -807,6 +842,54 @@ fn a_class_moves_only_its_side_by_its_allowance() {
 }
 
 #[test]
+fn a_mating_spec_pairs_the_class_with_the_other_side_s() {
+    for (spec, mating) in [
+        ("M8-6g", "M8-6H"),
+        ("M8-6H", "M8-6g"),
+        ("M8-6h", "M8-6H"),
+        ("M8-4h", "M8-4H"),
+        ("M8-5g6g", "M8-5H"),
+        ("M8-5H", "M8-5g6g"),
+        ("M8-7H", "M8-7g6g"),
+        ("M8-8g", "M8-8H"),
+        ("M8-6G", "M8-6g"),
+        ("M8", "M8"),
+        ("M16xPh3P1.5-6g-LH", "M16xPh3P1.5-6H-LH"),
+        ("1/4-20 UNC-2A", "1/4-20 UNC-2B"),
+        ("1/4-20 UNC-3B", "1/4-20 UNC-3A"),
+        ("G1/2A", "G1/2"),
+        ("Tr20x4-7H", "Tr20x4"),
+    ] {
+        assert_eq!(named(spec).mating(), named(mating), "{spec}");
+    }
+    let iso = Spec::iso_form(7.5, 1.).expect("a size");
+    let class = |class| iso.with_class(class).expect("a class of the size");
+    assert_eq!(class("6g").mating(), class("6H"));
+    let allowed = named("M8").with_allowance(0.1).expect("an allowance");
+    assert_eq!(allowed.mating(), allowed);
+}
+
+#[test]
+fn a_blank_is_at_the_crest_or_cut_into_a_round_crest() {
+    for spec in ["M8-6g", "M8-6H", "1/4-20 UNC-2A", "Tr20x4"].map(named) {
+        for side in [Side::External, Side::Internal] {
+            let crest = match side {
+                Side::External => spec.diameters(side).major,
+                Side::Internal => spec.diameters(side).minor,
+            };
+            assert_eq!(spec.blank_diameter(side), crest, "{spec:?} {side:?}");
+        }
+    }
+    // Half the height of the round, which is r (1 - sin 27.5°) for r = 0.137329 P, off each crest.
+    let g = named("G1/2");
+    let cut = 0.137329 * g.pitch() * (1. - golf_spaces::real::sin(27.5f64.to_radians()));
+    let outside = g.diameters(Side::External).major - cut;
+    let inside = g.diameters(Side::Internal).minor + cut;
+    assert!((g.blank_diameter(Side::External) - outside).abs() <= FLOAT_NOISE);
+    assert!((g.blank_diameter(Side::Internal) - inside).abs() <= FLOAT_NOISE);
+}
+
+#[test]
 fn the_iso_form_takes_any_size() {
     let camera = Spec::iso_form(6.35, 0.7).expect("a positive size");
     assert_eq!(camera.designation(), None);
@@ -874,4 +957,287 @@ fn forms_and_tapers() {
     assert!(named("R1/2").taper().is_some());
     assert!(named("1/2 NPT").taper().is_some());
     assert_eq!(Taper::RATE, 1. / 16.);
+}
+
+#[test]
+fn tap_drills_are_the_tables_drills() {
+    let cases = [
+        ("M3", Some(2.5)),
+        ("M6", Some(5.)),
+        ("M8", Some(6.8)),
+        ("M8x1", Some(7.)),
+        ("M10x1.25", Some(8.8)),
+        ("M12", Some(10.2)),
+        ("M20x1.5", Some(18.5)),
+        ("1/4-20 UNC", Some(0.201 * MM_PER_INCH)),
+        ("#10-32 UNF", Some(0.159 * MM_PER_INCH)),
+        ("1/4-32 UNEF", None),
+        ("M16xPh3P1.5", None),
+        ("G1/2", None),
+        ("Tr20x4", None),
+    ];
+    for (designation, drill) in cases {
+        assert_eq!(named(designation).tap_drill(), drill, "{designation}");
+    }
+    assert_eq!(Spec::iso_form(6., 1.).expect("M6 form").tap_drill(), None);
+}
+
+#[test]
+fn every_metric_tap_drill_lies_within_the_class_6h_minor_diameter_where_iso_965_gives_one() {
+    for designation in Designation::listed(Series::Metric) {
+        let spec = Spec::from(designation);
+        let drill = spec.tap_drill().expect("every metric size has a tap drill");
+        // ISO 965-1 has no tolerance for the smallest diameters' pitches.
+        let Some(range) = spec.cosmetic_diameters(Side::Internal) else {
+            continue;
+        };
+        assert!(range.contains(drill), "{designation}: {drill} in {range:?}");
+    }
+}
+
+#[test]
+fn clearance_holes_are_iso_273s() {
+    use golf_threads::ClearanceFit;
+    let m6 = named("M6");
+    assert_eq!(m6.clearance_hole(ClearanceFit::Fine), Ok(6.4));
+    assert_eq!(m6.clearance_hole(ClearanceFit::Medium), Ok(6.6));
+    assert_eq!(m6.clearance_hole(ClearanceFit::Coarse), Ok(7.));
+    assert_eq!(named("M8x1").clearance_hole(ClearanceFit::Medium), Ok(9.));
+    assert_eq!(
+        named("M68").clearance_hole(ClearanceFit::Medium),
+        Err(ThreadError::NotListed {
+            thread: "M68".to_owned(),
+            standard: "ISO 273",
+            listed: "the nearest it lists is M64".to_owned(),
+        })
+    );
+    assert_eq!(
+        Spec::iso_form(6.5, 1.)
+            .expect("an ISO form thread")
+            .clearance_hole(ClearanceFit::Medium)
+            .map_err(|e| e.to_string()),
+        Err("ISO 273 does not list M6.5x1: it lists M6 and M7".to_owned())
+    );
+    assert_eq!(
+        named("G1/2")
+            .clearance_hole(ClearanceFit::Medium)
+            .map_err(|e| e.to_string()),
+        Err(
+            "ISO 273 does not list G1/2: it lists clearance holes for ISO metric bolts only, and \
+             ASME B18.2.8 for unified bolts"
+                .to_owned()
+        )
+    );
+    for designation in Designation::listed(Series::Metric) {
+        let spec = Spec::from(designation);
+        let Some(holes) = [
+            ClearanceFit::Fine,
+            ClearanceFit::Medium,
+            ClearanceFit::Coarse,
+        ]
+        .map(|fit| spec.clearance_hole(fit).ok())
+        .into_iter()
+        .collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let major = spec.basic_diameters(Side::External).major;
+        assert!(
+            major < holes[0] && holes[0] < holes[1] && holes[1] < holes[2],
+            "{designation}: {holes:?}"
+        );
+    }
+}
+
+#[test]
+fn extra_coarse_clearance_holes_are_jis_b_1001_class_4s() {
+    use golf_threads::ClearanceFit::Coarse;
+    use golf_threads::ClearanceFit::ExtraCoarse;
+    // JIS B 1001:1985's table, class 4, in millimetres.
+    for (designation, hole) in [
+        ("M4", 5.5),
+        ("M6", 7.8),
+        ("M8", 10.),
+        ("M10x1.25", 13.),
+        ("M20", 25.),
+        ("M27", 33.),
+        ("M39", 46.),
+    ] {
+        assert_eq!(
+            named(designation).clearance_hole(ExtraCoarse),
+            Ok(hole),
+            "{designation}"
+        );
+    }
+    for (designation, listed) in [
+        ("M3", "the nearest it lists is M4"),
+        ("M7", "it lists M6 and M8"),
+        ("M42", "the nearest it lists is M39"),
+    ] {
+        assert_eq!(
+            named(designation).clearance_hole(ExtraCoarse),
+            Err(ThreadError::NotListed {
+                thread: designation.to_owned(),
+                standard: "JIS B 1001 class 4",
+                listed: listed.to_owned(),
+            })
+        );
+    }
+    assert_eq!(
+        named("1/4-20 UNC")
+            .clearance_hole(ExtraCoarse)
+            .map_err(|e| e.to_string()),
+        Err(
+            "JIS B 1001 class 4 does not list 1/4-20 UNC: it lists metric bolts only, and ASME \
+             B18.2.8, which lists unified bolts, has no hole larger than its loose one"
+                .to_owned()
+        )
+    );
+    for designation in Designation::listed(Series::Metric) {
+        let spec = Spec::from(designation);
+        let (Ok(coarse), Ok(class_4)) = (
+            spec.clearance_hole(Coarse),
+            spec.clearance_hole(ExtraCoarse),
+        ) else {
+            continue;
+        };
+        assert!(coarse <= class_4, "{designation}: {coarse} > {class_4}");
+    }
+}
+
+#[test]
+fn unified_clearance_holes_are_asme_b18_2_8s() {
+    use golf_threads::ClearanceFit::Coarse;
+    use golf_threads::ClearanceFit::Fine;
+    use golf_threads::ClearanceFit::Medium;
+    // Table 2's close, normal and loose minimum holes, in inches.
+    for (designation, inches) in [
+        ("1/4-20 UNC", [0.266, 0.281, 0.297]),
+        ("1/4-28 UNF", [0.266, 0.281, 0.297]),
+        ("3/8-16 UNC", [0.391, 0.406, 0.422]),
+        ("1/2-13 UNC", [0.531, 0.562, 0.609]),
+        ("#10-32 UNF", [0.206, 0.221, 0.238]),
+        ("1 1/2-6 UNC", [1.562, 1.625, 1.734]),
+    ] {
+        let spec = named(designation);
+        assert_eq!(
+            [Fine, Medium, Coarse].map(|fit| spec.clearance_hole(fit)),
+            inches.map(|hole| Ok(hole * 25.4)),
+            "{designation}"
+        );
+    }
+    for (designation, listed) in [
+        ("#12-24 UNC", "it lists #10 and 1/4"),
+        ("9/16-12 UNC", "it lists 1/2 and 5/8"),
+        ("2-4.5 UNC", "the nearest it lists is 1 1/2"),
+    ] {
+        assert_eq!(
+            named(designation).clearance_hole(Medium),
+            Err(ThreadError::NotListed {
+                thread: designation.to_owned(),
+                standard: "ASME B18.2.8",
+                listed: listed.to_owned(),
+            })
+        );
+    }
+    for designation in Designation::listed(Series::Unified) {
+        let spec = Spec::from(designation);
+        let Ok(holes) = [Fine, Medium, Coarse]
+            .map(|fit| spec.clearance_hole(fit))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
+        let major = spec.basic_diameters(Side::External).major;
+        assert!(
+            major < holes[0] && holes[0] < holes[1] && holes[1] < holes[2],
+            "{designation}: {holes:?}"
+        );
+    }
+}
+
+#[test]
+fn cosmetic_diameters_run_from_the_basic_profile_to_grade_6() {
+    /// M8's basic minor diameter, 8 - 1.25 * 5√3/8.
+    const M8_MINOR: f64 = 8. - 1.25 * 1.082_531_754_730_548;
+    let m8 = named("M8-6g");
+    let hole = m8.cosmetic_diameters(Side::Internal).expect("M8 has 6H");
+    assert_eq!(hole.min, Some(M8_MINOR));
+    assert_eq!(
+        hole.max,
+        named("M8").limits(Side::Internal).expect("6H").minor.max
+    );
+    let shaft = m8.cosmetic_diameters(Side::External).expect("M8 has 6g");
+    assert_eq!(shaft.max, Some(8.));
+    assert_eq!(
+        shaft.min,
+        named("M8-6g").limits(Side::External).expect("6g").major.min
+    );
+    assert_eq!(named("1/2 NPT").cosmetic_diameters(Side::Internal), None);
+}
+
+#[test]
+fn recorded_diameters_run_from_the_cosmetic_or_minor_diameter_to_the_major() {
+    /// M3's basic minor diameter, 3 - 0.5 * 5√3/8.
+    const M3_MINOR: f64 = 3. - 0.5 * 1.082_531_754_730_548;
+    let m3 = named("M3");
+    let shaft = m3.cosmetic_diameters(Side::External).expect("M3 has 6g");
+    assert_eq!(
+        m3.recorded_diameters(Side::External),
+        [shaft.min.expect("6g has a least major diameter"), 3.]
+    );
+    assert_eq!(m3.recorded_diameters(Side::Internal), [M3_MINOR, 3.]);
+    // A Whitworth crest is cut below the major diameter.
+    let g = named("G1/2");
+    let [low, high] = g.recorded_diameters(Side::External);
+    assert_eq!(
+        (low <= g.blank_diameter(Side::External), high),
+        (true, g.diameters(Side::External).major)
+    );
+}
+
+#[test]
+fn a_diameters_allowance_is_the_tolerance_and_half_its_last_printed_digit() {
+    let half_digit = |decimals: i32| 0.5 * 10_f64.powi(-decimals);
+    assert_eq!(golf_threads::diameter_allowance(4.92, 0.), half_digit(2));
+    assert_eq!(golf_threads::diameter_allowance(3., 0.), half_digit(2));
+    assert_eq!(
+        golf_threads::diameter_allowance(4.917, 1e-3),
+        1e-3 + half_digit(3)
+    );
+}
+
+#[test]
+fn coarse_pitches() {
+    let cases = [
+        ("M6", true),
+        ("M6x0.75", false),
+        ("1/4-20 UNC", true),
+        ("1/4-28 UNF", false),
+        ("G1/2", true),
+        ("Tr20x4", true),
+        ("Tr20x2", false),
+    ];
+    for (designation, coarse) in cases {
+        assert_eq!(named(designation).is_coarse(), coarse, "{designation}");
+    }
+}
+
+#[test]
+fn designations_are_found_in_text() {
+    let found = |text: &str| {
+        Designation::find_in(text)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("4X M12x1.75-6H ↧25"), ["M12-6H"]);
+    assert_eq!(found("M6 x 1mm Thread"), ["M6"]);
+    assert_eq!(found("M5 x 30mm Screw"), ["M5"]);
+    assert_eq!(found("Tap 1/4-20 UNC, then M8x1"), ["1/4-20 UNC", "M8x1"]);
+    assert_eq!(found("bracket MOUNT"), Vec::<String>::new());
+    let [classed] = Designation::find_in("M12x1.75-6H")[..] else {
+        panic!("one designation");
+    };
+    assert_eq!(classed.without_class().to_string(), "M12");
 }

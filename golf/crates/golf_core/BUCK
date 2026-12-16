@@ -20,6 +20,7 @@ rust_library(
         "oss//golf/crates/golf_facets:golf_facets",
         "oss//golf/crates/golf_slotmap:golf_slotmap",
         "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_threads:golf_threads",
         "third_party//rust:getrandom",
         "third_party//rust:itertools",
         "third_party//rust:log",

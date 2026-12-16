@@ -49,3 +49,5 @@ golf_xt_extract = { workspace = true }
 golf_step_io = { path = "../golf_step_io" }
 # oss//golf/crates/golf_test_data:golf_test_data
 golf_test_data = { path = "../golf_test_data" }
+# oss//golf/crates/golf_threads:golf_threads
+golf_threads = { path = "../golf_threads" }

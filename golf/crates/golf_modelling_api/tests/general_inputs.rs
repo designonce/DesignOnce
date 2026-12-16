@@ -820,7 +820,9 @@ fn thread() -> Part {
 #[test]
 fn a_threaded_rod_is_modelled() {
     let middle = Location::translation(0., 0., 4.).expect("a translation");
-    let rod = Part::threaded_rod("M6", 6., Some(&middle)).expect("an M6 rod");
+    let rod = Part::threaded_rod("M6", 6., Some(&middle), None)
+        .and_then(|rod| rod.with_threads_modelled())
+        .expect("an M6 rod");
     assert_one_solid(&rod, "threaded rod");
     assert_z_range(&rod, [1., 7.], "threaded rod");
 }
@@ -855,8 +857,9 @@ fn a_tapped_hole_is_modelled() {
     let mut block = Part::cuboid(10., 10., 6., Some(&middle)).expect("a block");
     let top = Location::translation(0., 0., 7.).expect("a translation");
     block
-        .tapped_hole(&[top], "M6", None, None)
+        .tapped_hole(&[top], "M6", None, None, None)
         .expect("an M6 tapped hole through the block");
+    let block = block.with_threads_modelled().expect("the thread modelled");
     assert_one_solid(&block, "tapped block");
     assert_z_range(&block, [1., 7.], "tapped block");
 }

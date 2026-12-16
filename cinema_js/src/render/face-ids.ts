@@ -21,6 +21,7 @@ import {
   type WebGLRenderer,
   WebGLRenderTarget,
 } from 'three';
+import type { GpuLimits } from './gpu-context.ts';
 import type { Rect, ScreenBox } from './pick.ts';
 import { copySectionClip } from './section-clip.ts';
 import {
@@ -112,22 +113,29 @@ export class FaceIdPass {
     this.caps.clear();
   }
   private readonly renderer: WebGLRenderer;
+  /** The context's limits as last read, which a lost context cannot give. */
+  private readonly limits: () => GpuLimits;
   private readonly withDepth: boolean;
   private readonly entries = new Map<BufferGeometry, IdEntry>();
   private readonly caps = new Map<Mesh, MeshBasicMaterial>();
-  constructor(renderer: WebGLRenderer, withDepth = false) {
+  constructor(renderer: WebGLRenderer, limits: () => GpuLimits, withDepth = false) {
     this.renderer = renderer;
+    this.limits = limits;
     this.withDepth = withDepth;
   }
 
-  /** Full-view GPU textures for contours. No readback; only rendered when contours are visible. */
+  /**
+   * Full-view GPU textures for contours. No readback; only rendered when contours are visible.
+   * None while the context is lost.
+   */
   contourTextures(
     draws: readonly IdDraw[],
     camera: Camera,
     width: number,
     height: number,
     occluders: readonly Mesh[] = [],
-  ): { ids: WebGLRenderTarget['texture']; depth: DepthTexture } {
+  ): { ids: WebGLRenderTarget['texture']; depth: DepthTexture } | undefined {
+    if (this.renderer.getContext().isContextLost()) return undefined;
     this.read(
       draws,
       camera,
@@ -150,6 +158,9 @@ export class FaceIdPass {
     occluders: readonly Mesh[] = [],
     gpuOnly = false,
   ): Uint32Array {
+    // A lost context draws and reads nothing: no face shows. Its framebuffers are never complete.
+    const gl = this.renderer.getContext();
+    if (gl.isContextLost()) return new Uint32Array();
     const left = Math.max(0, Math.floor(box.left * dpr));
     const top = Math.max(0, Math.floor(box.top * dpr));
     const right = Math.min(Math.ceil(rect.width * dpr), Math.ceil(box.right * dpr));
@@ -183,13 +194,8 @@ export class FaceIdPass {
     }
     const fullWidth = Math.ceil(rect.width * dpr);
     const fullHeight = Math.ceil(rect.height * dpr);
-    const gl = this.renderer.getContext();
-    const limit = Math.min(
-      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
-      this.withDepth ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) : Infinity,
-    );
-    if (!Number.isInteger(limit) || limit < 1)
-      throw new RangeError('invalid MAX_RENDERBUFFER_SIZE');
+    const { maxTextureSize, maxRenderbufferSize } = this.limits();
+    const limit = Math.min(maxRenderbufferSize, this.withDepth ? maxTextureSize : Infinity);
     const fullView = fullWidth <= limit && fullHeight <= limit;
     if (gpuOnly && !fullView) throw new RangeError('contour viewport exceeds GPU texture size');
     const targetWidth = fullView ? fullWidth : Math.min(width, limit);

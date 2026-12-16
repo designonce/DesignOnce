@@ -472,9 +472,14 @@ pub fn rewrite_self(tokens: TokenStream, api: &TokenStream) -> TokenStream {
 fn args_fallible(args: &[Arg]) -> bool {
     fn fallible(t: &Ty) -> bool {
         match t {
-            Ty::Usize | Ty::P3 | Ty::P2 | Ty::Colour | Ty::Id | Ty::Tolerance | Ty::ThreadSpec => {
-                true
-            }
+            Ty::Usize
+            | Ty::P3
+            | Ty::P2
+            | Ty::Colour
+            | Ty::Id
+            | Ty::Tolerance
+            | Ty::ThreadSpec
+            | Ty::ThreadFaces => true,
             Ty::Opt(inner) if matches!(**inner, Ty::Class { by_ref: true, .. }) => true,
             Ty::Vec(inner) | Ty::Opt(inner) => fallible(inner),
             _ => false,
@@ -592,9 +597,14 @@ fn conversions(m: &Method, lang: &Language, edit_receiver: bool) -> Vec<TokenStr
                 };
             }
             if !lang.records && optional_borrow(&a.ty).is_some() {
-                return quote! {
-                    let #n = #n.map(|value| value.0.borrow());
-                    let #n: #desc = #n.as_deref();
+                return match &a.ty {
+                    Ty::Opt(inner) if matches!(**inner, Ty::Vec(_)) => quote! {
+                        let #n: #desc = #n.map(crate::__js::JsItems::items);
+                    },
+                    _ => quote! {
+                        let #n = #n.map(|value| value.0.borrow());
+                        let #n: #desc = #n.as_deref();
+                    },
                 };
             }
             match &a.default {
@@ -691,9 +701,8 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                 _ => (lang.arg)(&a.ty).map_err(|e| syn::Error::new(a.desc.span(), e))?,
             };
             if !lang.records
-                && let Some(class) = optional_borrow(&a.ty)
+                && let Some((_, ty)) = optional_borrow(&a.ty)
             {
-                let ty = class.to_string();
                 return Ok(quote!(#[wasm_bindgen(unchecked_optional_param_type = #ty)] #n: #t));
             }
             if !lang.records {
@@ -716,6 +725,9 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                     }
                     Ty::ThreadSpec => {
                         return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "ThreadSpec | string")] #n: #t));
+                    }
+                    Ty::ThreadFaces => {
+                        return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "FaceList | Hole")] #n: #t));
                     }
                     _ => {}
                 }
@@ -740,13 +752,20 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                 && after_declared
                 && let Some((ty, optional)) = optional_scalar
             {
-                let ts = ty.ts_scalar().ok_or_else(|| {
-                    syn::Error::new(
-                        a.desc.span(),
-                        "a JavaScript default or `Option` after an optional class or tolerance \
-                         needs a number, Boolean or string",
-                    )
-                })?;
+                // A class taken by value, such as an enumeration, is declared by its name.
+                let ts = match ty {
+                    Ty::Class {
+                        name,
+                        by_ref: false,
+                    } => name.to_string(),
+                    _ => ty.ts_scalar().map(String::from).ok_or_else(|| {
+                        syn::Error::new(
+                            a.desc.span(),
+                            "a JavaScript default or `Option` after an optional class or \
+                             tolerance needs a number, Boolean, string or class taken by value",
+                        )
+                    })?,
+                };
                 return Ok(quote!(
                     #[wasm_bindgen(unchecked_optional_param_type = #ts)] #n: #optional
                 ));
@@ -1006,6 +1025,7 @@ fn summary(ty: &Ty, v: &TokenStream) -> TokenStream {
             })
         }
         Ty::Bytes => quote!(::std::format!("{} bytes", #v.len())),
+        Ty::ThreadFaces => quote!(::std::format!("{} × Face", #v.len())),
         Ty::ThreadSpec => quote!(
             #v.designation()
                 .unwrap_or_else(|| ::std::string::String::from("a custom groove"))
@@ -1092,13 +1112,22 @@ pub fn py_method(
     })
 }
 
-fn optional_borrow(ty: &Ty) -> Option<&Ident> {
-    if let Ty::Opt(inner) = ty
-        && let Ty::Class { name, by_ref: true } = &**inner
-    {
-        Some(name)
-    } else {
-        None
+/// An optional class, or an optional list of a class, that JavaScript passes by reference: the
+/// Rust type borrowed and its TypeScript name.
+fn optional_borrow(ty: &Ty) -> Option<(TokenStream, String)> {
+    let Ty::Opt(inner) = ty else {
+        return None;
+    };
+    match &**inner {
+        Ty::Class { name, by_ref: true } => Some((quote!(crate::js::#name), name.to_string())),
+        Ty::Vec(item) => match &**item {
+            Ty::Class { name, .. } if name != "MeasurementSelection" => Some((
+                quote!(<crate::js::#name as crate::__js::HasList>::List),
+                format!("{name}List"),
+            )),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1144,28 +1173,28 @@ pub fn js_method(
     // Invoke that callback synchronously so the argument lives through the Rust call.
     let mut body = body;
     for arg in m.args.iter().rev() {
-        let Some(class) = optional_borrow(&arg.ty) else {
+        let Some((class, _)) = optional_borrow(&arg.ty) else {
             continue;
         };
         let n = &arg.name;
         // `mut` for an edit, whose body borrows the receiver mutably.
         body = quote! {
             #[allow(unused_mut)]
-            let mut apply = |#n: Option<&crate::js::#class>| -> #ret_ty { #body };
+            let mut apply = |#n: Option<&#class>| -> #ret_ty { #body };
             if #n.is_null() || #n.is_undefined() {
                 return apply(None);
             }
             let mut apply = Some(apply);
             let mut result = None;
             {
-                let mut receive = |value: &crate::js::#class| {
+                let mut receive = |value: &#class| {
                     #[allow(unused_mut)]
                     let Some(mut call) = apply.take() else {
                         return;
                     };
                     result = Some(call(Some(value)));
                 };
-                let callback = ::wasm_bindgen::closure::ScopedClosure::<dyn FnMut(&crate::js::#class)>::borrow_mut_aborting(&mut receive);
+                let callback = ::wasm_bindgen::closure::ScopedClosure::<dyn FnMut(&#class)>::borrow_mut_aborting(&mut receive);
                 let function: &::js_sys::Function = ::wasm_bindgen::JsCast::unchecked_ref(callback.as_js_value());
                 function.call1(&::wasm_bindgen::JsValue::UNDEFINED, &#n)?;
             }
@@ -1898,6 +1927,31 @@ mod tests {
     }
 
     #[test]
+    fn a_javascript_optional_list_of_a_class_borrows_the_list_class() {
+        let item = quote! {
+            impl Part {
+                fn model_threads(&mut self, threads: Option<Vec<api::CosmeticThread>>) -> api::Part {
+                    self.model_threads(threads)
+                }
+            }
+        };
+        let out = expand(quote!(wraps = api::Part), item)
+            .expect("an optional list of a class")
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            out.contains(
+                "unchecked_optional_param_type=\"CosmeticThreadList\")]threads:::wasm_bindgen::JsValue"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("threads.map(crate::__js::JsItems::items)"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn a_javascript_option_after_an_optional_class_declares_its_type() {
         let item = quote! {
             impl Part {
@@ -1919,7 +1973,32 @@ mod tests {
     }
 
     #[test]
-    fn a_javascript_default_after_an_optional_class_is_a_number_boolean_or_string() {
+    fn an_optional_class_taken_by_value_after_an_optional_class_is_declared_by_its_name() {
+        let item = quote! {
+            impl Part {
+                fn threaded_rod(
+                    length: f64,
+                    at: Option<&api::Location>,
+                    ends: Option<api::ThreadEnd>,
+                ) -> api::Part {
+                    api::Part::threaded_rod(length, at, ends)
+                }
+            }
+        };
+        let out = expand(quote!(wraps = api::Part), item)
+            .expect("an enumeration after an optional class")
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            out.contains(
+                "unchecked_optional_param_type=\"ThreadEnd\")]ends:::core::option::Option<crate::js::ThreadEnd>"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_javascript_default_after_an_optional_class_is_a_scalar_or_a_class_taken_by_value() {
         let item = quote! {
             impl Part {
                 fn compare(
@@ -1935,7 +2014,7 @@ mod tests {
             error(quote!(wraps = api::Part), item),
             Some(
                 "a JavaScript default or `Option` after an optional class or tolerance needs a \
-                 number, Boolean or string"
+                 number, Boolean, string or class taken by value"
                     .to_owned()
             )
         );

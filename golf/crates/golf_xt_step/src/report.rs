@@ -136,6 +136,16 @@ pub struct Report {
     pub bodies_coloured: usize,
     /// Faces written with a colour of their own, counted once per `ADVANCED_FACE`.
     pub faces_coloured: usize,
+    /// SolidWorks tapped holes whose thread was written on bores of a body written.
+    pub hole_threads: usize,
+    /// SolidWorks tapped holes no body written has a bore of, written with no faces.
+    pub hole_threads_unplaced: usize,
+    /// SolidWorks cosmetic threads outside tapped holes whose thread was written on cylinders of
+    /// a body written.
+    pub cosmetic_threads: usize,
+    /// SolidWorks cosmetic threads outside tapped holes no body written has a cylinder of,
+    /// written with no faces.
+    pub cosmetic_threads_unplaced: usize,
     /// The XT curves and surfaces written, by XT type name; a TRIMMED_CURVE counts as itself and
     /// its basis curve as its own type.
     pub geometry: BTreeMap<String, usize>,
@@ -375,6 +385,18 @@ impl fmt::Display for Report {
         f.write_str("faces left out: ")?;
         counts(f, self.faces_left_out.iter().map(|(k, &n)| (k, n)))?;
         writeln!(f, "bodies coloured: {}", self.bodies_coloured)?;
+        writeln!(
+            f,
+            "hole threads: {} ({} with no bore)",
+            self.hole_threads + self.hole_threads_unplaced,
+            self.hole_threads_unplaced
+        )?;
+        writeln!(
+            f,
+            "cosmetic threads: {} ({} with no cylinder)",
+            self.cosmetic_threads + self.cosmetic_threads_unplaced,
+            self.cosmetic_threads_unplaced
+        )?;
         writeln!(f, "faces coloured: {}", self.faces_coloured)?;
         f.write_str("geometry written: ")?;
         counts(f, self.geometry.iter().map(|(k, &n)| (k, n)))?;

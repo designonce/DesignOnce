@@ -4,6 +4,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use itertools::Itertools;
 
 use super::*;
+use crate::geometry::FaceError;
+use crate::geometry::ThreadBound;
 
 impl Part {
     /// `faces` in sets that join through edges or vertices they share, each set in the order
@@ -374,6 +376,119 @@ impl Part {
             .profiles
             .iter()
             .map(|(key, profile)| (key, profile.as_ref()))
+    }
+
+    /// Whether the part holds marks, threads or face notes, which edits carry onto the faces they
+    /// rebuild.
+    pub fn annotated(&self) -> bool {
+        self.marks().next().is_some()
+            || self.threads().next().is_some()
+            || self.face_notes().next().is_some()
+    }
+
+    /// The face note `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such note.
+    pub fn face_note(&self, key: FaceNoteKey) -> Result<&FaceNote, AccessError> {
+        self.geometry
+            .face_notes
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| AccessError::Missing {
+                part: self.key(),
+                entity: Entity::FaceNote(key),
+            })
+    }
+
+    /// Every face note of the part, in key order.
+    pub fn face_notes(&self) -> impl Iterator<Item = (FaceNoteKey, &FaceNote)> {
+        self.geometry
+            .face_notes
+            .iter()
+            .map(|(key, note)| (key, note.as_ref()))
+    }
+
+    /// The thread `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such thread.
+    pub fn thread(&self, key: ThreadKey) -> Result<&ThreadNote, AccessError> {
+        self.geometry
+            .threads
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| AccessError::Missing {
+                part: self.key(),
+                entity: Entity::Thread(key),
+            })
+    }
+
+    /// Every thread of the part, in key order.
+    pub fn threads(&self) -> impl Iterator<Item = (ThreadKey, &ThreadNote)> {
+        self.geometry
+            .threads
+            .iter()
+            .map(|(key, thread)| (key, thread.as_ref()))
+    }
+
+    /// Where the thread `key` starts and stops along its frame's z now: each bound where it was
+    /// placed, cut short where the thread's faces now end sooner, as
+    /// [`thread_extent_over`](Self::thread_extent_over) gives it over all its faces.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceError`] where the part has no such thread, a face of it cannot be read, or the
+    /// thread's frame gives no axis.
+    pub fn thread_extent(&self, key: ThreadKey) -> Result<[f64; 2], FaceError> {
+        let thread = self.thread(key)?;
+        self.thread_extent_over(thread, thread.faces.iter().copied())
+    }
+
+    /// Where `thread` starts and stops along its frame's z on `faces`, faces of this part: each
+    /// bound where it was placed, cut short where the faces end sooner along the axis. Where the
+    /// faces reach nowhere, the band is where it was placed.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceError`] where a face cannot be read or the thread's frame gives no axis.
+    pub fn thread_extent_over(
+        &self,
+        thread: &ThreadNote,
+        faces: impl IntoIterator<Item = FaceKey>,
+    ) -> Result<[f64; 2], FaceError> {
+        let axis = crate::geometry::typed::Axis::from_raw(crate::geometry::Axis::new(
+            thread.frame * Point3::ZERO,
+            thread.frame.transform_vector(golf_spaces::Vector3::Z),
+        )?);
+        let [start, stop] = thread.band.map(ThreadBound::at);
+        Ok(match self.faces_extent_along_axis(faces, &axis)? {
+            Some((low, high)) => [start.max(low), stop.min(high)],
+            None => [start, stop],
+        })
+    }
+
+    /// The least and greatest distance along `axis` over `faces`, faces of this part; `None` where
+    /// none of them has loops.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceError`] where a face cannot be read or its loops do not make a domain.
+    pub fn faces_extent_along_axis(
+        &self,
+        faces: impl IntoIterator<Item = FaceKey>,
+        axis: &crate::geometry::typed::Axis<golf_spaces::Part>,
+    ) -> Result<Option<(f64, f64)>, FaceError> {
+        faces
+            .into_iter()
+            .try_fold(None, |reach: Option<(f64, f64)>, face| {
+                Ok(match (reach, self.face(face)?.extent_along_axis(axis)?) {
+                    (Some((a, b)), Some((low, high))) => Some((a.min(low), b.max(high))),
+                    (reach, found) => reach.or(found),
+                })
+            })
     }
 
     /// The face that holds the mark `key`; `None` where the part has no such mark.

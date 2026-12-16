@@ -109,6 +109,8 @@ pub struct Body {
     pub highlighted_faces: Vec<u32>,
     /// Edges drawn in the highlight colour, by index into `edges`.
     pub highlighted_edges: Vec<u32>,
+    /// The threads the body records on its faces and does not model.
+    pub threads: Vec<ThreadShade>,
 }
 
 impl Body {
@@ -126,6 +128,109 @@ impl Body {
             .copied()
             .flatten()
             .unwrap_or(self.colour)
+    }
+}
+
+/// A thread that a body records on faces and does not model, drawn on them as CAD programs draw
+/// one: the faces are lit as if they had the thread's ridges, their flanks along a helix with the
+/// thread's pitch, hand and starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadShade {
+    /// The faces the thread is on, by index into the body's `face_names`.
+    pub faces: Vec<u32>,
+    /// A point on the thread's axis, in scene coordinates.
+    pub origin: DVec3,
+    /// The unit direction of the axis, the way the thread runs.
+    pub axis: DVec3,
+    /// A unit direction square to `axis`, on whose side the middle of a ridge (a shaft's thread)
+    /// or of a groove (a hole's) crosses `phase`.
+    pub x: DVec3,
+    /// The distance between neighbouring ridges along the axis, in millimetres.
+    pub pitch: f64,
+    pub starts: u32,
+    pub left_hand: bool,
+    /// Where along the axis from `origin` the middle of the ridge or groove crosses `x`'s side.
+    pub phase: f64,
+    /// Where the thread starts and stops along the axis from `origin`; outside it the faces are
+    /// drawn plain.
+    pub extent: [f64; 2],
+    /// On a shaft, where `x` crosses a ridge, rather than in a hole, where it crosses a groove.
+    pub external: bool,
+}
+
+/// The angle between an ISO thread's flank and the plane square to its axis.
+const FLANK: f64 = std::f64::consts::FRAC_PI_6;
+/// Half the width of an ISO thread's flat at its major diameter, in pitches: the flat is an eighth
+/// of a pitch.
+const MAJOR_FLAT: f64 = 1. / 16.;
+/// Half the width of an ISO thread's flat at its minor diameter, in pitches: the flat is a quarter
+/// of a pitch.
+const MINOR_FLAT: f64 = 1. / 8.;
+/// The pixels a pitch spans below which a thread's flanks are not drawn, as they would alias.
+const FADE_FROM: f64 = 2.;
+/// The pixels a pitch spans past [`FADE_FROM`] at which its flanks are drawn at their full angle.
+const FADE_OVER: f64 = 4.;
+
+impl ThreadShade {
+    /// How far `point` is from the middle of the nearest ridge, in pitches along the thread's
+    /// helix, from -0.5 to 0.5, or `None` outside the thread's extent. A ridge is the thread's
+    /// material: on a shaft it stands out of the face, in a hole into it.
+    pub fn ridge_offset(&self, point: DVec3) -> Option<f64> {
+        let from = point - self.origin;
+        let along = from.dot(self.axis);
+        if along < self.extent[0] || along > self.extent[1] {
+            return None;
+        }
+        let ridges = (along - self.phase) / self.pitch - self.turned(from)
+            + if self.external { 0. } else { 0.5 };
+        Some(ridges - ridges.round())
+    }
+
+    /// How far round the axis from `x` `from` is, in turns, times the starts, and negated for a
+    /// left-hand thread: a ridge is that many pitches further along.
+    fn turned(&self, from: DVec3) -> f64 {
+        let y = self.axis.cross(self.x);
+        let turns = from.dot(y).atan2(from.dot(self.x)) / std::f64::consts::TAU;
+        let starts = f64::from(self.starts);
+        if self.left_hand {
+            -turns * starts
+        } else {
+            turns * starts
+        }
+    }
+
+    /// How much of the flank angle [`normal`](Self::normal) tilts by where a millimetre spans
+    /// `scale` pixels, from 0 to 1: less as a pitch nears a few pixels.
+    pub fn fade(&self, scale: f64) -> f64 {
+        ((self.pitch * scale - FADE_FROM) / FADE_OVER).clamp(0., 1.)
+    }
+
+    /// `normal`, the face's at `point`, tilted as an ISO thread's ridges would tilt it: by the
+    /// flank angle on each flank, towards the side the flank faces along the helix, and not at all
+    /// on the flat crest and root. `fade`, from 0 to 1, scales the tilt. Outside the extent,
+    /// `normal` is kept.
+    pub fn normal(&self, point: DVec3, normal: DVec3, fade: f64) -> DVec3 {
+        let Some(offset) = self.ridge_offset(point) else {
+            return normal;
+        };
+        // The shaft's crest is at the major diameter, the hole's at the minor.
+        let (crest, root) = match self.external {
+            true => (MAJOR_FLAT, MINOR_FLAT),
+            false => (MINOR_FLAT, MAJOR_FLAT),
+        };
+        if offset.abs() <= crest || offset.abs() >= 0.5 - root {
+            return normal;
+        }
+        // The way along the face that the offset grows fastest: along the axis, and back round
+        // it by the helix. The angle round the axis grows fastest along axis × radial / |radial|².
+        let from = point - self.origin;
+        let radial = from - from.dot(self.axis) * self.axis;
+        let round = self.axis.cross(radial) / radial.length_squared();
+        let starts = f64::from(self.starts) * if self.left_hand { -1. } else { 1. };
+        let up = self.axis / self.pitch - starts / std::f64::consts::TAU * round;
+        let up = (up - up.dot(normal) * normal).normalize_or_zero();
+        let angle = FLANK * fade;
+        (angle.cos() * normal + angle.sin() * offset.signum() * up).normalize_or_zero()
     }
 }
 
@@ -467,4 +572,79 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Rende
     writer.write_image_data(rgba)?;
     writer.finish()?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far a tilted normal's part may be from its closed form: the rounding of a few
+    /// operations on unit vectors.
+    const ROUNDING: f64 = 1e-12;
+
+    /// An M-style thread of pitch 1 along z through the origin, from z = -5 to 5.
+    fn thread(starts: u32, left_hand: bool, external: bool) -> ThreadShade {
+        ThreadShade {
+            faces: vec![0],
+            origin: DVec3::ZERO,
+            axis: DVec3::Z,
+            x: DVec3::X,
+            pitch: 1.,
+            starts,
+            left_hand,
+            phase: 0.,
+            extent: [-5., 5.],
+            external,
+        }
+    }
+
+    #[test]
+    fn a_point_is_placed_on_the_ridges_along_the_threads_helix() {
+        // On +x the ridge is at the phase, half a pitch from the groove.
+        let right = thread(1, false, true);
+        assert_eq!(right.ridge_offset(DVec3::new(3., 0., 0.)), Some(0.));
+        assert_eq!(right.ridge_offset(DVec3::new(3., 0., 2.25)), Some(0.25));
+        // A quarter turn on, a right-hand ridge has advanced a quarter of the lead, a left-hand
+        // one gone back as far, and a two-start one, of twice the lead, half a pitch.
+        let quarter = |z| DVec3::new(0., 3., z);
+        assert_eq!(right.ridge_offset(quarter(0.25)), Some(0.));
+        assert_eq!(thread(1, true, true).ridge_offset(quarter(-0.25)), Some(0.));
+        assert_eq!(thread(2, false, true).ridge_offset(quarter(0.5)), Some(0.));
+        // In a hole, +x crosses a groove.
+        assert_eq!(
+            thread(1, false, false).ridge_offset(DVec3::new(2.5, 0., 0.5)),
+            Some(0.)
+        );
+        assert_eq!(right.ridge_offset(DVec3::new(3., 0., 5.5)), None);
+    }
+
+    #[test]
+    fn a_flank_tilts_the_normal_by_the_flank_angle_and_a_crest_or_root_does_not() {
+        let right = thread(1, false, true);
+        let at = |z| DVec3::new(3., 0., z);
+        // The crest is an eighth of a pitch wide, the root a quarter.
+        for z in [0., 0.06, 0.38, 0.5] {
+            assert_eq!(right.normal(at(z), DVec3::X, 1.), DVec3::X, "at z = {z}");
+        }
+        let flank = |thread: &ThreadShade, z| thread.normal(at(z), DVec3::X, 1.);
+        let up = flank(&right, 0.25);
+        let down = flank(&right, -0.25);
+        assert!((up.x - FLANK.cos()).abs() <= ROUNDING, "{up}");
+        assert!((down.x - FLANK.cos()).abs() <= ROUNDING, "{down}");
+        // The flank past the ridge faces on along the axis, and back round it by the helix.
+        assert!(
+            up.z > 0. && up.y < 0. && down.z < 0. && down.y > 0.,
+            "{up} {down}"
+        );
+        let left = flank(&thread(1, true, true), 0.25);
+        assert!(left.z > 0. && left.y > 0., "{left}");
+        assert_eq!(right.normal(at(0.25), DVec3::X, 0.), DVec3::X);
+    }
+
+    #[test]
+    fn the_flanks_fade_in_as_a_pitch_spans_from_two_to_six_pixels() {
+        let right = thread(1, false, true);
+        let fades = [1., 2., 4., 6., 8.].map(|scale| right.fade(scale));
+        assert_eq!(fades, [0., 0., 0.5, 1., 1.]);
+    }
 }

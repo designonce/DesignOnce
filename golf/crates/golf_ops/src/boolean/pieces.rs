@@ -19,8 +19,8 @@ use golf_spaces::Vector3;
 use super::BooleanOp;
 use super::Copied;
 use super::Placing;
-use super::boolean;
 use super::copy_into;
+use super::plain_boolean;
 use super::snap;
 use crate::OpError;
 use crate::check::Containment;
@@ -135,6 +135,13 @@ fn add_pieces(
             }
             operation.record_dropped_marks(face, dropped.count);
         }
+        for &dropped in &stage.record.dropped_threads {
+            let mut thread = dropped;
+            if thread.part == stage.record.input {
+                thread.part = stage.input.key();
+            }
+            operation.record_dropped_thread(thread);
+        }
     }
     let mut pieces = Vec::new();
     let mut sheets = Vec::new();
@@ -156,6 +163,7 @@ fn add_pieces(
                 Placing::Rigid(golf_spaces::Rigid::IDENTITY),
                 colour,
                 &mut copied,
+                None,
             )?;
             for (new, source) in copied {
                 let entity = source.identity().key;
@@ -246,6 +254,7 @@ pub(crate) fn add_cells(
                 Placing::Rigid(golf_spaces::Rigid::IDENTITY),
                 colour,
                 &mut copied,
+                None,
             )?;
             for (new, source) in copied {
                 let entity = source.identity().key;
@@ -326,7 +335,7 @@ impl<'a> Cell<'a> {
         operation: &mut Operation,
     ) -> Result<Option<Cell<'a>>, OpError> {
         let (mut result, _) = self.part().fork()?;
-        let record = boolean(&mut result, other.part(), op)?;
+        let record = plain_boolean(&mut result, other.part(), op)?;
         let mut sources = snap::sources(self.part(), &record.revisions, self.sources.as_ref())?;
         let cell_of = |part| {
             if part == record.input {
@@ -342,6 +351,11 @@ impl<'a> Cell<'a> {
         for dropped in &record.dropped_marks {
             for source in cell_of(dropped.face.part)?.of(dropped.face.key)? {
                 operation.record_dropped_marks(source.identity(), dropped.count);
+            }
+        }
+        for dropped in &record.dropped_threads {
+            for source in cell_of(dropped.part)?.of(dropped.key)? {
+                operation.record_dropped_thread(source.identity());
             }
         }
         if result.bodies().next().is_none() {
@@ -389,7 +403,7 @@ impl<'a> Staged<'a> {
         inside: [bool; 2],
     ) -> Result<Self, OpError> {
         let (mut result, _) = input.fork()?;
-        let record = boolean(&mut result, other, op)?;
+        let record = plain_boolean(&mut result, other, op)?;
         Ok(Self {
             result,
             record,

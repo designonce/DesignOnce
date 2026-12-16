@@ -69,6 +69,14 @@ pub enum Error {
     /// ([`GeometryError`](golf_core::geometry::GeometryError)).
     #[error(transparent)]
     Geometry(#[from] golf_core::geometry::GeometryError),
+    /// A face's extent along a thread's axis could not be found
+    /// ([`FaceError`](golf_core::geometry::FaceError)).
+    #[error(transparent)]
+    Face(#[from] golf_core::geometry::FaceError),
+    /// golf does not list a thread's designation, or refuses a number, class or allowance of its
+    /// spec ([`ThreadError`](golf_threads::ThreadError)).
+    #[error("invalid transfer: {0}")]
+    Thread(#[from] golf_threads::ThreadError),
     /// A mesh surface read from the file is not a valid mesh body
     /// ([`FacetError`](golf_facets::FacetError)).
     #[error(transparent)]
@@ -234,6 +242,12 @@ pub enum RecordError {
     /// A face's marks name a face outside the part's shells.
     #[error("a mark on a face outside the part's shells")]
     MarkOutsideShells,
+    /// A thread names a face outside the part's shells.
+    #[error("a thread on a face outside the part's shells")]
+    ThreadOutsideShells,
+    /// A face note names a face outside the part's shells, or none.
+    #[error("a face note on a face outside the part's shells")]
+    FaceNoteOutsideShells,
 }
 
 /// A rule of the assembly tree, its layout, its leaf ids or its script uses that a model breaks.
@@ -374,6 +388,12 @@ pub enum ChangeError {
     /// A part change's marks name a face the changed part does not hold.
     #[error("marks refer to a missing face")]
     MarksMissingFace,
+    /// A part change's threads name a face the changed part does not hold.
+    #[error("a thread refers to a missing face")]
+    ThreadsMissingFace,
+    /// A part change's face notes name a face the changed part does not hold.
+    #[error("a face note refers to a missing face")]
+    FaceNotesMissingFace,
     /// A part change's colours name a face the changed part does not hold.
     #[error("colour refers to a missing face")]
     ColourMissingFace,

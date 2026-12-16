@@ -36,14 +36,14 @@ def import_transfer(data: bytes) -> TransferImport: ...
 class TransferImport:
     @property
     def assembly(self) -> Assembly: ...
-    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain]]: ...
+    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain | CosmeticThread]]: ...
     def warnings(self) -> list[str]: ...
     def display(self) -> str | None: ...
 
 def import_step(data: bytes, max_length: float | None = None, search_limit: int | None = None) -> StepImport: ...
 def import_step_file(path: str, max_length: float | None = None, search_limit: int | None = None) -> StepImport: ...
-def export_step(value: Part | Assembly | Sequence[Part]) -> bytes: ...
-def export_step_file(value: Part | Assembly | Sequence[Part], path: str) -> None: ...
+def export_step(value: Part | Assembly | Sequence[Part], threads: ThreadOutput = ...) -> bytes: ...
+def export_step_file(value: Part | Assembly | Sequence[Part], path: str, threads: ThreadOutput = ...) -> None: ...
 def export_transfer(assembly: Assembly, chord: float = ..., angle: float = ..., preserve_ids: bool = ...) -> bytes: ...
 
 def import_cad_file(path: str) -> StepImport: ...
@@ -92,6 +92,12 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
+    def possible_threads(self) -> list[list[PossibleThread]]:
+        """The possible threads of each placed part, in `iter_placed_parts` order, as
+        `Part.possible_threads` gives them, with the evidence of mating parts: a hole of one placed
+        part and a shaft of another on one axis whose diameters both fit a thread make it `Strong`
+        in both.
+        """
     def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
 
@@ -129,7 +135,7 @@ class PlacedPart:
 class GolfError(Exception):
     kind: str
     operation: str
-    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]
+    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]
     debug_record_keys: list[VolatileRecordKey]
     operand_indices: list[int | None]
 
@@ -608,6 +614,10 @@ class BooleanEdit:
         """Faces in the result whose geometry came from a tool face."""
     def intersection_edges(self) -> EdgeList:
         """New edges where faces of different operands meet."""
+    def threads_made(self) -> list[CosmeticThread]:
+        """The threads the edit made to fit a tool's threads, as a cut does with a tool that records a
+        thread, in the order it made them.
+        """
 
 class Changes:
     """What an edit changed. Removed and unresolved handles refer to the input revision."""
@@ -621,10 +631,14 @@ class Changes:
         """Input entities whose successors the edit could not determine."""
     def continuations(self) -> list[Continuation]:
         """Affected input entities and their successors, including splits and merges."""
+    def dropped_threads(self) -> list[CosmeticThread]:
+        """The part's threads the edit left out, as none of their faces are left on their cylinders,
+        in record order. They name the threads in the part before the edit.
+        """
 
 class Continuation:
     """An entity of the input and the entities it became."""
-    def before(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark: ...
+    def before(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread: ...
     def after(self) -> EntitySet: ...
 
 class CookieCut:
@@ -657,6 +671,8 @@ class EntitySet:
     def marks(self) -> list[Mark]: ...
     def sketches(self) -> list[Sketch]: ...
     def chains(self) -> list[Chain]: ...
+    def threads(self) -> list[CosmeticThread]:
+        """Threads the part records."""
 
 class Made:
     """The bodies and sheets added by a sketch or chain operation."""
@@ -901,7 +917,7 @@ class Knots:
 
 class Part:
     """A solid with its name and the record of the operation that produced it."""
-    def resolve(self, handles: Sequence[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark]) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark]:
+    def resolve(self, handles: Sequence[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread]) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread]:
         """Resolve handles on this definition in order. Expand splits and omit deleted or duplicate entities."""
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport:
         """Measures selections in the part's own coordinates, using its product."""
@@ -983,6 +999,8 @@ class Part:
         of `revision_id`.
         """
     def name(self) -> str | None: ...
+    def source(self) -> PartSource:
+        """Where the part was read from: its name and the program that wrote its file."""
     def flatten_tracking(self) -> None:
         """Shortens the record of what each entity identity became, so that resolving a handle reads
         one step however many edits it went through. Every handle resolves as before, and the
@@ -1450,32 +1468,80 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def thread(self, faces: Face | Sequence[Face], spec: ThreadSpec | str, length: float | None = None, start_end: ThreadEnd | None = None, far_end: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> None:
-        """Cuts the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, into the cylinder
-        the faces make: outside a shaft or inside a hole, as the faces' material is. The faces'
-        diameter must be the thread's. `length` is how far it goes, by default to the other end;
-        `start_end` and `far_end` how it ends, by default on through a chamfer or a fillet into
-        the air at an open end, and `ThreadEnd.RunOut` elsewhere; `through` a point the middle of
-        a ridge passes through; `start` an edge round the end of the cylinder the thread starts
-        from, by default its lowest end along its axis. A taper thread raises
-        `UnsupportedError`; a groove that cuts through a wall is refused and the part is unchanged.
+    def thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> CosmeticThread:
+        """Records the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, on the cylinder
+        the faces make, outside a shaft or inside a hole, as the faces' material is, and returns
+        it. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
+        step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
+        must be the thread's. `length` is how far it goes, by default to the other end;
+        `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
+        into the air at an open end, and `ThreadEnd.RunOut` elsewhere, with `ThreadEnd.Chamfer`
+        cutting its chamfer now; `through` a point the middle of a ridge passes through; `start` an
+        edge round the end of the cylinder the thread starts from, by default its lowest end along
+        its axis. A taper thread raises `UnsupportedError`; a custom groove raises
+        `InvalidArgumentError`: cut it with `cut_thread`.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None) -> None:
-        """A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
-        through the part, threaded from the location for `thread_depth` or all of it. The middle of
-        the groove crosses the location's xy plane along its +x, where `threaded_rod` puts the
-        middle of its ridge.
+    def cut_thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> Changes:
+        """Cuts the groove of `spec`, a custom groove from `ThreadSpec.custom`, into the cylinder the
+        faces make, with the options `thread` takes. A standard thread raises
+        `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
+        that cuts through a wall is refused and the part is unchanged.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
+        """
+    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None, entry: ThreadEnd | None = None) -> list[CosmeticThread]:
+        """A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
+        through the part, with the thread recorded from the location for `thread_depth` or all of
+        it; returns the threads in location order. `entry` is how the thread ends at the
+        location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
+        crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
+        ridge.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     @staticmethod
-    def threaded_rod(spec: ThreadSpec | str, length: float, at: Location | None = None) -> Part:
-        """A rod of the thread's major diameter, threaded all along: along z, its middle at the origin
-        as `cylinder` places it, the middle of a ridge crossing the xy plane along +x.
+    def threaded_rod(spec: ThreadSpec | str, length: float, at: Location | None = None, ends: ThreadEnd | None = None) -> Part:
+        """A rod of the thread's major diameter with the thread recorded all along: along z, its
+        middle at the origin as `cylinder` places it, the middle of a ridge crossing the xy plane
+        along +x. `ends` is how the thread ends at both ends: `ThreadEnd.Chamfer` chamfers them
+        now. `threads()` gives the recorded thread.
+        """
+    def bore_clearance(self, threads: CosmeticThread | Sequence[CosmeticThread], fit: ClearanceFit = ClearanceFit.Medium, diameter: float | None = None) -> Changes:
+        """Opens each of `threads`, internal threads of this part, to a clearance hole for its bolt,
+        in one edit: every cylinder on its axis narrower than the hole, from end to end of the run
+        of such cylinders, is bored out, and the thread's record is removed and listed in
+        `Changes.dropped_threads()`. The hole is the standard's for `fit` (ISO 273 for metric
+        threads, or JIS B 1001 class 4 for `ExtraCoarse`; ASME B18.2.8 for unified ones), or
+        `diameter` where given, which must be larger than the thread's major diameter and is for
+        threads of one size. External threads raise `InvalidArgumentError`, as do sizes the
+        standard does not list.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
+        """
+    def threads(self) -> list[CosmeticThread]:
+        """The threads the part records on plain cylinders, in record order."""
+    def possible_threads(self) -> list[PossibleThread]:
+        """The plain cylinders that may be threads, the strongest guess first: most programs write a
+        thread to a STEP file as a plain cylinder at its minor diameter, tap drill or major
+        diameter. Each has guesses at its thread with the reasons for each, from its size, the
+        shapes at its ends, and the callouts, names, colours and program the file gave. Cylinders
+        with a thread, recorded or modelled, are left out. Accept a `Strong` guess with
+        `thread(t.faces(), g.spec())` without asking; check `Likely` and `Possible` guesses against
+        design documents or the user first. An accepted thread is not listed again.
+        """
+    def model_threads(self, threads: CosmeticThread | Sequence[CosmeticThread] | None = None) -> Changes:
+        """Cuts the grooves of `threads`, or of every recorded thread where None or empty, and
+        removes their records, in one edit: each on the cylinder as it is now, ending as it was
+        recorded. A groove that cuts through a wall raises `InvalidArgumentError`
+        naming its thread, and the part is unchanged.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
+        """
+    def with_threads_modelled(self) -> Part:
+        """A copy of the part with every recorded thread's groove cut, as `model_threads` cuts them.
+        The part keeps the copy, so asking again cuts nothing.
         """
     def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None) -> Drilled:
         """A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
@@ -1490,7 +1556,8 @@ class Part:
         """
     def mesh(self, chord: float, angle: float) -> Mesh:
         """Triangles within `chord` of the faces, each side turning by at most `angle` degrees. A face
-        that cannot be meshed has no triangles, and `issues` lists it.
+        that cannot be meshed has no triangles, and `issues` lists it. Recorded threads are not in
+        the mesh: their cylinders are plain; mesh `with_threads_modelled()` for the grooves.
         """
     def closed_mesh(self, chord: float, angle: float) -> Mesh:
         """`mesh` where the mesh is a closed surface, with points that are one in single precision
@@ -1547,7 +1614,7 @@ class FilletArc:
     MirrorComplement: ClassVar[FilletArc]
 
 class ThreadSpec:
-    """A thread to cut: a standard thread a designation names, or a groove of one's own drawn in the
+    """A thread: a standard thread a designation names, or a groove of one's own drawn in the
     plane through the axis. With no class, a standard thread has its standard's basic profile,
     which an external and an internal thread of one spec share; a class moves its side's profile
     away from the mating thread by its allowance. Each constructor takes `left_handed` and
@@ -1609,6 +1676,17 @@ class ThreadSpec:
         """
     def pitch_diameter(self, side: ThreadSide) -> float | None: ...
     def minor_diameter(self, side: ThreadSide) -> float | None: ...
+    def clearance_diameter(self, fit: ClearanceFit = ClearanceFit.Medium) -> float:
+        """The diameter of the clearance hole for a bolt of this thread, in millimetres: ISO 273's
+        for an ISO metric thread (JIS B 1001's class 4 for `ExtraCoarse`), ASME B18.2.8's for a
+        unified one. Other threads raise `InvalidArgumentError`, as do `ExtraCoarse` for a unified
+        thread and a size the standard does not list, naming the nearest sizes it lists.
+        """
+    def tap_drill_diameter(self) -> float:
+        """The diameter of the drill for tapping the thread, in millimetres: ISO 2306's for an ISO
+        metric thread, and the common drill for a UNC or UNF thread to 1 inch. Other threads, and
+        threads of more than one start, raise `InvalidArgumentError`.
+        """
     @staticmethod
     def listed(series: ThreadSeries) -> list[str]:
         """The designations of the series' sizes."""
@@ -1617,7 +1695,8 @@ class ThreadSpec:
 class ThreadEnd:
     """How a thread ends: `Through` at full depth to the end, on through a chamfer or a fillet into
     the air at an open end and square elsewhere; `RunOut` rising out of the face over its last
-    pitch; `Chamfer` as `Through` after the open end is chamfered, or keeping its own chamfer.
+    pitch; `Chamfer` as `Through`, with the open end chamfered when the thread is recorded, or
+    keeping its own chamfer.
     """
     Through: ClassVar[ThreadEnd]
     RunOut: ClassVar[ThreadEnd]
@@ -1641,6 +1720,154 @@ class ThreadSeries:
     TaperPipe: ClassVar[ThreadSeries]
     Npt: ClassVar[ThreadSeries]
     Trapezoidal: ClassVar[ThreadSeries]
+
+class CosmeticThread:
+    """A thread a part records on a plain cylinder and does not model, as `Part.thread`,
+    `Part.tapped_hole` and `Part.threaded_rod` make it. The part's mass, meshes and images leave
+    out its groove; `Part.model_threads` cuts it. An edit keeps the thread while it keeps some of
+    its faces on its cylinder. Two threads are equal when they are the same entity of the same
+    part.
+    """
+    def debug_record_key(self) -> VolatileRecordKey:
+        """Its id, such as `Thread(2v1)`."""
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change
+        `debug_record_key()`.
+        """
+    def resolve(self, part: Part) -> list[CosmeticThread]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        an edit removed it or `model_threads` cut it.
+        """
+    def spec(self, part: Part) -> ThreadSpec:
+        """The thread it records, with its class."""
+    def side(self, part: Part) -> ThreadSide:
+        """Outside a shaft or inside a hole."""
+    def faces(self, part: Part) -> list[Face]:
+        """The faces of its cylinder."""
+    def axis(self, part: Part) -> Axis:
+        """Its axis, through the point it was placed from and pointing the way it runs."""
+    def band(self, part: Part) -> tuple[float, float]:
+        """From where to where along its axis it runs, in millimetres: as it was placed, cut short
+        where its cylinder now ends sooner.
+        """
+    def length(self, part: Part) -> float:
+        """How far along its axis it runs, in millimetres."""
+    def __repr__(self) -> str: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+class ThreadOutput:
+    """How an exported file gives a part's cosmetic threads: `Cosmetic` keeps the cylinders plain,
+    and a STEP file notes each thread on its faces, which golf reads back as a thread, with circles
+    at its ends at the other diameter for other programs; `Modelled` cuts each groove, as
+    `Part.with_threads_modelled` does.
+    """
+    Cosmetic: ClassVar[ThreadOutput]
+    Modelled: ClassVar[ThreadOutput]
+
+class ThreadKind:
+    """What a found thread is: `Modelled` in the part's faces, or `Cosmetic`, a thread the part
+    records on a plain cylinder.
+    """
+    Modelled: ClassVar[ThreadKind]
+    Cosmetic: ClassVar[ThreadKind]
+
+class ClearanceFit:
+    """How closely a clearance hole fits its bolt. The thread gives the standard: ISO 273's fine,
+    medium and coarse holes for a metric bolt, ASME B18.2.8's close, normal and loose holes for a
+    unified bolt. `ExtraCoarse` is JIS B 1001's class 4, mainly for cast-in holes, for metric bolts
+    from M4 to M39 (not M7); unified bolts have none. JIS B 1001's classes 1 to 3 are ISO 273's.
+    """
+    Fine: ClassVar[ClearanceFit]
+    Medium: ClassVar[ClearanceFit]
+    Coarse: ClassVar[ClearanceFit]
+    ExtraCoarse: ClassVar[ClearanceFit]
+
+class PossibleThread:
+    """A plain cylinder of a part that may be a thread, from `Part.possible_threads`: its faces, which
+    `Part.thread` takes, and guesses at its thread, the strongest first. Accept a `Strong` guess;
+    check a `Likely` or `Possible` one against design documents or the user first.
+    """
+    def faces(self) -> list[Face]:
+        """The cylinder's faces."""
+    def side(self) -> ThreadSide:
+        """Outside a shaft or inside a hole."""
+    def axis(self) -> Axis:
+        """The cylinder's axis, from one end of its faces."""
+    def diameter(self) -> float:
+        """The cylinder's diameter, in millimetres."""
+    def length(self) -> float:
+        """How far the faces reach along the axis from its origin, in millimetres."""
+    def guesses(self) -> list[ThreadGuess]:
+        """The guesses at its thread, the strongest first."""
+    def __repr__(self) -> str: ...
+
+class ThreadGuess:
+    """A guess at a possible thread's spec, with how sure it is and why."""
+    def spec(self) -> ThreadSpec:
+        """The thread, with the class the file gave it, if any."""
+    def strength(self) -> ThreadGuessStrength: ...
+    def reasons(self) -> list[ThreadReason]:
+        """The reasons for it, and against it."""
+    def length(self) -> float | None:
+        """How long the thread is, in millimetres, where a callout gives its depth; None for the
+        cylinder's whole length.
+        """
+    def __repr__(self) -> str: ...
+
+class ThreadGuessStrength:
+    """How sure a thread guess is: `Strong`, the file names the thread on its faces or a mating part
+    fits it, so accept it; `Likely`, its size is one CAD programs give threads, or more than one
+    shape agrees; `Possible`, its size fits, or the file names a thread that does not fit. Check
+    `Likely` and `Possible` guesses against design documents or the user.
+    """
+    Strong: ClassVar[ThreadGuessStrength]
+    Likely: ClassVar[ThreadGuessStrength]
+    Possible: ClassVar[ThreadGuessStrength]
+
+class ThreadReason:
+    """One reason for a thread guess: its kind and a line of text with the numbers."""
+    def kind(self) -> ThreadReasonKind: ...
+    def text(self) -> str:
+        """The reason in one line, such as "Ø6.647 is M8's basic minor diameter"."""
+    def __repr__(self) -> str: ...
+
+class ThreadReasonKind:
+    """What a thread reason rests on: a `Callout` or `Name` in the file, a `MatingPart` placed with
+    it, Solid Edge's `ThreadColour`, the thread's `MinorDiameter`, `TapDrill` or `MajorDiameter`, a
+    `ChamferedEnd` about one thread depth deep, a `DrillPoint`; or against it, a `ClearanceSize`.
+    """
+    Callout: ClassVar[ThreadReasonKind]
+    Name: ClassVar[ThreadReasonKind]
+    MatingPart: ClassVar[ThreadReasonKind]
+    ThreadColour: ClassVar[ThreadReasonKind]
+    MinorDiameter: ClassVar[ThreadReasonKind]
+    TapDrill: ClassVar[ThreadReasonKind]
+    MajorDiameter: ClassVar[ThreadReasonKind]
+    ChamferedEnd: ClassVar[ThreadReasonKind]
+    DrillPoint: ClassVar[ThreadReasonKind]
+    ClearanceSize: ClassVar[ThreadReasonKind]
+
+class PartSource:
+    """Where a part was read from: its name and the program that wrote its file."""
+    def name(self) -> str | None:
+        """The part's name: a file's product or solid name for a part read from one."""
+    def program(self) -> str | None:
+        """The program that wrote the file the part was read from, as the file names it."""
+    def __repr__(self) -> str: ...
+
+class FaceNote:
+    """Text the file a part was read from gave about a face, from `Face.notes`."""
+    def kind(self) -> FaceNoteKind: ...
+    def text(self) -> str:
+        """The text, as the file gave it."""
+    def __repr__(self) -> str: ...
+
+class FaceNoteKind:
+    """What a face note's text is: a `Callout` that points at the face, or the face's `Name`."""
+    Callout: ClassVar[FaceNoteKind]
+    Name: ClassVar[FaceNoteKind]
 
 class Features:
     """Historical measurements and tracked geometry for one definition in local coordinates."""
@@ -1678,6 +1905,12 @@ class Hole:
     def exit_occluded(self) -> bool:
         """Raises FeatureUnavailableError if the exit ray was inconclusive."""
     def steps(self) -> list[HoleStep]: ...
+    def thread(self) -> Thread | None:
+        """The cosmetic thread that taps it, as `Features.threads()` lists it; None where none does."""
+    def possible_thread(self) -> PossibleThread | None:
+        """The possible thread on its faces, as `Part.possible_threads()` lists it, with the guesses
+        at its thread; None where there is none, and for a hole read back from a pickle.
+        """
 
 class HoleStep:
     """One section of a hole, in order from its entry."""
@@ -1876,6 +2109,10 @@ class Face:
         """
     def kind(self, part: Part) -> SurfaceKind: ...
     def area(self, part: Part) -> float: ...
+    def notes(self, part: Part) -> list[FaceNote]:
+        """The text the file the part was read from gave about the face: callouts that point at it
+        and were not read as a thread, and its name. Edits keep the notes of the faces they keep.
+        """
     def centre(self, part: Part) -> tuple[float, float, float]: ...
     def normal(self, part: Part) -> tuple[float, float, float]:
         """The normal at the face's centre, pointing out of the part."""
@@ -2245,7 +2482,7 @@ class MeasurementWitness:
     def selection(self) -> int: ...
     def occurrence(self) -> int | None: ...
     def occurrence_ref(self) -> OccurrenceRef | None: ...
-    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None: ...
     def point(self) -> tuple[float, float, float]: ...
     def local(self) -> tuple[float, float, float]: ...
     def tolerance(self) -> float | None: ...
@@ -2344,8 +2581,11 @@ class MeasurementDiagnosticKind:
     UncheckedSolid: ClassVar[MeasurementDiagnosticKind]
 
 class Thread:
-    """A modelled thread, not a cosmetic thread designation."""
+    """A thread found in a part: modelled in its faces, or a cosmetic thread the part records on a
+    plain cylinder, read from its record.
+    """
     def is_current(self, part: Part) -> bool: ...
+    def kind(self) -> ThreadKind: ...
     def axis(self) -> Axis: ...
     def major_diameter(self) -> float: ...
     def minor_diameter(self) -> float: ...
@@ -2357,10 +2597,10 @@ class Thread:
         """The diameter at which the ridges are half a pitch long along the axis, at the axis's
         origin; None where the flanks are not straight.
         """
-    def side(self) -> str:
-        """Its side: "External" on a shaft, "Internal" in a hole."""
-    def hand(self) -> str | None:
-        """Which way it turns: "Right" or "Left"; None for a thread of NURBS flanks."""
+    def side(self) -> ThreadSide:
+        """Outside a shaft or inside a hole."""
+    def hand(self) -> ThreadHand | None:
+        """Which way it turns; None for a thread of NURBS flanks that are not helicoids."""
     def pitch(self) -> float | None: ...
     def starts(self) -> int | None: ...
     def flank_angle(self) -> float | None:
@@ -2370,8 +2610,13 @@ class Thread:
     def length(self) -> float:
         """How far the flanks reach along the axis."""
     def designation(self) -> str | None:
-        """The standard thread it is, such as "M6" or "1/2-14 NPT"; None where no listed thread
-        agrees with it.
+        """The standard thread it is, such as "M6" or "1/2-14 NPT": for a modelled thread the listed
+        thread that agrees with it, with no class, or None; for a cosmetic thread the one it
+        records, with its class.
+        """
+    def cosmetic(self) -> CosmeticThread | None:
+        """The part's record of a cosmetic thread, which `model_threads` and `bore_clearance` take;
+        None for a modelled thread.
         """
 
 class Pocket:
@@ -2393,13 +2638,13 @@ class FeatureFaces:
 
 class FeatureSkipped:
     def debug_record_key(self) -> VolatileRecordKey: ...
-    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None: ...
     def message(self) -> str: ...
 
 class FeatureDiagnostic:
     def stage(self) -> FeatureStage: ...
     def debug_record_key(self) -> VolatileRecordKey: ...
-    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None: ...
     def message(self) -> str: ...
 
 class FeatureStage:
@@ -2478,15 +2723,15 @@ class Issue:
     def kind(self) -> IssueKind: ...
     def message(self) -> str: ...
     def debug_record_keys(self) -> list[VolatileRecordKey]: ...
-    def entities(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def entities(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
     def __repr__(self) -> str: ...
 
 class Record:
     """What an operation made, changed and removed, by entity id."""
     def input_revision_id(self) -> str: ...
     def output_revision_id(self) -> str: ...
-    def made_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
-    def changed_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def made_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
+    def changed_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
     def made(self) -> list[VolatileRecordKey]: ...
     def changed(self) -> list[VolatileRecordKey]: ...
     def removed(self) -> list[VolatileRecordKey]: ...
@@ -2506,7 +2751,7 @@ class Record:
 
 class RecordSource:
     """A made or changed entity, its source part version, and the source entity."""
-    def source_handle(self, part: Part) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None:
+    def source_handle(self, part: Part) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None:
         """The source handle only on the exact operand revision."""
     def entity(self) -> VolatileRecordKey: ...
     def part(self) -> str:
@@ -2552,6 +2797,24 @@ class Clash:
         """Zero for exact intersections; otherwise each triangle's area times its source face's mesh
         deviation, which is zero for flat faces.
         """
+    def thread_fits(self) -> list[ThreadFit]:
+        """Each thread of the first part in a thread of the second that it fits. What the threads'
+        plain cylinders enclose together is here, not in `regions()` or `volume()`.
+        """
+    def __repr__(self) -> str: ...
+
+class ThreadFit:
+    """A thread of one part in a thread of the other that it fits, as `Part.overlap` finds it. A
+    shaft's plain cylinder is at the major diameter and a hole's at the minor, so the parts enclose
+    up to the thread's depth together there.
+    """
+    def threads(self) -> list[CosmeticThread]:
+        """The first part's thread and the second's."""
+    def regions(self) -> list[DiffRegion]:
+        """Each solid the parts enclose together between the two cylinders, over the length both
+        threads run, largest first.
+        """
+    def volume(self) -> float: ...
     def __repr__(self) -> str: ...
 
 class Diff:
@@ -2690,9 +2953,9 @@ class MeshIssue:
     def message(self) -> str: ...
     def position(self) -> tuple[float, float, float] | None: ...
     def debug_face_keys(self) -> list[VolatileRecordKey]: ...
-    def faces(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def faces(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
     def debug_edge_keys(self) -> list[VolatileRecordKey]: ...
-    def edges(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def edges(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
     def __repr__(self) -> str: ...
 
 class MeshIssueKind:
@@ -2883,8 +3146,10 @@ class Output:
         """`step`, `stl`, `glb` or `png`."""
     def bytes(self) -> bytes: ...
 
-def step_text(parts: Part | Sequence[Part]) -> str:
-    """The parts as one STEP file's text, each at its own place, named by its name or else `part<i>`."""
+def step_text(parts: Part | Sequence[Part], threads: ThreadOutput = ThreadOutput.Cosmetic) -> str:
+    """The parts as one STEP file's text, each at its own place, named by its name or else `part<i>`,
+    with their cosmetic threads as `threads` asks: notes on plain cylinders by default.
+    """
 
 def transfer_change(before: Part, after: Part, chord: float = 0.1, angle: float = 15.) -> bytes:
     """The delta between ordered part versions, or from a Boolean's exact left operand to its result."""

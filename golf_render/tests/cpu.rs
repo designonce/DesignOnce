@@ -13,6 +13,7 @@ use golf_render::Renderer;
 use golf_render::Scene;
 use golf_render::SectionPlane;
 use golf_render::Style;
+use golf_render::ThreadShade;
 use golf_render::View;
 use golf_render::decode_png;
 
@@ -32,6 +33,7 @@ fn square(name: &str, y: f64, red: f32, style: Style) -> Body {
         style,
         highlighted_faces: Vec::new(),
         highlighted_edges: Vec::new(),
+        threads: Vec::new(),
     }
 }
 
@@ -76,6 +78,7 @@ fn box_body(depth: f64, style: Style) -> Body {
         style,
         highlighted_faces: Vec::new(),
         highlighted_edges: Vec::new(),
+        threads: Vec::new(),
     }
 }
 
@@ -393,4 +396,46 @@ fn the_ghost_of_the_removed_material_is_faint_over_the_cap() {
     let faint = look.section_fill.map(|c| c + (0. - c) * look.faint_opacity);
     assert_eq!(section(true), rgba(faint));
     assert_eq!(section(false), rgba(look.section_fill));
+}
+
+#[test]
+fn a_thread_on_a_face_is_lit_as_if_its_ridges_had_flanks() {
+    // A thread of pitch 0.5 on the square, about an axis along z behind it, whose ridge crosses the
+    // square's middle line at z = 0, and plain above z = 0.5. The light is above the viewer, so
+    // the flank above a ridge, which faces up, is lighter than the face, and the one below darker.
+    let mut threaded = square("square", 0., 0.5, Style::Normal);
+    threaded.threads = vec![ThreadShade {
+        faces: vec![0],
+        origin: DVec3::new(0., 1., 0.),
+        axis: DVec3::Z,
+        x: -DVec3::Y,
+        pitch: 0.5,
+        starts: 1,
+        left_hand: false,
+        phase: 0.,
+        extent: [-1., 0.5],
+        external: true,
+    }];
+    let view = View {
+        direction: Direction::Named(NamedView::Front),
+        size: (64, 64),
+    };
+    let scene = |body: Body| Scene {
+        bodies: vec![body],
+        ..Scene::default()
+    };
+    let camera = OrthoCamera::new(&scene(threaded.clone()), view);
+    let red = |body: Body, z: f64| {
+        let [x, y, _] = camera.project(DVec3::new(0., 0., z));
+        let pixels = image(&scene(body));
+        pixels[4 * (y as usize * 64 + x as usize)]
+    };
+    let plain = |z| red(square("square", 0., 0.5, Style::Normal), z);
+    assert!(red(threaded.clone(), 0.11) > plain(0.11));
+    assert!(red(threaded.clone(), -0.11) < plain(-0.11));
+    // The crest at z = 0 and the root at z = 0.25 are flat.
+    assert_eq!(red(threaded.clone(), 0.), plain(0.));
+    assert_eq!(red(threaded.clone(), 0.25), plain(0.25));
+    // Above the thread's extent the face is plain.
+    assert_eq!(red(threaded, 0.61), plain(0.61));
 }

@@ -24,6 +24,7 @@ use crate::RecordError;
 use crate::Reference;
 use crate::SurfaceEntry;
 use crate::Table;
+use crate::Thread;
 use crate::Vertex;
 use crate::geometry::CurveRecord;
 use crate::geometry::PcurveRecord;
@@ -319,6 +320,19 @@ impl Part {
                         })
                     })
                     .collect::<Result<_, Error>>()?,
+                threads: part
+                    .threads()
+                    .map(|(key, _)| {
+                        Thread::from_kernel(part, key, |face| {
+                            index(&face_index, &face, Table::Faces)
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?,
+                face_notes: part
+                    .face_notes()
+                    .map(|(key, note)| crate::FaceNote::from_kernel(key, note, &face_index))
+                    .collect::<Result<_, Error>>()?,
+                program: part.program().map(str::to_owned),
             },
             failures.into_values().collect(),
         ))

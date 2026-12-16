@@ -19,6 +19,7 @@ rust_library(
         "oss//golf/crates/golf_core:golf_core",
         "oss//golf/crates/golf_facets:golf_facets",
         "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_threads:golf_threads",
         "third_party//rust:itertools",
         "third_party//rust:nalgebra",
         "third_party//rust:rmp-serde",

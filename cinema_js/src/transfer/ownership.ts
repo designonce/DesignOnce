@@ -24,6 +24,7 @@ import {
   type TransferModel,
   type TransferNode,
   type TransferPart,
+  type TransferThread,
   type Transform,
 } from './read.ts';
 
@@ -429,6 +430,10 @@ export function byId<T extends TransferBody>(part: T): T {
       edges: f.edges?.map((r) => ({ id: deref(edges, r) })),
     })),
     marks: part.marks?.map((row) => ({ ...row, face: { id: deref(part.faces ?? [], row.face) } })),
+    threads: part.threads?.map((thread) => ({
+      ...thread,
+      faces: thread.faces.map((face) => ({ id: deref(part.faces ?? [], face) })),
+    })),
   };
 }
 function bodyRecords(part: TransferBody, body: Body): TransferBody {
@@ -462,6 +467,9 @@ function bodyRecords(part: TransferBody, body: Body): TransferBody {
     vertices: selectedVertices,
     colour: body.colour ?? part.colour,
     marks: (part.marks ?? []).filter((row) => faces.has(key(deref(part.faces ?? [], row.face)))),
+    threads: (part.threads ?? []).filter((thread) =>
+      thread.faces.some((face) => faces.has(key(deref(part.faces ?? [], face)))),
+    ),
   };
 }
 function validateLayout(source: OwnedModel): void {
@@ -707,6 +715,28 @@ function updateMarks(
     else result.delete(k);
   }
   return [...result.values()];
+}
+/**
+ * A part's threads after a change, by id: `removed`'s threads go, each of `changed`'s rows adds a
+ * thread or replaces the one with its id, and every thread's faces must be in `faces`.
+ */
+function updateThreads(
+  old: TransferThread[],
+  removed: Id[],
+  changed: TransferThread[],
+  faces: { id: Id }[],
+): TransferThread[] {
+  const result = new Map(old.map((thread) => [key(thread.id), thread]));
+  for (const id of removed) if (!result.delete(key(id))) return bad('removed a missing thread');
+  for (const thread of changed) result.set(key(thread.id), thread);
+  const kept = new Set(faces.map((f) => key(f.id)));
+  const threads = [...result.values()].sort(
+    (a, b) => a.id.index - b.id.index || a.id.version - b.id.version,
+  );
+  for (const thread of threads)
+    if (!thread.faces.every((face) => kept.has(key(deref(faces, face)))))
+      return bad('a thread refers to a missing face');
+  return threads;
 }
 function editTreeRows<T extends { key: string }>(
   old: T[],
@@ -958,6 +988,7 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
       vertices: updateRows(old.vertices ?? [], c.removed.vertices ?? [], add.vertices ?? []),
       edges: updateRows(old.edges ?? [], c.removed.edges ?? [], add.edges ?? []),
       marks: updateMarks(old.marks ?? [], faces, add.marks ?? []),
+      threads: updateThreads(old.threads ?? [], c.removed.threads ?? [], add.threads ?? [], faces),
     };
     let terminal = new Map(old.ownership.bodies.map((b) => [ownerKey(b), [ownerKey(b)]]));
     const ordered = row(steps, 'successor steps').map((step) => {

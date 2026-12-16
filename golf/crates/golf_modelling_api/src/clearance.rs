@@ -16,18 +16,22 @@ use golf_core::geometry::FaceKey;
 use golf_facets::FacetOp;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
+use golf_spaces::rounding;
 
 use crate::BoundingBox;
 use crate::DiffMethod;
 use crate::DiffRegion;
 use crate::EntityId;
 use crate::ErrorKind;
+use crate::Location;
 use crate::Mesh;
 use crate::ModelError;
 use crate::ModellingFace;
+use crate::ModellingThread;
 use crate::Part;
 use crate::Result;
 use crate::SurfaceKind;
+use crate::ThreadSide;
 use crate::topology::failed;
 
 /// The nearest points of two parts or sets of faces, and the faces they are on.
@@ -464,14 +468,275 @@ pub struct Clash {
     pub method: DiffMethod,
     /// Why the exact intersection was not used, where the meshes' was.
     pub fallback: Option<String>,
-    /// Each solid the parts enclose together, largest first. A mesh solid's `sources` gives the
-    /// face of either part each of its faces lies on.
+    /// Each solid the parts enclose together, largest first, less the
+    /// [`thread_fits`](Self::thread_fits). A mesh solid's `sources` gives the face of either part
+    /// each of its faces lies on.
     pub regions: Vec<DiffRegion>,
     /// The total volume of [`regions`](Self::regions), in cubic millimetres.
     pub volume: f64,
     /// How far `volume` may be from what the faces enclose together: none for the exact method,
     /// else as [`Estimate::uncertainty`] gives it.
     pub uncertainty: f64,
+    /// Each thread of the first part in a thread of the second that it fits, in the order of the
+    /// first part's threads, then the second's.
+    pub thread_fits: Vec<ThreadFit>,
+}
+
+impl Clash {
+    fn new(
+        method: DiffMethod,
+        fallback: Option<String>,
+        regions: Vec<DiffRegion>,
+        uncertainty: f64,
+        fits: Vec<(&Mating, Vec<DiffRegion>)>,
+    ) -> Self {
+        Self {
+            method,
+            fallback,
+            volume: volume(&regions),
+            regions,
+            uncertainty,
+            thread_fits: fits
+                .into_iter()
+                .filter(|(_, regions)| !regions.is_empty())
+                .map(|(mating, regions)| ThreadFit {
+                    threads: mating.threads,
+                    parts: [None, None],
+                    volume: volume(&regions),
+                    regions,
+                })
+                .collect(),
+        }
+    }
+}
+
+fn volume(regions: &[DiffRegion]) -> f64 {
+    // `+ 0.` makes an empty sum, which is -0, read 0.
+    regions.iter().map(|r| r.volume).sum::<f64>() + 0.
+}
+
+/// A thread of one part in a thread of the other that it fits, as [`Part::overlap`] finds it.
+/// The threads' cylinders are plain, a shaft's at the major diameter and a hole's at the minor, so
+/// the parts enclose up to the thread's depth together where the threads fit.
+#[derive(Clone, Debug)]
+pub struct ThreadFit {
+    /// The first part's thread, then the second part's.
+    pub threads: [ModellingThread; 2],
+    /// The first part's name, then the second part's, where they have one.
+    pub parts: [Option<String>; 2],
+    /// Each solid the parts enclose together between the two cylinders, over the length both
+    /// threads run, largest first.
+    pub regions: Vec<DiffRegion>,
+    /// The total volume of [`regions`](Self::regions), in cubic millimetres.
+    pub volume: f64,
+}
+
+/// An external thread of one part that fits threads of two or more other parts, as
+/// [`threads_fitting_several_parts`] finds it: a bolt screwed into every part it passes through,
+/// which cannot clamp them together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadInSeveralParts {
+    /// The index of the part with the external thread.
+    pub part: usize,
+    /// The external thread.
+    pub thread: ModellingThread,
+    /// The thread's designation, such as `M8`.
+    pub designation: String,
+    /// The indices of the parts with a thread it fits, ascending.
+    pub fits: Vec<usize>,
+}
+
+impl ThreadInSeveralParts {
+    /// The warning to give, with the parts named by `names`, indexed as the parts were: such as
+    /// `M8 thread of bolt fits threads in top and base: a bolt clamps only where the parts it
+    /// passes through have clearance holes.`
+    pub fn message(&self, names: &[&str]) -> String {
+        let name = |i: usize| names.get(i).copied().unwrap_or("?");
+        let fits = self.fits.iter().map(|&i| name(i)).collect::<Vec<_>>();
+        let listed = match fits.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => fits.concat(),
+        };
+        format!(
+            "{} thread of {} fits threads in {listed}: a bolt clamps only where the parts it \
+             passes through have clearance holes.",
+            self.designation,
+            name(self.part)
+        )
+    }
+}
+
+/// Each external thread of the parts that fits threads in two or more of the other parts, in the
+/// order of the parts and their threads. The parts are in one frame, as an assembly places them.
+/// Threads fit as [`Part::overlap`] says.
+///
+/// # Errors
+///
+/// [`Failed`](ErrorKind::Failed) where a thread's record cannot be read.
+pub fn threads_fitting_several_parts(parts: &[&Part]) -> Result<Vec<ThreadInSeveralParts>> {
+    let threads = parts
+        .iter()
+        .map(|part| {
+            part.threads()
+                .into_iter()
+                .map(|thread| Ok((thread, thread.side(part)?)))
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut found = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        for &(thread, side) in &threads[i] {
+            if side != ThreadSide::External {
+                continue;
+            }
+            let mut fits = Vec::new();
+            for (j, other) in parts.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                for &(hole, side) in &threads[j] {
+                    if side == ThreadSide::Internal
+                        && Mating::of([thread, hole], [part, other])?.is_some()
+                    {
+                        fits.push(j);
+                        break;
+                    }
+                }
+            }
+            if fits.len() >= 2 {
+                found.push(ThreadInSeveralParts {
+                    part: i,
+                    thread,
+                    designation: thread.spec(part)?.name(),
+                    fits,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// How far a [`Mating`]'s space reaches past the two threads' cylinders, inward and outward, as a
+/// share of the distance between them. A design value, not rounding: the space holds what the
+/// cylinders enclose together with room to spare, so only its ends cut that.
+const THREAD_FIT_MARGIN: f64 = 0.5;
+
+/// Two threads, one of each part, that fit, and the space about their axis that holds what their
+/// cylinders enclose together.
+struct Mating {
+    threads: [ModellingThread; 2],
+    /// On the axis, its z along the axis: the shaft thread's frame.
+    frame: Location,
+    /// From where to where along the frame's z both threads run.
+    span: [f64; 2],
+    /// The inner and outer radius of the space.
+    radii: [f64; 2],
+}
+
+impl Mating {
+    /// Each pair of a thread of `parts[0]` and a thread of `parts[1]` that fit, of the threads
+    /// that `products`, the parts' products, keep.
+    fn all(parts: [&Part; 2], products: [&Part; 2]) -> Result<Vec<Self>> {
+        let [first, second] = [0, 1].map(|side| {
+            let kept = products[side]
+                .threads()
+                .iter()
+                .map(ModellingThread::id)
+                .collect::<BTreeSet<_>>();
+            parts[side]
+                .threads()
+                .into_iter()
+                .filter(|thread| kept.contains(&thread.id()))
+                .collect::<Vec<_>>()
+        });
+        first
+            .iter()
+            .flat_map(|&a| second.iter().map(move |&b| [a, b]))
+            .filter_map(|threads| Self::of(threads, parts).transpose())
+            .collect()
+    }
+
+    /// `None` where the threads do not fit: where they are on one side, are of a different form,
+    /// size, pitch, number of starts or hand, share no length, or are further than
+    /// [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE) from one axis over the length they share.
+    fn of(threads: [ModellingThread; 2], parts: [&Part; 2]) -> Result<Option<Self>> {
+        let operation = "overlap";
+        let notes = [
+            threads[0].note(parts[0], operation)?,
+            threads[1].note(parts[1], operation)?,
+        ];
+        if notes[0].side == notes[1].side || !mates(&notes[0].spec, &notes[1].spec) {
+            return Ok(None);
+        }
+        let shaft = usize::from(notes[1].side == ThreadSide::External);
+        let hole = 1 - shaft;
+        let gap = notes[shaft].radius - notes[hole].radius;
+        if gap <= 0. {
+            return Ok(None);
+        }
+        let axes = [
+            threads[shaft].axis(parts[shaft])?,
+            threads[hole].axis(parts[hole])?,
+        ];
+        let bands = [
+            threads[shaft].band(parts[shaft])?,
+            threads[hole].band(parts[hole])?,
+        ];
+        let ends =
+            bands[1].map(|t| axes[0].position_of(axes[1].origin() + axes[1].direction() * t));
+        let span = [
+            bands[0][0].max(ends[0].min(ends[1])),
+            bands[0][1].min(ends[0].max(ends[1])),
+        ];
+        if span[0] >= span[1]
+            || axes[0].furthest_from(&axes[1], (span[0], span[1])) > golf_core::part::BASE_TOLERANCE
+        {
+            return Ok(None);
+        }
+        let margin = THREAD_FIT_MARGIN * gap;
+        Ok(Some(Self {
+            threads,
+            frame: Location::from_pose(*notes[shaft].frame.raw())?,
+            span,
+            radii: [notes[hole].radius - margin, notes[shaft].radius + margin],
+        }))
+    }
+
+    /// The space as a solid: a tube about the axis between the radii, over the span.
+    fn space(&self) -> Result<Part> {
+        let length = self.span[1] - self.span[0];
+        let middle = Location::translation(0., 0., (self.span[0] + self.span[1]) / 2.)?;
+        let at = (self.frame * middle)?;
+        let mut tube = Part::cylinder(self.radii[1], length, Some(&at))?;
+        tube.cut(&Part::cylinder(self.radii[0], 2. * length, Some(&at))?)?;
+        Ok(tube)
+    }
+
+    /// Whether every one of `points` is in the space, or within `tolerance` millimetres of it.
+    fn holds(&self, points: &[Point3], tolerance: f64) -> bool {
+        let origin = self.frame.position();
+        let z = self.frame.vector(Vector3::Z);
+        let [near, far] = self.span;
+        let [inner, outer] = self.radii;
+        points.iter().all(|&p| {
+            let along = (p - origin).dot(z);
+            let across = (p - origin - z * along).length();
+            (near - tolerance..=far + tolerance).contains(&along)
+                && (inner - tolerance..=outer + tolerance).contains(&across)
+        })
+    }
+}
+
+/// Whether threads of the two specs fit: of one form, size, pitch, number of starts and hand.
+/// Their classes and allowances may differ.
+fn mates(a: &golf_threads::Spec, b: &golf_threads::Spec) -> bool {
+    let same = |x: f64, y: f64| (x - y).abs() <= rounding::of(x.abs().max(y.abs()));
+    let size = |spec: &golf_threads::Spec| spec.basic_diameters(ThreadSide::External).major;
+    a.form() == b.form()
+        && a.starts() == b.starts()
+        && a.hand() == b.hand()
+        && same(a.pitch(), b.pitch())
+        && same(size(a), size(b))
 }
 
 /// The chord [`Part::overlap`] meshes at, as a share of the larger part's box diagonal, and its
@@ -490,6 +755,15 @@ impl Part {
     /// [`validate`](Self::validate) and meshes closed, otherwise the intersection of the parts'
     /// meshes.
     ///
+    /// Where a thread of one part fits a thread of the other, what the parts enclose together
+    /// between the two cylinders over the length both threads run is a
+    /// [`ThreadFit`](Clash::thread_fits), not a region of the clash. Threads fit where one is
+    /// outside a shaft and the other inside a hole, they are of one form, size, pitch, number of
+    /// starts and hand, and their axes are within [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE) of
+    /// each other there. The exact intersection is cut where the threads' length ends; of the
+    /// meshes' intersection, a solid is a thread fit only where all of it is between the
+    /// cylinders over that length.
+    ///
     /// `chord` is the meshes' chord tolerance in millimetres; by default 3e-5 of the larger box
     /// diagonal, kept between 0.001 and 0.05 mm.
     ///
@@ -500,6 +774,16 @@ impl Part {
     /// - [`Failed`](ErrorKind::Failed) where a part's box cannot be found, or neither the exact
     ///   intersection nor the meshes' intersection can be made.
     pub fn overlap(&self, other: &Part, chord: Option<f64>) -> Result<Clash> {
+        let mut clash = self.unnamed_overlap(other, chord)?;
+        let names = [self.name(), other.name()].map(|name| name.map(str::to_owned));
+        for fit in &mut clash.thread_fits {
+            fit.parts.clone_from(&names);
+        }
+        Ok(clash)
+    }
+
+    /// [`overlap`](Self::overlap), with no part names in its thread fits.
+    fn unnamed_overlap(&self, other: &Part, chord: Option<f64>) -> Result<Clash> {
         fn solids(part: &Part) -> Result<Option<&Part>> {
             let owners = part.product_owners("overlap")?;
             if !owners
@@ -511,15 +795,16 @@ impl Part {
             part.solid_part("overlap").map(Some)
         }
         let (Some(this), Some(that)) = (solids(self)?, solids(other)?) else {
-            return Ok(Clash {
-                method: DiffMethod::Exact,
-                fallback: None,
-                regions: Vec::new(),
-                volume: 0.,
-                uncertainty: 0.,
-            });
+            return Ok(Clash::new(
+                DiffMethod::Exact,
+                None,
+                Vec::new(),
+                0.,
+                Vec::new(),
+            ));
         };
-        this.overlap_of_products(that, chord, [self, other])
+        let matings = Mating::all([self, other], [this, that])?;
+        this.overlap_of_products(that, chord, [self, other], &matings)
     }
 
     fn overlap_of_products(
@@ -527,6 +812,7 @@ impl Part {
         other: &Part,
         chord: Option<f64>,
         original: [&Part; 2],
+        matings: &[Mating],
     ) -> Result<Clash> {
         let chord = match chord {
             Some(c) if !(c.is_finite() && c > 0.) => {
@@ -545,50 +831,65 @@ impl Part {
                 (size * OVERLAP_CHORD_SHARE).clamp(OVERLAP_CHORD_RANGE[0], OVERLAP_CHORD_RANGE[1])
             }
         };
-        // The exact intersection, checked, and each of its solids meshed closed; else the meshes'.
-        let exact = golf_ops::boolean_in_frames(
-            self.part(),
-            golf_spaces::Isometry3::IDENTITY,
-            other.part(),
-            golf_spaces::Isometry3::IDENTITY,
-            golf_ops::BooleanOp::Common,
-        )
-        .map_err(|error| ModelError::kernel("overlap", error, &[]))
-        .and_then(|(part, _, _)| Part::from_part(part))
-        .and_then(|common| {
-            if let Some(issue) = common.validate().first() {
-                return Err(failed(
-                    "overlap",
-                    format!(
-                        "the intersection fails the kernel's checks: {}",
-                        issue.message
-                    ),
-                ));
+        // The exact intersection, checked, less each mating's space, and what is in that space,
+        // each solid meshed closed; else the meshes'.
+        let exact = (|| {
+            let mut rest = checked_boolean(self, other, golf_ops::BooleanOp::Common)?;
+            let mut fits = Vec::new();
+            for mating in matings {
+                if rest.num_faces() == 0 {
+                    fits.push((mating, Vec::new()));
+                    continue;
+                }
+                let space = mating.space()?;
+                let inside = checked_boolean(&rest, &space, golf_ops::BooleanOp::Common)?;
+                rest = checked_boolean(&rest, &space, golf_ops::BooleanOp::Cut)?;
+                fits.push((mating, exact_regions(&inside, chord)?));
             }
-            match common.num_faces() {
-                0 => Ok(Vec::new()),
-                _ => common
-                    .solids()?
-                    .into_iter()
-                    .map(|solid| crate::diff::exact_region("overlap", solid, chord, MESH_ANGLE))
-                    .collect::<Result<Vec<_>>>(),
-            }
-        });
+            Ok::<_, ModelError>((exact_regions(&rest, chord)?, fits))
+        })();
         match exact {
-            Ok(mut regions) => {
-                regions.sort_by(|p, q| q.volume.total_cmp(&p.volume));
-                Ok(Clash {
-                    method: DiffMethod::Exact,
-                    fallback: None,
-                    // `+ 0.` makes an empty sum, which is -0, read 0.
-                    volume: regions.iter().map(|r| r.volume).sum::<f64>() + 0.,
-                    regions,
-                    uncertainty: 0.,
-                })
-            }
-            Err(error) => mesh_overlap(self, other, chord, error.message, original),
+            Ok((regions, fits)) => Ok(Clash::new(DiffMethod::Exact, None, regions, 0., fits)),
+            Err(error) => mesh_overlap(self, other, chord, error.message, original, matings),
         }
     }
+}
+
+/// `a` and `b` combined by `op` with the kernel's Booleans, where the result passes its checks.
+fn checked_boolean(a: &Part, b: &Part, op: golf_ops::BooleanOp) -> Result<Part> {
+    let part = golf_ops::boolean_in_frames(
+        a.part(),
+        golf_spaces::Isometry3::IDENTITY,
+        b.part(),
+        golf_spaces::Isometry3::IDENTITY,
+        op,
+    )
+    .map_err(|error| ModelError::kernel("overlap", error, &[]))
+    .and_then(|(part, _, _)| Part::from_part(part))?;
+    if let Some(issue) = part.validate().first() {
+        return Err(failed(
+            "overlap",
+            format!(
+                "the intersection fails the kernel's checks: {}",
+                issue.message
+            ),
+        ));
+    }
+    Ok(part)
+}
+
+/// Each solid of `part`, meshed closed, largest first.
+fn exact_regions(part: &Part, chord: f64) -> Result<Vec<DiffRegion>> {
+    let mut regions = match part.num_faces() {
+        0 => Vec::new(),
+        _ => part
+            .solids()?
+            .into_iter()
+            .map(|solid| crate::diff::exact_region("overlap", solid, chord, MESH_ANGLE))
+            .collect::<Result<Vec<_>>>()?,
+    };
+    regions.sort_by(|p, q| q.volume.total_cmp(&p.volume));
+    Ok(regions)
 }
 
 fn mesh_overlap(
@@ -597,6 +898,7 @@ fn mesh_overlap(
     chord: f64,
     fallback: String,
     original: [&Part; 2],
+    matings: &[Mating],
 ) -> Result<Clash> {
     let sides = [
         golf_clearance::MeshedFaces::borrowed_with_chord(a.part(), chord).map_err(model_error)?,
@@ -610,13 +912,13 @@ fn mesh_overlap(
         Err(golf_facets::FacetError::NotPositive(volume))
             if volume.abs() <= SHEET * size * size =>
         {
-            return Ok(Clash {
-                method: DiffMethod::Mesh,
-                fallback: Some(fallback),
-                regions: Vec::new(),
-                volume: 0.,
-                uncertainty: 0.,
-            });
+            return Ok(Clash::new(
+                DiffMethod::Mesh,
+                Some(fallback),
+                Vec::new(),
+                0.,
+                Vec::new(),
+            ));
         }
         Err(e) => return Err(failed("overlap", e)),
     };
@@ -631,7 +933,6 @@ fn mesh_overlap(
     }
     let faces: Arc<[_]> = Arc::from(groups);
     let mut deviations = golf_clearance::Deviations::new([&sides[0], &sides[1]]);
-    let mut uncertainty = 0.;
     let mut regions = Vec::new();
     for triangles in result.body.solids().map_err(|e| failed("overlap", e))? {
         let part = result
@@ -660,18 +961,41 @@ fn mesh_overlap(
                 Some(group + offset)
             })
             .collect::<Option<Vec<_>>>();
-        uncertainty += deviations.of(&result, triangles.iter().copied());
+        let uncertainty = deviations.of(&result, triangles.iter().copied());
         let mapped = groups.is_some().then(|| faces.clone());
-        regions.push(crate::diff::mesh_region(&part, None, groups, mapped)?);
+        regions.push((
+            crate::diff::mesh_region(&part, None, groups, mapped)?,
+            uncertainty,
+        ));
     }
-    regions.sort_by(|p, q| q.volume.total_cmp(&p.volume));
-    Ok(Clash {
-        method: DiffMethod::Mesh,
-        fallback: Some(fallback),
-        volume: regions.iter().map(|r| r.volume).sum::<f64>() + 0.,
-        regions,
+    let mut fits = matings
+        .iter()
+        .map(|mating| (mating, Vec::new()))
+        .collect::<Vec<_>>();
+    let mut rest = Vec::new();
+    let mut uncertainty = 0.;
+    for (region, error) in regions {
+        match fits
+            .iter_mut()
+            .find(|(mating, _)| mating.holds(&region.points, chord))
+        {
+            Some((_, held)) => held.push(region),
+            None => {
+                uncertainty += error;
+                rest.push(region);
+            }
+        }
+    }
+    for list in std::iter::once(&mut rest).chain(fits.iter_mut().map(|(_, held)| held)) {
+        list.sort_by(|p, q| q.volume.total_cmp(&p.volume));
+    }
+    Ok(Clash::new(
+        DiffMethod::Mesh,
+        Some(fallback),
+        rest,
         uncertainty,
-    })
+        fits,
+    ))
 }
 
 impl Part {

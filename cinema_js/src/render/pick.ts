@@ -508,7 +508,7 @@ export function pickAt(
             model: body.model,
             instance: instance.path,
             kind: edge.face ? 'mark' : 'edge',
-            id: edge.id,
+            id: edge.record ?? edge.id,
             point: best.point,
             depth: depthOf(best.point),
           });

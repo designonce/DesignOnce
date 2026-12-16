@@ -119,6 +119,10 @@ pub enum ListingError {
     Mark(EntityId),
     #[error("{0} is a sketch or chain; inspect lists bodies, faces, edges and vertices")]
     Profile(EntityId),
+    #[error("{0} is a thread; inspect lists bodies, faces, edges and vertices")]
+    Thread(EntityId),
+    #[error("{0} is a face note; inspect lists bodies, faces, edges and vertices")]
+    FaceNote(EntityId),
 }
 
 /// Every face, edge and vertex, or only those with the ids given. An id the part does not have
@@ -165,6 +169,8 @@ pub fn listing(part: &Part, at: Location, only: Option<&[String]>) -> Result<Val
             EntityKind::Sheet | EntityKind::Wireframe => return Err(ListingError::Owner(id)),
             EntityKind::Mark => return Err(ListingError::Mark(id)),
             EntityKind::Sketch | EntityKind::Chain => return Err(ListingError::Profile(id)),
+            EntityKind::Thread => return Err(ListingError::Thread(id)),
+            EntityKind::FaceNote => return Err(ListingError::FaceNote(id)),
         }
     }
     Ok(json!(out))

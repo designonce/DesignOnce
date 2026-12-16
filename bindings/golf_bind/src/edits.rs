@@ -44,6 +44,11 @@ impl EntitySet {
     fn chains(&self) -> Vec<api::Chain> {
         self.chains.clone()
     }
+
+    /// Threads the part records.
+    fn threads(&self) -> Vec<api::CosmeticThread> {
+        self.threads.clone()
+    }
 }
 
 /// An entity of the input and the entities it became.
@@ -85,6 +90,12 @@ impl Changes {
     fn continuations(&self) -> Vec<api::Continuation> {
         self.continuations.clone()
     }
+
+    /// The part's threads the edit left out, as none of their faces are left on their cylinders,
+    /// in record order. They name the threads in the part before the edit.
+    fn dropped_threads(&self) -> Vec<api::CosmeticThread> {
+        self.dropped_threads.clone()
+    }
 }
 
 /// A Boolean edit and its operand-derived faces and edges.
@@ -102,6 +113,12 @@ impl BooleanEdit {
     /// New edges where faces of different operands meet.
     fn intersection_edges(&self) -> ShapeList<api::Edge> {
         self.intersection_edges.clone()
+    }
+
+    /// The threads the edit made to fit a tool's threads, as a cut does with a tool that records a
+    /// thread, in the order it made them.
+    fn threads_made(&self) -> Vec<api::CosmeticThread> {
+        self.threads_made.clone()
     }
 }
 

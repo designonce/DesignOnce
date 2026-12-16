@@ -171,6 +171,30 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   replacement keeps the key and its identity. Moving and mirroring the part move and mirror its
   profiles in place, a mirror reversing each closed wire so it keeps its sense about the plane's
   normal. Forks of the whole part and scoped edits keep them; a fork of some owners keeps none.
+- A part keeps cosmetic threads (`geometry::ThreadNote`): a thread recorded on a cylinder's faces
+  and not modelled, with its spec, side, frame, radius, band and ends, in a table of their own with
+  `ThreadKey`s and tracked identity (`TrackedKind::Thread`, `Entity::Thread`). `thread(key)` reads
+  one and `threads()` lists them in key order. `Batch::add_thread` adds one on the faces of batch
+  references, made from source threads, which lead to it, and `BatchResult::made_threads` lists each
+  with its sources; `replace_thread` keeps the key and its identity; `remove_thread` removes it. A
+  thread's faces follow revisions that replace them one for one without moving their surface; a face
+  removed, or rebuilt on another surface, leaves the thread, which keeps its key with what faces
+  remain, none included. Moving the part moves every thread's frame; moving one owner moves the
+  frames of the threads on its faces only; mirroring reflects each frame and keeps its spec, hand
+  included. Snapshots, forks and scoped edits keep them; a fork of some owners keeps the threads on
+  their faces, with those faces only. `golf_ops::settle` carries threads through edits that rebuild
+  faces.
+- A part keeps face notes (`geometry::FaceNote`): text a file gave about some faces, a callout or
+  the faces' name, in a table of their own with `FaceNoteKey`s and tracked identity
+  (`TrackedKind::FaceNote`, `Entity::FaceNote`). `face_note(key)` reads one and `face_notes()` lists
+  them in key order. `Batch::add_face_note` adds one on the faces of batch references (none is
+  `OperationError::FaceNoteFaces`), `replace_face_note` keeps the key and its identity, and
+  `remove_face_note` removes it. A note's faces follow revisions that replace them one for one, on
+  any surface; a removed face leaves the note. Snapshots, forks and scoped edits keep notes; a fork
+  of some owners keeps the notes on their faces, with those faces only. `golf_ops::settle` carries
+  notes through edits that rebuild faces.
+- `program()` is the program that wrote the file a part was read from, where the file said;
+  `Batch::set_program` sets it.
 - `validate_marks()` lists marks held for a face the part does not have (`MarkFace`), marks that
   leave their face's domain or meet its loops other than at their ends (`MarkOutside`), run along
   one of its edges (`MarkAlong`), or meet another mark of the face other than at their ends
@@ -179,6 +203,10 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   `locate_on_face` where a point of it lies against the face's domain.
 - `Operation::record_dropped_marks` records marks of a source face an operation left out; the report
   lists them in `dropped_marks`.
+- `Operation::record_dropped_thread` records a thread of a source part an operation left out; the
+  report lists it once in `dropped_threads`. `Operation::record_made_thread` records a thread of the
+  part made to mate with a thread of a source part; the report lists the pair once in
+  `made_threads`.
 - `Face::point_inside` gives a point inside a face, with its parameters, stepped in from its loops
   along one line across them; `None` for a mesh face or a face with no loops.
 - `validate()` lists the disagreements it finds between the records:

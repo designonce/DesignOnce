@@ -13,6 +13,7 @@ pub use golf::modelling_api::ModellingFace as Face;
 pub use golf::modelling_api::ModellingMark as Mark;
 pub use golf::modelling_api::ModellingSheet as Sheet;
 pub use golf::modelling_api::ModellingSketch as Sketch;
+pub use golf::modelling_api::ModellingThread as CosmeticThread;
 pub use golf::modelling_api::ModellingVertex as Vertex;
 pub use golf::modelling_api::ModellingWireframe as Wireframe;
 pub use golf::modelling_api::OffsetChains as ChainOffset;

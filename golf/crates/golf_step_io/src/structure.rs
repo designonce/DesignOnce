@@ -403,7 +403,10 @@ fn solids_in(
                 }
                 None => warnings.push(problem(item, Problem::Mapping)),
             }
-        } else if shape && !PLACEMENTS.iter().any(|p| entity.is(p)) {
+        } else if shape
+            && !PLACEMENTS.iter().any(|p| entity.is(p))
+            && !crate::threads::band_circles(entity)
+        {
             unread.insert(item);
         }
     }

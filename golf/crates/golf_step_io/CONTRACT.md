@@ -105,7 +105,39 @@
   `ReadWarning` naming the instance where there is one, and a `Problem` saying what happened.
 - An item of a shape representation the reader looks in that is not a solid, a mapped item or a
   placement, such as a wire, a point or a mesh, is not read. One warning for each entity name counts
-  such items and names the first.
+  such items and names the first. The curve sets golf writes at the ends of a thread's band are left
+  out without a warning.
+- Threads are read into thread notes on the faces read, from three sources:
+  - golf's own attribute (see Writing): the whole note, on the faces its shape aspect names.
+  - An AP242 `DIMENSIONAL_SIZE` named `diameter` whose `equivalent unicode string` validation text,
+    on the dimension, its shape aspect or their draughting callouts, holds a designation golf lists.
+    The dimension's value must be that thread's nominal diameter within 0.01 mm. Each cylinder of
+    the aspect's faces, with those of the aspects it groups, gets a thread from its open end, as
+    deep as a `thickness` size of the aspect or else the whole cylinder.
+  - A CATIA `GEOMETRIC_CURVE_SET` named `Thread Cylinder…`: a circle at the thread's start with its
+    nominal radius and a line along its axis as long as the thread, in a representation joined
+    without a transformation to the solid's. It lies on the holes of the solid whose axes pass
+    through both ends of the line, no larger than the circle. Its spec is the callout's that sizes
+    it, or else the coarse metric thread of its diameter rounded to 0.01 mm.
+- `add_threads` records threads another reader found on a part's faces as a callout's thread: one on
+  each cylinder among the faces, from its open end, as deep as given or the whole cylinder.
+  `holes_on_axis` gives the hole faces on a line, with their radii, as a thread cylinder finds them.
+- No thread is made from a diameter, a colour or a name alone. A thread that names no face read, or
+  whose class is for the other side from its faces, is left out with a warning.
+- A thread, from any source or from `add_threads`, is left out with a `ThreadMisfit` warning where a
+  cylinder's diameter is outside the thread's `Spec::recorded_diameters` on its side by more than
+  `golf_threads::diameter_allowance` of the file's tolerance and the face's: from the cosmetic
+  diameter to the major diameter on a shaft, from the minor diameter to the major diameter in a
+  hole. Its callout stays on the faces as a face note. Tested with an M8x1 callout on a 6.8 mm hole
+  (golf_modelling_api's thread tests), `CHC.SLDPRT` (golf_xt_io's contract tests), golf_xt_step's
+  and golf_cadmpeg_io's thread tests.
+- What else the file says about a part is kept on it. Each `equivalent unicode string` validation
+  text on an annotated definition or its draughting callouts becomes a `FaceNoteKind::Callout` face
+  note on the faces read of its shape aspect (a size's aspect, or the definition itself, with the
+  aspects it groups), unless every one of those faces has a thread. Each name a face instance gives
+  (other than empty or `NONE`) becomes one `FaceNoteKind::Name` note on all the part's faces with
+  that name. The header's `FILE_NAME` originating system, where not empty, is each part's `program`.
+  The writer writes no face notes.
 
 ## Writing
 
@@ -151,9 +183,17 @@
   a `GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION` joined to its representation by a
   `SHAPE_REPRESENTATION_RELATIONSHIP`. The file does not say which face a curve set marks, and
   reading leaves curve sets out.
+- Each thread note on a part's faces is a `SHAPE_ASPECT` of the part's product, `thread 1` and on,
+  written once for each part definition however many times it is used. Its faces are a
+  `SHAPE_REPRESENTATION` of the aspect, and its attribute a `PROPERTY_DEFINITION` named `thread`,
+  the CAx-IF user-defined attribute: a representation whose items give the designation (`thread`),
+  the size, class, allowance, side, hand and starts, the pitch, the major and minor diameters, the
+  length and radius, the frame, the phase, and each end of the band with how it stops. Two circles
+  at the other diameter (the minor for an external thread, the major for an internal one) at the
+  ends of the band are a curve set named `thread` beside the face marks.
 - The same assembly always gives the same text, and writing it meshes none of its faces.
-- A written file reads back to the same parts, instances and records, apart from wireframes and
-  marks.
+- A written file reads back to the same parts, instances, records and threads, apart from wireframes
+  and marks.
 - A `FACETED_BREP`, faces bounded by `POLY_LOOP`s, is read into a part made of mesh faces: each
   polygon split into triangles, grouped into faces by name where every face has one, and otherwise
   where they meet at less than half a radian. One bounded by `EDGE_LOOP`s is read as a part made of

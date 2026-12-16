@@ -13,6 +13,7 @@ use crate::SharpCorner;
 use crate::Skipped;
 use crate::ThinWall;
 use crate::Thread;
+use crate::ThreadKind;
 use crate::corners::sharp_corners;
 use crate::holes::holes;
 use crate::neighbor_components;
@@ -23,7 +24,7 @@ use crate::threads::threads;
 /// Features a part's faces make that a machine would cut.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machined {
-    /// The modelled threads, in the order of their least face keys.
+    /// The threads, modelled and cosmetic, in the order of their least face keys.
     pub threads: Vec<Thread>,
     /// In the order of their coaxial groups, then of their lowest points along each group's axis.
     pub holes: Vec<Hole>,
@@ -53,7 +54,19 @@ impl Machined {
     pub fn build_without_occlusion(part: &Part, hints: &Hints, groups: &Groups) -> Self {
         let mut skipped = Vec::new();
         let threads = threads(part, &mut skipped);
-        let holes = holes(part, &groups.coaxial, &threads, &mut skipped);
+        // A cosmetic thread's cylinder is still a hole's bore.
+        let modelled = threads
+            .iter()
+            .filter(|thread| thread.kind == ThreadKind::Modelled)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut holes = holes(part, &groups.coaxial, &modelled, &mut skipped);
+        for hole in &mut holes {
+            let faces = hole.faces();
+            hole.thread = threads.iter().position(|thread| {
+                thread.kind == ThreadKind::Cosmetic && thread.faces().any(|f| faces.contains(&f))
+            });
+        }
         let pockets = pockets(part, &groups.regions, &holes, &threads);
         let thin = thin_walls(part, &threads, &mut skipped);
         Self {

@@ -508,7 +508,10 @@ export class Instance extends Node {
     return new Selection(this, [idOrIds].flat());
   }
 
-  /** Marks, curves on faces that bound nothing, by id, such as `Mark(2v1)`. */
+  /**
+   * Marks, curves on faces that bound nothing, by id, such as `Mark(2v1)`, or the lines of threads
+   * a part records, by the thread's id, such as `Thread(4v1)`.
+   */
   marks(idOrIds: string | string[]): Selection {
     this.assertCurrent();
     return new Selection(this, [idOrIds].flat());

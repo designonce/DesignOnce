@@ -54,6 +54,7 @@ pub use message::SHEET_VIEWS;
 pub use message::Selection;
 pub use message::SessionMethod;
 pub use message::Test;
+pub use message::ThreadOutput;
 pub use message::Validate;
 pub use message::View;
 pub use message::WallInfo;

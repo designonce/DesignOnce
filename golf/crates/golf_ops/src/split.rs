@@ -107,7 +107,7 @@ pub fn apply_split_faces(
     }
     let before = crate::read_snapshot(operation)?;
     let (edges, input) = crate::boolean::split_faces(operation, cuts, tolerance)?;
-    crate::marks::settle_marks(operation, &[&before])?;
+    crate::threads::settle(operation, &[&before])?;
     let marks = crate::marks::new_marks(&before, operation.part()?);
     let mut pieces = face_pieces(operation, input)?;
     let faces = cuts
@@ -158,7 +158,7 @@ pub fn imprint(target: &mut Part, tool: &Part) -> Result<SplitRecord, OpError> {
 pub fn apply_imprint(operation: &mut Operation, tool: &Part) -> Result<Splits, OpError> {
     let before = crate::read_snapshot(operation)?;
     let (edges, input) = crate::boolean::imprint(operation, tool)?;
-    crate::marks::settle_marks(operation, &[&before])?;
+    crate::threads::settle(operation, &[&before])?;
     let marks = crate::marks::new_marks(&before, operation.part()?);
     if edges.is_empty() {
         return Ok(Splits {

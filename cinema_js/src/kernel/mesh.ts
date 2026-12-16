@@ -52,7 +52,8 @@ export type SurfaceFrame = {
 /**
  * One CAD edge as a polyline, with the ids of its vertices: at its start, then at its end. A mark,
  * a curve on a face that bounds nothing, is a line too: its id is golf's, such as `Mark(2v1)`,
- * `face` is the id of its face, and it has no vertices.
+ * `face` is the id of its face, and it has no vertices. A thread is drawn as marks: several lines,
+ * each with the thread's id as `record`, which picks and highlights use in place of the line's id.
  */
 export type EdgeLine = {
   id: string;
@@ -60,6 +61,7 @@ export type EdgeLine = {
   vertices: string[];
   free?: boolean;
   face?: string;
+  record?: string;
 };
 
 /** An instance added, moved (a new matrix) or removed (`matrix: null`). */
@@ -68,9 +70,32 @@ export type InstanceChange = { path: string; body: string; matrix: number[] | nu
 /** The change message for one body (DESIGN.md §6). `whole`: every face and edge is sent. */
 export type PointMarker = { id: string; position: Float32Array };
 
+/**
+ * A thread that a body records on faces and does not model, in the body's frame, as its faces are
+ * shaded: bands of light and dark along the helix of its ridges. `axis` runs the way the thread
+ * does from `origin`, and `x` is the unit direction square to it on whose side the middle of a
+ * ridge (`external`, on a shaft) or of a groove (in a hole) crosses `phase` along the axis. Only
+ * the part of the faces within `extent` along the axis is shaded.
+ */
+export type ThreadShade = {
+  id: string;
+  faces: string[];
+  origin: number[];
+  axis: number[];
+  x: number[];
+  pitch: number;
+  starts: number;
+  leftHand: boolean;
+  phase: number;
+  extent: [number, number];
+  external: boolean;
+};
+
 export type BodyChanges = {
   /** Replaces the isolated vertices of this body. */
   points?: PointMarker[];
+  /** Replaces the threads this body's faces are shaded with. */
+  threads?: ThreadShade[];
   model: string;
   body: string;
   whole: boolean;

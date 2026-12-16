@@ -36,3 +36,5 @@ golf_xt_step = { workspace = true }
 golf_core = { path = "../golf_core" }
 # oss//golf/crates/golf_test_data:golf_test_data
 golf_test_data = { path = "../golf_test_data" }
+# oss//golf/crates/golf_threads:golf_threads
+golf_threads = { path = "../golf_threads" }

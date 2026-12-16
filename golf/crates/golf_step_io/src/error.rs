@@ -278,6 +278,67 @@ pub enum Problem {
     /// are left out.
     #[error("mapped items nest too deep (a cycle?)")]
     MappedDepth,
+
+    /// A thread's designation or numbers that golf does not list or refuses: any
+    /// [`ThreadError`](golf_threads::ThreadError). The thread is left out.
+    #[error(transparent)]
+    Thread(#[from] golf_threads::ThreadError),
+    /// A question about a thread's faces that could not be answered: any
+    /// [`FaceError`](golf_core::geometry::FaceError). The thread is left out.
+    #[error(transparent)]
+    Face(#[from] golf_core::geometry::FaceError),
+    /// A thread attribute without the item named, or with a value golf does not write there. The
+    /// thread is left out.
+    #[error("the thread has no {0} that golf reads, so it is left out")]
+    ThreadItem(String),
+    /// A thread whose class is for the other side from the faces it lies on: an external class
+    /// in a hole, or an internal one on a shaft. The thread is left out.
+    #[error("the thread's class is for the other side from its faces, so it is left out")]
+    ThreadSide,
+    /// A hole callout whose diameter is not the nominal diameter of the thread its text names.
+    /// The thread is left out.
+    #[error("the callout's diameter of {nominal} mm is not {designation}'s, so it is left out")]
+    ThreadNominal {
+        /// The designation the callout's text names.
+        designation: String,
+        /// The callout's diameter, in millimetres.
+        nominal: f64,
+    },
+    /// A thread no face read lies under: its faces were left out, or no hole read is on its axis.
+    /// The thread is left out.
+    #[error("no face read lies under the thread, so it is left out")]
+    ThreadNotPlaced,
+    /// A thread whose spec does not fit the cylinder it lies on: a diameter outside
+    /// [`Spec::recorded_diameters`](golf_threads::Spec::recorded_diameters) by more than
+    /// [`diameter_allowance`](golf_threads::diameter_allowance). The thread is left out, and its
+    /// callout stays on the faces as a face note.
+    #[error(
+        "{designation} thread on a Ø{} face does not fit: on a {} it needs Ø{} to {}, so it is left out",
+        mm(*diameter),
+        match side { golf_threads::Side::External => "shaft", golf_threads::Side::Internal => "hole" },
+        mm(diameters[0]),
+        mm(diameters[1])
+    )]
+    ThreadMisfit {
+        /// The thread's callout.
+        designation: String,
+        /// The side of the cylinder: outside a shaft or inside a hole.
+        side: golf_threads::Side,
+        /// The cylinder's diameter, in millimetres.
+        diameter: f64,
+        /// The least and greatest diameters the thread takes on that side, in millimetres.
+        diameters: [f64; 2],
+    },
+}
+
+/// A length for a message, in millimetres: to a ten-thousandth, with no trailing zeros.
+fn mm(value: f64) -> String {
+    let text = format!("{value:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match text {
+        "-0" => "0".to_owned(),
+        _ => text.to_owned(),
+    }
 }
 
 /// A problem with instance `id`.

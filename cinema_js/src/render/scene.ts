@@ -47,6 +47,7 @@ import { contourSegments } from './contours.ts';
 import { depthRange, type PlacedBox, shownDepthRange } from './depth-range.ts';
 import { EDGE_COLOR, EdgeLayer, edgeDepthOffset, HIDDEN_EDGE_OPACITY } from './edges.ts';
 import { FaceIdPass, type IdDraw } from './face-ids.ts';
+import { GpuContext } from './gpu-context.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
 import { copySectionClip, sectionClip } from './section-clip.ts';
@@ -214,6 +215,8 @@ const NO_OFFSET: Offset = { position: [0, 0, 0], rotation: [0, 0, 0] };
 
 export class Scene {
   readonly renderer: WebGLRenderer;
+  /** Whether the WebGL context is lost, and its limits, read when it was made or last came back. */
+  readonly gpu: GpuContext;
   readonly three = new ThreeScene();
   camera: OrthographicCamera | PerspectiveCamera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 1000);
   background: string;
@@ -319,7 +322,10 @@ export class Scene {
       preserveDrawingBuffer: true,
     });
     this.renderer.setPixelRatio(globalThis.devicePixelRatio ?? 1);
-    this.contourIds = new FaceIdPass(this.renderer, true);
+    // After the renderer, whose own listeners then run first: when the context is back, Three.js
+    // has made its state again before this reads the limits and draws.
+    this.gpu = new GpuContext(canvas, this.renderer.getContext());
+    this.contourIds = new FaceIdPass(this.renderer, () => this.gpu.limits, true);
     this.background = background;
     this.sections = new Sections(
       this.three,
@@ -347,15 +353,15 @@ export class Scene {
     }
     this.three.add(this.camera);
     this.three.add(this.grid.mesh);
-    // When the browser takes the WebGL context away, Three.js keeps every geometry, texture and
-    // material, and sends them to the GPU again once the context is back; the scene draws then,
-    // as nothing else would ask it to.
-    canvas.addEventListener('webglcontextlost', () => this.onContext(true));
-    canvas.addEventListener('webglcontextrestored', () => {
-      this.contourIds.invalidate();
-      this.onContext(false);
-      this.redraw();
-    });
+    // While the context is lost, changes to the scene change only the data Three.js keeps (every
+    // geometry, texture, material and render target), and nothing is drawn. When the context is
+    // back, Three.js makes their GL objects again from that data as the first draw uses them; the
+    // face ID pictures drawn before are gone, and the scene draws, as nothing else would ask it to.
+    this.gpu.onChange = (lost) => {
+      if (!lost) this.contourIds.invalidate();
+      this.onContext(lost);
+      if (!lost) this.redraw();
+    };
     this.resize(canvas.clientWidth || canvas.width, canvas.clientHeight || canvas.height);
     if (typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(([entry]) => {
@@ -403,6 +409,8 @@ export class Scene {
     }
     this.frame = requestAnimationFrame((now) => {
       this.frame = 0;
+      // Animations go on when the context is back, which asks for a frame.
+      if (this.gpu.lost) return;
       try {
         const time = this.animationTime(now);
         for (const step of this.animations) {
@@ -419,8 +427,9 @@ export class Scene {
     });
   }
 
-  /** Draws now, then the overlays (the view cube). */
+  /** Draws now, then the overlays (the view cube); nothing while the context is lost. */
   draw(): void {
+    if (this.gpu.lost) return;
     if (this.state) {
       this.fitDepth(this.camera, this.state);
     }
@@ -657,11 +666,8 @@ export class Scene {
       this.contourIds.release();
       return;
     }
-    const gl = this.renderer.getContext();
-    const limit = Math.min(
-      gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
-      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
-    );
+    const { maxTextureSize, maxRenderbufferSize } = this.gpu.limits;
+    const limit = Math.min(maxTextureSize, maxRenderbufferSize);
     const fits = width <= limit && height <= limit;
     if (!fits) this.contourIds.release();
     const draws = this.idDraws();
@@ -799,8 +805,7 @@ export class Scene {
     let body = this.bodies.get(key);
     if (!body) {
       const buffers = new BodyBuffers();
-      const gl = this.renderer.getContext();
-      const styles = new StyleTexture(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number);
+      const styles = new StyleTexture(() => this.gpu.limits.maxTextureSize);
       const material = surfaceMaterial(
         DEFAULT_RENDER,
         () => styles,
@@ -846,6 +851,10 @@ export class Scene {
       this.rebuildSections();
     }
     body.edges.apply(changes);
+    if (changes.threads) {
+      const buffers = body.buffers;
+      body.styles.threads.set(changes.threads, (id) => buffers.faceIndexOf(id));
+    }
     // Highlighted and unhighlighted subsets must both follow changes to the body's lines.
     body.instances.forEach((instance, i) => {
       if (instance.highlights.length > 0) {
@@ -1855,6 +1864,7 @@ export class Scene {
     for (const material of this.retired.splice(0)) material.dispose();
     this.renderer.dispose();
     // A browser keeps a few WebGL contexts and drops the oldest when one more is made: release this.
+    this.gpu.dispose();
     this.onContext = () => {};
     this.onDraw = () => {};
     this.renderer.forceContextLoss();

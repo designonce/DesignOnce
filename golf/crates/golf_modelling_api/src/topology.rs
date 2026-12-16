@@ -431,7 +431,28 @@ pub(crate) fn single<K: Copy>(keys: &[K], id: EntityId, operation: &'static str)
 
 macro_rules! handle {
     (kind $kind:ident; $(#[$doc:meta])* $name:ident, $record:ty) => {
-        handle!(@define $(#[$doc])* $name, $record, |key| EntityId::of(crate::EntityKind::$kind, key));
+        handle!(
+            @define $(#[$doc])* $name,
+            $record,
+            |key| EntityId::of(crate::EntityKind::$kind, key),
+            |handle: Self, error: ModelError| error.selection(handle)
+        );
+
+        impl $name {
+            pub(crate) fn historical(mut self) -> Self {
+                self.loaded = Some(Loaded::historical(self.loaded, self.read_at, self.tracked));
+                self
+            }
+        }
+    };
+    // A handle that is no `EntityHandle`: errors name its id.
+    (unlisted $kind:ident; $(#[$doc:meta])* $name:ident, $record:ty) => {
+        handle!(
+            @define $(#[$doc])* $name,
+            $record,
+            |key| EntityId::of(crate::EntityKind::$kind, key),
+            |handle: Self, error: ModelError| error.with_entities([handle.id()])
+        );
     };
     ($(#[$doc:meta])* $name:ident, $record:ty, $view:ident) => {
         handle!($(#[$doc])* $name, $record);
@@ -449,9 +470,21 @@ macro_rules! handle {
         }
     };
     ($(#[$doc:meta])* $name:ident, $record:ty) => {
-        handle!(@define $(#[$doc])* $name, $record, |key: Key<$record>| EntityId::from(key));
+        handle!(
+            @define $(#[$doc])* $name,
+            $record,
+            |key: Key<$record>| EntityId::from(key),
+            |handle: Self, error: ModelError| error.selection(handle)
+        );
+
+        impl $name {
+            pub(crate) fn historical(mut self) -> Self {
+                self.loaded = Some(Loaded::historical(self.loaded, self.read_at, self.tracked));
+                self
+            }
+        }
     };
-    (@define $(#[$doc:meta])* $name:ident, $record:ty, $id:expr) => {
+    (@define $(#[$doc:meta])* $name:ident, $record:ty, $id:expr, $select:expr) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug)]
         pub struct $name {
@@ -462,11 +495,6 @@ macro_rules! handle {
         }
 
         impl $name {
-            pub(crate) fn historical(mut self) -> Self {
-                self.loaded = Some(Loaded::historical(self.loaded, self.read_at, self.tracked));
-                self
-            }
-
             pub(crate) fn new(
                 part: &golf_core::part::Part,
                 key: Key<$record>,
@@ -498,6 +526,10 @@ macro_rules! handle {
 
             fn entity_id(key: Key<$record>) -> EntityId {
                 ($id)(key)
+            }
+
+            fn selected(self, error: ModelError) -> ModelError {
+                ($select)(self, error)
             }
 
             /// The entity's id when it was selected, the same on every run of the same script.
@@ -583,7 +615,7 @@ macro_rules! handle {
 
             pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<Key<$record>> {
                 let keys = self.keys_at(part, operation)?;
-                single(&keys, self.id(), operation).map_err(|error| error.selection(*self))
+                single(&keys, self.id(), operation).map_err(|error| self.selected(error))
             }
 
             pub(crate) fn keys_at(
@@ -591,7 +623,7 @@ macro_rules! handle {
                 part: &Part,
                 operation: &'static str,
             ) -> Result<Vec<Key<$record>>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation).map_err(|error| error.selection(*self))
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation).map_err(|error| self.selected(error))
             }
 
             /// The entities of `part` this one became: itself where `part` keeps it, its pieces
@@ -604,7 +636,7 @@ macro_rules! handle {
             /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what the entity
             /// became.
             pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve").map_err(|error| error.selection(*self))?
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve").map_err(|error| self.selected(error))?
                     .into_iter()
                     .map(|key| Self::new(part.part(), key))
                     .collect()
@@ -1034,6 +1066,18 @@ handle!(
     /// geometry, as a [`ModellingSketch`] is.
     ModellingChain,
     golf_core::part::Profile
+);
+
+handle!(
+    kind Thread;
+    /// A thread a part records on a cylinder and does not model: a copyable handle that names the
+    /// thread and the part it was selected from. Its faces stay plain cylinders, so the part's
+    /// mass, meshes and exports do not include its groove.
+    ///
+    /// Each method takes the part to read, as [`ModellingFace`]'s do, with the same errors. An
+    /// edit keeps the thread while it keeps some of its faces on its cylinder.
+    ModellingThread,
+    golf_core::part::ThreadNote
 );
 
 impl ModellingFace {

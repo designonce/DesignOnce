@@ -79,6 +79,8 @@ impl Batch<'_> {
                         faces: &mut changes.faces,
                         marks: &mut changes.marks,
                         profiles: &mut changes.profiles,
+                        threads: &mut changes.threads,
+                        face_notes: &mut changes.face_notes,
                         created: &mut changes.created,
                         targets: &mut self.operation.command_targets,
                     },
@@ -101,6 +103,9 @@ impl Batch<'_> {
                 wireframes,
                 made_marks: installed.marks,
                 profiles: installed.profiles,
+                made_threads: installed.made_threads,
+                threads: installed.threads,
+                made_face_notes: installed.made_face_notes,
             };
             return Ok(result);
         }
@@ -216,6 +221,8 @@ impl Batch<'_> {
             wireframes: BTreeMap::new(),
             marks: BTreeMap::new(),
             profiles: BTreeMap::new(),
+            threads: BTreeMap::new(),
+            face_notes: BTreeMap::new(),
             created: BTreeSet::new(),
         };
         let mut targets = InstallTargets {
@@ -718,6 +725,8 @@ impl Batch<'_> {
                 faces: &mut changes.faces,
                 marks: &mut changes.marks,
                 profiles: &mut changes.profiles,
+                threads: &mut changes.threads,
+                face_notes: &mut changes.face_notes,
                 created: targets.created,
                 targets: targets.previous,
             },
@@ -757,6 +766,9 @@ impl Batch<'_> {
             wireframes,
             made_marks: installed.marks,
             profiles: installed.profiles,
+            made_threads: installed.made_threads,
+            threads: installed.threads,
+            made_face_notes: installed.made_face_notes,
         };
         Ok(result)
     }
@@ -1043,13 +1055,19 @@ fn install_shell(contents: crate::part::ShellRecords) -> Result<Arc<Shell>, Oper
     Ok(Arc::new(Shell::from_contents(contents)))
 }
 
-/// The marks and profiles a batch made.
+/// The marks, profiles, threads and face notes a batch made.
 #[derive(Default)]
 struct Installed {
     /// Each mark made, with the marks it came from.
     marks: Vec<(MarkKey, Vec<SourceEntity>)>,
     /// The key of each profile added or replaced, in the order of the edits.
     profiles: Vec<ProfileKey>,
+    /// Each thread added, with the threads it came from.
+    made_threads: Vec<(ThreadKey, Vec<SourceEntity>)>,
+    /// The key of each thread added or replaced, in the order of the edits.
+    threads: Vec<ThreadKey>,
+    /// Each face note added, with the face notes it came from.
+    made_face_notes: Vec<(FaceNoteKey, Vec<SourceEntity>)>,
 }
 
 /// Where `MetadataEdit::install` records what it changes.
@@ -1057,6 +1075,8 @@ struct MetadataChanges<'a> {
     faces: &'a mut BTreeMap<FaceKey, Option<FaceKey>>,
     marks: &'a mut BTreeMap<MarkKey, Option<MarkKey>>,
     profiles: &'a mut BTreeMap<ProfileKey, Option<ProfileKey>>,
+    threads: &'a mut BTreeMap<ThreadKey, Option<ThreadKey>>,
+    face_notes: &'a mut BTreeMap<FaceNoteKey, Option<FaceNoteKey>>,
     created: &'a mut BTreeSet<Entity>,
     targets: &'a mut BTreeSet<Entity>,
 }
@@ -1071,6 +1091,8 @@ impl MetadataEdit {
             faces: changes,
             marks: mark_changes,
             profiles: profile_changes,
+            threads: thread_changes,
+            face_notes: note_changes,
             created,
             targets,
         }: MetadataChanges<'_>,
@@ -1082,6 +1104,9 @@ impl MetadataEdit {
         }
         if let Some(name) = self.name.take() {
             Arc::make_mut(metadata).name = Some(name);
+        }
+        if let Some(program) = self.program.take() {
+            Arc::make_mut(metadata).program = Some(program);
         }
         if let Some(product) = self.product.take() {
             Arc::make_mut(metadata).product = product;
@@ -1211,9 +1236,119 @@ impl MetadataEdit {
                 }
             }
         }
+        // A face replaced one for one keeps its threads unless its surface moved; a face removed
+        // or rebuilt on another surface leaves them. A thread set in this batch follows each face
+        // its caller named that the batch replaces.
+        let follow = |faces: &[FaceKey], set: bool| -> Vec<FaceKey> {
+            faces
+                .iter()
+                .filter_map(|&face| match changes.get(&face) {
+                    None => Some(face),
+                    Some(&new) => new.filter(|_| set || !stale_marks.contains(&face)),
+                })
+                .collect()
+        };
+        if !changes.is_empty() {
+            let moved = geometry
+                .threads
+                .iter()
+                .filter_map(|(key, thread)| {
+                    let faces = follow(&thread.faces, false);
+                    (faces != thread.faces).then_some((key, faces))
+                })
+                .collect::<Vec<_>>();
+            for (key, faces) in moved {
+                if let Some(thread) = Arc::make_mut(geometry).threads.get_mut(key) {
+                    Arc::make_mut(thread).faces = faces;
+                }
+            }
+        }
+        let mut made_threads = Vec::new();
+        let mut threads = Vec::new();
+        for edit in std::mem::take(&mut self.threads) {
+            let records = &mut Arc::make_mut(geometry).threads;
+            let missing = |key| AccessError::Missing {
+                part,
+                entity: Entity::Thread(key),
+            };
+            match edit {
+                ThreadEdit::Add(mut thread, faces, sources) => {
+                    thread.faces = faces
+                        .into_iter()
+                        .filter_map(|id| match id.existing() {
+                            Some(old) => follow(&[old], true).pop(),
+                            None => resolved.get(&id).copied(),
+                        })
+                        .collect();
+                    let new = records.insert(Arc::new(thread));
+                    created.insert(Entity::Thread(new));
+                    made_threads.push((new, sources));
+                    threads.push(new);
+                }
+                ThreadEdit::Replace(key, mut thread) => {
+                    thread.faces = follow(&thread.faces, true);
+                    *records.get_mut(key).ok_or_else(|| missing(key))? = Arc::new(thread);
+                    threads.push(key);
+                }
+                ThreadEdit::Remove(old) => {
+                    records.remove(old).ok_or_else(|| missing(old))?;
+                    thread_changes.insert(old, None);
+                }
+            }
+        }
+        // A face note follows each face replaced one for one, whatever its surface; a face removed
+        // leaves it.
+        if !changes.is_empty() {
+            let moved = geometry
+                .face_notes
+                .iter()
+                .filter_map(|(key, note)| {
+                    let faces = follow(&note.faces, true);
+                    (faces != note.faces).then_some((key, faces))
+                })
+                .collect::<Vec<_>>();
+            for (key, faces) in moved {
+                if let Some(note) = Arc::make_mut(geometry).face_notes.get_mut(key) {
+                    Arc::make_mut(note).faces = faces;
+                }
+            }
+        }
+        let mut made_face_notes = Vec::new();
+        for edit in std::mem::take(&mut self.face_notes) {
+            let records = &mut Arc::make_mut(geometry).face_notes;
+            let missing = |key| AccessError::Missing {
+                part,
+                entity: Entity::FaceNote(key),
+            };
+            match edit {
+                FaceNoteEdit::Add(mut note, faces, sources) => {
+                    note.faces = faces
+                        .into_iter()
+                        .filter_map(|id| match id.existing() {
+                            Some(old) => follow(&[old], true).pop(),
+                            None => resolved.get(&id).copied(),
+                        })
+                        .collect();
+                    let new = records.insert(Arc::new(note));
+                    created.insert(Entity::FaceNote(new));
+                    made_face_notes.push((new, sources));
+                }
+                FaceNoteEdit::Replace(key, mut note) => {
+                    note.faces = follow(&note.faces, true);
+                    *records.get_mut(key).ok_or_else(|| missing(key))? = Arc::new(note);
+                }
+                FaceNoteEdit::Remove(old) => {
+                    records.remove(old).ok_or_else(|| missing(old))?;
+                    note_changes.insert(old, None);
+                }
+            }
+        }
         Ok(Installed {
             marks: made,
             profiles,
+            made_threads,
+            threads,
+            made_face_notes,
         })
     }
 }

@@ -2404,6 +2404,8 @@ struct Samples<'a> {
     range: (f64, f64),
     surfaces: [crate::geometry::PlacedOwnerRef<'a, Surface>; 2],
     tolerance: f64,
+    /// How far the curve may be from a point of the branch: the tolerance and its chords' sag.
+    reach: f64,
     /// By [`place_key`] of their places.
     kept: BTreeMap<u64, Sample>,
 }
@@ -2463,6 +2465,7 @@ impl<'a> Samples<'a> {
             range,
             surfaces,
             tolerance,
+            reach: tolerance + longest_chord(branch) * TURN * SAG_SHARE,
             kept,
         }
     }
@@ -2474,8 +2477,7 @@ impl<'a> Samples<'a> {
         if let Some(&kept) = self.kept.get(&key) {
             return kept;
         }
-        // The feet are refined from those of the nearest sample either side already corrected;
-        // the corrected point is within the tolerance of both surfaces however they are found.
+        // The feet are refined from those of the nearest sample either side already corrected.
         let corrected = |(at, sample): (&u64, &Sample)| Some((*at, sample.uv?));
         let before = self.kept.range(..key).rev().find_map(corrected);
         let after = self.kept.range(key..).find_map(corrected);
@@ -2485,25 +2487,34 @@ impl<'a> Samples<'a> {
             .flatten()
             .min_by(|x, y| gap(x.0).total_cmp(&gap(y.0)))
             .map(|(_, uv)| uv);
+        let reach = self.reach;
         *self.kept.entry(key).or_insert_with(|| {
             let p = branch.point(s);
             let step = (s1 - s0) * DIRECTION_STEP;
             let along = branch.point(s + step) - branch.point(s - step);
-            match crate::intersect::march::corrected_within(
-                a,
-                b,
-                p,
-                Some(along),
-                None,
-                hints,
-                tolerance,
-            ) {
-                Ok(c) => Sample {
+            // Refined from a sample further along, the feet may settle on another part of the
+            // surfaces' meeting, as another turn of a helix; the point is then corrected from `p`
+            // alone, and is no sample of the branch where that too is beyond the reach.
+            let correct = |hints| {
+                crate::intersect::march::corrected_within(
+                    a,
+                    b,
+                    p,
+                    Some(along),
+                    None,
+                    hints,
+                    tolerance,
+                )
+                .ok()
+                .filter(|c| (c.point - p).length() <= reach)
+            };
+            match correct(hints).or_else(|| hints.and_then(|_| correct(None))) {
+                Some(c) => Sample {
                     point: c.point,
                     off: Some(c.off),
                     uv: Some(c.uv),
                 },
-                Err(_) => Sample {
+                None => Sample {
                     point: p,
                     off: None,
                     uv: None,
@@ -3496,6 +3507,61 @@ pub(in crate::intersect) mod tests {
             matches!(found, Err(IntersectError::Unresolved(_))),
             "{found:?}"
         );
+    }
+
+    /// A line from distance 4 to 6 from the z axis, at height 0, turned `turns` turns from +x,
+    /// rising 1 each turn: the flank of a square thread.
+    pub(in crate::intersect) fn flank(turns: f64) -> Placed<Surface> {
+        let (line, placed) = crate::geometry::Line::between(
+            &golf_spaces::Point2::new(4., 0.),
+            &golf_spaces::Point2::new(6., 0.),
+        )
+        .expect("the points differ");
+        let profile = Pcurve::new(
+            Curve::Line(line),
+            golf_spaces::Rigid::new(placed).expect("a rigid placement"),
+        );
+        let helicoid = crate::geometry::Helicoid::new(profile, 1. / TAU, 0., [0., turns * TAU])
+            .expect("the flank is off the axis");
+        Placed::new(
+            Surface::Helicoid(Box::new(helicoid)),
+            golf_spaces::Rigid::IDENTITY,
+        )
+    }
+
+    #[test]
+    fn a_piece_round_many_turns_of_a_helicoid_fits_on_the_turn_it_was_traced_on() {
+        // The helix where a cylinder of radius 5 meets twenty turns of a flank, traced in steps of
+        // a hundredth of a radian. The first round's samples are 5/8 of a turn apart, nearer
+        // the flank's next turn round from the sample before than its own.
+        let turns = 20.;
+        let cylinder = Placed::new(
+            Surface::Cylinder(Cylinder::new(5.).expect("the radius is positive")),
+            golf_spaces::Rigid::IDENTITY,
+        );
+        let flank = flank(turns);
+        let steps = (turns * TAU * 100.) as usize;
+        let points = (0..=steps)
+            .map(|k| {
+                let angle = turns * TAU * k as f64 / steps as f64;
+                let (sin, cos) = golf_spaces::real::sin_cos(angle);
+                Point3::new(5. * cos, 5. * sin, angle / TAU)
+            })
+            .collect();
+        let branch = Branch::points(points, false, Vec::new());
+        let Branch::Points { lengths, .. } = &branch else {
+            unreachable!("made from points")
+        };
+        let length = lengths.last().copied().expect("the branch has points");
+        let mut samples = Samples::new(
+            &branch,
+            (0., length),
+            [cylinder.borrowed(), flank.borrowed()],
+            1e-7,
+            [None; 2],
+        );
+        let fit = samples.curve(MOST_SPANS).expect("the piece fits");
+        assert!(fit.met, "the fit misses by {}", fit.worst);
     }
 
     #[test]

@@ -3,6 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 mod helical;
 mod naming;
+mod screw;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -14,6 +15,7 @@ use golf_core::geometry::FaceKey;
 use golf_core::geometry::Surface;
 use golf_core::geometry::Turned;
 use golf_core::part::Part;
+use golf_core::part::ThreadKey;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 use golf_spaces::typed::Vector;
@@ -31,17 +33,22 @@ use crate::neighbors_of;
 /// How far apart, in mm, the radii of the cylinders of one chain may be.
 const RADIUS_TOLERANCE: f64 = 1e-5;
 
-/// A modelled thread, found one of two ways:
+/// A thread of a part, found one of three ways:
 ///
 /// - Helicoid faces about one axis with one lead, with the cylinders or cones about that axis that
-///   neighbour them, as golf makes threads. The pitch, starts, hand, taper and flank angle are
-///   read from the surfaces, and the thread is named by its [`Designation`] where it is a listed
-///   one.
+///   neighbour them, as golf makes threads. NURBS faces that are helicoids with straight
+///   profiles, within the tolerance of the face and its edges, count as helicoid faces, as
+///   threads written to files often are. The pitch, starts, hand, taper and flank angle are read
+///   from the surfaces, and the thread is named by its [`Designation`] where it is a listed one.
 /// - Two chains of cylinders about one axis, of different radii, both meeting the same two NURBS
-///   faces, as threads in imported files often are. Nothing exact gives their pitch, so it and
-///   what follows from it are `None`.
+///   faces that are not helicoids within that tolerance. Nothing exact gives their pitch, so it
+///   and what follows from it are `None`.
+/// - A thread the part records on a plain cylinder and does not model
+///   ([`ThreadKind::Cosmetic`]), read from its record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thread {
+    /// Modelled in the part's faces, or recorded on a plain cylinder.
+    pub kind: ThreadKind,
     /// The thread's axis. For a thread of helicoid faces it starts at the end of the flanks where
     /// the diameters are least, and points along the thread. For one of NURBS flanks it is the
     /// larger chain's first cylinder's axis.
@@ -79,8 +86,21 @@ pub struct Thread {
     /// How far the flanks reach along the axis, in mm.
     pub length: f64,
     /// The listed thread whose form, pitch, taper and diameters agree with the thread's, with its
-    /// starts and hand but no class.
+    /// starts and hand but no class; for a cosmetic thread, the designation it was recorded with,
+    /// its class included.
     pub designation: Option<Designation>,
+    /// The record of a cosmetic thread; `None` for a modelled one.
+    pub record: Option<ThreadKey>,
+}
+
+/// Whether a [`Thread`] is in the part's faces or only recorded on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ThreadKind {
+    /// Its grooves are faces of the part.
+    Modelled,
+    /// The part records it on a plain cylinder: the cylinder is at its major diameter outside a
+    /// shaft and at its minor diameter inside a hole.
+    Cosmetic,
 }
 
 impl Thread {
@@ -94,12 +114,83 @@ impl Thread {
     }
 }
 
-/// The threads of `part`, of either kind, in the order of their first faces.
+/// The threads of `part`, of every kind, in the order of their first faces.
 pub(crate) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
-    let mut found = helical::threads(part, skipped);
-    found.extend(chained(part, skipped));
+    let mut found = modelled(part, skipped);
+    found.extend(cosmetic(part, skipped));
     found.sort_by_key(|thread| thread.faces().min());
     found
+}
+
+/// The threads `part` models in its faces, helicoid flanks or two chains of cylinders that share
+/// other NURBS flanks, in the order of their first faces, with the faces that could not be judged.
+pub fn modelled_threads(part: &Part) -> (Vec<Thread>, Vec<Skipped>) {
+    let mut skipped = Vec::new();
+    let mut found = modelled(part, &mut skipped);
+    found.sort_by_key(|thread| thread.faces().min());
+    (found, skipped)
+}
+
+/// The threads of helicoid faces, then those of chains of cylinders whose NURBS flanks are not a
+/// thread's helicoids.
+fn modelled(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
+    let mut found = helical::threads(part, skipped);
+    let taken = found
+        .iter()
+        .flat_map(|thread| thread.flanks.iter().copied())
+        .collect();
+    found.extend(chained(part, &taken, skipped));
+    found
+}
+
+/// The threads `part` records, each with its band cut short where its faces now end sooner.
+fn cosmetic(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
+    part.threads()
+        .filter_map(|(record, note)| {
+            let read = || -> Result<Option<Thread>, (FaceKey, FeatureError)> {
+                let Some(&first) = note.faces.first() else {
+                    return Ok(None);
+                };
+                let origin = note.frame.translation();
+                let direction = note.frame.transform_vector(Vector3::Z);
+                let [from, to] = part
+                    .thread_extent_over(note, note.faces.iter().copied())
+                    .map_err(|e| (first, e.into()))?;
+                let axis = Axis::new(origin + direction * from, direction)
+                    .map_err(|e| (first, e.into()))?;
+                let diameters = note.spec.diameters(note.side);
+                let mut faces = note.faces.clone();
+                faces.sort();
+                let (major_faces, minor_faces) = match note.side {
+                    Side::External => (faces, Vec::new()),
+                    Side::Internal => (Vec::new(), faces),
+                };
+                Ok(Some(Thread {
+                    kind: ThreadKind::Cosmetic,
+                    axis,
+                    major_diameter: diameters.major,
+                    minor_diameter: diameters.minor,
+                    pitch_diameter: Some(diameters.pitch),
+                    major_faces,
+                    minor_faces,
+                    flanks: Vec::new(),
+                    side: note.side,
+                    hand: Some(note.spec.hand()),
+                    pitch: Some(note.spec.pitch()),
+                    starts: Some(note.spec.starts()),
+                    flank_angle: Some(note.spec.form().flank_angle().to_radians()),
+                    taper: 0.,
+                    length: to - from,
+                    designation: note.spec.designation(),
+                    record: Some(record),
+                }))
+            };
+            read().unwrap_or_else(|skip| {
+                skipped.push(skip.into());
+                None
+            })
+        })
+        .collect()
 }
 
 /// A chain of neighbouring cylinders of one radius about one axis.
@@ -112,8 +203,8 @@ struct Chain {
     nurbs: BTreeSet<FaceKey>,
 }
 
-/// The threads of two chains of cylinders that share two NURBS flanks.
-fn chained(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
+/// The threads of two chains of cylinders that share two NURBS flanks, none of them `taken`.
+fn chained(part: &Part, taken: &BTreeSet<FaceKey>, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
     let mut cylinders = BTreeMap::new();
     let mut nurbs = BTreeSet::new();
     for (key, _) in part.faces() {
@@ -143,7 +234,7 @@ fn chained(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
                     }),
                 }
             }
-            (Surface::Nurbs(_), _) => {
+            (Surface::Nurbs(_), _) if !taken.contains(&key) => {
                 nurbs.insert(key);
             }
             _ => {}
@@ -204,6 +295,7 @@ fn chained(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
             .and_then(|side| Ok(side.zip(extent_along(part, &major.axis, [first, second])?)));
         match read {
             Ok(Some((side, (from, to)))) => found.push(Thread {
+                kind: ThreadKind::Modelled,
                 axis: major.axis,
                 major_diameter: 2. * major.radius,
                 minor_diameter: 2. * minor.radius,
@@ -219,6 +311,7 @@ fn chained(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
                 taper: 0.,
                 length: to - from,
                 designation: None,
+                record: None,
             }),
             Ok(None) => {}
             Err(skip) => skipped.push(skip.into()),

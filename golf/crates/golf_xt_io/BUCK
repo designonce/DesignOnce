@@ -24,6 +24,7 @@ rust_library(
     bin_deps = [
         "oss//golf/crates/golf_core:golf_core",
         "oss//golf/crates/golf_test_data:golf_test_data",
+        "oss//golf/crates/golf_threads:golf_threads",
     ],
     visibility = ["oss//golf/..."],
 )
@@ -39,6 +40,7 @@ rust_test(
         ":golf_xt_io",
         "oss//golf/crates/golf_core:golf_core",
         "oss//golf/crates/golf_test_data:golf_test_data",
+        "oss//golf/crates/golf_threads:golf_threads",
         "oss//golf/crates/golf_xt_step:golf_xt_step",
     ],
     run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},

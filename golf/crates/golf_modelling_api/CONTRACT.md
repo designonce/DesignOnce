@@ -83,17 +83,22 @@ attribution. Repeated materialisations have distinct histories.
   the axis, and its `length` includes the extent of a cone tip or countersink. An undercut's length
   equals its depth. `tip_angle_radians` and `half_angle_radians` retain radians, unlike modelling
   constructors' angles. Section faces include a flat base's fillet faces. An indeterminate entry or
-  exit ray is `None` and leaves independently supported bore measurements in the report.
-- Threads are modelled geometry, not cosmetic thread notes. A thread of helicoid faces, as
-  `sweep_helical` makes, reports its side, hand, pitch, starts, flank angle, taper, length and pitch
-  diameter, read from its surfaces, and `designation` names the listed `golf_threads` thread, with
-  its starts and hand, whose form, pitch, taper and diameters agree with it, in that crate's
-  canonical spelling. A thread of two cylinder chains and two other flanks, as imported files often
-  have, reports its side, length and zero taper; its pitch and what follows from it are `None`. A
-  helicoid thread's axis starts at the end of its flanks where the diameters are least, and its
-  diameters are there. A pocket names its region, its floors and upward direction; its `faces` are
-  that region's faces in `Groups`. Occluded groups use `FeatureFaces` records. Sharp corners name
-  vertices, faces and edges.
+  exit ray is `None` and leaves independently supported bore measurements in the report. `thread` is
+  the cosmetic thread on the hole's faces, as `threads` lists it, and `possible_thread` the possible
+  thread on them, as `Part::possible_threads` lists it, if any. Saved feature details leave
+  `possible_thread` out. A `Hole` is faces `thread` takes: its narrowest cylinder step, the steps
+  within the join tolerance of its diameter.
+- `threads` holds modelled threads and the threads the part records (`ThreadKind::Cosmetic`), which
+  golf_features' contract describes. A cosmetic thread's `cosmetic` is the id of its record. A
+  thread of helicoid faces, as `sweep_helical` makes, reports its side, hand, pitch, starts, flank
+  angle, taper, length and pitch diameter, read from its surfaces, and `designation` names the
+  listed `golf_threads` thread, with its starts and hand, whose form, pitch, taper and diameters
+  agree with it, in that crate's canonical spelling. A thread of two cylinder chains and two other
+  flanks, as imported files often have, reports its side, length and zero taper; its pitch and what
+  follows from it are `None`. A helicoid thread's axis starts at the end of its flanks where the
+  diameters are least, and its diameters are there. A pocket names its region, its floors and upward
+  direction; its `faces` are that region's faces in `Groups`. Occluded groups use `FeatureFaces`
+  records. Sharp corners name vertices, faces and edges.
 - Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
   both belonging to one thread. The nearest-point search has a 200-step limit; a found distance can
   be too long. Each wall's two points correspond to its two faces in source order.
@@ -341,14 +346,13 @@ attribution. Repeated materialisations have distinct histories.
   its face, `point_at` by share of its parameter, `ends`, `is_closed` and `id`. An edge that a
   split, imprint or slice makes from a mark names the mark's id among its record's `sources`. A mark
   is in no loop: the face's area, the part's mass, meshes, edges and contacts do not include it.
-- Every operation that edits a part carries its marks onto the faces it makes, as
-  `golf_ops::settle_marks` does: a face kept on its surface keeps the parts of its marks inside it,
-  so a fillet or chamfer clips the marks of a face it trims, and a Boolean, split, shell, thicken or
-  sew gives each face the marks of the face it came from, clipped to it. A move, `placed_at`,
-  `scaled` and `mirror_by` move the marks with their faces. A face moved off its surface, as by
-  `offset`, or removed, drops its marks, and the record's `dropped_marks` names each source face
-  with how many of its marks the result does not keep whole as marks: removed, cut short, or now
-  part of a boundary.
+- Every operation that edits a part carries its marks onto the faces it makes, as `golf_ops::settle`
+  does: a face kept on its surface keeps the parts of its marks inside it, so a fillet or chamfer
+  clips the marks of a face it trims, and a Boolean, split, shell, thicken or sew gives each face
+  the marks of the face it came from, clipped to it. A move, `placed_at`, `scaled` and `mirror_by`
+  move the marks with their faces. A face moved off its surface, as by `offset`, or removed, drops
+  its marks, and the record's `dropped_marks` names each source face with how many of its marks the
+  result does not keep whole as marks: removed, cut short, or now part of a boundary.
 
 ## Sheets and wireframes
 
@@ -632,6 +636,21 @@ attribution. Repeated materialisations have distinct histories.
   face of either part each of its faces lies on. Solids of the meshes' intersection no thicker on
   average than 1e-9, as where faces lie on each other, are left out, and a result of only those is
   no overlap.
+- A `Clash` lists `thread_fits` apart from its regions. Two recorded threads fit where one is on a
+  shaft and the other in a hole, they have one form, basic major diameter, pitch, number of starts
+  and hand (classes and allowances may differ), and their axes are within `BASE_TOLERANCE` of each
+  other over the length both threads run. Their plain cylinders, the shaft's at the major diameter
+  and the hole's at the minor, enclose up to the thread's depth together. Each `ThreadFit` names the
+  first part's thread and the second's, in the order of the first part's threads and then the
+  second's, with what the parts enclose together between the two cylinders over that length. The
+  exact intersection is cut where that length ends, so what is past it stays a clash region. Of the
+  meshes' intersection, a solid is a thread fit only where all of it is within half the cylinders'
+  gap of them over that length, give or take the chord; the clash's `uncertainty` is then of its
+  regions alone. A pair that does not fit, such as M6 in M8, M6x0.75 in M6, or axes apart, is a
+  clash as before. A `ThreadFit` also names the two parts, where they have names.
+- `threads_fitting_several_parts(parts)`, for parts in one frame, lists each external thread that
+  fits, as `overlap` says, threads of two or more of the other parts: a bolt that cannot clamp them.
+  Its `message` is the warning a build's reply and `golf contacts` give.
 - Faces lie across each other where nearest points, settled from points near both, are inside both
   faces, further than their tolerances from their boundaries, and as far apart as the faces' gap or
   distance. The points tried are, for pairs of triangles near each other, the middle of the part of
@@ -911,13 +930,57 @@ attribution. Repeated materialisations have distinct histories.
   narrower along the axis than the pitch. `with_starts`, `left_handed`, `with_class` and
   `with_allowance` change it; a size, pitch, class or start count its standard does not have is
   `InvalidArgument`. Anything that takes a spec also takes a designation.
-- `thread(faces, spec)` and `thread_with(faces, spec, options)` cut the thread into the cylinder the
-  faces make, of one radius about one axis and neighbouring each other, outside a shaft or inside a
-  hole as the faces' material is. The cylinder's diameter must be the thread's: for an external
+- `thread(faces, spec)` and `thread_with(faces, spec, options)` record a standard thread on the
+  cylinder the faces make, of one radius about one axis and neighbouring each other, outside a shaft
+  or inside a hole as the faces' material is; `faces` may also be a found `Hole`. Their errors name
+  the operation `thread`. A custom groove is refused; `cut_thread(faces, spec, options)` cuts one at
+  once and refuses a standard thread. The cylinder's diameter must be the thread's: for an external
   thread from its class's smallest major diameter (grade 6, `2A` or class B with no class) to the
   basic major diameter, for an internal one from the basic minor diameter to its class's largest
-  minor diameter; a Whitworth form's round crest may also be cut flat halfway down it. A cylinder
-  beyond the class's crest is turned or bored to it first. A custom groove closes on the cylinder.
+  minor diameter, either within the faces' tolerance and half the last digit of the diameter as
+  printed with at least two decimals (4.917 for M6's 4.917468 is within 0.0005); a Whitworth form's
+  round crest may also be cut flat halfway down it. A cylinder beyond the class's crest is turned or
+  bored to it first. A custom groove closes on the cylinder.
+- A recorded thread (`ModellingThread`, from `threads()`) changes nothing in the part's faces,
+  volume or mass. It keeps its spec, side, axis, band along the axis and the ends asked for, and
+  follows its cylinder's faces through later edits: a Boolean, split, mirror (which keeps its hand),
+  placement or move keeps it on the faces left on that cylinder; an edit that leaves none, or that
+  offsets or scales the part, drops it, and the edit's `Record::dropped_threads` names it. `spec`,
+  `side`, `faces`, `axis`, `band` and `length` read it; `band` and `length` are clipped to the faces
+  left.
+- A cut (`cut`, `cut_all`, `difference_at`) with a tool that records a thread leaves the thread that
+  mates with it. Over the thread's band the tool cuts at the mating thread's plain-cylinder diameter
+  on the same axis: a shaft's thread leaves a hole at the internal thread's minor diameter, a hole's
+  thread a boss at the external thread's major diameter. Outside the band the tool cuts as it is, so
+  a bolt threaded part way leaves a stepped hole. The faces there record the mating thread: the same
+  size, pitch, hand, starts, axis, band and phase, on the other side, with no ends asked for, and
+  the class of the other side that pairs with the tool's (`6g` and `6H`, `2A` and `2B`; none for
+  none). The tool placed back is a thread fit. `Record::made_threads` names each such thread with
+  the tool's thread. `overlap` and `diff` compare the parts' space and cut no mating threads.
+- `thread` and `thread_with` return the recorded thread and `tapped_hole` one for each location, in
+  order. `threaded_rod` returns the part, whose `threads()` give its thread. A `ThreadEnd::Chamfer`
+  end is chamfered in the edit that records the thread.
+- `Changes::dropped_threads` lists the edited part's threads an edit dropped, as handles of the part
+  before it, and `BooleanEdit::threads_made` the threads a cut made to mate with a tool's.
+- `ThreadSpec::clearance_diameter(fit)` is the clearance hole by `ClearanceFit` (`Fine`, `Medium`,
+  `Coarse`, `ExtraCoarse`): ISO 273's for a metric thread, and JIS B 1001's class 4 (mainly for
+  cast-in holes, M4 to M39 except M7) for `ExtraCoarse`; ASME B18.2.8's close, normal or loose hole
+  for a unified one, which refuses `ExtraCoarse`. Other threads and unlisted sizes are refused, the
+  latter naming the standard and the nearest sizes it lists. `tap_drill_diameter` is the thread's
+  tap drill.
+- `bore_clearance(threads, size)` opens internal threads to clearance holes in one edit: for each,
+  every internal cylinder on its axis narrower than the hole, the whole run of them along the axis
+  and on past open ends, is bored to the hole, and the record is dropped and listed in
+  `Changes::dropped_threads`. `size` is a `ClearanceFit` or a diameter, which must be larger than
+  the major diameter and is refused for threads of more than one size. External threads are refused.
+- `model_threads(threads)` cuts the grooves of the threads given, or of all of them for an empty
+  slice, and removes their records, in one edit: an error leaves the part as it was, and an error of
+  one thread names it. Each thread is cut on its faces as they are then, from the band, ends and
+  phase recorded. Where the faces left are several pieces, each piece is cut over its part of the
+  band. A piece's end at an end of the band, or at the cylinder's end where the band ran to it, ends
+  as asked; any other end runs on through an open end and stops square at one that is not.
+  `with_threads_modelled()` gives a copy with every thread modelled, kept with the part until it
+  changes.
 - The groove is a helical sweep (`Sketch::sweep_helical`) of the side's maximum-material profile,
   every start in one sketch, cut from the part in one edit: an error leaves the part as it was. At
   an open end, where the faces past the end (a chamfer or fillet that does not rise above an
@@ -926,19 +989,59 @@ attribution. Repeated materialisations have distinct histories.
   Elsewhere it runs out by default (`ThreadEnd::RunOut`), outside a shaft or inside a hole: a
   tapered helical sweep rising out of the face over the thread's last pitch, ending at its end.
   `ThreadEnd::Through` stops it square to the axis there instead. `ThreadEnd::Chamfer` chamfers an
-  open square end at 45° to a tenth of a pitch past the groove's depth first, and keeps an end
-  already chamfered or rounded.
+  open square end at 45° to a tenth of a pitch past the groove's depth when the thread is recorded,
+  and keeps an end already chamfered or rounded.
 - Where the options give no point for a ridge to pass through, the middle of an external thread's
   ridge, and of an internal thread's groove, crosses the start end's plane along the cylinder's x
-  axis. `threaded_rod(spec, length, at)` makes a cylinder at the crest radius, along z and centred
-  on the location as `cylinder` places it, and `tapped_hole(locations, spec, depth, thread_depth)` a
-  hole at the crest radius as `hole` does, cut with its thread in one edit; each puts that middle on
-  the location's +x, so that a rod and a hole of one spec at one location fit.
+  axis. `threaded_rod(spec, length, at, ends)` makes a cylinder at the crest radius, along z and
+  centred on the location as `cylinder` places it, and
+  `tapped_hole(locations, spec, depth, thread_depth, entry)` a hole at the crest radius as `hole`
+  does, with its thread recorded in the same edit; each puts that middle on the location's +x, so
+  that a rod and a hole of one spec at one location fit.
 - Refused: faces that are not one cylinder, a diameter the thread does not take, a spec of the other
   side, a start edge that is not round an end, a length beyond the cylinder or too short for its
-  run-outs, a chamfer at an end that is not open, a thread deeper than its hole, and a groove that
-  cuts the part into more solids (`InvalidArgument`); taper threads, `R`, `Rc`, NPT and custom
-  grooves with a taper (`Unsupported`).
+  run-outs, a chamfer at an end that is not open and a thread deeper than its hole when the thread
+  is recorded; a groove that cuts the part into more solids when it is cut (`InvalidArgument`);
+  taper threads, `R`, `Rc`, NPT and custom grooves with a taper (`Unsupported`).
+
+## Possible threads
+
+- `Part::possible_threads` lists the part's plain cylinders that may be threads: faces of one radius
+  about one axis, neighbouring each other, that turn at least 270° round it in all and that `thread`
+  takes, on no recorded thread and in no thread `golf_features::modelled_threads` finds. Each
+  `PossibleThread` has its faces, side, axis (from the faces' lowest end along it), diameter, length
+  and guesses; one with no guess is left out. Possible threads come strongest guess first, then in
+  the order of their first faces.
+- A guess (`ThreadGuess`) is a listed thread with a `ThreadGuessStrength` and its `ThreadReason`s,
+  each a `ThreadReasonKind` and a line of text. Guesses from the size alone are of metric and
+  unified threads whose cosmetic diameters (golf_threads' `Spec::cosmetic_diameters`, within the
+  allowance `thread` gives) take the cylinder. Two diameters are the same size within that
+  allowance. Inside a hole: `MinorDiameter` (the basic minor diameter) is `Likely`; `TapDrill` (the
+  thread's tap drill) is `Possible`, and `Likely` where the part's program is SolidWorks, FreeCAD,
+  Creo or Pro/ENGINEER or the hole ends in a `DrillPoint` (a cone closing it, 118° to 120° across).
+  On a shaft, `MajorDiameter` is `Possible`. A `ChamferedEnd` (a 45° cone at an end, narrowing a
+  shaft or widening a hole, half to twice the thread's depth across) makes a guess its size makes
+  `Possible` `Likely`, and so does Solid Edge's thread colour on every face (`ThreadColour`).
+- What the file said: each designation in a `Callout` note on the faces, and the one designation of
+  a `Name` note, is `Strong` where `thread` takes it, with the note's class and, for a callout, the
+  depth after `↧` or before `DEEP` as the guess's `length`; otherwise `Possible`, its text saying
+  why. A part name (`source().name`) with one designation that fits is `Strong`. A guess takes its
+  strongest reason, a file's or its size's.
+- A hole the size of an ISO 273 clearance hole for an ISO 261 first choice size, or of an ASME
+  B18.2.8 clearance hole, within half its last printed digit (0.0005 inch), that is no listed
+  thread's tap drill (`ClearanceSize`), loses the guesses only its size made possible, and the
+  others its size made likely become possible; each keeps the clearance reason. JIS B 1001 class 4
+  holes are no such evidence: they are for cast-in holes, and some are listed threads' tap drills
+  (M6's 7.8 is M9's, M12's 15 M16x1's).
+- Guesses come strongest first, then coarse pitches before fine, metric before unified, and in
+  listed order, size guesses before those only the file gave.
+- `possible_threads_placed` gives each placed part's possible threads, in its own coordinates, and
+  adds `MatingPart` (`Strong`) to a hole of one part and a shaft of another whose axes agree within
+  the larger of their tolerances, that share some length along it, for each thread whose cosmetic
+  diameters take both.
+- `ModellingFace::notes` gives the face notes on a face; `Part::source` the part's name and the
+  program its STEP file names. A thread recorded on a possible thread's faces leaves it out of the
+  next call.
 
 ## Differences
 
@@ -1008,6 +1111,15 @@ attribution. Repeated materialisations have distinct histories.
   with their colours; `import_step` reads every placed instance back as a part where it is placed.
   `StepImport.group` preserves the product tree with the same placed parts and nested assembly
   names. Text that is not a STEP file is an `Io` error.
+- `export_step`, `export_group` and `AssemblyModel::export_step` write each part's threads as notes
+  on their faces (`ThreadOutput::Cosmetic`, the default), which `import_step` reads back with their
+  spec, side, faces, axis and band. Their `_with` forms take `StepOptions`; `ThreadOutput::Modelled`
+  writes each part as `with_threads_modelled()` gives it, a part used several times modelled once,
+  and no notes. The grooves' flanks are written as B-spline surfaces, so `features` finds a thread
+  read from them with its diameters but without its pitch or designation. `import_step` also reads
+  AP242 hole callouts and CATIA thread cylinders as threads (see golf_step_io's contract), and keeps
+  the file's other callouts on faces, its face names and its originating program as face notes and
+  the part's program.
 - `import_step` takes the reader's `ReadOptions`: lengths past `max_length` and surface searches
   past `search_limit` leave geometry out with warnings, so that a file with absurd sizes reads
   quickly.

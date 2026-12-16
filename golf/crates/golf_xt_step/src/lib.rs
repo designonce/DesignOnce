@@ -150,6 +150,7 @@ pub fn convert(file: &XtFile, options: &Options) -> Converted {
         0,
         options.fit_tolerance,
         &[],
+        &mut convert::Threads::default(),
         &mut writer,
         &mut report,
     );
@@ -221,6 +222,7 @@ fn convert_extracted(extracted: &Extracted, options: &Options) -> Result<Convert
     let mut writer = writer::Writer::new(&options.name);
     let mut report = Report::default();
     let appearances = golf_sw_features::appearances(extracted);
+    let mut threads = convert::Threads::new(&golf_sw_features::threads(extracted));
     for (index, stream) in extracted.main_streams().enumerate() {
         let (file, cut_short) = parse_stream(stream)?;
         report.streams_cut_short += usize::from(cut_short);
@@ -229,10 +231,12 @@ fn convert_extracted(extracted: &Extracted, options: &Options) -> Result<Convert
             index,
             options.fit_tolerance,
             &appearances,
+            &mut threads,
             &mut writer,
             &mut report,
         );
     }
+    threads.finish(&mut writer, &mut report);
     Ok(Converted {
         step: writer.finish(),
         report,

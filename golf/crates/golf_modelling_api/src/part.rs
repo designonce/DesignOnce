@@ -221,12 +221,19 @@ pub struct Record {
     /// The faces of the parts operated on whose marks the operation left out, each with how many:
     /// those of a face removed or rebuilt on another surface, and those now part of a boundary.
     pub dropped_marks: Vec<(RecordSource, usize)>,
+    /// The threads of the parts operated on that the operation left out, as none of their faces
+    /// are left on their cylinders, each as its own source.
+    pub dropped_threads: Vec<RecordSource>,
+    /// The threads the operation made to mate with a thread of a part operated on, as a cut does
+    /// where its tool records a thread, each with that thread.
+    pub made_threads: Vec<RecordSource>,
 }
 
 /// An entity of the result and an entity of an operand it came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordSource {
-    /// The entity of the result. In [`Record::dropped_marks`], the face of the operand.
+    /// The entity of the result. In [`Record::dropped_marks`], the face of the operand, and in
+    /// [`Record::dropped_threads`], the thread of the operand.
     pub entity: EntityId,
     /// The version of the operand part that [`from`](Self::from) belongs to.
     pub part: golf_core::part::PartKey,
@@ -359,11 +366,11 @@ pub enum Keep {
 pub struct Part {
     part: golf_core::part::CommittedPart,
     record: Option<Arc<OperationRecord>>,
-    reads: Arc<PartReads>,
+    pub(crate) reads: Arc<PartReads>,
 }
 
 #[derive(Debug, Default)]
-struct PartReads {
+pub(crate) struct PartReads {
     mass: OnceLock<Result<MassProperties, MassFailure>>,
     closedness: OnceLock<Closedness>,
     bounds: OnceLock<BoundingBox>,
@@ -372,6 +379,8 @@ struct PartReads {
     /// A read-only copy with only the bodies of the part's product, or `None` where every owner
     /// is one of them.
     solids: OnceLock<Option<Box<Part>>>,
+    /// The part, by its version's key, with its threads modelled.
+    pub(crate) threads_modelled: OnceLock<(golf_core::part::PartKey, Box<Part>)>,
 }
 
 /// The message returned by a completed mass query. Access errors are transient and never cached.
@@ -385,7 +394,7 @@ pub(crate) struct Closedness {
     pub(crate) odd: usize,
 }
 
-const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x03";
+const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x04";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PickledPart {
@@ -461,6 +470,7 @@ impl Part {
                 bounds: reads.bounds.map(OnceLock::from).unwrap_or_default(),
                 product: OnceLock::new(),
                 solids: OnceLock::new(),
+                threads_modelled: OnceLock::new(),
             }),
         })
     }
@@ -1310,6 +1320,24 @@ impl Part {
                     (source, d.count)
                 })
                 .collect(),
+            dropped_threads: r
+                .dropped_threads
+                .iter()
+                .map(|thread| RecordSource {
+                    entity: thread.key.into(),
+                    part: thread.part,
+                    from: thread.key.into(),
+                })
+                .collect(),
+            made_threads: r
+                .made_threads
+                .iter()
+                .map(|(made, from)| RecordSource {
+                    entity: record_id(r.output, golf_core::part::Entity::Thread(*made)),
+                    part: from.part,
+                    from: record_id(from.part, from.key),
+                })
+                .collect(),
         })
     }
 
@@ -1423,6 +1451,16 @@ impl Part {
                     row.face.part = input;
                 }
             }
+            for thread in &mut report.dropped_threads {
+                if thread.part == fork_key {
+                    thread.part = input;
+                }
+            }
+            for (_, from) in &mut report.made_threads {
+                if from.part == fork_key {
+                    from.part = input;
+                }
+            }
             for tolerance in &mut report.tolerances {
                 if tolerance.target.part == fork_key {
                     tolerance.target.part = input;
@@ -1523,19 +1561,14 @@ impl Part {
         inputs: &[EntityId],
         stage: impl FnOnce(&mut Operation) -> Result<(), OpError>,
     ) -> Result<()> {
-        let before = self
-            .part
-            .marks()
-            .next()
-            .is_some()
-            .then(|| self.part.read_part());
+        let before = self.part.annotated().then(|| self.part.read_part());
         let record = self
             .part
             .edit_with_report(|op| {
                 stage(op)?;
                 match &before {
-                    Some(before) => golf_ops::settle_marks(op, &[before]),
-                    None => golf_ops::settle_marks(op, &[]),
+                    Some(before) => golf_ops::settle(op, &[before]),
+                    None => golf_ops::settle(op, &[]),
                 }
             })
             .map_err(|error| {
@@ -3143,14 +3176,14 @@ mod measurement_tests {
     }
 
     #[test]
-    fn a_part_pickle_of_version_two_is_refused() -> Result<()> {
-        const VERSION_TWO: &[u8] = b"GOLFPART\x02";
+    fn a_part_pickle_of_version_three_is_refused() -> Result<()> {
+        const VERSION_THREE: &[u8] = b"GOLFPART\x03";
         let bytes = Part::cuboid(2., 3., 4., None)?.pickle_bytes()?;
         let body = bytes
             .strip_prefix(PART_PICKLE_HEADER)
             .expect("a pickle starts with its header");
-        let old = [VERSION_TWO, body].concat();
-        let error = Part::from_pickle_bytes(&old).expect_err("a version 2 part pickle");
+        let old = [VERSION_THREE, body].concat();
+        let error = Part::from_pickle_bytes(&old).expect_err("a version 3 part pickle");
         assert_eq!(error.kind, crate::ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

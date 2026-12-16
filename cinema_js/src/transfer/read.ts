@@ -9,7 +9,7 @@ import { CSS_COLORS } from '../core/css-colors.ts';
 import { invalid } from '../core/errors.ts';
 import type { OccurrenceRef } from '../core/occurrence.ts';
 import type { ViewName } from '../core/views.ts';
-import type { BodyChanges, EdgeLine, FaceMesh, SurfaceFrame } from '../kernel/mesh.ts';
+import type { BodyChanges, EdgeLine, FaceMesh, SurfaceFrame, ThreadShade } from '../kernel/mesh.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
 import { decode } from './msgpack.ts';
 import {
@@ -24,7 +24,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 20;
+export const TRANSFER_VERSION = 21;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -58,6 +58,26 @@ export type TransferFaceMarks = {
   face: Reference;
   marks: { id: Id; range: [number, number]; tolerance: number; line: Float32Array | null }[];
 };
+/**
+ * A thread a part records on a cylinder and does not model, with what a viewer needs to draw the
+ * drawing convention: its frame (z along the axis the way the thread runs), the band where it is
+ * now along that axis, and its diameters.
+ */
+export type TransferThread = {
+  id: Id;
+  faces: Reference[];
+  designation: string;
+  side: 'external' | 'internal';
+  hand: 'right' | 'left';
+  starts: number;
+  pitch: number;
+  frame: Transform;
+  radius: number;
+  phase: number;
+  extent: [number, number];
+  major: number;
+  minor: number;
+};
 export type TransferBody = {
   placement?: Transform;
   closed?: boolean;
@@ -67,6 +87,7 @@ export type TransferBody = {
   faces?: TransferFace[];
   colour?: Colour | null;
   marks?: TransferFaceMarks[];
+  threads?: TransferThread[];
 };
 /** A part as the file stores it, with its bodies, sheets and wireframes. */
 export type TransferPart = TransferBody & { ownership: Ownership };
@@ -128,7 +149,7 @@ export type OccurrenceChange = {
 export type TransferChange = {
   occurrences: OccurrenceChange | null;
   bodies: Array<{
-    removed: { vertices?: Id[]; edges?: Id[]; faces?: Id[] };
+    removed: { vertices?: Id[]; edges?: Id[]; faces?: Id[]; threads?: Id[] };
     added: TransferPart;
     faceColours: Array<[Id, Colour | null]>;
     rename: [string | null, string | null] | null;
@@ -241,17 +262,67 @@ const asMesh = (value: unknown): TransferFaceMesh | null => {
     triangles: indices(triangles),
   };
 };
-/** A part: its curves, surfaces, vertices, edges, faces, colour, name, ownership and marks. */
+const asThread = (value: unknown): TransferThread => {
+  // The spec, the band as placed, which ends follow the cylinder and how each end was asked to end
+  // are for the kernel.
+  const [
+    id,
+    faces,
+    ,
+    designation,
+    side,
+    hand,
+    starts,
+    pitch,
+    frame,
+    radius,
+    ,
+    ,
+    ,
+    phase,
+    extent,
+    major,
+    minor,
+  ] = row(value, 'a thread', 17, 17);
+  if (side !== 'external' && side !== 'internal')
+    throw invalid('transfer', "a thread's side is neither external nor internal");
+  if (hand !== 'right' && hand !== 'left')
+    throw invalid('transfer', "a thread's hand is neither right nor left");
+  const numbers = [starts, pitch, radius, phase, major, minor];
+  const band = row(extent, "a thread's extent", 2, 2) as [number, number];
+  if (![...numbers, ...band].every((v) => typeof v === 'number' && Number.isFinite(v)))
+    throw invalid('transfer', "a thread's numbers are not finite");
+  return {
+    id: asId(id),
+    faces: row(faces, "a thread's faces").map(asReference),
+    designation: String(designation),
+    side,
+    hand,
+    starts: starts as number,
+    pitch: pitch as number,
+    frame: asTransform(frame),
+    radius: radius as number,
+    phase: phase as number,
+    extent: band,
+    major: major as number,
+    minor: minor as number,
+  };
+};
+/**
+ * A part: its curves, surfaces, vertices, edges, faces, colour, name, ownership, marks and threads.
+ * Its face notes and the program its file came from follow; a viewer does not use them.
+ */
 export const asBody = (value: unknown): TransferPart => {
-  const [, surfaces, vertices, edges, faces, colour, name, ownership, marks] = row(
+  const [, surfaces, vertices, edges, faces, colour, name, ownership, marks, threads] = row(
     value,
     'a part',
-    9,
-    9,
+    12,
+    12,
   );
   const surfaceList = Array.isArray(surfaces) ? surfaces : [];
   return {
     name: name as string | null,
+    threads: row(threads, "a part's threads").map(asThread),
     marks: row(marks, "a part's marks").map((m) => {
       const [face, faceMarks] = row(m, "a face's marks", 2, 2);
       return {
@@ -380,13 +451,14 @@ const asChange = (value: unknown): TransferChange => {
     occurrences: asOccurrences(occurrences),
     bodies: rows(bodies, (c) => {
       const [removed, added, faceColours, rename, versions] = row(c, 'a part change', 5, 5);
-      const [, , vertices, edges, faces] = row(removed, 'the records removed', 5);
+      const [, , vertices, edges, faces, threads] = row(removed, 'the records removed', 7);
       return {
         versions: row(versions, 'part versions', 4, 4),
         removed: {
           vertices: rows(vertices, asId),
           edges: rows(edges, asId),
           faces: rows(faces, asId),
+          threads: rows(threads, asId),
         },
         added: asBody(added),
         faceColours: rows(faceColours, (pair) => {
@@ -429,7 +501,10 @@ export function readTransfer(bytes: Uint8Array): TransferFile {
 }
 
 /** An id as scripts and `inspect` write it, such as `Face(3v1)`. */
-export function idText(kind: 'Vertex' | 'Edge' | 'Face' | 'Shell' | 'Mark', id: Id): string {
+export function idText(
+  kind: 'Vertex' | 'Edge' | 'Face' | 'Shell' | 'Mark' | 'Thread',
+  id: Id,
+): string {
   return `${kind}(${id.index}v${id.version})`;
 }
 
@@ -511,6 +586,86 @@ export function markLines(rows: TransferFaceMarks[], faces: TransferFace[]): Edg
       mark.line ? [{ id: idText('Mark', mark.id), points: mark.line, vertices: [], face }] : [],
     );
   });
+}
+
+/** How many straight pieces each of a thread's end circles is drawn as. */
+const THREAD_CIRCLE_PIECES = 64;
+
+/** A thread row's face ids; `faces` are this body's, by table index. */
+function threadFaces(thread: TransferThread, faces: TransferFace[]): string[] {
+  return thread.faces.map((face) => {
+    const id = typeof face === 'number' ? faces[face]?.id : face.id;
+    if (!id) throw invalid('transfer', 'a thread refers to a missing face');
+    return idText('Face', id);
+  });
+}
+
+/**
+ * The circles that draw each thread's ends as a drawing does, in the part's frame: at the other
+ * diameter (the minor on a shaft, the major in a hole) at each end of where the thread is now.
+ * Each is drawn as a mark is, on the thread's first face; `faces` are this body's, by table index.
+ * Its id is the thread's with `/0` or `/1`, and `record` is the thread's id, which picks and
+ * highlights use.
+ */
+export function threadLines(rows: TransferThread[], faces: TransferFace[]): EdgeLine[] {
+  return rows.flatMap((thread) => {
+    const [face] = threadFaces(thread, faces);
+    if (!face) throw invalid('transfer', 'a thread has no faces');
+    const record = idText('Thread', thread.id);
+    const radius = (thread.side === 'external' ? thread.minor : thread.major) / 2;
+    return thread.extent.map((z, n) => ({
+      id: `${record}/${n}`,
+      record,
+      points: circle(thread.frame, radius, z),
+      vertices: [],
+      face,
+    }));
+  });
+}
+
+/**
+ * Each thread as its faces are shaded, in the part's frame (`ThreadShade`); `faces` are this
+ * body's, by table index.
+ */
+export function threadShades(rows: TransferThread[], faces: TransferFace[]): ThreadShade[] {
+  return rows.map((thread) => ({
+    id: idText('Thread', thread.id),
+    faces: threadFaces(thread, faces),
+    origin: [...thread.frame.translation],
+    axis: turn(thread.frame, [0, 0, 1]),
+    x: turn(thread.frame, [1, 0, 0]),
+    pitch: thread.pitch,
+    starts: thread.starts,
+    leftHand: thread.hand === 'left',
+    phase: thread.phase,
+    extent: thread.extent,
+    external: thread.side === 'external',
+  }));
+}
+
+/** `[x, y, z]` turned by `frame`'s rotation, a unit quaternion: p + 2w(q × p) + 2 q × (q × p). */
+function turn(frame: Transform, [x, y, z]: number[]): number[] {
+  const [qx, qy, qz, qw] = frame.rotation;
+  const cx = qy * z - qz * y;
+  const cy = qz * x - qx * z;
+  const cz = qx * y - qy * x;
+  return [
+    x + 2 * (qw * cx + qy * cz - qz * cy),
+    y + 2 * (qw * cy + qz * cx - qx * cz),
+    z + 2 * (qw * cz + qx * cy - qy * cx),
+  ];
+}
+
+/** A circle of `radius` about the z axis of `frame`, at `z` along it, as a closed polyline. */
+function circle(frame: Transform, radius: number, z: number): Float32Array {
+  const [tx, ty, tz] = frame.translation;
+  const points = new Float32Array((THREAD_CIRCLE_PIECES + 1) * 3);
+  for (let i = 0; i <= THREAD_CIRCLE_PIECES; i++) {
+    const angle = (2 * Math.PI * (i % THREAD_CIRCLE_PIECES)) / THREAD_CIRCLE_PIECES;
+    const [x, y, w] = turn(frame, [radius * Math.cos(angle), radius * Math.sin(angle), z]);
+    points.set([tx + x, ty + y, tz + w], i * 3);
+  }
+  return points;
 }
 
 /** A placed use of a part, named as the kernel names it when it loads the file. */
@@ -784,6 +939,7 @@ export function modelEvents(
     const edges = [
       ...edgeLines(body.edges ?? [], body.vertices ?? []),
       ...markLines(body.marks ?? [], body.faces ?? []),
+      ...threadLines(body.threads ?? [], body.faces ?? []),
     ];
     // A point wireframe has its one vertex and no other topology.
     const points =
@@ -801,6 +957,7 @@ export function modelEvents(
       removedFaces: [],
       edges,
       points,
+      threads: threadShades(body.threads ?? [], body.faces ?? []),
       removedEdges: [],
       bounds: bounds(faces, [...edges.map((e) => e.points), ...points.map((p) => p.position)]),
       closed: unmeshed === 0 && body.closed === true,

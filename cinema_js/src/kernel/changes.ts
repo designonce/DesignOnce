@@ -4,6 +4,7 @@
 // Live edits retain unchanged versioned record keys within one accepted body stream.
 // A fork has a different stream slot even when its raw record keys match.
 
+import { type TransferThread, threadLines, threadShades } from '../transfer/read.ts';
 import {
   type BodyScope,
   edgesOf,
@@ -80,7 +81,8 @@ export function changedFaces(
 
 /**
  * The change message of one body, or `null` when nothing changed. `nextRow` is the viewer row that
- * `next` belongs to, where it is one.
+ * `next` belongs to, where it is one, and `beforeThreads` are the threads the row had before. A
+ * thread is drawn as its faces' shading and the circles at its ends.
  */
 export function bodyChanges(
   model: string,
@@ -91,11 +93,19 @@ export function bodyChanges(
   angle: number,
   sharedStream = false,
   beforeScope?: BodyScope,
-  nextRow?: Pick<LocalBody, 'scope' | 'owner'>,
+  nextRow?: Pick<LocalBody, 'scope' | 'owner' | 'threads'>,
+  beforeThreads: TransferThread[] = [],
 ): BodyChanges | null {
   const nextScope = nextRow?.scope;
   const change = changedFaces(previous, next, sharedStream, beforeScope, nextScope);
-  if (previous?.revision_id() === next.revision_id() && previous.name() === next.name())
+  // A row keeps its display part while its faces do, so a thread added alone changes only `threads`.
+  const threads = nextRow?.threads ?? [];
+  const sameThreads = JSON.stringify(threads) === JSON.stringify(beforeThreads);
+  if (
+    previous?.revision_id() === next.revision_id() &&
+    previous.name() === next.name() &&
+    sameThreads
+  )
     return null;
   const isolated = (part: GolfPart, scope?: BodyScope) =>
     verticesOf(part, scope)
@@ -110,6 +120,12 @@ export function bodyChanges(
           .map((e) => recordId(e))
           .filter((id) => !nextEdges.has(id))
       : [];
+  const circles = threadLines(threads, []);
+  if (!change.whole) {
+    const kept = new Set(circles.map((line) => line.id));
+    for (const line of threadLines(beforeThreads, []))
+      if (!kept.has(line.id)) removedEdges.push(line.id);
+  }
   const free = edgesOf(next, nextScope).filter((e) => !e.faces(next).to_array().length);
   if (!change.whole && previous) {
     const old = new Set(edgesOf(previous, beforeScope).map((e) => recordId(e)));
@@ -119,12 +135,14 @@ export function bodyChanges(
       !change.edges.size &&
       !change.removed.size &&
       !removedEdges.length &&
+      sameThreads &&
       JSON.stringify(points) === JSON.stringify(isolated(previous, beforeScope))
     )
       return null;
   }
   const mesh = meshByFace(next, chord, angle, only, nextRow);
   const edges = sampleEdges(next, chord, change.whole ? undefined : change.edges, angle, nextScope);
+  if (change.whole || !sameThreads) edges.push(...circles);
   // Include retained wires, too, when a change sends only a subset of the edges.
   const freeIds = new Set(free.map((e) => recordId(e)));
   for (const edge of edges) if (freeIds.has(edge.id)) edge.free = true;
@@ -149,6 +167,7 @@ export function bodyChanges(
     removedEdges,
     bounds: mesh.bounds,
     points,
+    threads: threadShades(threads, []),
     closed: (nextScope?.faces.length ?? next.num_faces()) > 0 && mesh.closed,
     warnings: mesh.warnings,
   };

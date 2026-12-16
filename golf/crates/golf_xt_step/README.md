@@ -108,6 +108,31 @@ documentation: [docs.rs/golf_xt_step](https://docs.rs/golf_xt_step).
   items in a `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`. A colour with a value
   outside 0 to 1 is not written. `Report::bodies_coloured` and `Report::faces_coloured` count them.
 
+### Threads
+
+- In a SolidWorks part, each tapped hole of the active configuration (`golf_sw_features::threads`)
+  is written as golf's thread attribute: a `SHAPE_ASPECT` of the body's product, a
+  `GEOMETRIC_ITEM_SPECIFIC_USAGE` for each bore, and a `PROPERTY_DEFINITION('thread')` whose
+  representation holds the designation and, for a blind hole, the `thread length`. golf's STEP
+  reader puts one thread on each coaxial group of bores, from its open end. A bore is a cylinder
+  face whose `FACE_ID_2001` names the hole's feature and whose diameter is the tap drill's, within
+  the body's precision and 1.27e-6 m: the Hole Wizard writes an inch tap drill to four decimals. Its
+  length is the one its cosmetic threads give, which is the one the part has when the thread was
+  edited after the hole (see golf_sw_features).
+- Each cosmetic thread outside a Hole Wizard feature is written the same way on the cylinder faces
+  not already threaded whose radius is the thread's, whose axis passes through the thread's start
+  and a point one radius along its direction, both within the body's precision, and which face away
+  from the axis for a thread on a shaft and towards it for one in a hole (the face's sense times the
+  surface's). golf's reader then gives it the side of those faces. A thread with no designation is
+  written with its callout in its place, which the reader keeps as a face note; a blind thread of
+  length 0 is not written.
+- The hole's callout (`#4-40 Tapped Hole (ANSI Inch, 4-40 UNC)`) is written on the same aspect as a
+  `pmi validation property`. The reader keeps it as a face note where the thread cannot be read.
+- A hole with no bore in any body written is written on the first body with no faces, and the reader
+  warns that the thread was not placed; so is a cosmetic thread with no cylinder.
+  `Report::hole_threads` and `Report::hole_threads_unplaced` count the holes, and
+  `Report::cosmetic_threads` and `Report::cosmetic_threads_unplaced` the other cosmetic threads.
+
 ### Left out
 
 The converter leaves out INTERSECTION curves and SP-curves used as profiles of swept or spun

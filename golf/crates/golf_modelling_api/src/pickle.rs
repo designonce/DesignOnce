@@ -21,7 +21,7 @@ use crate::Part;
 use crate::Result;
 use crate::part::PickledPartReads;
 
-const GROUP_PICKLE_HEADER: &[u8] = b"GOLFTREE\x01";
+const GROUP_PICKLE_HEADER: &[u8] = b"GOLFTREE\x02";
 
 pub(crate) fn encode_error(error: impl Display) -> ModelError {
     ModelError::new(ErrorKind::Failed, "pickle", error.to_string())
@@ -284,7 +284,7 @@ impl Group {
     }
 }
 
-const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x04";
+const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x05";
 
 /// An assembly as part definitions and a layout that places them, each definition held once
 /// however many times it is placed.
@@ -384,8 +384,8 @@ mod tests {
     }
 
     #[test]
-    fn a_group_pickle_of_version_two_is_refused() -> Result<()> {
-        const VERSION_TWO: &[u8] = b"GOLFGROUP\x02";
+    fn a_group_pickle_of_version_one_is_refused() -> Result<()> {
+        const VERSION_ONE: &[u8] = b"GOLFTREE\x01";
         let group = Group {
             name: String::new(),
             members: vec![Member::Part(Arc::new(Part::cuboid(2., 3., 4., None)?))],
@@ -394,8 +394,31 @@ mod tests {
         let body = bytes
             .strip_prefix(GROUP_PICKLE_HEADER)
             .expect("a pickle starts with its header");
-        let old = [VERSION_TWO, body].concat();
-        let error = Group::from_pickle_bytes(&old).expect_err("a version 2 group pickle");
+        let old = [VERSION_ONE, body].concat();
+        let error = Group::from_pickle_bytes(&old).expect_err("a version 1 group pickle");
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert_eq!(error.message, "unsupported pickle format");
+        Ok(())
+    }
+
+    #[test]
+    fn an_assembly_pickle_of_version_four_is_refused() -> Result<()> {
+        const VERSION_FOUR: &[u8] = b"GOLFGROUP\x04";
+        let model = AssemblyModel {
+            parts: Vec::new(),
+            layout: golf_transfer::AssemblyLayout {
+                assemblies: Vec::new(),
+                roots: Vec::new(),
+                occurrence_id: Default::default(),
+                name: "model".into(),
+            },
+        };
+        let bytes = model.pickle_bytes()?;
+        let body = bytes
+            .strip_prefix(ASSEMBLY_PICKLE_HEADER)
+            .expect("a pickle starts with its header");
+        let old = [VERSION_FOUR, body].concat();
+        let error = AssemblyModel::from_pickle_bytes(&old).expect_err("a version 4 pickle");
         assert_eq!(error.kind, ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

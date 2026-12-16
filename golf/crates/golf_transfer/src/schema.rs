@@ -11,6 +11,7 @@ use crate::geometry::PcurveRecord;
 use crate::geometry::StoredCurveRecord;
 use crate::geometry::SurfaceRecord;
 use crate::geometry::Transform;
+use crate::snapshot::snapshot_enum;
 use crate::snapshot::snapshot_record;
 
 /// A transfer file: a whole model, or a change from one model to the next.
@@ -375,7 +376,152 @@ snapshot_record! {
         /// The marks of each face that has marks. In a change, each row replaces its face's
         /// marks, and a row with no marks clears them.
         pub marks: Vec<FaceMarks>,
+        /// The threads the part records on its cylinders and does not model. In a change, each
+        /// row adds a thread or replaces the thread with its id.
+        pub threads: Vec<Thread>,
+        /// Text a file gave about some of the part's faces. In a change, each row adds a note or
+        /// replaces the note with its id.
+        pub face_notes: Vec<FaceNote>,
+        /// The program that wrote the file the part was read from, where the file said. In a
+        /// change, the current program.
+        pub program: Option<String>,
     }
+}
+
+snapshot_record! {
+    /// Text a file gave about some of a part's faces, such as a callout or a face's name.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct FaceNote as SnapshotFaceNote {
+        /// The note's id. A note keeps it through edits that keep the note.
+        pub id: Id,
+        /// The faces the text is about.
+        pub faces: Vec<Reference>,
+        /// What the text is.
+        pub kind: FaceNoteKind,
+        /// The text, as the file gave it.
+        pub text: String,
+    }
+}
+
+/// What a [`FaceNote`]'s text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceNoteKind {
+    /// A callout or other annotation that points at the faces.
+    Callout,
+    /// The name the file gave the faces.
+    Name,
+}
+
+snapshot_record! {
+    /// A thread a part records on a cylinder and does not model: the cylinder's faces stay plain,
+    /// as a drawing's thread note leaves them. Reading does not use the fields for viewers.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Thread as SnapshotThread {
+        /// The thread's id. A thread keeps it through edits that keep the thread.
+        pub id: Id,
+        /// The faces of the thread's cylinder.
+        pub faces: Vec<Reference>,
+        /// The thread's standard size, hand, starts, class and allowance.
+        pub spec: ThreadSpec,
+        /// For viewers: the thread's designation with its class, such as `M6x1-6H`.
+        pub designation: String,
+        /// On a shaft or in a hole.
+        pub side: ThreadSide,
+        /// For viewers: which way the thread turns.
+        pub hand: ThreadHand,
+        /// For viewers: the number of separate ridges that wind side by side.
+        pub starts: u32,
+        /// For viewers: the distance between neighbouring ridges along the axis.
+        pub pitch: f64,
+        /// In the part's frame: the origin on the axis, z the way the thread runs along it, and x
+        /// where the middle of a ridge (on a shaft) or of a groove (in a hole) crosses the xy
+        /// plane at `phase`.
+        pub frame: Transform,
+        /// The radius of the cylinder.
+        pub radius: f64,
+        /// Where the thread starts and stops along the frame's z, as it was placed.
+        pub band: [f64; 2],
+        /// Whether each end of the band follows the end of the cylinder, which was at the
+        /// `band` value when the thread was placed.
+        pub band_ends: [bool; 2],
+        /// How the groove ends at each end of the band, as asked; `None` where the caller left
+        /// it to the default.
+        pub ends: [Option<ThreadEnd>; 2],
+        /// Where along the frame's z the middle of the ridge or groove crosses the frame's +x
+        /// side.
+        pub phase: f64,
+        /// For viewers: where the thread starts and stops along the frame's z now. An end that
+        /// follows the cylinder is where the cylinder's faces end.
+        pub extent: [f64; 2],
+        /// For viewers: the thread's major diameter on its side.
+        pub major: f64,
+        /// For viewers: the thread's minor diameter on its side.
+        pub minor: f64,
+    }
+}
+
+snapshot_enum! {
+    /// A thread's standard size, hand, starts, class and allowance, as
+    /// [`golf_threads::Spec`] holds them.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum ThreadSpec as SnapshotThreadSpec {
+        /// A listed thread.
+        Listed {
+            /// The designation with its starts, hand and class, as golf spells it.
+            designation: String,
+            /// The allowance on the diameter in place of the class's.
+            allowance: Option<f64>,
+        },
+        /// The ISO metric form at a size the designations do not list.
+        IsoForm {
+            /// The major diameter.
+            diameter: f64,
+            /// The pitch.
+            pitch: f64,
+            /// The number of starts.
+            starts: u32,
+            /// The hand.
+            hand: ThreadHand,
+            /// The class, such as `6g`.
+            class: Option<String>,
+            /// The allowance on the diameter in place of the class's.
+            allowance: Option<f64>,
+        },
+    }
+}
+
+/// Which of the two mating threads a [`Thread`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSide {
+    /// On the outside of a shaft.
+    External,
+    /// Inside a hole.
+    Internal,
+}
+
+/// Which way a thread turns as it advances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    /// Advances when turned clockwise.
+    Right,
+    /// Advances when turned anticlockwise.
+    Left,
+}
+
+/// How a thread's groove ends at one end of its band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEnd {
+    /// At full depth to the end.
+    Through,
+    /// Rising out of the face over the last pitch.
+    RunOut,
+    /// At full depth to the end, after the open end of the cylinder is chamfered.
+    Chamfer,
 }
 
 snapshot_record! {
@@ -811,6 +957,12 @@ pub struct Removed {
     /// The removed faces.
     #[serde(default)]
     pub faces: Vec<Id>,
+    /// The removed threads.
+    #[serde(default)]
+    pub threads: Vec<Id>,
+    /// The removed face notes.
+    #[serde(default)]
+    pub face_notes: Vec<Id>,
 }
 
 /// What an edit did, by entity id text such as `Face(3v1)`, from a kernel

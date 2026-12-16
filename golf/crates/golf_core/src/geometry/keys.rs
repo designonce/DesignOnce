@@ -33,6 +33,10 @@ pub type SurfaceKey = Key<Surface>;
 pub type MarkKey = Key<crate::geometry::Mark>;
 /// A [key](crate::part#terms) for a [`Profile`](crate::geometry::Profile) record.
 pub type ProfileKey = Key<crate::geometry::Profile>;
+/// A [key](crate::part#terms) for a [`ThreadNote`](crate::geometry::ThreadNote) record.
+pub type ThreadKey = Key<crate::geometry::ThreadNote>;
+/// A [key](crate::part#terms) for a [`FaceNote`](crate::geometry::FaceNote) record.
+pub type FaceNoteKey = Key<crate::geometry::FaceNote>;
 
 /// A record found by a [`Key`] of the kind `Kind`.
 pub trait Keyed {
@@ -65,6 +69,10 @@ pub enum Entity {
     Mark(MarkKey),
     /// A [`Profile`](crate::geometry::Profile) record.
     Profile(ProfileKey),
+    /// A [`ThreadNote`](crate::geometry::ThreadNote) record.
+    Thread(ThreadKey),
+    /// A [`FaceNote`](crate::geometry::FaceNote) record.
+    FaceNote(FaceNoteKey),
 }
 
 /// The record that holds a shell: a solid body, a sheet or a wireframe.
@@ -183,4 +191,12 @@ impl Keyed for crate::geometry::Mark {
 
 impl Keyed for crate::geometry::Profile {
     type Kind = crate::geometry::Profile;
+}
+
+impl Keyed for crate::geometry::ThreadNote {
+    type Kind = crate::geometry::ThreadNote;
+}
+
+impl Keyed for crate::geometry::FaceNote {
+    type Kind = crate::geometry::FaceNote;
 }

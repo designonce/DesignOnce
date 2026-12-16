@@ -98,6 +98,8 @@ pub(crate) struct BodyBuilder<'a, 'b> {
     pub report: ReadReport,
     /// Each face read with a style of its own, and its colour.
     face_colours: Vec<(FaceKey, Colour)>,
+    /// Each face read, by the file's face it was read from.
+    pub faces: HashMap<Id, FaceKey>,
     /// The tolerance of each `EDGE_CURVE`, `VERTEX_POINT` and face read at less than the part's.
     own: HashMap<Id, f64>,
     /// The records made at a tolerance from `own`, or widened by a collapsed strip, whose tolerance
@@ -138,6 +140,7 @@ impl<'a, 'b> BodyBuilder<'a, 'b> {
             warnings: Vec::new(),
             report: ReadReport::default(),
             face_colours: Vec::new(),
+            faces: HashMap::new(),
             own: HashMap::new(),
             maxima: Vec::new(),
             sliver_tolerance,
@@ -469,6 +472,7 @@ impl<'a, 'b> BodyBuilder<'a, 'b> {
         if let Some(&own) = self.colors.get(&id) {
             self.face_colours.push((face, own));
         }
+        self.faces.insert(id, face);
         Ok(face)
     }
 

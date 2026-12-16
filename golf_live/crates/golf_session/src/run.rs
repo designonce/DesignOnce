@@ -184,6 +184,17 @@ pub struct ShownClash {
     pub uncertainty: f64,
     /// The names of its regions' parts, in order.
     pub parts: Vec<String>,
+    /// Where a thread of one part fits a thread of the other: not a clash, and not shown.
+    pub thread_fits: Vec<ShownThreadFit>,
+}
+
+/// A thread fit of a shown clash.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ShownThreadFit {
+    /// The ids of the first part's thread and of the second's, such as `Thread(1v1)`.
+    pub threads: [String; 2],
+    /// What the threads' plain cylinders enclose together, in cubic millimetres.
+    pub volume: f64,
 }
 
 /// A part a script showed: an output of its run.
@@ -679,6 +690,7 @@ impl Run {
 
     /// Shows clash regions as `<name>[0]` and so on, grouped under `name`, defaulting to `clash`,
     /// `clash_2`, and so on. Shows every region or none on error; lists empty clashes without parts.
+    /// Lists thread fits without showing them.
     pub fn show_clash(
         &mut self,
         clash: &Clash,
@@ -744,6 +756,14 @@ impl Run {
             volume: clash.volume,
             uncertainty: clash.uncertainty,
             parts,
+            thread_fits: clash
+                .thread_fits
+                .iter()
+                .map(|fit| ShownThreadFit {
+                    threads: fit.threads.map(|thread| thread.id().to_string()),
+                    volume: fit.volume,
+                })
+                .collect(),
         });
         Ok(())
     }

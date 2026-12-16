@@ -4,7 +4,16 @@
 // CAD edges and styles in a browser. The camera looks along +y with z up, 120 mm high on a 400×300
 // canvas: 2.5 px per mm, the origin at pixel (200, 150).
 
-import { Camera, cameraState, loadGolf, meshByFace, Scene, sampleEdges } from '/dist/internals.js';
+import {
+  Camera,
+  cameraState,
+  loadGolf,
+  meshByFace,
+  Scene,
+  sampleEdges,
+  threadLines,
+  threadShades,
+} from '/dist/internals.js';
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const at = (x) => IDENTITY.map((v, i) => (i === 12 ? x : v));
@@ -269,6 +278,98 @@ try {
     nightPixels.px(212, 150).some((v, i) => v > bg[i] + 70),
     'dark CAD edge is legible',
   );
+
+  // A rod of radius 10 mm along z from -20 to 20, with a thread of pitch 4 from z = -15 to 15. Its
+  // front, seen along +y, is a quarter turn back from the thread's x: a right-hand ridge's flat
+  // crest crosses it a quarter pitch back, at z = 3 (row 142.5 at 2.5 px per mm), with the flank
+  // that faces up from z = 3.25 to 4.5 (row 140) and the one that faces down from 1.5 to 2.75
+  // (row 145); the root is at z = 5 (row 137.5). A left-hand ridge crosses at z = 1 (row 147.5),
+  // its flanks at rows 145 and 149.
+  const rod = golf.Part.cylinder(10, 40);
+  const rodMesh = meshByFace(rod, 0.05, 5);
+  const thread = (hand, extent = [-15, 15]) => ({
+    id: { index: 1, version: 1 },
+    // The cylinder: the one face whose normals differ.
+    faces: rodMesh.faces
+      .filter((f) => f.normals.some((v, i) => Math.abs(v - f.normals[i % 3]) > 1e-6))
+      .map((f) => {
+        const [, index, version] = /\((\d+)v(\d+)\)/.exec(f.id);
+        return { id: { index: Number(index), version: Number(version) } };
+      }),
+    designation: 'M20x4',
+    side: 'external',
+    hand,
+    starts: 1,
+    pitch: 4,
+    frame: { translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+    radius: 10,
+    phase: 0,
+    extent,
+    major: 20,
+    minor: 15,
+  });
+  const rodScene = (hand, extent, camera = { direction: [0, 1, 0], up: [0, 0, 1] }) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = `width:${W}px;height:${H}px;display:block`;
+    document.body.append(canvas);
+    const scene = new Scene(canvas);
+    scene.resize(W, H);
+    scene.setCamera({ ...camera, target: [0, 0, 0], height: 120 });
+    const rows = hand ? [thread(hand, extent)] : [];
+    scene.applyChanges({
+      ...changes,
+      body: 'rod',
+      faces: rodMesh.faces,
+      edges: [...sampleEdges(rod, 0.05), ...threadLines(rows, [])],
+      threads: threadShades(rows, []),
+      bounds: rodMesh.bounds,
+      closed: rodMesh.closed,
+    });
+    scene.setInstances('m', 'rod', [at(0)]);
+    return picture(scene);
+  };
+  const light = (p, y) => p.px(200, y).reduce((a, b) => a + b, 0);
+  const bareRod = rodScene(undefined);
+  const right = rodScene('right');
+  const left = rodScene('left');
+  const rows = (p) => [137, 140, 142, 145, 147, 149].map((y) => light(p, y)).join(' ');
+  const seen = `rows 137 to 149: bare ${rows(bareRod)}, right ${rows(right)}, left ${rows(left)}`;
+  const same = (a, b) => Math.abs(a - b) <= 3;
+  check(same(light(bareRod, 140), light(bareRod, 145)), `the bare rod is not even: ${seen}`);
+  // The scene's light is above the camera: a flank that faces up is lighter than the face, and
+  // one that faces down darker. The crest and root are flat.
+  check(
+    light(right, 140) > light(bareRod, 140) + 30 && light(right, 145) < light(bareRod, 145) - 30,
+    `right-hand flanks: ${seen}`,
+  );
+  check(
+    same(light(right, 142), light(bareRod, 142)) && same(light(right, 137), light(bareRod, 137)),
+    `right-hand crest and root: ${seen}`,
+  );
+  check(
+    light(left, 145) > light(bareRod, 145) + 30 && light(left, 149) < light(bareRod, 149) - 30,
+    `left-hand flanks: ${seen}`,
+  );
+  check(same(light(left, 147), light(bareRod, 147)), `left-hand crest: ${seen}`);
+  // Beyond the thread's extent, at z = 17 (row 107.5), the face is plain.
+  check(light(right, 107) === light(bareRod, 107), 'the rod is shaded past the thread');
+  // Seen from above, a thread that reaches the rod's end has its end circle at the minor
+  // diameter, 18.75 px from the middle, dashed on the end face; one that stops short of the end
+  // has it inside the rod, hidden.
+  const above = { direction: [0, 0, -1], up: [0, 1, 0] };
+  const ring = (p) => {
+    let n = 0;
+    for (let i = 0; i < 90; i++) {
+      const angle = (i * 2 * Math.PI) / 90;
+      const x = Math.round(200 + 18.75 * Math.cos(angle));
+      const y = Math.round(150 + 18.75 * Math.sin(angle));
+      if ([-1, 0, 1].some((d) => dark(p.px(x + d, y)) || dark(p.px(x, y + d)))) n++;
+    }
+    return n;
+  };
+  const reaching = ring(rodScene('right', [-20, 20], above));
+  const short = ring(rodScene('right', [-15, 15], above));
+  check(reaching > 30 && short === 0, `the end circle at ${reaching} and ${short} of 90 points`);
 
   // `position: [0, 0, 40]` moves the instance up the screen by 40 mm, 100 px.
   const lift = sceneWith([0]);

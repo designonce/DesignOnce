@@ -50,3 +50,38 @@ test('an instance can omit highlighted edges and points without changing other i
   plain.dispose();
   assert.equal(otherInstance.geometry.instanceCount, 3);
 });
+
+test("a thread's lines are dashed as marks, and its id picks all of them out", () => {
+  const edges = new EdgeLayer();
+  const line = (n: number) => ({
+    id: `Thread(2v1)/${n}`,
+    record: 'Thread(2v1)',
+    face: 'Face(1v1)',
+    vertices: [],
+    points: new Float32Array([n, 0, 0, n, 1, 0, n, 1, 1]),
+  });
+  edges.apply({
+    model: 'm',
+    body: 'b',
+    whole: true,
+    faces: [],
+    removedFaces: [],
+    edges: [
+      line(0),
+      line(1),
+      { id: 'Edge(1v1)', vertices: [], points: new Float32Array([0, 0, 5, 1, 0, 5]) },
+    ],
+    removedEdges: [],
+    bounds: { min: [0, 0, 0], max: [1, 1, 5] },
+    closed: false,
+    warnings: [],
+  });
+  const marks = edges.geometry.getAttribute('instanceMark');
+  assert.deepEqual(
+    Array.from({ length: edges.geometry.instanceCount }, (_, i) => marks.getX(i)),
+    [0, 1, 0, 1, -1],
+  );
+  const thread = new Set(['Thread(2v1)']);
+  assert.equal(edges.subset(thread).geometry.instanceCount, 4);
+  assert.equal(edges.excluding(thread).geometry.instanceCount, 1);
+});

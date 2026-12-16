@@ -506,6 +506,38 @@ impl Assembly {
         PartIterator::new(slf, false)
     }
 
+    /// The possible threads of each placed part, in `iter_placed_parts` order: one list for
+    /// each, in the part's own coordinates, as `Part.possible_threads` gives them, with the
+    /// evidence of mating parts: a hole of one placed part and a shaft of another on one axis,
+    /// along a shared length, whose diameters both fit a thread make it `Strong` in both.
+    fn possible_threads(slf: &Bound<'_, Self>) -> PyResult<Vec<Vec<py::PossibleThread>>> {
+        let py = slf.py();
+        let mut iterator = PartIterator::new(slf, false);
+        let mut placed = Vec::new();
+        while let Some(item) = iterator.__next__(py)? {
+            let item = item.bind(py).cast::<PlacedPart>()?.borrow();
+            placed.push((item.part.clone_ref(py), item.location));
+        }
+        let parts = placed
+            .iter()
+            .map(|(part, _)| {
+                part.bind(py)
+                    .try_borrow()
+                    .map_err(|_| super::part_in_use("possible_threads"))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let input = parts
+            .iter()
+            .zip(&placed)
+            .map(|(part, (_, location))| (&part.0, *location))
+            .collect::<Vec<_>>();
+        Ok(api::possible_threads_placed(&input)
+            .map_err(error)?
+            .into_iter()
+            .map(|threads| threads.into_iter().map(Into::into).collect())
+            .collect())
+    }
+
     /// Measures selections in the explicitly supplied part occurrences.
     #[pyo3(signature = (selections, occurrences, settings = None, pairs = None))]
     fn measure(
@@ -1319,17 +1351,34 @@ fn step_model(value: Bound<'_, PyAny>) -> PyResult<api::AssemblyModel> {
 }
 
 #[pyfunction]
-fn export_step<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+#[pyo3(signature = (value, threads=py::ThreadOutput::Cosmetic))]
+fn export_step<'py>(
+    value: Bound<'py, PyAny>,
+    threads: py::ThreadOutput,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
     let py = value.py();
-    let text = step_model(value)?.export_step().map_err(error)?;
+    let options = api::StepOptions {
+        threads: threads.into(),
+    };
+    let text = step_model(value)?
+        .export_step_with(&options)
+        .map_err(error)?;
     Ok(pyo3::types::PyBytes::new(py, text.as_bytes()))
 }
 
 #[pyfunction]
-fn export_step_file(value: Bound<'_, PyAny>, path: std::path::PathBuf) -> PyResult<()> {
+#[pyo3(signature = (value, path, threads=py::ThreadOutput::Cosmetic))]
+fn export_step_file(
+    value: Bound<'_, PyAny>,
+    path: std::path::PathBuf,
+    threads: py::ThreadOutput,
+) -> PyResult<()> {
     const OP: &str = "export_step_file";
+    let options = api::StepOptions {
+        threads: threads.into(),
+    };
     let text = step_model(value)?
-        .export_step()
+        .export_step_with(&options)
         .map_err(|e| error(api::ModelError { operation: OP, ..e }))?;
     std::fs::write(&path, text).map_err(|e| file_error(OP, &path, e))
 }

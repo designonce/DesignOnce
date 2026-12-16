@@ -12,8 +12,8 @@ use super::BooleanOp;
 use super::Mapping;
 use super::Placing;
 use super::apply_boolean;
-use super::boolean;
 use super::copy_into;
+use super::plain_boolean;
 use super::snap;
 use crate::OpError;
 use crate::check::Containment;
@@ -46,7 +46,7 @@ impl ReverseCutReport {
 pub fn reverse_cut(target: &Part, tool: &Part) -> Result<(Part, ReverseCutReport), OpError> {
     tool.check_committed_source()?;
     let (mut reverse, _) = tool.fork()?;
-    let history = boolean(&mut reverse, target, BooleanOp::Cut)?;
+    let history = plain_boolean(&mut reverse, target, BooleanOp::Cut)?;
     Ok((
         reverse,
         ReverseCutReport {
@@ -125,7 +125,14 @@ pub fn apply_exclusive_or(
                 .or_default()
                 .push(operand.source(source.key)?);
         }
-        apply_boolean(operation, tool, BooleanOp::Cut, Mapping::new(), None)?;
+        apply_boolean(
+            operation,
+            tool,
+            BooleanOp::Cut,
+            Mapping::new(),
+            None,
+            super::ToolThreads::Plain,
+        )?;
         let colour = operation.part()?.colour();
         let mut batch = operation.batch()?;
         let mut copied = Vec::new();
@@ -135,6 +142,7 @@ pub fn apply_exclusive_or(
             Placing::Rigid(golf_spaces::Rigid::IDENTITY),
             colour,
             &mut copied,
+            None,
         )?;
         let mut bodies = Vec::new();
         for (new, source) in copied {

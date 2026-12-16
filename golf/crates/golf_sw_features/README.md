@@ -2,14 +2,17 @@
 
 Reading the feature tree (the operation history) of SolidWorks part and assembly files into data:
 each feature's class, name, id and order, its parameters, the points, lines and arcs of its
-sketches, the faces it names, and an assembly's components. It is for tools that rebuild a part as
-an editable script. The format has no published description; everything here was read from files and
-checked against the other sources of truth each file holds. This README says how sure each part is.
+sketches, the faces it names, the standard, size and thread of its Hole Wizard holes, its cosmetic
+threads, and an assembly's components. It is for tools that rebuild a part as an editable script.
+The format has no published description; everything here was read from files and checked against the
+other sources of truth each file holds. This README says how sure each part is.
 
 `read` takes a file's bytes; `from_extracted` takes what `golf_xt_extract::extract` read. Both
-return a `Document`. `check` compares the decoded data with the file's own other sources and returns
-counts. `to_json` writes everything as JSON. The example `sw-features` prints a file's tree, its
-JSON (`--json`), or one line of checks per file (`--summary`, with `--files LIST` for a corpus).
+return a `Document`. `threads` gives only the threads of the active configuration's tapped holes and
+cosmetic threads; `golf_xt_step` writes them on the part's faces. `check` compares the decoded data
+with the file's own other sources and returns counts. `to_json` writes everything as JSON. The
+example `sw-features` prints a file's tree, its JSON (`--json`), or one line of checks per file
+(`--summary`, with `--files LIST` for a corpus).
 
 `golf_sw_features` is part of [golf](https://crates.io/crates/golf), a CAD kernel written in Rust.
 To read the shape of a SolidWorks part into golf parts, use `golf::xt_io`; this crate reads its
@@ -95,6 +98,95 @@ Face references. A face is named by an `...IdRep_c` object (`moEndFaceSurfIdRep_
 partition each face's `FACE_ID_2001` holds a kind (40, 74), the same feature id, the same time
 stamp, 0 and the entity id.
 
+Hole Wizard features (`moHoleWzd_c`). The feature's own data comes after its position and profile
+sketches and its cosmetic threads (`moCosmeticThread_c`, named `Hole Thread<n>`), before the next
+feature: an f64 and u32 1, then the block the reader takes. The reader takes the first offset after
+the feature where the whole layout reads. A simple hole (Insert > Features > Hole > Simple, named
+`Hole<n>`) has the same block with family 5, hole type 0 and empty standard, fastener, size and
+description; its diameter and depth are the sketch's `Diameter` and `Depth` dimensions.
+
+| Field                                        | Example                              | How sure                                                                                                                    |
+| -------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `CString` diameter and depth dimension names | `Tap Drill Dia.`, `Tap Drill Depth`  | Sure: the names of the profile sketch's dimensions in `KeyWords`                                                            |
+| u32 hole type                                | 243 blind tapped, 254 tapped through | Likely: 243 and 254 only with family 3 and `Tap Drill` or `Thru Tap Drill` names; 220, 230 plain, 200 to 212 cbore, 234 csk |
+| u32 family                                   | 0 plain, 1 cbore, 2 csk, 3 tapped    | Likely: follows the fastener type and the feature's default name                                                            |
+| u32                                          | 3 for inch standards, 0 for metric   | Guess: a standard index or unit system                                                                                      |
+| `CString` standard, fastener type, size      | `ANSI Inch`, `Tapped hole`, `3/8-16` | Sure: SolidWorks' own names; the size starts the description and the default feature name                                   |
+| f64 0                                        | 1 through, 0 blind                   | Likely: 1 on the one tapped hole through the part, and on drills                                                            |
+| f64 1                                        | 0.3125                               | Sure: the tap drill diameter, in the standard's unit; equal to the sketch's diameter dimension on 20 of 20 tapped holes     |
+| f64 2                                        | 0, 1 or 2                            | Guess: the cosmetic thread option; 0 only on the one tapped hole without cosmetic threads                                   |
+| f64 3                                        | 0.0254                               | Likely: the thread depth in metres when the hole was made; the cosmetic threads' `D1` on 70 of 103 (below)                  |
+| f64 4, `CString`, two u32                    | 0, empty                             |                                                                                                                             |
+| `CString` description                        | `3/8-16 Tapped Hole`                 | Sure: the feature's default name without its number                                                                         |
+| `CString` thread                             | `3/8-16 UNC`, `4-40 UNC`, `M6x1.0`   | Sure on tapped holes: its major diameter is the cosmetic threads' `D2` on 69 of 73; other holes keep the last thread chosen |
+
+A numbered size keeps its `#` (`#4-40`) and its thread does not (`4-40 UNC`);
+`HoleWizard::designation` gives it back. cadmpeg (`cadmpeg-codec-sldprt` 0.6.12, `holewzd`) reads
+the same fields in the same order. It keeps the standard, type, size and description and the f64
+before the block, and skips the dimension names, the three u32, the five f64 and the thread.
+
+The block keeps the thread depth the hole was made with. A cosmetic thread edited later changes its
+own data and `D1`, not the block. Of the 103 cosmetic threads of blind tapped holes with a `D1`, the
+block's depth differs on 33, in 7 files. In each the bore says the cosmetic thread is the one the
+model has:
+
+| Hole                | Block    | Cosmetic threads     | Bore (XT)  |
+| ------------------- | -------- | -------------------- | ---------- |
+| `#8-32`, 4 threads  | 0.4 in   | 0.24754 in           | 0.37254 in |
+| `M16`, 6 threads    | 32 mm    | 27 mm                | 27 mm      |
+| `M8x1.25`, 2        | 16.75 mm | 18 mm                | 18 mm      |
+| `M16`, 1            | 18 mm    | 20 mm                | 20 mm      |
+| `M6`, 3             | 14 mm    | 15 mm                | 15 mm      |
+| `M10`, 1            | 7.5 mm   | 8.5 mm               | 9 mm       |
+| `M4x0.7`, 12 (NIST) | 6 mm     | `through`, or 0 long | 6 mm       |
+
+Two blocks are deeper than their bores, so they cannot be what SolidWorks builds; no cosmetic thread
+is longer than its bore. `HoleThread::length` is therefore the length the hole's cosmetic threads
+give when those that have one agree (`HoleWizard::modelled_thread_length`), else the block's. A
+blind cosmetic thread of length 0 has no length: in the `#2-56` hole of the first file its four
+threads are blind with length 0 and no description, and the block's 0.25 in fits its 0.31 in bore.
+cadmpeg takes `through` where `D1` is absent or 0, so it gives that hole a thread through the part.
+
+## Cosmetic threads
+
+A cosmetic thread feature (`moCosmeticThread_c`; `moDerivedCosmeticThread_c` for a pattern's or
+mirror's copy; `moCThreadInstanceId_c` in 2014 files) owns a `moCThreadData_c` object, read from the
+first offset between the feature and the next record with an id where this layout reads, after the
+`moCThreadData_c` tag or an old-class tag:
+
+| Field                                 | Example                | How sure                                                                                          |
+| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------- |
+| u32 1, u32 0 or 1, u32 0              |                        |                                                                                                   |
+| u8 end                                | 0 blind, 1 through     | Sure: blind exactly when `KeyWords` has a length dimension, on 340 of 340; 2 is up to next        |
+| f64 thread depth                      | 0.00079375             | Sure: with the radius, gives the `<MOD-DIAM>` dimension on 329 of 340 (below)                     |
+| f64 length                            | 0.0254                 | Sure: shown by the length dimension on 141 of 151 blind threads; 0 when not blind                 |
+| f64                                   | 0.006                  |                                                                                                   |
+| u8 side, 3 bytes                      | 1 internal, 0 external | Sure: a shaft's thread shows its minor diameter, a hole's its major                               |
+| f64 face length; 2 points             |                        | Likely: the cylinder's length, and points on its start edge and at its other end                  |
+| point start, the same point again     | `[0.008, 0, 0]`        | Likely: on the cylinder's axis, at the end the thread starts from                                 |
+| unit vector direction                 | `[-1, 0, 0]`           | Likely: along the axis, the way the thread runs                                                   |
+| f64 radius                            | 0.002                  | Sure: the cylinder's radius on the XT faces it is placed on                                       |
+| `CString`s standard, type, size, text | `ISO`, `M12`           | Sure: SolidWorks' names, an i32 between each two; 258 to 298 bytes after the radius; may be empty |
+
+Files of 2019 and later write an empty `CString` between the size's i32 and the description, and
+files of 2021 and later zero bytes after it (32 in 2021, 36 in 2023). The reader takes the string
+after these where the one after the size is empty: 94 of the 341 threads that read gain their
+description, among them `M1.6 Filetages mécaniques` in five configurations of `CHC.SLDPRT` that
+SolidWorks 2023 rebuilt, while its other configurations keep the older layout.
+
+The `<MOD-DIAM>` dimension is the major diameter (twice the radius and the thread depth) of a hole's
+thread and the minor diameter of a shaft's. The 11 threads whose dimensions differ from the data are
+all in Toolbox fasteners (`ThreadCosmetic`), whose data still holds the template's size: `bhcs-M3`
+has a radius of 8 mm and a length of 28 mm. Their radius matches no face, so `golf_xt_step` leaves
+them unplaced. `CosmeticThread::designation` is the size when there is a standard. A thread with no
+standard gets the designation of the tapped hole whose faces it names (a pattern's copy) or, when
+its major diameter is a whole tenth of a millimetre and its thread depth is the ISO 68-1 depth of an
+ISO 261 pitch to three decimals, `M<d>x<p>` (`metric_designation`, a guess). On the corpus that
+guess names one thread: the 2025 `Thread1` of a MISUMI catalogue part in NIST's task board CAD
+(`RSCB4-8`), 4 mm external with a minor diameter of 3.242 mm, `M4x0.7`, 8 mm long, which the XT
+shaft (4 mm, 8 mm long) confirms. cadmpeg reads cosmetic threads only from `D1` and `D2`, with no
+side, standard or size.
+
 ## Choices and what was ruled out
 
 - `partition` reads only the part's main stream (`golf_xt_extract`'s `main_stream`). A part whose
@@ -110,6 +202,14 @@ stamp, 0 and the entity id.
   from the sketch's lines no longer match.
 - Of a sketch dimension's two values, the first is not the one shown; it may be the value when the
   dimension was placed.
+- A counted class is dropped where the records with new-class tags give the record's `KeyWords`
+  element and type only other classes; `Keywords` then names it when they give one. The count can
+  drift inside `ResolvedFeatures` even where it is confirmed at the section's start: in
+  `CHC.SLDPRT`'s first configuration, the hexagon sketch's `sgLineHandle` tags hold index 642, where
+  the count has 624, and the extrusion `HAUTEUR_6PANS`'s tag holds 550, which the count gives
+  `moCosmeticThread_c`. Over the 1320 files, the rule cuts the records whose counted class differs
+  from another's of the same element and type from 595 to 233; 239 more records are sketches, 122
+  more sketches decode and 135 more profile lines lie on edges.
 - `check` finds the displayed length unit by trying each unit against the `KeyWords` text: the first
   u32 of `moLengthUserUnits_c` in `Config-<n>` is not SolidWorks' length unit enumeration. A
   parameter of unknown kind is compared both as a length and as an angle.
@@ -164,18 +264,38 @@ Over the 313 `.sldprt` files of the corpus (`sw-features --summary`), November 2
 | Faces whose (feature, stamp, entity) a `moFR_c` of the tree holds           | 8832 of 18568    |
 | Records with a class name                                                   | 27630 of 44903   |
 | Bytes of `ResolvedFeatures` in tags, names, headers, blocks, decoded fields | 14%              |
+| Hole Wizard features whose data block was read (1320 files)                 | 358 of 358       |
+| Tapped holes, and their tap drill shown by the sketch's diameter dimension  | 85, 73 of 73     |
+| Cosmetic threads of blind tapped holes whose `D1` shows the block's depth   | 70 of 103        |
+| Cosmetic thread features whose data was read (1320 files)                   | 341 of 342       |
+| The same, outside Hole Wizard features                                      | 92               |
 
 Releases 2006 and 2007 have no `KeyWords`; their trees come from `Config-<n>` alone. Not every
 profile line or arc is an edge of the final body (later features cut them), so the edge checks are
 lower bounds. On the 32 `.sldasm` files, 489 components were read, all with a rigid transform.
 
+The Hole Wizard and cosmetic thread rows are from December 2026, over the 1320 `.sldprt` files the
+corpus then had. The 358 Hole Wizard features are in 142 files of releases 2006 to 2025, 22 of them
+simple holes; the 85 tapped holes are in 52 files of releases 2014 to 2022. The 342 cosmetic thread
+features are in 109 files of releases 2006 to 2025. The one whose data does not read, in a 2013
+Toolbox nut, has no `moCThreadData_c` in its range. Of the 92 outside Hole Wizard features (51
+files), 53 are external and 39 internal; 44 have a standard and size (`M8` to `M18`, `M10x1.5`,
+`G1/8` to `G7/8`), 25 are pattern copies of tapped holes' threads, 1 is named by the metric guess
+and 22 have no designation. `golf_xt_step` places 75 of 89 of them (one file did not convert within
+a minute): the other 14 are the 11 Toolbox threads and 3 pattern copies whose start is not on a
+bore's axis. golf's STEP reader then refuses 1 of the 75 whose size does not fit its cylinder: an M5
+thread on a 4 mm hole in `leveling-wheel.SLDPRT`, below M5's 4.134 mm minor diameter. Bolts, studs
+and screws named `M8`, `M12`, `M14` and `M18` get that size, external, except a `DIN 6914 M12` bolt
+whose Toolbox data says `M14`.
+
 ## Not decoded
 
 Sketches before 2015 and splines and ellipses after; sketch relations; sketch planes; end
 conditions, directions and flags of extrusions and cuts; fillet, chamfer, pattern, mirror, shell,
-draft, sweep and loft parameters other than their named dimensions; hole wizard data; equations
-(`moRelValue_c` text in `Config-<n>`); suppression; folder membership. Their bytes are kept in each
-record's `raw` with its offset.
+draft, sweep and loft parameters other than their named dimensions; the f64 before a Hole Wizard
+block; the f64 after a cosmetic thread's length, and the start and end of a pattern copy's thread;
+equations (`moRelValue_c` text in `Config-<n>`); suppression; folder membership. Their bytes are
+kept in each record's `raw` with its offset.
 
 ## Fuzzing
 

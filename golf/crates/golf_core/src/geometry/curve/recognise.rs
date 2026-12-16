@@ -65,6 +65,22 @@ impl<V: Coords> Curve<V> {
     }
 }
 
+impl Sinusoid<golf_spaces::Vector3> {
+    /// The circular helix [`Curve::recognised`] tries for `nurbs`, with the translation that
+    /// places it, where the NURBS turns one way about the helix's axis; not checked against the
+    /// NURBS. Its `u` is its own.
+    pub fn nearest_helix(
+        nurbs: &crate::nurbs::Spline<golf_spaces::Vector3>,
+    ) -> Option<(Self, golf_spaces::Isometry3)> {
+        let params = parameters(nurbs);
+        let samples = params.iter().map(|&t| nurbs.point(t)).collect_vec();
+        match helix(nurbs, &params, &samples, 0.)? {
+            (Curve::Sinusoid(helix), isometry) => Some((helix, isometry)),
+            _ => None,
+        }
+    }
+}
+
 /// The share of a tolerance a recognised curve may be from the NURBS.
 const SHARE: f64 = 0.1;
 
@@ -707,12 +723,12 @@ mod tests {
         .expect("valid control points")
     }
 
-    /// About the axis, through both ends, rising at its mean rate.
-    #[test]
-    fn arcs_rising_round_an_axis_are_a_helix() {
-        const EXPECTED_ORIGIN: Vector3 =
+    /// The helix about the axis of [`arcs_rising`], through both ends, rising at its mean rate,
+    /// and its origin.
+    fn rising_helix() -> (Sinusoid<Vector3>, Vector3) {
+        const ORIGIN: Vector3 =
             Vector3::new(99.99999999997593, -200.00000000004815, 300.0000000000602);
-        let expected = Sinusoid::new(
+        let helix = Sinusoid::new(
             Vector3::new(
                 0.01695455295448995,
                 0.033909105908979595,
@@ -728,10 +744,25 @@ mod tests {
             94.36993144524604,
         )
         .expect("the coefficients are valid");
+        (helix, ORIGIN)
+    }
+
+    #[test]
+    fn arcs_rising_round_an_axis_are_a_helix() {
+        let (expected, origin) = rising_helix();
         // The arcs are within 2e-3 of the helix, a tenth of the tolerance.
         let (curve, isometry) = recognised_within(arcs_rising(), 2e-2);
         assert_eq!(curve, Curve::Sinusoid(expected));
-        assert_eq!(isometry.translation, EXPECTED_ORIGIN);
+        assert_eq!(isometry.translation, origin);
+    }
+
+    /// The nearest helix is the one recognition tries, whether or not the arcs are within the
+    /// tolerance of it.
+    #[test]
+    fn the_nearest_helix_to_arcs_rising_is_the_one_recognised() {
+        let (expected, origin) = rising_helix();
+        let (helix, isometry) = Sinusoid::nearest_helix(&arcs_rising()).expect("a helix");
+        assert_eq!((helix, isometry.translation), (expected, origin));
     }
 
     /// The same arcs from their other end, turning the other way round the axis as they fall.

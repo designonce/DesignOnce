@@ -252,6 +252,7 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         }
         OpError::CrossingLoops(face) => (ErrorKind::Failed, vec![EntityId::from(*face)]),
         OpError::OpenRegion(_, face) => (ErrorKind::Failed, vec![(*face).into()]),
+        OpError::UntracedSection { faces, .. } => (ErrorKind::Failed, vec![faces[0].into()]),
         OpError::InsideOut(shell) => (ErrorKind::Failed, vec![EntityId::from(*shell)]),
         OpError::EmptyResult | OpError::NotPositive(_) => (ErrorKind::Failed, Vec::new()),
         OpError::Tracking(
@@ -373,6 +374,10 @@ pub enum EntityKind {
     Sketch,
     /// A chain: an open run of curves on a plane, kept with a part.
     Chain,
+    /// A thread a part records on a cylinder and does not model.
+    Thread,
+    /// Text a file gave about some of a part's faces.
+    FaceNote,
 }
 
 impl EntityKind {
@@ -390,6 +395,8 @@ impl EntityKind {
             EntityKind::Mark => "Mark",
             EntityKind::Sketch => "Sketch",
             EntityKind::Chain => "Chain",
+            EntityKind::Thread => "Thread",
+            EntityKind::FaceNote => "FaceNote",
         }
     }
 }
@@ -490,6 +497,8 @@ impl From<Entity> for EntityId {
             Entity::Mark(k) => Self::of(EntityKind::Mark, k),
             // The kernel does not say which; a chain's handle gives its own id.
             Entity::Profile(k) => Self::of(EntityKind::Sketch, k),
+            Entity::Thread(k) => Self::of(EntityKind::Thread, k),
+            Entity::FaceNote(k) => Self::of(EntityKind::FaceNote, k),
         }
     }
 }
@@ -548,6 +557,8 @@ impl FromStr for EntityId {
             EntityKind::Mark,
             EntityKind::Sketch,
             EntityKind::Chain,
+            EntityKind::Thread,
+            EntityKind::FaceNote,
         ]
         .into_iter()
         .find(|k| k.name() == name)

@@ -401,6 +401,23 @@ local_gpu_test(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+# A WebGL context lost while the scene changes, and given back.
+wasm_browser_page(
+    name = "context_loss_page",
+    dist = ":browser_dist",
+    page = "tests/browser/context-loss.html",
+    files = ["tests/browser/context-loss.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_context_loss",
+    test = ":context_loss_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
 wasm_browser_page(
     name = "controls_page",
     dist = ":browser_dist",

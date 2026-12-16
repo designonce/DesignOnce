@@ -14,6 +14,7 @@ mod colour;
 mod fitted;
 mod geometry;
 mod isoparametric;
+mod threads;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -44,6 +45,7 @@ use golf_xt::model::VertexId;
 use golf_xt::model::consistency;
 
 use self::colour::Colours;
+pub(crate) use self::threads::Threads;
 use crate::report::BodyForm;
 use crate::report::BodySkip;
 use crate::report::FitSource;
@@ -67,6 +69,7 @@ pub(crate) fn stream(
     index: usize,
     fit_tolerance: f64,
     appearances: &[Appearance],
+    threads: &mut Threads,
     writer: &mut Writer,
     report: &mut Report,
 ) {
@@ -86,6 +89,7 @@ pub(crate) fn stream(
         tally: Tally::default(),
         fit_tolerance,
         colours: Colours::default(),
+        threads,
     };
     let bodies = converter.bodies();
     converter.colours = Colours::new(&model, &bodies, appearances);
@@ -169,6 +173,7 @@ struct Converter<'m, 'f, 'w> {
     /// How far a fitted edge curve may be from the curve it approximates, in metres.
     fit_tolerance: f64,
     colours: Colours,
+    threads: &'w mut Threads,
 }
 
 impl Converter<'_, '_, '_> {
@@ -559,7 +564,14 @@ impl Converter<'_, '_, '_> {
         report.bodies_coloured += usize::from(styles.body.is_some());
         report.faces_coloured += styles.faces.len();
         let name = self.product_name(body, report);
-        let product_definition = self.writer.product(&name, rep);
+        let (product_definition, shape) = self.writer.product(&name, rep);
+        let body_shape = threads::Body {
+            shape,
+            representation: rep,
+            context,
+        };
+        self.threads
+            .body(self.model, self.writer, body_shape, &faces, precision);
         report.bodies.push(WrittenBody {
             stream: self.stream,
             body: body.id,

@@ -123,6 +123,10 @@ same_record!(
     crate::EdgeLine,
     crate::FaceMesh,
     crate::Id,
+    crate::FaceNoteKind,
+    crate::ThreadEnd,
+    crate::ThreadHand,
+    crate::ThreadSide,
     crate::Vertex,
     crate::geometry::CanalSurfaceRecord,
     crate::geometry::FrameSample,
@@ -458,6 +462,16 @@ impl PartGeometrySnapshot {
                     &[key] => Ok((Entity::Mark(saved), Entity::Mark(key))),
                     _ => Err(Error::Records(crate::RecordError::TopologyKey)),
                 }
+            }))
+            .chain(map.threads.iter().map(|(&id, &key)| {
+                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
+                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
+                Ok((Entity::Thread(saved), Entity::Thread(key)))
+            }))
+            .chain(map.face_notes.iter().map(|(&id, &key)| {
+                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
+                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
+                Ok((Entity::FaceNote(saved), Entity::FaceNote(key)))
             }))
             .collect::<Result<_, Error>>()?;
         part.restore_tracking(self.tracking, &renamed)?;

@@ -88,6 +88,43 @@ pub fn thread_spec(operation: &'static str, value: &JsValue) -> Result<api::Thre
     }
 }
 
+/// The faces `value` gives to thread: a `FaceList`, or a found `Hole`, whose narrowest cylinder
+/// step gives them. Any other value is an error.
+pub fn thread_faces(operation: &'static str, value: &JsValue) -> Result<Vec<api::Face>, JsValue> {
+    // As `tolerance` does: wasm-bindgen throws before the closure runs where the value is not of
+    // the closure's class.
+    fn receive<T: wasm_bindgen::convert::RefFromWasmAbi + 'static>(
+        value: &JsValue,
+        mut take: impl FnMut(&T),
+    ) -> bool {
+        let mut receive = |item: &T| take(item);
+        let callback = wasm_bindgen::closure::ScopedClosure::<dyn FnMut(&T)>::borrow_mut_aborting(
+            &mut receive,
+        );
+        let function: &js_sys::Function =
+            wasm_bindgen::JsCast::unchecked_ref(callback.as_js_value());
+        function.call1(&JsValue::UNDEFINED, value).is_ok()
+    }
+    let mut hole = None;
+    if receive(value, |h: &crate::js::Hole| hole = Some(h.0.clone()))
+        && let Some(hole) = hole
+    {
+        let step = hole.info.thread_step(operation).map_err(error)?;
+        return Ok(hole.face_handles(&step));
+    }
+    let mut faces = None;
+    if receive(value, |list: &crate::js::FaceList| {
+        faces = Some(JsItems::items(list));
+    }) && let Some(faces) = faces
+    {
+        return Ok(faces);
+    }
+    Err(error(crate::__convert::invalid(
+        operation,
+        "the faces to thread are a FaceList or a Hole",
+    )))
+}
+
 /// The error as a JavaScript `Error` named `GolfError`, with `kind`, `operation` and `entities`,
 /// and for kind `Opened` also `part` and `sheets`.
 pub fn error(e: api::ModelError) -> JsValue {
@@ -164,12 +201,13 @@ pub fn entity(value: api::EntityHandle) -> JsValue {
         api::EntityHandle::Sketch(v) => crate::js::Sketch::from(v).into(),
         api::EntityHandle::Chain(v) => crate::js::Chain::from(v).into(),
         api::EntityHandle::Mark(v) => crate::js::Mark::from(v).into(),
+        api::EntityHandle::Thread(v) => crate::js::CosmeticThread::from(v).into(),
     }
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
 const ENTITY_TYPES: &str = r#"
-export type EntityHandle = Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark;
+export type EntityHandle = Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread;
 export interface GolfError extends Error {
     kind: string;
     operation: string;

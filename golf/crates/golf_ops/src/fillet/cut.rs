@@ -311,7 +311,9 @@ pub(super) fn cut(
                 | Entity::Sheet(_)
                 | Entity::Wireframe(_)
                 | Entity::Mark(..)
-                | Entity::Profile(_) => None,
+                | Entity::Profile(_)
+                | Entity::Thread(_)
+                | Entity::FaceNote(_) => None,
             };
             if let Some(origin) = origin {
                 sources.insert(entity, vec![part.source(origin)?.contribution_only()]);
@@ -342,6 +344,7 @@ pub(super) fn cut(
             },
             crate::Mapping::new(),
             Some(&sources),
+            crate::boolean::ToolThreads::Plain,
         )?;
         let result = operation.part()?;
         let report = operation.report()?;

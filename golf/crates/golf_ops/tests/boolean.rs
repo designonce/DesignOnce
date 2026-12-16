@@ -7231,3 +7231,100 @@ fn a_thread_groove_then_its_run_out_cut_from_a_shaft_leave_one_solid() {
     assert_eq!(shaft.validate(), Vec::<Issue>::new());
     assert_eq!((shaft.bodies().count(), shaft.faces().count()), (1, 9));
 }
+
+/// The groove whose section has `corners`, swept 22 turns of pitch 1 about the z axis from
+/// z = -11.5 to 10.5: in the section, x runs towards the axis from distance 3 from it, and y
+/// along z.
+fn rod_groove(corners: &[[f64; 2]]) -> Part {
+    let groove = polygon_region(corners);
+    let rotation = golf_spaces::Rotation3::from_mat3(&golf_spaces::Matrix3::from_cols(
+        -golf_spaces::Vector3::X,
+        golf_spaces::Vector3::Z,
+        golf_spaces::Vector3::Y,
+    ));
+    let plane = Isometry3::from_parts(golf_spaces::Vector3::new(3., 0., -11.5), rotation);
+    let axis = golf_ops::Axis {
+        origin: golf_spaces::Point2::new(3., 0.),
+        direction: golf_spaces::Vector2::Y,
+    };
+    let helical = golf_ops::Helical {
+        pitch: 1.,
+        height: 22.,
+        taper: 0.,
+    };
+    golf_ops::sweep_helical(&groove, &plane, axis, helical)
+        .expect("the groove sweeps")
+        .0
+}
+
+/// The corners of a groove with ISO's root for a pitch of 1, 5√3/16 deep and 1/8 wide, whose
+/// sides run out to `half` either side of its middle at `x`, negative outside the rod's face.
+fn groove_to(x: f64, half: f64) -> [[f64; 2]; 4] {
+    let (depth, root) = (5. * 3f64.sqrt() / 16., 0.0625);
+    [[depth, root], [x, half], [x, -half], [depth, -root]]
+}
+
+#[test]
+fn a_helical_groove_cut_from_a_half_rod_is_the_groove_cut_before_halving() {
+    // A rod of radius 3 from z = -10 to 10, its x < 0 half cut away, and an M6 thread's groove
+    // with its crest on the rod's face. The half's end circles run from 3π/2 to 5π/2 about z,
+    // past the end of their period. The groove's crest face meets each in two parts, the gap
+    // between turns at x = 3 between them, one of them past the period's end.
+    // ISO's groove is 7/8 wide at the face.
+    let tool = rod_groove(&groove_to(0., 0.4375));
+    let left = placed_box(10., 10., 30., [-10., -5., -15.]);
+    let mut grooved_first = centred_cylinder(3., 20.);
+    boolean(&mut grooved_first, &tool, BooleanOp::Cut).expect("the groove cuts the rod");
+    boolean(&mut grooved_first, &left, BooleanOp::Cut).expect("the grooved rod halves");
+    let volume = grooved_first
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    check(&grooved_first, volume, 86, 252);
+    let mut half = centred_cylinder(3., 20.);
+    boolean(&mut half, &left, BooleanOp::Cut).expect("the rod halves");
+    boolean(&mut half, &tool, BooleanOp::Cut).expect("the groove cuts the half");
+    check(&half, volume, 86, 252);
+}
+
+/// The volume of a rod of radius 3 from z = -10 to 10 less [`rod_groove`] of `corners`, a
+/// section whose sides are straight and run out past the rod's face from inside it.
+fn grooved_rod_volume(corners: [[f64; 2]; 4]) -> f64 {
+    // Each turn of the groove takes 2π times the moment about the axis of its section inside the
+    // rod. Every section across the axis is the same, turned, as the groove's middle runs on half
+    // a turn or more past either end.
+    // The section's width and distance from the axis are straight in x, so Simpson's rule is
+    // exact for their product.
+    let [[depth, root], [out, half], ..] = corners;
+    let width = |x: f64| 2. * (root + (half - root) * (depth - x) / (depth - out));
+    let moment = |x: f64| (3. - x) * width(x);
+    let inside = depth / 6. * (moment(0.) + 4. * moment(depth / 2.) + moment(depth));
+    PI * 9. * 20. - 20. * 2. * PI * inside
+}
+
+#[test]
+fn a_helical_groove_that_runs_out_past_a_rod_cuts_it() {
+    // The groove's sides run on 0.1 past the face, to 0.01 of the next turn there.
+    let corners = groove_to(-0.1, 0.495);
+    let mut rod = centred_cylinder(3., 20.);
+    boolean(&mut rod, &rod_groove(&corners), BooleanOp::Cut).expect("the groove cuts the rod");
+    check(&rod, grooved_rod_volume(corners), 6, 12);
+}
+
+#[test]
+fn a_helical_groove_that_runs_out_past_a_half_rod_is_the_groove_cut_before_halving() {
+    // The rod's half has half the groove: a section across the axis half a turn on is the section
+    // turned half a turn, and the rod is a whole number of turns long.
+    let corners = groove_to(-0.1, 0.495);
+    let tool = rod_groove(&corners);
+    let left = placed_box(10., 10., 30., [-10., -5., -15.]);
+    let volume = grooved_rod_volume(corners) / 2.;
+    let mut grooved_first = centred_cylinder(3., 20.);
+    boolean(&mut grooved_first, &tool, BooleanOp::Cut).expect("the groove cuts the rod");
+    boolean(&mut grooved_first, &left, BooleanOp::Cut).expect("the grooved rod halves");
+    check(&grooved_first, volume, 86, 252);
+    let mut half = centred_cylinder(3., 20.);
+    boolean(&mut half, &left, BooleanOp::Cut).expect("the rod halves");
+    boolean(&mut half, &tool, BooleanOp::Cut).expect("the groove cuts the half");
+    check(&half, volume, 86, 252);
+}

@@ -44,6 +44,7 @@ use super::tolerances::Tolerances;
 use crate::OpError;
 use crate::assemble::adjacent_cells;
 use crate::curves::Uncertainty;
+use crate::curves::pcurve_covers_edge;
 use crate::curves::pcurve_on;
 use crate::curves::pcurve_over;
 
@@ -1434,20 +1435,19 @@ impl<'b> Builder<'b> {
         found
     }
 
-    /// Each end of each open segment is within the reach of a boundary point of the pair, at a
-    /// point already on one of the faces' edges ([`Self::on_edges_near`]), on one of the `known`
-    /// edges, or off one of the faces, where the segment is traced within the looser
-    /// face's tolerance of the other; but for a segment that runs along an edge of either face, as
-    /// where a face only touches an edge, and for one where the faces only touch, which separates
-    /// nothing.
-    #[cfg(debug_assertions)]
+    /// Refuses with [`OpError::UntracedSection`] an end of an open segment that is inside both
+    /// faces with no boundary point of the pair within the reach of it, none of the faces' edges
+    /// ([`Self::on_edges_near`]) and none of the `known` edges through it: a segment traced short
+    /// of where the faces stop meeting. A segment that runs along an edge of either face, as where
+    /// a face only touches an edge, and one where the faces only touch, which separates nothing,
+    /// are not looked at.
     fn check_boundary_points(
         &mut self,
         fa: FaceId,
         fb: FaceId,
         segments: &[golf_core::intersect::Segment],
         known: &[OperandEdge],
-    ) {
+    ) -> Result<(), OpError> {
         let reach = self.tolerances.reach(self.pair_tolerance(fa, fb));
         let boundary = self.boundary_points(fa, fb);
         let edges = [self.edges_of(fa), self.edges_of(fb)].concat();
@@ -1456,16 +1456,19 @@ impl<'b> Builder<'b> {
             if edges.iter().any(|&e| self.on_edge(e, &middle).is_some()) {
                 continue;
             }
-            for end in segment.ends() {
-                debug_assert!(
-                    boundary.iter().any(|b| (b - end).length() <= reach)
-                        || self.on_edges_near(&edges, [fa, fb], &end).is_some()
-                        || known.iter().any(|&e| self.on_edge(e, &end).is_some())
-                        || !self.on_both([fa, fb], &end),
-                    "a segment end at {end:?} with no boundary point of the pair near it"
-                );
+            if let Some(at) = segment.ends().into_iter().find(|end| {
+                !boundary.iter().any(|b| (b - end).length() <= reach)
+                    && self.on_edges_near(&edges, [fa, fb], end).is_none()
+                    && !known.iter().any(|&e| self.on_edge(e, end).is_some())
+                    && self.on_both([fa, fb], end)
+            }) {
+                return Err(OpError::UntracedSection {
+                    faces: [fa.1, fb.1],
+                    at,
+                });
             }
         }
+        Ok(())
     }
 
     /// Where edge `e` meets face `other` within `tolerance` of its surface, inside it.
@@ -1677,10 +1680,9 @@ impl<'b> Builder<'b> {
                 ))?;
             self.found.coincident.push((fa, fb, same));
         }
-        #[cfg(debug_assertions)]
         if !cut {
             let known = known.iter().map(|&(e, _, _)| e).collect::<Vec<_>>();
-            self.check_boundary_points(fa, fb, &segments, &known);
+            self.check_boundary_points(fa, fb, &segments, &known)?;
         }
         let edges = [self.domain_edges(fa), self.domain_edges(fb)].concat();
         // Faces that only touch at a point meet in a piece no longer than the reach of a point of
@@ -2948,17 +2950,14 @@ impl<'b> Builder<'b> {
         let whole_edge = (s0 - from.0).abs() <= self.tolerances.base()
             && (s1 - to.0).abs() <= self.tolerances.base();
         // A part short of an edge that leaves the surface past it, so far that no pcurve of the
-        // whole edge fits, has one of its own stretch.
+        // whole curve fits, has one of its own stretch. So does a part of a periodic curve that
+        // runs past the end of the period the pcurve of the whole curve was fitted over.
+        let part = (Umm(s0), Umm(s1));
         let (pcurve, whole) = match pcurve_on(&surface, curve, self.tolerances.base(), uncertainty)
         {
-            Err(_) if !whole_edge => pcurve_over(
-                &surface,
-                curve,
-                (Umm(s0), Umm(s1)),
-                self.tolerances.base(),
-                uncertainty,
-            )?,
-            fitted => fitted?,
+            Ok((pcurve, error)) if pcurve_covers_edge(&pcurve, curve, part) => (pcurve, error),
+            Err(e) if whole_edge => return Err(e),
+            _ => pcurve_over(&surface, curve, part, self.tolerances.base(), uncertainty)?,
         };
         // The fit's error is over the whole edge, which may leave the surface past the part: a
         // part short of the edge takes its own, measured at samples along it.
@@ -3219,6 +3218,67 @@ mod tests {
                 })
             })
             .expect("the face")
+    }
+
+    #[test]
+    fn a_section_traced_short_of_the_faces_boundaries_is_refused() {
+        // A cube of side 10 and a slab across its top, x from 4 to 6: the slab's face x = 4 meets
+        // the cube's top along y from 0 to 10. Traced only to y = 5, inside both faces, the
+        // section is refused there; traced across, it is not.
+        let cube = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+        let mut slab = crate::cuboid(2., 20., 20.).expect("the box is valid").0;
+        slab.edit(|op| {
+            op.move_by(&Isometry3::translation(4., -5., 5.))?;
+            op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+        })
+        .expect("rigid placement");
+        let top = face_where(&cube, |p| (p.z - 10.).abs() <= 1e-9);
+        let side = face_where(&slab, |p| (p.x - 4.).abs() <= 1e-9);
+        let mut b = Builder::new(
+            [cube.view(), slab.view()],
+            Tolerances::new(golf_core::part::BASE_TOLERANCE),
+            Mapping::new(),
+        )
+        .expect("complete operands");
+        let (fa, fb) = (FaceId(0, top), FaceId(1, side));
+        let [ga, gb] = [(cube.view(), top), (slab.view(), side)]
+            .map(|(part, f)| geometry(part, f).expect("the face has geometry"));
+        let Meeting::Segments(segments) = golf_core::intersect::face_face_given(
+            ga,
+            gb,
+            Vec::new,
+            &[],
+            0.,
+            golf_core::part::BASE_TOLERANCE,
+        )
+        .expect("the faces meet") else {
+            panic!("the faces cross")
+        };
+        let [across] = segments.as_slice() else {
+            panic!("one section: {segments:?}")
+        };
+        let traced_to = |end: Point3| {
+            let (line, placed) =
+                golf_core::geometry::Line::between(&Point3::new(4., 0., 10.), &end)
+                    .expect("the ends differ");
+            golf_core::intersect::Segment {
+                curve: golf_core::geometry::Curve::Line(line),
+                isometry: golf_spaces::Rigid::new(placed).expect("a rigid placement"),
+                ..across.clone()
+            }
+        };
+        assert_eq!(
+            b.check_boundary_points(fa, fb, &[traced_to(Point3::new(4., 10., 10.))], &[]),
+            Ok(())
+        );
+        let short = traced_to(Point3::new(4., 5., 10.));
+        assert_eq!(
+            b.check_boundary_points(fa, fb, core::slice::from_ref(&short), &[]),
+            Err(OpError::UntracedSection {
+                faces: [top, side],
+                at: short.ends()[1],
+            })
+        );
     }
 
     /// The edge of `part` between points within 1e-9 of `a` and `b`, and a face it bounds.

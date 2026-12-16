@@ -32,6 +32,7 @@ use crate::features::parse_feature_id;
 use crate::render::Renderer;
 use crate::render::Scene;
 use crate::render::ScenePart;
+use crate::render::SceneThread;
 use crate::render::Style;
 use crate::render::feature_view::FeatureView;
 use crate::run::DEFAULT_COLOUR;
@@ -365,14 +366,19 @@ pub(crate) fn highlight_owners(
     let owners = wanted
         .into_iter()
         .map(|id| {
-            let owners = shown
-                .iter()
-                .enumerate()
-                .filter(|(_, shown)| {
-                    shown.part.face(&id).is_ok() || shown.part.edges().ids().contains(&id)
-                })
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>();
+            let owners =
+                shown
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, shown)| {
+                        shown.part.face(&id).is_ok()
+                            || shown.part.edges().ids().contains(&id)
+                            || shown.part.part().threads().any(|(key, _)| {
+                                EntityId::from(golf::part::Entity::Thread(key)) == id
+                            })
+                    })
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
             (id, owners)
         })
         .collect::<Vec<_>>();
@@ -410,7 +416,7 @@ pub(crate) fn scene(
     let mut parts = shown
         .iter()
         .map(|s| {
-            let edges = s
+            let mut edges = s
                 .part
                 .edges()
                 .iter()
@@ -428,6 +434,19 @@ pub(crate) fn scene(
                     }
                 })
                 .collect::<Vec<_>>();
+            let mut threads = Vec::new();
+            for (key, thread) in s.part.part().threads() {
+                let id = EntityId::from(golf::part::Entity::Thread(key));
+                match s.part.part().thread_extent(key) {
+                    Ok(extent) => {
+                        edges.extend(thread_ends(thread, extent).into_iter().map(|line| {
+                            (id, line.into_iter().map(|p| s.location.point(p)).collect())
+                        }));
+                        threads.push(scene_thread(thread, extent, &s.location));
+                    }
+                    Err(error) => warnings.push(format!("{id} is not drawn: {error}")),
+                }
+            }
             let mesh = match s.mesh() {
                 Ok(mesh) => {
                     warnings.extend(left_out(&s.name, mesh));
@@ -463,6 +482,7 @@ pub(crate) fn scene(
                     .collect(),
                 mesh,
                 edges,
+                threads,
                 colour: s.colour().unwrap_or(DEFAULT_COLOUR),
                 face_colours: s
                     .part
@@ -562,6 +582,54 @@ fn edges_alone(edges: &[(EntityId, Vec<api::Point3>)]) -> api::Mesh {
     }
 }
 
+/// The circles that draw the ends of `thread`, where it is from and to along its axis now
+/// (`extent`), in the part's frame: at the other diameter, the minor on a shaft and the major in a
+/// hole, as a drawing shows them.
+fn thread_ends(thread: &golf::part::ThreadNote, extent: [f64; 2]) -> Vec<Vec<api::Point3>> {
+    let diameters = thread.spec.diameters(thread.side);
+    let radius = match thread.side {
+        golf::threads::Side::External => diameters.minor,
+        golf::threads::Side::Internal => diameters.major,
+    } / 2.;
+    extent
+        .into_iter()
+        .map(|z| {
+            (0..=CURVE_PIECES)
+                .map(|i| {
+                    let angle = std::f64::consts::TAU * f64::from(i) / f64::from(CURVE_PIECES);
+                    thread.frame * api::Point3::new(radius * angle.cos(), radius * angle.sin(), z)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `thread`, which is from and to `extent` along its axis now, as the scene draws it on its faces,
+/// placed by `location`.
+fn scene_thread(
+    thread: &golf::part::ThreadNote,
+    extent: [f64; 2],
+    location: &api::Location,
+) -> SceneThread {
+    let origin = location.point(thread.frame * api::Point3::ZERO);
+    SceneThread {
+        faces: thread
+            .faces
+            .iter()
+            .map(|&face| EntityId::from(face))
+            .collect(),
+        origin,
+        axis: location.vector(thread.frame.transform_vector(api::Vector3::Z)),
+        x: location.vector(thread.frame.transform_vector(api::Vector3::X)),
+        pitch: thread.spec.pitch(),
+        starts: thread.spec.starts(),
+        left_hand: thread.spec.hand() == golf::threads::Hand::Left,
+        phase: thread.phase,
+        extent,
+        external: thread.side == golf::threads::Side::External,
+    }
+}
+
 /// Points along an edge: its ends for a line, otherwise `CURVE_PIECES` pieces.
 fn edge_points(part: &api::Part, edge: &api::ModellingEdge) -> api::Result<Vec<api::Point3>> {
     let pieces = match edge.kind(part)? {
@@ -611,18 +679,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_part_that_could_not_be_meshed_is_drawn_as_its_edges_alone() {
-        let error = api::ModelError::new(api::ErrorKind::Failed, "mesh", "no mesh");
-        let shown = Shown {
+    /// `part`, named `name`, drawn with `mesh`.
+    fn shown(name: &str, part: api::Part, mesh: api::Result<api::Mesh>) -> Shown {
+        Shown {
             location: api::Location::IDENTITY,
             occurrence_path: None,
-            part: Arc::new(
-                api::Part::cuboid(1., 2., 3., None)
-                    .expect("a box of positive sizes")
-                    .snapshot(),
-            ),
-            name: "box".to_owned(),
+            part: Arc::new(part),
+            name: name.to_owned(),
             colour: None,
             ancestor_colour: None,
             groups: Vec::new(),
@@ -630,9 +693,18 @@ mod tests {
             expected: crate::Expected::default(),
             region: None,
             style: crate::ShowStyle::default(),
-            mesh: Arc::new(OnceLock::from(Err(error))),
+            mesh: Arc::new(OnceLock::from(mesh)),
             bounds: OnceLock::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_part_that_could_not_be_meshed_is_drawn_as_its_edges_alone() {
+        let error = api::ModelError::new(api::ErrorKind::Failed, "mesh", "no mesh");
+        let part = api::Part::cuboid(1., 2., 3., None)
+            .expect("a box of positive sizes")
+            .snapshot();
+        let shown = shown("box", part, Err(error));
         let (scene, warnings) =
             scene(&[shown], &BTreeMap::new(), &[], false).expect("the part is drawn");
         assert_eq!(
@@ -646,5 +718,133 @@ mod tests {
         let edge_points = part.edges.iter().map(|(_, p)| p.len()).sum::<usize>();
         assert_eq!(part.mesh.points.len(), edge_points);
         assert_eq!(part.edges.len(), 12);
+    }
+
+    /// A rod of radius 3 along z from -5 to 5 with an M6 thread on its cylinder, whose ends follow
+    /// the cylinder's.
+    fn threaded_rod() -> api::Part {
+        use golf::part::ThreadBound;
+        let (mut part, _) = api::Part::cylinder(3., 10., None)
+            .expect("a rod")
+            .into_part()
+            .fork()
+            .expect("an editable rod");
+        let faces = part
+            .faces()
+            .filter(|(_, face)| {
+                matches!(
+                    **face.surface_local().geometry,
+                    golf::geometry::Surface::Cylinder(_)
+                )
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        let thread = golf::part::ThreadNote {
+            faces: Vec::new(),
+            spec: golf::threads::Spec::named("M6").expect("M6 is listed"),
+            side: golf::threads::Side::External,
+            frame: golf::spaces::Rigid::IDENTITY,
+            radius: 3.,
+            band: [ThreadBound::End(-5.), ThreadBound::End(5.)],
+            ends: [None, None],
+            phase: 0.,
+        };
+        part.edit(|op| {
+            let mut batch = op.batch()?;
+            let faces = faces
+                .iter()
+                .map(|&face| batch.face(face))
+                .collect::<Result<Vec<_>, _>>()?;
+            batch.add_thread(thread, &faces, Vec::new())?;
+            batch.materialize()?;
+            Ok::<_, golf::part::OperationError>(())
+        })
+        .expect("the thread is recorded");
+        api::Part::from_part(part).expect("a part")
+    }
+
+    /// How far a point of a circle drawn at a thread's end may be from it, in millimetres: the
+    /// rounding of turning it by the thread's frame.
+    const ON_CIRCLE: f64 = 1e-9;
+
+    /// Each line's radius about z and its height, where all its points share them.
+    fn circle(points: &[api::Point3]) -> Option<(f64, f64)> {
+        let radius = |p: &api::Point3| p.x.hypot(p.y);
+        let first = points.first()?;
+        points
+            .iter()
+            .all(|p| {
+                (radius(p) - radius(first)).abs() <= ON_CIRCLE && (p.z - first.z).abs() <= ON_CIRCLE
+            })
+            .then(|| (radius(first), first.z))
+    }
+
+    #[test]
+    fn a_threaded_rod_is_drawn_with_its_thread_end_circles_and_its_faces_shaded() {
+        let part = threaded_rod();
+        let mesh = part.mesh(0.05, 15.);
+        let shown = shown("rod", part, mesh);
+        let thread = shown
+            .part
+            .part()
+            .threads()
+            .map(|(key, thread)| {
+                (
+                    EntityId::from(golf::part::Entity::Thread(key)),
+                    thread.faces.iter().map(|&f| EntityId::from(f)).collect(),
+                )
+            })
+            .collect::<Vec<(EntityId, Vec<EntityId>)>>();
+        let [(thread, faces)] = thread.as_slice() else {
+            panic!("one thread, not {}", thread.len());
+        };
+        let (scene, warnings) = scene(
+            std::slice::from_ref(&shown),
+            &BTreeMap::new(),
+            &[thread.to_string()],
+            false,
+        )
+        .expect("the rod is drawn");
+        assert_eq!(warnings, Vec::<String>::new());
+        let [rod] = scene.parts.as_slice() else {
+            panic!("one part, not {}", scene.parts.len());
+        };
+        let lines = rod
+            .edges
+            .iter()
+            .filter(|(id, _)| id == thread)
+            .map(|(_, points)| circle(points).expect("each line is a circle about z"))
+            .collect::<Vec<_>>();
+        let minor = golf::threads::Spec::named("M6")
+            .expect("M6 is listed")
+            .diameters(golf::threads::Side::External)
+            .minor
+            / 2.;
+        let [(start_radius, start), (stop_radius, stop)] = lines.as_slice() else {
+            panic!("two circles, not {}", lines.len());
+        };
+        for radius in [start_radius, stop_radius] {
+            assert!(
+                (radius - minor).abs() <= ON_CIRCLE,
+                "a circle of radius {radius}"
+            );
+        }
+        assert_eq!([*start, *stop], [-5., 5.]);
+        assert_eq!(rod.highlighted, vec![*thread]);
+        assert_eq!(
+            rod.threads,
+            vec![SceneThread {
+                faces: faces.clone(),
+                origin: api::Point3::ZERO,
+                axis: api::Vector3::Z,
+                x: api::Vector3::X,
+                pitch: 1.,
+                starts: 1,
+                left_hand: false,
+                phase: 0.,
+                extent: [-5., 5.],
+                external: true,
+            }]
+        );
     }
 }

@@ -119,17 +119,33 @@ impl Shown {
     }
 
     pub(crate) fn mesh_at(&self, chord: f64) -> Result<Mesh, ModelError> {
-        let mut mesh = self.part.mesh(chord, MESH_ANGLE)?;
-        if self.location != golf::modelling_api::Location::IDENTITY {
-            mesh.points
-                .iter_mut()
-                .for_each(|p| *p = self.location.point(*p));
-            for issue in &mut mesh.issues {
-                issue.position = issue.position.map(|p| self.location.point(p));
-            }
-        }
-        Ok(mesh)
+        placed_mesh(&self.part, self.location, chord)
     }
+
+    /// The part's mesh at the run's chord with the grooves of the threads it records cut, as
+    /// [`Part::with_threads_modelled`] cuts them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Part::with_threads_modelled`] and of meshing.
+    pub fn mesh_with_threads_modelled(&self) -> Result<Mesh, ModelError> {
+        placed_mesh(
+            &self.part.with_threads_modelled()?,
+            self.location,
+            run_chord(self),
+        )
+    }
+}
+
+fn placed_mesh(part: &Part, location: Location, chord: f64) -> Result<Mesh, ModelError> {
+    let mut mesh = part.mesh(chord, MESH_ANGLE)?;
+    if location != Location::IDENTITY {
+        mesh.points.iter_mut().for_each(|p| *p = location.point(*p));
+        for issue in &mut mesh.issues {
+            issue.position = issue.position.map(|p| location.point(p));
+        }
+    }
+    Ok(mesh)
 }
 
 /// The part's size, mass properties and counts. A measurement that fails gives `null` and its

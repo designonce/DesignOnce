@@ -2,9 +2,11 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Reads any CAD file cadmpeg decodes into a golf assembly, building each B-rep body as a part from
-//! cadmpeg's records.
+//! cadmpeg's records. The cosmetic threads and threaded holes of the file's features become thread
+//! notes, or face notes where the feature gives no pitch or designation golf reads.
 
 mod part;
+mod threads;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -81,15 +83,17 @@ pub struct CadRead {
     pub format: String,
     /// The faces and bodies of the file left out of the parts.
     pub left_out: Vec<LeftOut>,
-    /// What cadmpeg lost decoding, and the bodies and occurrences that could not be placed.
+    /// What cadmpeg lost decoding, the bodies and occurrences that could not be placed, and the
+    /// threads that could not be recorded.
     pub warnings: Vec<String>,
 }
 
-/// Decodes the file at `path` with cadmpeg, reading the files an assembly names beside it.
+/// Decodes the file at `path` with cadmpeg, with its features, reading the files an assembly names
+/// beside it.
 pub fn decode(path: &Path) -> Result<(CadIr, DecodeReport), ReadError> {
     let catalog = InputCatalog::with_builtins();
     let options = DecodeOptions {
-        depth: DecodeDepth::Geometry,
+        depth: DecodeDepth::Full,
         ..DecodeOptions::default()
     };
     let companions = Beside::new(path);
@@ -140,8 +144,10 @@ pub fn assembly(ir: &CadIr) -> Result<CadRead, ReadError> {
         .iter()
         .map(|o| o.prototype.as_str())
         .collect();
+    let records = Records::new(ir);
     let mut walk = Walk {
-        records: Records::new(ir),
+        threads: threads::Threads::new(ir, records.tolerance()),
+        records,
         definitions: ir
             .model
             .product_definitions
@@ -185,6 +191,7 @@ pub fn assembly(ir: &CadIr) -> Result<CadRead, ReadError> {
                 walk.definition(root, (index, d), None, Placement::identity(), 0)
             })?,
     }
+    walk.warnings.extend(walk.threads.unplaced());
     Ok(CadRead {
         step: StepRead {
             names: ReadNames::default(),
@@ -201,6 +208,7 @@ pub fn assembly(ir: &CadIr) -> Result<CadRead, ReadError> {
 
 struct Walk<'ir> {
     records: Records<'ir>,
+    threads: threads::Threads<'ir>,
     definitions: HashMap<&'ir str, (u64, &'ir ProductDefinition)>,
     products: HashMap<NodeKey, ProductOccurrence>,
     occurrences: HashMap<&'ir str, &'ir Occurrence>,
@@ -298,7 +306,13 @@ impl<'ir> Walk<'ir> {
                 self.left_out.extend(built.left_out);
                 let key = built
                     .part
-                    .map(|part| self.assembly.store_part(Arc::new(part)))
+                    .map(|mut part| {
+                        let warnings =
+                            self.threads
+                                .place(&mut part, &built.faces, body.transform.as_ref());
+                        self.warnings.extend(warnings);
+                        self.assembly.store_part(Arc::new(part))
+                    })
                     .transpose()?;
                 self.parts.insert(body.id.as_str(), key);
                 key

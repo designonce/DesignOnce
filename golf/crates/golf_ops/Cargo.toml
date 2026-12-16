@@ -37,6 +37,8 @@ golf_sketch = { workspace = true }
 golf_spaces = { workspace = true }
 # oss//golf/crates/golf_surfacing:golf_surfacing
 golf_surfacing = { workspace = true }
+# oss//golf/crates/golf_threads:golf_threads
+golf_threads = { workspace = true }
 
 [dev-dependencies]
 # This repo

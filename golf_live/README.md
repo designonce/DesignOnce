@@ -115,7 +115,8 @@ refused with their names. For multiple saved inputs, pass the argument names, su
 
 - `golf export step` writes one assembly with its hierarchy and placements. Use `--part <name>` to
   export a selected part. Other formats include transfer, GLB and STL. Build and analysis do not
-  generate STEP.
+  generate STEP. STEP writes cosmetic threads as notes on plain cylinders, and STL and GLB as plain
+  cylinders (`--threads cosmetic`, the default); `--threads modelled` cuts them.
 
 - The generated STEP builder preserves the imported assembly. The manifest records import details
   and warnings. A skipped face during STEP import fails the build before publication. Partial or

@@ -1154,6 +1154,9 @@ impl Rows {
                 product: None,
             },
             marks: Vec::new(),
+            threads: Vec::new(),
+            face_notes: Vec::new(),
+            program: None,
         }
     }
 }

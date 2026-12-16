@@ -520,6 +520,10 @@ enum Command {
         /// A part to export; repeat for several. Default: every part.
         #[arg(long = "part")]
         parts: Vec<String>,
+        /// How threads are written: `cosmetic` keeps the cylinders plain, as notes in STEP;
+        /// `modelled` cuts each groove. Default: cosmetic. Not for transfer.
+        #[arg(long)]
+        threads: Option<String>,
     },
     /// Writes saved model geometry and the Cinema JS runtime to a new folder.
     Bundle {
@@ -1018,13 +1022,14 @@ fn main() -> ExitCode {
         model,
         out,
         parts,
+        threads,
     } = &cli.command
     {
         let format = format
             .as_deref()
             .or(format_option.as_deref())
             .unwrap_or("step");
-        let arguments = json!({"format":format,"parts":parts});
+        let arguments = json!({"format":format,"parts":parts,"threads":threads});
         return project_activity(
             "export",
             &project.root,
@@ -1037,6 +1042,7 @@ fn main() -> ExitCode {
                     out.as_deref(),
                     format,
                     parts,
+                    threads.as_deref(),
                 )
             },
             |_, _| Ok(()),

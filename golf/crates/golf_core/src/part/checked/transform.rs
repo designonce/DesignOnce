@@ -77,9 +77,22 @@ impl Operation {
                         .map_err(|_| OperationError::InvalidPlacement)?,
                 )
             };
+            let part = operation.part()?;
+            let faces = part.owner_members(owner)?.faces;
+            let threads = part
+                .threads()
+                .filter(|(_, thread)| {
+                    !thread.faces.is_empty() && thread.faces.iter().all(|f| faces.contains(f))
+                })
+                .map(|(key, thread)| Ok((key, thread.moved(rigid)?)))
+                .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
+                .map_err(|_| OperationError::InvalidPlacement)?;
             let mut batch = operation.batch()?;
             let reference = batch.owner(owner)?;
             batch.set_owner_placement(reference, placement)?;
+            for (key, thread) in threads {
+                batch.replace_thread(key, thread)?;
+            }
             batch.materialize()
         })
     }
@@ -185,12 +198,20 @@ impl Batch<'_> {
             .map(|(key, profile)| Ok((key, profile.moved(isometry)?)))
             .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
             .map_err(|_| OperationError::InvalidPlacement)?;
+        let threads = part
+            .threads()
+            .map(|(key, thread)| Ok((key, thread.moved(isometry)?)))
+            .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
+            .map_err(|_| OperationError::InvalidPlacement)?;
         for (owner, placement) in placements {
             let reference = self.owner(owner)?;
             self.set_owner_placement(reference, placement)?;
         }
         for (key, profile) in profiles {
             self.replace_profile(key, profile)?;
+        }
+        for (key, thread) in threads {
+            self.replace_thread(key, thread)?;
         }
         Ok(())
     }
@@ -200,6 +221,11 @@ impl Batch<'_> {
         let profiles = part
             .profiles()
             .map(|(key, profile)| Ok((key, profile.mirrored(mirror)?)))
+            .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
+            .map_err(crate::part::PartError::from)?;
+        let threads = part
+            .threads()
+            .map(|(key, thread)| Ok((key, thread.mirrored(mirror)?)))
             .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
             .map_err(crate::part::PartError::from)?;
         // Share reflected shapes across owners. Their local records carry the rigid
@@ -447,6 +473,9 @@ impl Batch<'_> {
             || !self.faces.is_empty();
         for (key, profile) in profiles {
             self.replace_profile(key, profile)?;
+        }
+        for (key, thread) in threads {
+            self.replace_thread(key, thread)?;
         }
         Ok(())
     }

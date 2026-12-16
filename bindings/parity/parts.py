@@ -170,11 +170,13 @@ def feature_values(part):
                     ]
                     for s in h.steps()
                 ],
+                None if h.thread() is None else faces(h.thread().faces()),
             ]
             for h in found.holes()
         ],
         "threads": [
             [
+                str(t.kind()).split(".")[-1],
                 axis(t.axis()),
                 t.major_diameter(),
                 t.minor_diameter(),
@@ -183,14 +185,15 @@ def feature_values(part):
                 faces(t.flanks()),
                 faces(t.faces()),
                 t.pitch_diameter(),
-                t.side(),
-                t.hand(),
+                str(t.side()).split(".")[-1],
+                None if t.hand() is None else str(t.hand()).split(".")[-1],
                 t.pitch(),
                 t.starts(),
                 t.flank_angle(),
                 t.taper(),
                 t.length(),
                 t.designation(),
+                None if t.cosmetic() is None else t.cosmetic().debug_record_key().text(),
             ]
             for t in found.threads()
         ],
@@ -948,6 +951,118 @@ def marks_values():
     ]
 
 
+def cosmetic_thread_values():
+    part = g.Part.cuboid(20, 10, 10)
+    holes = part.tapped_hole([at(-5, 0, 5), at(5, 0, 5)], "M4", None, 6)
+    rod = g.Part.threaded_rod("M3", 6, at(0, 0, 3))
+    (thread,) = rod.threads()
+
+    def facts(t, p):
+        a = t.axis(p)
+        return [
+            t.debug_record_key().text(),
+            t.spec(p).designation(),
+            str(t.side(p)).split(".")[-1],
+            nums(a.origin()) + nums(a.direction()),
+            nums(t.band(p)),
+            t.length(p),
+            [f.debug_record_key().text() for f in t.faces(p)],
+        ]
+
+    recorded = [facts(t, part) for t in holes]
+    changes = part.model_threads([holes[0]])
+    chamfered = g.Part.threaded_rod("M3", 6, at(0, 0, 3), g.ThreadEnd.Chamfer)
+    plate = g.Part.cuboid(10, 10, 6)
+    plate.tapped_hole([at(0, 0, 3)], "M3")
+    bolt = g.Part.threaded_rod("M3", 10)
+    shaft = g.Part.cylinder(1.5, 6)
+    cylinder = shaft.faces().of_kind(shaft, g.SurfaceKind.Cylinder)
+    shaft_thread = shaft.thread(cylinder, "M3", None, g.ThreadEnd.Chamfer)
+    m4 = g.ThreadSpec.named("M4")
+    drilled = g.Part.cuboid(10, 10, 6)
+    drilled.hole([at(0, 0, 3)], m4.minor_diameter(g.ThreadSide.Internal) / 2, None)
+    (hole,) = drilled.features().holes()
+    hole_thread = drilled.thread(hole, m4)
+    opened = g.Part.cuboid(20, 10, 6)
+    tapped = opened.tapped_hole([at(-5, 0, 3), at(5, 0, 3)], "M3")
+    cleared = opened.bore_clearance([tapped[0]])
+    widened = opened.bore_clearance([tapped[1]], g.ClearanceFit.Medium, 3.6)
+    cut_plate = g.Part.cuboid(10, 10, 6)
+    made = cut_plate.cut(bolt).threads_made()
+    return [
+        recorded,
+        facts(thread, rod),
+        [t.debug_record_key().text() for t in changes.removed().threads()],
+        [t.debug_record_key().text() for t in part.threads()],
+        len(holes[0].resolve(part)),
+        [len(chamfered.threads()), len(chamfered.faces()), len(rod.with_threads_modelled().faces())],
+        [repr(shaft_thread), len(shaft.threads()), len(shaft.faces())],
+        [hole_thread.debug_record_key().text(), [f.debug_record_key().text() for f in hole_thread.faces(drilled)]],
+        [
+            [t.debug_record_key().text() for t in cleared.dropped_threads()],
+            [t.debug_record_key().text() for t in widened.dropped_threads()],
+            len(opened.threads()),
+            len(opened.faces()),
+        ],
+        [
+            m4.clearance_diameter(),
+            m4.clearance_diameter(g.ClearanceFit.Fine),
+            m4.clearance_diameter(g.ClearanceFit.ExtraCoarse),
+            m4.tap_drill_diameter(),
+        ],
+        [t.debug_record_key().text() for t in made],
+        ["SHAPE_ASPECT(" in g.step_text([rod]), "SHAPE_ASPECT(" in g.step_text([rod], g.ThreadOutput.Modelled)],
+        [t.debug_record_key().text() for f in plate.overlap(bolt).thread_fits() for t in f.threads()],
+    ]
+
+
+def possible_thread_values():
+    plate = g.Part.cuboid(20, 20, 20)
+    plate.hole([at(0, 0, 10)], 2.5, None)
+    rod = g.Part.cylinder(4, 20)
+
+    def facts(part):
+        return [
+            [
+                t.diameter(),
+                str(t.side()).split(".")[-1],
+                t.length(),
+                [f.debug_record_key().text() for f in t.faces()],
+                [
+                    [
+                        guess.spec().designation(),
+                        str(guess.strength()).split(".")[-1],
+                        guess.length(),
+                        [[str(r.kind()).split(".")[-1], r.text()] for r in guess.reasons()],
+                    ]
+                    for guess in t.guesses()
+                ],
+            ]
+            for t in part.possible_threads()
+        ]
+
+    found = facts(plate)
+    bolt = g.Part.cylinder(3, 30)
+    pair = g.Assembly("pair")
+    pair.place(plate)
+    pair.place(bolt)
+    placed = [
+        [[guess.spec().designation(), str(guess.strength()).split(".")[-1]] for t in threads for guess in t.guesses()]
+        for threads in pair.possible_threads()
+    ]
+    (thread,) = plate.possible_threads()
+    plate.thread(thread.faces(), thread.guesses()[0].spec())
+    source = plate.source()
+    return [
+        found,
+        facts(rod),
+        placed,
+        len(plate.possible_threads()),
+        [source.name(), source.program()],
+        [len(f.notes(plate)) for f in plate.faces()],
+    ]
+
+
 def split_change_values():
     part = g.Part.cuboid(12, 8, 4)
     before = part.bodies()[0]
@@ -968,6 +1083,8 @@ def split_change_values():
 
 VALUES = {
     "split changes": split_change_values,
+    "cosmetic threads": cosmetic_thread_values,
+    "possible threads": possible_thread_values,
     "owner meshes": owner_mesh_values,
     "sweep_translated": translated_sweep_values,
     "sweep_helical": helical_sweep_values,

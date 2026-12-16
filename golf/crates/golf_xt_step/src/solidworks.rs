@@ -369,11 +369,15 @@ impl Loader {
             let start = self.report.bodies.len();
             // The display state describes the configuration last active, whose streams these are
             // only when they are the main ones.
-            let appearances = if key.1 == extracted.part.streams {
-                golf_sw_features::appearances(&extracted)
+            let (appearances, holes) = if key.1 == extracted.part.streams {
+                (
+                    golf_sw_features::appearances(&extracted),
+                    golf_sw_features::threads(&extracted),
+                )
             } else {
-                Vec::new()
+                (Vec::new(), golf_sw_features::PartThreads::default())
             };
+            let mut threads = convert::Threads::new(&holes);
             for (file, cut_short) in parsed {
                 self.report.streams_cut_short += usize::from(cut_short);
                 let index = self.report.streams;
@@ -382,10 +386,12 @@ impl Loader {
                     index,
                     self.fit_tolerance,
                     &appearances,
+                    &mut threads,
                     &mut self.writer,
                     &mut self.report,
                 );
             }
+            threads.finish(&mut self.writer, &mut self.report);
             let bodies = self.report.bodies[start..].iter().map(|body| Product {
                 definition: body.product_definition,
                 representation: body.representation,

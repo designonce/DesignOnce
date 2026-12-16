@@ -177,6 +177,19 @@ pub struct OperationReport {
     pub tolerances: Vec<ToleranceEvent>,
     /// The marks of source faces the operation left out, in the order it recorded them.
     pub dropped_marks: Vec<DroppedMarks>,
+    /// The threads of source parts the operation left out, in the order it recorded them.
+    pub dropped_threads: Vec<EntityIdentity>,
+    /// Each thread of `output` the operation made to mate with a thread of a source part, on the
+    /// other side of its faces, with that thread, in the order it recorded them.
+    pub made_threads: Vec<(ThreadKey, EntityIdentity)>,
+}
+
+/// What an operation recorded of the marks and threads of its sources.
+#[derive(Clone, Default)]
+pub(super) struct AnnotationEvents {
+    pub(super) dropped_marks: Vec<DroppedMarks>,
+    pub(super) dropped_threads: Vec<EntityIdentity>,
+    pub(super) made_threads: Vec<(ThreadKey, EntityIdentity)>,
 }
 
 /// How many of the marks of a source part's face an operation left out.
@@ -218,7 +231,7 @@ impl ReportEntities {
         self,
         revisions: ChangeMap,
         tolerances: Vec<ToleranceEvent>,
-        dropped_marks: Vec<DroppedMarks>,
+        annotations: AnnotationEvents,
         unresolved: Vec<Entity>,
     ) -> OperationReport {
         OperationReport {
@@ -234,7 +247,9 @@ impl ReportEntities {
             sources: self.sources,
             body_sources: self.body_sources,
             tolerances,
-            dropped_marks,
+            dropped_marks: annotations.dropped_marks,
+            dropped_threads: annotations.dropped_threads,
+            made_threads: annotations.made_threads,
         }
     }
 }
@@ -428,6 +443,8 @@ impl super::Geometry {
             Entity::Wireframe(key) => owners.wireframes.contains_key(key),
             Entity::Mark(key) => self.marks.contains_key(key),
             Entity::Profile(key) => self.profiles.contains_key(key),
+            Entity::Thread(key) => self.threads.contains_key(key),
+            Entity::FaceNote(key) => self.face_notes.contains_key(key),
         }
     }
 }
@@ -481,7 +498,7 @@ impl Part {
     }
 
     /// Every record of this version: vertices, curves, surfaces, edges, faces, shells, owners, then
-    /// marks, each kind in key order.
+    /// marks, profiles, threads and face notes, each kind in key order.
     pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.geometry
             .vertices
@@ -515,6 +532,18 @@ impl Part {
                     .iter()
                     .map(|(key, _)| Entity::Profile(key)),
             )
+            .chain(
+                self.geometry
+                    .threads
+                    .iter()
+                    .map(|(key, _)| Entity::Thread(key)),
+            )
+            .chain(
+                self.geometry
+                    .face_notes
+                    .iter()
+                    .map(|(key, _)| Entity::FaceNote(key)),
+            )
     }
 }
 
@@ -538,6 +567,8 @@ impl ChangeMap {
             Entity::Wireframe(key) => self.wireframe(key).map(|key| key.map(Entity::Wireframe)),
             Entity::Mark(key) => self.mark(key).map(|key| key.map(Entity::Mark)),
             Entity::Profile(key) => self.profile(key).map(|key| key.map(Entity::Profile)),
+            Entity::Thread(key) => self.thread(key).map(|key| key.map(Entity::Thread)),
+            Entity::FaceNote(key) => self.face_note(key).map(|key| key.map(Entity::FaceNote)),
         }
     }
 
@@ -583,6 +614,16 @@ impl ChangeMap {
                 self.profiles
                     .iter()
                     .map(|(&old, &new)| (Entity::Profile(old), new.map(Entity::Profile))),
+            )
+            .chain(
+                self.threads
+                    .iter()
+                    .map(|(&old, &new)| (Entity::Thread(old), new.map(Entity::Thread))),
+            )
+            .chain(
+                self.face_notes
+                    .iter()
+                    .map(|(&old, &new)| (Entity::FaceNote(old), new.map(Entity::FaceNote))),
             )
     }
 }
@@ -717,7 +758,7 @@ impl Operation {
         Ok(entities.finish(
             self.changes.clone(),
             self.tolerances.clone(),
-            self.dropped_marks.clone(),
+            self.annotations.clone(),
             self.unresolved.iter().copied().collect(),
         ))
     }
@@ -731,12 +772,12 @@ impl Operation {
     pub fn commit_report(mut self) -> Result<(Part, OperationReport), OperationError> {
         let entities = self.provenance.report_entities(&self)?;
         let tolerances = std::mem::take(&mut self.tolerances);
-        let dropped_marks = std::mem::take(&mut self.dropped_marks);
+        let annotations = std::mem::take(&mut self.annotations);
         let unresolved = self.unresolved.iter().copied().collect();
         let (part, changes) = self.commit()?;
         Ok((
             part,
-            entities.finish(changes, tolerances, dropped_marks, unresolved),
+            entities.finish(changes, tolerances, annotations, unresolved),
         ))
     }
 
@@ -856,8 +897,18 @@ impl Batch<'_> {
                 .flatten();
             output.extend(origins);
         }
-        for (mark, sources) in &result.made_marks {
-            let output = outputs.entry(Entity::Mark(*mark)).or_default();
+        let made = (result.made_marks.iter())
+            .map(|(mark, sources)| (Entity::Mark(*mark), sources))
+            .chain(
+                (result.made_threads.iter())
+                    .map(|(thread, sources)| (Entity::Thread(*thread), sources)),
+            )
+            .chain(
+                (result.made_face_notes.iter())
+                    .map(|(note, sources)| (Entity::FaceNote(*note), sources)),
+            );
+        for (entity, sources) in made {
+            let output = outputs.entry(entity).or_default();
             for source in sources {
                 output.extend(self.operation.provenance.sources(source, self.operation)?);
             }

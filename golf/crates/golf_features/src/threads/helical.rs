@@ -17,7 +17,6 @@ use golf_bvh::Aabb;
 use golf_core::geometry::Axis;
 use golf_core::geometry::Curve;
 use golf_core::geometry::FaceKey;
-use golf_core::geometry::Helicoid;
 use golf_core::geometry::Pcurve;
 use golf_core::geometry::Surface;
 use golf_core::geometry::Umm;
@@ -34,6 +33,7 @@ use golf_threads::Hand;
 use itertools::Itertools;
 
 use super::Thread;
+use super::ThreadKind;
 use super::extent_along;
 use super::naming::Measured;
 use super::side_of;
@@ -43,14 +43,15 @@ use crate::Skipped;
 use crate::components::components;
 use crate::neighbors_of;
 
-/// How many roundings of their size two faces' rises, or their tapers, may differ by and be of
-/// one thread: each is the pitch or the taper the thread was made with, through a few operations.
-const SCREW_ROUNDINGS: usize = 8;
-
-/// A helicoid face.
-struct Flight<'a> {
+/// A helicoid face, or a NURBS face that is one.
+struct Flight {
     key: FaceKey,
-    helicoid: &'a Helicoid,
+    /// In the plane of distance from the placement's z and height along it, at its angle zero.
+    profile: Pcurve,
+    /// How far the profile rises along z for each radian it turns.
+    rise: f64,
+    /// How far the profile moves away from z for each radian it turns.
+    drift: f64,
     placement: Rigid<Isometry3>,
     bounds: Aabb<Vector3>,
     /// The least and greatest of the profile's parameter over the face's loops.
@@ -70,8 +71,8 @@ struct Turned {
     tolerance: f64,
 }
 
-enum Read<'a> {
-    Flight(Flight<'a>),
+enum Read {
+    Flight(Flight),
     Turned(Turned),
 }
 
@@ -80,7 +81,7 @@ pub(super) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
     let of_kind = |helicoid: bool| {
         part.faces().filter(
             move |(_, face)| match face.surface_local().geometry.as_ref() {
-                Surface::Helicoid(_) => helicoid,
+                Surface::Helicoid(_) | Surface::Nurbs(_) => helicoid,
                 Surface::Cylinder(_) | Surface::Cone(_) => !helicoid,
                 _ => false,
             },
@@ -159,12 +160,13 @@ pub(super) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
     found
 }
 
-/// A helicoid, cylinder or cone face of `part`; `None` for other faces and a face with no loops.
+/// A helicoid, cylinder or cone face of `part`, or a NURBS face that is a helicoid; `None` for
+/// other faces and a face with no loops.
 fn read(
     part: &Part,
     key: FaceKey,
     tolerance: f64,
-) -> Result<Option<Read<'_>>, (FaceKey, FeatureError)> {
+) -> Result<Option<Read>, (FaceKey, FeatureError)> {
     let fail = |error: FeatureError| (key, error);
     let query = part.face(key).map_err(|e| fail(e.into()))?;
     let surface = query.surface().map_err(|e| fail(e.into()))?;
@@ -193,11 +195,40 @@ fn read(
             };
             Ok(Some(Read::Flight(Flight {
                 key,
-                helicoid,
+                profile: helicoid.profile().clone(),
+                rise: helicoid.rise(),
+                drift: helicoid.drift(),
                 placement,
                 bounds: bounds()?,
                 range: [lo.y, hi.y],
                 tolerance,
+            })))
+        }
+        Surface::Nurbs(nurbs) => {
+            let Some(box_) = query.parameter_box().map_err(|e| fail(e.into()))? else {
+                return Ok(None);
+            };
+            let edges = part
+                .face_record(key)
+                .map_err(|e| fail(e.into()))?
+                .edges_uncached()
+                .into_iter()
+                .map(|edge| part.edge_record(edge).map(|e| e.tolerance()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| fail(e.into()))?;
+            let bound = edges.into_iter().fold(tolerance, f64::max);
+            let Some(screw) = super::screw::screw(nurbs, placement, box_, bound) else {
+                return Ok(None);
+            };
+            Ok(Some(Read::Flight(Flight {
+                key,
+                profile: screw.profile,
+                rise: screw.rise,
+                drift: 0.,
+                placement: screw.placement,
+                bounds: bounds()?,
+                range: [0., screw.length],
+                tolerance: bound,
             })))
         }
         Surface::Cylinder(cylinder) => turned(cylinder.radius(), 0.),
@@ -206,14 +237,9 @@ fn read(
     }
 }
 
-/// Whether two rises, or two tapers, are one thread's.
-fn same(a: f64, b: f64) -> bool {
-    (a - b).abs() <= rounding::over(SCREW_ROUNDINGS, a.abs().max(b.abs()))
-}
-
 /// The helicoid faces about one axis with one rise and one taper, with the frame of the first and
 /// the box round them all.
-fn screws<'f, 'a>(flights: &'f [Flight<'a>]) -> Vec<(Frame, Vec<&'f Flight<'a>>, Aabb<Vector3>)> {
+fn screws(flights: &[Flight]) -> Vec<(Frame, Vec<&Flight>, Aabb<Vector3>)> {
     let mut screws: Vec<(Frame, Vec<&Flight>, Aabb<Vector3>)> = Vec::new();
     for flight in flights {
         match screws
@@ -241,6 +267,8 @@ struct Frame {
     rise: f64,
     /// How much the thread's radius grows for each unit along the axis; not negative.
     slope: f64,
+    /// The first helicoid's tolerance.
+    tolerance: f64,
 }
 
 /// Where a face's placement puts its own frame in a thread's [`Frame`].
@@ -258,8 +286,8 @@ impl Frame {
     /// along it.
     fn of(flight: &Flight) -> Self {
         let placement = flight.placement;
-        let rise = flight.helicoid.rise();
-        let ratio = flight.helicoid.drift() / rise;
+        let rise = flight.rise;
+        let ratio = flight.drift / rise;
         let axis = Axis::Z.moved(placement);
         let (axis, sense) = match ratio < 0. {
             true => (axis.reversed(), -1.),
@@ -272,6 +300,7 @@ impl Frame {
             y: axis.direction().cross(x),
             rise,
             slope: ratio * sense,
+            tolerance: flight.tolerance,
         }
     }
 
@@ -291,37 +320,41 @@ impl Frame {
         }
     }
 
+    /// Whether `flight` is about the axis, and rises and widens as the thread does within the two
+    /// faces' tolerances over the length `bounds` spans along the axis.
     fn holds(&self, flight: &Flight, bounds: &Aabb<Vector3>) -> bool {
-        let helicoid = flight.helicoid;
+        let (from, to) = self.axis.span_over(bounds);
+        let length = to - from;
+        let tolerance = self.tolerance + flight.tolerance;
         self.axis
             .coaxial(&Axis::Z.moved(flight.placement), bounds, AXIS_TOLERANCE)
-            && same(helicoid.rise(), self.rise)
-            && same(
-                self.place(flight.placement).sense * helicoid.drift() / helicoid.rise(),
-                self.slope,
-            )
+            // Over `length` the helices turn `length / rise` radians.
+            && (flight.rise - self.rise).abs() * length <= tolerance * self.rise.abs()
+            && (self.place(flight.placement).sense * flight.drift / flight.rise - self.slope).abs()
+                * length
+                <= tolerance
     }
 
-    /// Whether `turned` is about the axis and widens along it as the thread does.
+    /// Whether `turned` is about the axis and widens along it as the thread does, within the two
+    /// faces' tolerances over the length `bounds` spans along the axis.
     fn holds_turned(&self, turned: &Turned, bounds: &Aabb<Vector3>) -> bool {
+        let (from, to) = self.axis.span_over(bounds);
         self.axis
             .coaxial(&Axis::Z.moved(turned.placement), bounds, AXIS_TOLERANCE)
-            && same(
-                self.place(turned.placement).sense * turned.slope,
-                self.slope,
-            )
+            && (self.place(turned.placement).sense * turned.slope - self.slope).abs() * (to - from)
+                <= self.tolerance + turned.tolerance
     }
 }
 
 /// A helicoid face's profile in its thread's frame.
-struct Section<'f, 'a> {
-    flight: &'f Flight<'a>,
+struct Section<'f> {
+    flight: &'f Flight,
     place: Place,
     rise: f64,
     slope: f64,
 }
 
-impl Section<'_, '_> {
+impl Section<'_> {
     /// A profile point, as distance from the face's axis and height along it at the face's angle
     /// zero, as reduced radius and phase.
     fn reduced(&self, p: Point2) -> Point2 {
@@ -333,14 +366,14 @@ impl Section<'_, '_> {
     /// arc.
     fn reach(&self) -> Option<(f64, f64)> {
         let across = Vector2::new(1., -self.slope * self.place.sense);
-        let (lo, hi) = linear_range(self.flight.helicoid.profile(), self.flight.range, across)?;
+        let (lo, hi) = linear_range(&self.flight.profile, self.flight.range, across)?;
         let shift = self.slope * self.place.at;
         Some((lo - shift, hi - shift))
     }
 
     /// The ends of the face's profile, where it is a line.
     fn line(&self) -> Option<[Point2; 2]> {
-        let profile = self.flight.helicoid.profile();
+        let profile = &self.flight.profile;
         matches!(profile.curve(), Curve::Line(_))
             .then(|| self.flight.range.map(|v| profile.point(Umm(v)).0))
     }
@@ -518,6 +551,7 @@ fn thread(
     minor_faces.sort();
     flanks.sort();
     Ok(Some(Thread {
+        kind: ThreadKind::Modelled,
         axis,
         major_diameter: grow(outer),
         minor_diameter: grow(inner),
@@ -533,6 +567,7 @@ fn thread(
         taper,
         length,
         designation,
+        record: None,
     }))
 }
 

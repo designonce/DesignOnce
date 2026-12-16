@@ -54,6 +54,9 @@ pub enum Ty {
     /// `ThreadSpec`, written without its module: a `ThreadSpec` or a designation such as `"M6"`,
     /// given to the description as `api::ThreadSpec`. Written with its module it is the class.
     ThreadSpec,
+    /// `ThreadFaces`, written without its module: faces, or a found `Hole`, whose narrowest
+    /// cylinder step gives the faces. Given to the description as `Vec<api::Face>`.
+    ThreadFaces,
     Vec(Box<Ty>),
     Opt(Box<Ty>),
     Tuple(Vec<Ty>),
@@ -142,6 +145,7 @@ pub fn classify(ty: &Type) -> syn::Result<Ty> {
                 "EntityHandle" => Ty::EntityHandle,
                 "Tolerance" if p.path.segments.len() == 1 => Ty::Tolerance,
                 "ThreadSpec" if p.path.segments.len() == 1 => Ty::ThreadSpec,
+                "ThreadFaces" if p.path.segments.len() == 1 => Ty::ThreadFaces,
                 "Vec" => match first_generic(segment)? {
                     Type::Path(inner) if inner.path.is_ident("u8") => Ty::Bytes,
                     inner => match classify(inner)? {
@@ -242,6 +246,7 @@ impl Ty {
             Ty::PartRefs => quote!(crate::__py::PartTools<'_>),
             Ty::Tolerance => quote!(crate::__py::ToleranceArg),
             Ty::ThreadSpec => quote!(crate::__py::ThreadSpecArg),
+            Ty::ThreadFaces => quote!(crate::__py::ThreadFacesArg<'_>),
             Ty::Class { name, by_ref: true } => quote!(&crate::py::#name),
             Ty::Class {
                 name,
@@ -306,6 +311,7 @@ impl Ty {
             Ty::Id => quote!(crate::__convert::entity_id(#name, &#e).map_err(crate::__py::error)?),
             Ty::Tolerance => quote!(#e.tolerance(#name).map_err(crate::__py::error)?),
             Ty::ThreadSpec => quote!(#e.spec(#name).map_err(crate::__py::error)?),
+            Ty::ThreadFaces => quote!(#e.faces(#name).map_err(crate::__py::error)?),
             Ty::Bytes => quote!(#e.to_vec()),
             Ty::Class { by_ref: true, .. } => quote!(&#e.0),
             Ty::Class { by_ref: false, .. } => quote!(::core::convert::Into::into(#e)),
@@ -391,6 +397,7 @@ impl Ty {
             | Ty::PartRefs
             | Ty::Tolerance
             | Ty::ThreadSpec
+            | Ty::ThreadFaces
             | Ty::MeasurementPairs => {
                 return Err(unsupported("a result"));
             }
@@ -445,7 +452,7 @@ impl Ty {
             Ty::U32 => quote!(u32),
             Ty::P3 | Ty::P2 | Ty::Colour => quote!(::std::vec::Vec<f64>),
             Ty::PartRefs => quote!(&<crate::js::Part as crate::__js::HasList>::List),
-            Ty::Tolerance | Ty::ThreadSpec => quote!(::wasm_bindgen::JsValue),
+            Ty::Tolerance | Ty::ThreadSpec | Ty::ThreadFaces => quote!(::wasm_bindgen::JsValue),
             Ty::Bytes => quote!(::std::vec::Vec<u8>),
             Ty::MeasurementPairs => quote!(::js_sys::Array),
             Ty::Class { name, by_ref: true } => quote!(&crate::js::#name),
@@ -466,8 +473,13 @@ impl Ty {
                 _ => return Err(unsupported("a JavaScript list argument")),
             },
             Ty::Opt(inner) => {
-                if let Ty::Class { by_ref: true, .. } = **inner {
-                    return Ok(quote!(::wasm_bindgen::JsValue));
+                match &**inner {
+                    Ty::Class { by_ref: true, .. } => return Ok(quote!(::wasm_bindgen::JsValue)),
+                    Ty::Vec(item) if matches!(&**item, Ty::Class { name, .. } if name != "MeasurementSelection") =>
+                    {
+                        return Ok(quote!(::wasm_bindgen::JsValue));
+                    }
+                    _ => {}
                 }
                 let inner = inner.js_arg()?;
                 quote!(::core::option::Option<#inner>)
@@ -495,6 +507,7 @@ impl Ty {
             Ty::Id => quote!(crate::__convert::entity_id(#name, &#e).map_err(crate::__js::error)?),
             Ty::Tolerance => quote!(crate::__js::tolerance(#name, &#e)?),
             Ty::ThreadSpec => quote!(crate::__js::thread_spec(#name, &#e)?),
+            Ty::ThreadFaces => quote!(crate::__js::thread_faces(#name, &#e)?),
             Ty::Class { by_ref: true, .. } => quote!(&*#e.0.borrow()),
             Ty::ClassMut(name) if name == "Part" => quote!(#e.0.get_mut()),
             Ty::ClassMut(_) => quote!(&mut #e.0),
@@ -563,7 +576,7 @@ impl Ty {
             }
             // One flat array of numbers: tuples of points, and arrays of numbers or of arrays of
             // numbers, as `js_into` gives them.
-            Ty::Tuple(items) if items.iter().all(|t| matches!(t, Ty::P3 | Ty::P2)) => {
+            Ty::Tuple(items) if items.iter().all(|t| matches!(t, Ty::P3 | Ty::P2 | Ty::F64)) => {
                 quote!(::std::vec::Vec<f64>)
             }
             Ty::Array(inner, _) if matches!(&**inner, Ty::F64) => quote!(::std::vec::Vec<f64>),
@@ -578,6 +591,7 @@ impl Ty {
             | Ty::PartRefs
             | Ty::Tolerance
             | Ty::ThreadSpec
+            | Ty::ThreadFaces
             | Ty::MeasurementPairs => {
                 return Err(unsupported("a result"));
             }
@@ -624,6 +638,15 @@ impl Ty {
                 let conv = inner.js_into(&quote!(__v));
                 quote!(#e.map(|__v| #conv))
             }
+            Ty::Tuple(items) if items.iter().all(|t| matches!(t, Ty::F64)) => {
+                let names = (0..items.len())
+                    .map(|i| format_ident!("__t{}", i))
+                    .collect::<Vec<_>>();
+                quote!({
+                    let (#(#names,)*) = #e;
+                    ::std::vec![#(#names),*]
+                })
+            }
             Ty::Tuple(items) => {
                 let names = (0..items.len())
                     .map(|i| format_ident!("__t{}", i))
@@ -665,6 +688,7 @@ impl Ty {
             Ty::Colour => "Sequence[float | None]".into(),
             Ty::Tolerance => "float | Tolerance".into(),
             Ty::ThreadSpec => "ThreadSpec | str".into(),
+            Ty::ThreadFaces => "Face | Sequence[Face] | Hole".into(),
             Ty::Opt(inner) => format!("{} | None", inner.py_stub_arg()),
             other => other.py_stub_ret(),
         }
@@ -679,7 +703,8 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::Str | Ty::Id => "str".into(),
             Ty::EntityHandle => {
-                "Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark".into()
+                "Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread"
+                    .into()
             }
             Ty::Usize | Ty::U32 => "int".into(),
             Ty::P3 => "tuple[float, float, float]".into(),
@@ -690,6 +715,7 @@ impl Ty {
             Ty::PartRefs => "Part | Sequence[Part]".into(),
             Ty::Tolerance => "float | Tolerance".into(),
             Ty::ThreadSpec => "ThreadSpec | str".into(),
+            Ty::ThreadFaces => "Face | Sequence[Face] | Hole".into(),
             Ty::Events | Ty::Selector(_) => "None".into(),
             Ty::Vec(inner) => format!("list[{}]", inner.py_stub_ret()),
             Ty::Opt(inner) => format!("{} | None", inner.py_stub_ret()),

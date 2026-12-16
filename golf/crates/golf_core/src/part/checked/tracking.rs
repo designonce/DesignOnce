@@ -26,6 +26,10 @@ pub enum TrackedKind {
     Mark,
     /// A [`Profile`].
     Profile,
+    /// A [`ThreadNote`].
+    Thread,
+    /// A [`FaceNote`].
+    FaceNote,
 }
 
 impl TrackedKind {
@@ -39,6 +43,8 @@ impl TrackedKind {
         Self::Wireframe,
         Self::Mark,
         Self::Profile,
+        Self::Thread,
+        Self::FaceNote,
     ];
 
     fn of(entity: Entity) -> Option<(Self, Key<()>)> {
@@ -51,6 +57,8 @@ impl TrackedKind {
             Entity::Wireframe(key) => (Self::Wireframe, key.cast()),
             Entity::Mark(key) => (Self::Mark, key.cast()),
             Entity::Profile(key) => (Self::Profile, key.cast()),
+            Entity::Thread(key) => (Self::Thread, key.cast()),
+            Entity::FaceNote(key) => (Self::FaceNote, key.cast()),
             _ => return None,
         })
     }
@@ -65,6 +73,8 @@ impl TrackedKind {
             Self::Wireframe => Entity::Wireframe(key.cast()),
             Self::Mark => Entity::Mark(key.cast()),
             Self::Profile => Entity::Profile(key.cast()),
+            Self::Thread => Entity::Thread(key.cast()),
+            Self::FaceNote => Entity::FaceNote(key.cast()),
         }
     }
 
@@ -78,6 +88,8 @@ impl TrackedKind {
             Self::Wireframe => part.owners.wireframes.keys().map(Key::cast).collect(),
             Self::Mark => part.geometry.marks.keys().map(Key::cast).collect(),
             Self::Profile => part.geometry.profiles.keys().map(Key::cast).collect(),
+            Self::Thread => part.geometry.threads.keys().map(Key::cast).collect(),
+            Self::FaceNote => part.geometry.face_notes.keys().map(Key::cast).collect(),
         }
     }
 }
@@ -93,12 +105,14 @@ impl fmt::Display for TrackedKind {
             Self::Wireframe => "wireframe",
             Self::Mark => "mark",
             Self::Profile => "profile",
+            Self::Thread => "thread",
+            Self::FaceNote => "face note",
         };
         f.write_str(name)
     }
 }
 
-const KINDS: usize = 8;
+const KINDS: usize = 10;
 
 /// A record type whose identity a [`Part`] keeps: its [`StableId`]s name records of this type only.
 pub trait Tracked: 'static {
@@ -136,6 +150,14 @@ impl Tracked for Mark {
 
 impl Tracked for Profile {
     const KIND: TrackedKind = TrackedKind::Profile;
+}
+
+impl Tracked for ThreadNote {
+    const KIND: TrackedKind = TrackedKind::Thread;
+}
+
+impl Tracked for FaceNote {
+    const KIND: TrackedKind = TrackedKind::FaceNote;
 }
 
 /// The identity of a record of the type `T` within a part's history. Records an edit continues keep
@@ -830,6 +852,8 @@ impl ChangeMap {
             TrackedKind::Wireframe => !self.wireframes.is_empty(),
             TrackedKind::Mark => !self.marks.is_empty(),
             TrackedKind::Profile => !self.profiles.is_empty(),
+            TrackedKind::Thread => !self.threads.is_empty(),
+            TrackedKind::FaceNote => !self.face_notes.is_empty(),
         }
     }
 }

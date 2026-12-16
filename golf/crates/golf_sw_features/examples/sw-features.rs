@@ -82,7 +82,7 @@ fn summary(doc: &Document) -> String {
     let opt = |v: Option<u32>| v.map_or("-".to_string(), |v| v.to_string());
     let _ = write!(
         s,
-        "release={}\tkw_features={}\tkw_found={}\ttree_features={}\ttree_joined={}\trecords={}\tnamed={}\tnew_tag={}\tconflicts={}\tcount_confirmed={}\tpinned={}\tdims={}\tdims_matched={}\tdims_anywhere={}\tunit={}\tsketches={}\tsketches_decoded={}\tpoints={}\tlines={}\tlines_checked={}\tlines_on_edges={}\tarcs={}\tarcs_checked={}\tarcs_on_circles={}\tfr_parts={}\tfr_known={}\tprofiles_checked={}\tprofiles_consistent={}\tprofiles={}\tprofiles_inputs={}\tprofiles_inputs_checked={}\tprofiles_inputs_consistent={}\tfaces={}\tfaces_face_id={}\tfaces_known={}\tfaces_in_refs={}\trf_bytes={}\trf_structured={}\tcomponents={}\tcomponents_rigid={}\tcomponents_suppressed={}\tdims_by_class=",
+        "release={}\tkw_features={}\tkw_found={}\ttree_features={}\ttree_joined={}\trecords={}\tnamed={}\tnew_tag={}\tconflicts={}\tcount_confirmed={}\tpinned={}\tdims={}\tdims_matched={}\tdims_anywhere={}\tunit={}\tsketches={}\tsketches_decoded={}\tpoints={}\tlines={}\tlines_checked={}\tlines_on_edges={}\tarcs={}\tarcs_checked={}\tarcs_on_circles={}\tfr_parts={}\tfr_known={}\tprofiles_checked={}\tprofiles_consistent={}\tprofiles={}\tprofiles_inputs={}\tprofiles_inputs_checked={}\tprofiles_inputs_consistent={}\tfaces={}\tfaces_face_id={}\tfaces_known={}\tfaces_in_refs={}\trf_bytes={}\trf_structured={}\thole_wizards={}\thole_wizards_read={}\ttapped={}\ttap_drills_checked={}\ttap_drills_matched={}\tthread_depths_checked={}\tthread_depths_matched={}\tcosmetic_threads={}\tcosmetic_threads_read={}\tstandalone_threads={}\tthread_ends_checked={}\tthread_ends_matched={}\tthread_lengths_checked={}\tthread_lengths_matched={}\tthread_diameters_checked={}\tthread_diameters_matched={}\tcomponents={}\tcomponents_rigid={}\tcomponents_suppressed={}\tdims_by_class=",
         opt(c.release),
         c.keyword_features,
         c.keyword_features_found,
@@ -122,6 +122,22 @@ fn summary(doc: &Document) -> String {
         c.faces_face_id_in_face_refs,
         c.features_bytes,
         c.features_bytes_structured,
+        c.hole_wizard_features,
+        c.hole_wizards_read,
+        c.tapped_holes,
+        c.tap_drills_checked,
+        c.tap_drills_matched,
+        c.thread_depths_checked,
+        c.thread_depths_matched,
+        c.cosmetic_thread_features,
+        c.cosmetic_threads_read,
+        c.standalone_threads,
+        c.cosmetic_thread_ends_checked,
+        c.cosmetic_thread_ends_matched,
+        c.cosmetic_thread_lengths_checked,
+        c.cosmetic_thread_lengths_matched,
+        c.cosmetic_thread_diameters_checked,
+        c.cosmetic_thread_diameters_matched,
         c.components,
         c.components_rigid,
         c.components_suppressed,
@@ -245,6 +261,25 @@ fn print_one(doc: &Document, t: &FeatureTree) {
                     if l.construction { " construction" } else { "" }
                 );
             }
+        }
+        if let Some(c) = t.cosmetic_threads.iter().find(|c| c.record == i) {
+            println!(
+                "               thread: {:?} | {} | radius {} | depth {} | {} | {} | {} | {}",
+                c.end,
+                if c.internal { "internal" } else { "external" },
+                c.radius,
+                c.thread_depth,
+                c.standard,
+                c.kind,
+                c.size,
+                c.description
+            );
+        }
+        if let Some(h) = t.hole_wizards.iter().find(|h| h.record == i) {
+            println!(
+                "               hole: {} | {} | {} | thread {} | type {} family {} | values {:?}",
+                h.standard, h.fastener, h.size, h.thread, h.hole_type, h.family, h.values
+            );
         }
         if !r.profile.is_empty() {
             let names: Vec<&str> = r

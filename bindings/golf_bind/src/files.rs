@@ -113,22 +113,33 @@ pub(crate) fn step_options(
     })
 }
 
-/// The parts as one STEP file's text, each at its own place, named by its name or else `part<i>`.
+/// The parts as one STEP file's text, each at its own place, named by its name or else `part<i>`,
+/// with their cosmetic threads as `threads` asks: notes on plain cylinders by default.
 #[function]
-fn step_text(parts: Vec<&api::Part>) -> api::Result<String> {
-    api::export_step(&parts)
+fn step_text(
+    parts: Vec<&api::Part>,
+    #[bind(default = api::ThreadOutput::Cosmetic)] threads: api::ThreadOutput,
+) -> api::Result<String> {
+    api::export_step_with(&parts, &api::StepOptions { threads })
 }
 
-/// The parts as one STEP file's bytes.
+/// The parts as one STEP file's bytes, with their cosmetic threads as `threads` asks.
 #[function]
-fn export_step(parts: Vec<&api::Part>) -> api::Result<Vec<u8>> {
-    api::export_step(&parts).map(String::into_bytes)
+fn export_step(
+    parts: Vec<&api::Part>,
+    #[bind(default = api::ThreadOutput::Cosmetic)] threads: api::ThreadOutput,
+) -> api::Result<Vec<u8>> {
+    api::export_step_with(&parts, &api::StepOptions { threads }).map(String::into_bytes)
 }
 
-/// The group as one STEP file's bytes: each group an assembly of its members.
+/// The group as one STEP file's bytes: each group an assembly of its members, with their
+/// cosmetic threads as `threads` asks.
 #[function]
-fn export_group(group: &api::Group) -> api::Result<Vec<u8>> {
-    api::export_group(group).map(String::into_bytes)
+fn export_group(
+    group: &api::Group,
+    #[bind(default = api::ThreadOutput::Cosmetic)] threads: api::ThreadOutput,
+) -> api::Result<Vec<u8>> {
+    api::export_group_with(group, &api::StepOptions { threads }).map(String::into_bytes)
 }
 
 /// The group as a transfer file's bytes, with each face's mesh and each edge's line within `chord`

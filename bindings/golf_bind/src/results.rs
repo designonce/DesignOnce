@@ -371,14 +371,59 @@ impl Clash {
         self.uncertainty
     }
 
+    /// Each thread of the first part in a thread of the second that it fits. What the threads'
+    /// plain cylinders enclose together is here, not in `regions()` or `volume()`.
+    fn thread_fits(&self) -> Vec<api::ThreadFit> {
+        self.thread_fits.clone()
+    }
+
     #[bind(repr)]
     fn repr(&self) -> String {
         format!(
-            "Clash({} regions, volume {:.6} ± {:.6}, {})",
+            "Clash({} regions, volume {:.6} ± {:.6}, {}, {} thread fits)",
             self.regions.len(),
             self.volume,
             self.uncertainty,
-            self.method.name()
+            self.method.name(),
+            self.thread_fits.len()
+        )
+    }
+}
+
+/// A thread of one part in a thread of the other that it fits, as `Part.overlap` finds it. A
+/// shaft's plain cylinder is at the major diameter and a hole's at the minor, so the parts enclose
+/// up to the thread's depth together there.
+#[class(wraps = api::ThreadFit)]
+impl ThreadFit {
+    /// The first part's thread and the second's.
+    fn threads(&self) -> Vec<api::CosmeticThread> {
+        self.threads.to_vec()
+    }
+
+    /// Each solid the parts enclose together between the two cylinders, over the length both
+    /// threads run, largest first.
+    fn regions(&self) -> Vec<api::DiffRegion> {
+        self.regions.clone()
+    }
+
+    fn volume(&self) -> f64 {
+        self.volume
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        let [first, second] = [0, 1].map(|i| {
+            let id = self.threads[i].id();
+            let thread = format!("CosmeticThread({}v{})", id.index, id.version);
+            match &self.parts[i] {
+                Some(part) => format!("{part}'s {thread}"),
+                None => thread,
+            }
+        });
+        format!(
+            "ThreadFit({first} and {second}, {} regions, volume {:.6})",
+            self.regions.len(),
+            self.volume
         )
     }
 }

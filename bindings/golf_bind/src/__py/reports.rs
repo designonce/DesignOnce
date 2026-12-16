@@ -159,6 +159,13 @@ impl FeatureReport {
                         .map_err(error)?,
                 );
             }
+            for (&id, thread) in &entry.handles.threads {
+                rebound.threads.insert(
+                    id,
+                    api::CosmeticThread::from_saved_in(&thread.saved().map_err(error)?, &part.0)
+                        .map_err(error)?,
+                );
+            }
             entry.handles = Arc::new(rebound);
         }
         checked(py, entry, &part.0)
@@ -199,6 +206,7 @@ type Identity<'py> = (
     Vec<py::Face>,
     Vec<py::Edge>,
     Vec<py::Vertex>,
+    Vec<py::CosmeticThread>,
 );
 
 fn identity<'py, T: serde::Serialize + crate::features::Roles>(
@@ -227,11 +235,15 @@ fn identity<'py, T: serde::Serialize + crate::features::Roles>(
             .iter()
             .map(|id| py::Vertex(value.handles.vertices[id]))
             .collect(),
+        ids.threads
+            .iter()
+            .map(|id| py::CosmeticThread(value.handles.threads[id]))
+            .collect(),
     ))
 }
 
 fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
-    (bytes, faces, edges, vertices): Identity<'_>,
+    (bytes, faces, edges, vertices, threads): Identity<'_>,
     part: Option<&py::Part>,
 ) -> PyResult<Finding<T>> {
     let (capture, origin, stream, info): (PartKey, PartKey, PartStreamKey, T) =
@@ -246,8 +258,12 @@ fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
         source.bind(&part.0)?;
     }
     let ids = info.roles();
-    if (ids.faces.len(), ids.edges.len(), ids.vertices.len())
-        != (faces.len(), edges.len(), vertices.len())
+    if (
+        ids.faces.len(),
+        ids.edges.len(),
+        ids.vertices.len(),
+        ids.threads.len(),
+    ) != (faces.len(), edges.len(), vertices.len(), threads.len())
     {
         return Err(invalid("inconsistent number of feature handles"));
     }
@@ -266,6 +282,11 @@ fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
             .vertices
             .into_iter()
             .zip(vertices.into_iter().map(|v| v.0))
+            .collect(),
+        threads: ids
+            .threads
+            .into_iter()
+            .zip(threads.into_iter().map(|t| t.0))
             .collect(),
     };
     Ok(Finding {

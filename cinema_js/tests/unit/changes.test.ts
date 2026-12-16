@@ -420,6 +420,56 @@ test('the viewer row of a moved body meshes in the body s own frame', async () =
   host.close();
 });
 
+test('a thread a part records is drawn on its body in the body s own frame', async () => {
+  const part = golf.Part.cylinder(3, 10);
+  const [body] = part.bodies().to_array();
+  body.move_by(part, golf.Location.translation(4, 0, 0));
+  const { host, changes } = await shownChanges(part);
+  // The body's own frame puts the rod's ends at z 0 and 10.
+  assert.deepEqual([changes[0].bounds.min[2], changes[0].bounds.max[2]], [0, 10]);
+  assert.deepEqual(changes[0].threads, []);
+  const thread = part.thread(
+    part.faces().of_kind(part, golf.SurfaceKind.Cylinder),
+    'M6',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  );
+  if (!thread) throw new Error('the thread is recorded');
+  const id = thread.debug_record_key().text();
+  const faces = thread
+    .faces(part)
+    .to_array()
+    .map((f) => f.debug_record_key().text());
+  const events: KernelEvent[] = [];
+  host.emit = (e) => events.push(e);
+  const shown = await host.handle({
+    v: 1,
+    id: 2,
+    kind: 'show',
+    payload: { model: 'm', name: 'p', part },
+  });
+  assert.equal(shown.kind, 'result');
+  const [change] = events.filter((e) => e.kind === 'changes').map((e) => e.payload as BodyChanges);
+  assert.deepEqual([change.whole, change.faces.length], [false, 0]);
+  const [shade] = change.threads ?? [];
+  assert.deepEqual(
+    [shade.id, shade.faces, shade.origin, shade.axis, shade.extent, shade.external],
+    [id, faces, [0, 0, 0], [0, 0, 1], [0, 10], true],
+  );
+  const circles = change.edges.filter((e) => e.record === id);
+  assert.deepEqual(
+    circles.map((e) => [e.id, e.face, e.points[2]]),
+    [
+      [`${id}/0`, faces[0], 0],
+      [`${id}/1`, faces[0], 10],
+    ],
+  );
+  host.close();
+});
+
 test('a wireframe row of an arc is bounded by its drawn line, with no kernel mesh', async () => {
   const box = golf.Part.cuboid(2, 2, 2);
   const corner = box.vertices().highest(box, golf.Axis.Z).to_array()[0];

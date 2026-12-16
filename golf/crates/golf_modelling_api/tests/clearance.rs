@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use core::f64::consts::PI;
 
+use golf_modelling_api::ClearanceFit;
 use golf_modelling_api::DiffMethod;
 use golf_modelling_api::EntityId;
 use golf_modelling_api::ErrorKind;
@@ -18,9 +19,11 @@ use golf_modelling_api::Overlap;
 use golf_modelling_api::Part;
 use golf_modelling_api::Point3;
 use golf_modelling_api::State;
+use golf_modelling_api::ThreadInSeveralParts;
 use golf_modelling_api::Vector3;
 use golf_modelling_api::contacts;
 use golf_modelling_api::contacts_within;
+use golf_modelling_api::threads_fitting_several_parts;
 
 /// How far a computed point or distance may be from its closed form by rounding.
 const ROUNDING: f64 = 1e-9;
@@ -696,4 +699,50 @@ fn a_move_invalidates_the_mesh_even_when_the_faces_keep_their_keys()
     let current = MeshedFaces::new(&cube, &cube.mesh(0.01, 15.)?, None)?;
     assert!(!current.may_be_within(&other, 1.));
     Ok(())
+}
+
+#[test]
+fn a_bolt_screwed_into_two_parts_is_reported() {
+    // A top plate from z = 0 to 10 and a base from -10 to 0, both tapped M8 through about the z
+    // axis, and an M8 bolt from -12 to 12 through both.
+    let tapped = |z: f64| {
+        let mut plate = Part::cuboid(
+            20.,
+            20.,
+            10.,
+            Some(&Location::translation(0., 0., z).expect("a location")),
+        )
+        .expect("a plate");
+        let top = Location::translation(0., 0., z + 5.).expect("a location");
+        plate
+            .tapped_hole(&[top], "M8", None, None, None)
+            .expect("an M8 tapped hole");
+        plate
+    };
+    let mut top = tapped(5.);
+    let base = tapped(-5.);
+    let bolt = Part::threaded_rod("M8", 24., None, None).expect("an M8 bolt");
+    let found = threads_fitting_several_parts(&[&bolt, &top, &base]).expect("the threads read");
+    assert_eq!(
+        found,
+        [ThreadInSeveralParts {
+            part: 0,
+            thread: bolt.threads()[0],
+            designation: "M8".to_owned(),
+            fits: vec![1, 2],
+        }]
+    );
+    assert_eq!(
+        found[0].message(&["bolt", "top", "base"]),
+        "M8 thread of bolt fits threads in top and base: a bolt clamps only where the parts it \
+         passes through have clearance holes."
+    );
+    // With a clearance hole in the top plate, the bolt clamps it to the base.
+    let threads = top.threads();
+    top.bore_clearance(&threads, ClearanceFit::Medium)
+        .expect("the top plate's hole opened");
+    assert_eq!(
+        threads_fitting_several_parts(&[&bolt, &top, &base]).expect("the threads read"),
+        []
+    );
 }

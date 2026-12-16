@@ -126,6 +126,11 @@ pub(crate) fn entities(values: &Array) -> Result<Vec<api::EntityHandle>, JsValue
                 .or_else(|| read_entity!(Mark))
                 .or_else(|| read_entity!(Sketch))
                 .or_else(|| read_entity!(Chain))
+                .or_else(|| {
+                    read_class!(&value, js::CosmeticThread, |thread: &js::CosmeticThread| {
+                        api::EntityHandle::Thread(thread.0)
+                    })
+                })
                 .ok_or_else(|| {
                     error(api::ModelError::new(
                         api::ErrorKind::InvalidArgument,

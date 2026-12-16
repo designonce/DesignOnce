@@ -21,8 +21,10 @@ use crate::archive::read_cstring;
 use crate::archive::scan;
 use crate::archive::u16_at;
 use crate::archive::u32_at;
+use crate::holes::HoleWizard;
 use crate::sketch;
 use crate::sketch::Sketch;
+use crate::threads::CosmeticThread;
 use crate::topology;
 use crate::topology::FaceRef;
 
@@ -83,6 +85,11 @@ pub struct FeatureTree {
     /// Every object that owns a name (features, folders, sketches,
     /// parameters, dimensions), in stream order: `Configuration` first.
     pub records: Vec<Record>,
+    /// The Hole Wizard features of the feature stream whose data block was read.
+    pub hole_wizards: Vec<HoleWizard>,
+    /// The cosmetic thread features of the feature stream whose data was read, inside Hole Wizard
+    /// features or not.
+    pub cosmetic_threads: Vec<CosmeticThread>,
 }
 
 /// What the archive reader found in the two streams.
@@ -215,6 +222,25 @@ pub fn read_trees(
     active: Option<u32>,
     issues: &mut Vec<Issue>,
 ) -> Vec<FeatureTree> {
+    read_trees_where(extracted, keywords, active, issues, |_| true)
+}
+
+/// The tree of configuration `id`, read as [`read_trees`] reads each.
+pub(crate) fn read_tree_of(
+    extracted: &Extracted,
+    keywords: Option<&KeywordList>,
+    id: u32,
+) -> Option<FeatureTree> {
+    read_trees_where(extracted, keywords, Some(id), &mut Vec::new(), |c| c == id).pop()
+}
+
+fn read_trees_where(
+    extracted: &Extracted,
+    keywords: Option<&KeywordList>,
+    active: Option<u32>,
+    issues: &mut Vec<Issue>,
+    wanted: impl Fn(u32) -> bool,
+) -> Vec<FeatureTree> {
     let mut by_config: BTreeMap<u32, (Option<usize>, Option<usize>)> = BTreeMap::new();
     for (i, section) in extracted.sections.iter().enumerate() {
         let lower = section.name.to_ascii_lowercase();
@@ -233,6 +259,7 @@ pub fn read_trees(
     }
     by_config
         .into_iter()
+        .filter(|&(id, _)| wanted(id))
         .map(|(id, (config, features))| {
             let section = |i: Option<usize>| {
                 i.and_then(|i| extracted.sections.get(i))
@@ -385,11 +412,20 @@ fn read_tree(
     attach_face_refs(&mut records, &streams, &table);
     infer_profiles(&mut records, keywords);
     info.features_bytes_structured = structured_bytes(&records, &streams);
+    let stream = feature_stream(&records);
+    let mut threads = crate::threads::cosmetic_thread_records(&records, stream, keywords);
+    let cosmetic_threads = crate::threads::cosmetic_threads(&records, stream, &threads);
+    for thread in &cosmetic_threads {
+        threads[thread.record] = true;
+    }
+    let hole_wizards = crate::holes::hole_wizards(&records, keywords, &threads);
     FeatureTree {
         configuration: 0,
         active: false,
         archive: info,
         records,
+        hole_wizards,
+        cosmetic_threads,
     }
 }
 
@@ -488,7 +524,7 @@ fn stream_records(s: &StreamScan<'_>, table: &ClassTable, name_class: Option<u32
 
 /// `ResolvedFeatures` when it has records, else `Configuration` (files
 /// before 2011 keep the tree there).
-fn feature_stream(records: &[Record]) -> StreamName {
+pub(crate) fn feature_stream(records: &[Record]) -> StreamName {
     match records
         .iter()
         .any(|r| r.stream == StreamName::ResolvedFeatures)
@@ -567,7 +603,10 @@ fn join_keywords(records: &mut [Record], keywords: Option<&KeywordList>) {
 }
 
 /// Names the classes the map could not, from other records with the same
-/// `KeyWords` element and type.
+/// `KeyWords` element and type. A counted class is dropped first where the
+/// records with new-class tags give the record's element and type only other
+/// classes: the count has drifted, and the tag's index, the writer's, lands on
+/// another class.
 fn resolve_classes(records: &mut [Record], keywords: Option<&KeywordList>) {
     let Some(keywords) = keywords else { return };
     let key = |r: &Record| {
@@ -581,6 +620,20 @@ fn resolve_classes(records: &mut [Record], keywords: Option<&KeywordList>) {
     {
         if let (Some(k), Some(n)) = (key(r), &r.class_name) {
             *by_key.entry(k).or_default().entry(n.clone()).or_default() += 1;
+        }
+    }
+    for r in records
+        .iter_mut()
+        .filter(|r| r.class_source == ClassSource::Counted)
+    {
+        let contradicted = key(r).is_some_and(|k| {
+            r.class_name
+                .as_ref()
+                .is_some_and(|n| by_key.get(&k).is_some_and(|names| !names.contains_key(n)))
+        });
+        if contradicted {
+            r.class_name = None;
+            r.class_source = ClassSource::Unknown;
         }
     }
     for r in records

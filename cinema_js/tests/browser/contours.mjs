@@ -826,11 +826,10 @@ try {
         );
         other.applyChanges(occluder);
         other.styleInstances('plate', 'front', [plateStyle]);
-        const gl = other.renderer.getContext();
-        const getParameter = gl.getParameter;
+        // The scene reads the context's limits when it is made, so set them where it keeps them.
+        const limits = other.gpu.limits;
         try {
-          gl.getParameter = (key) =>
-            key === gl.MAX_TEXTURE_SIZE ? 200 : getParameter.call(gl, key);
+          other.gpu.limits = { ...limits, maxTextureSize: 200 };
           const fallback = read();
           const draw = other.bodies.get(`other\u0000${name}`).instances[0].contourDraws[0];
           check(
@@ -846,7 +845,7 @@ try {
             }
           check(leaks === 0, `${projection} oversized view bled through front part: ${leaks}`);
         } finally {
-          gl.getParameter = getParameter;
+          other.gpu.limits = limits;
         }
       };
       testOcclusion('orthographic');

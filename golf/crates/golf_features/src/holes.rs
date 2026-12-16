@@ -63,6 +63,8 @@ pub struct Hole {
     /// Whether a ray along its axis from its middle into it meets a face that is not the hole's.
     /// `None` where the ray could not be checked.
     pub exit_occluded: Option<bool>,
+    /// The index in the part's threads of the cosmetic thread on its faces, if any.
+    pub thread: Option<usize>,
 }
 
 /// Which simple kind of hole a [`Hole`] is, from the order of its [`HoleSection`]s.
@@ -587,6 +589,7 @@ fn hole(
         sections,
         entry_occluded: entry.map(|(hit, _)| hit),
         exit_occluded: exit.map(|(hit, own)| hit && !own),
+        thread: None,
     })
 }
 

@@ -19,6 +19,7 @@ rust_library(
         "oss//golf/crates/golf_sketch:golf_sketch",
         "oss//golf/crates/golf_spaces:golf_spaces",
         "oss//golf/crates/golf_surfacing:golf_surfacing",
+        "oss//golf/crates/golf_threads:golf_threads",
         "third_party//rust:itertools",
         "third_party//rust:thiserror",
         "third_party//rust:serde",
@@ -62,6 +63,8 @@ rust_library(
         "split",
         "sweep_translated",
         "entity_sweep",
+        "face_notes",
+        "threads",
     ],
     visibility = ["oss//golf/..."],
 )

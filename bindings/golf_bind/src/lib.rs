@@ -36,6 +36,7 @@ mod inspection_js;
 mod part;
 mod path;
 mod placement;
+mod possible_threads;
 mod recording;
 mod results;
 mod session;
@@ -124,6 +125,18 @@ golf_bind_macro::module! {
         threads::ThreadSide,
         threads::ThreadHand,
         threads::ThreadSeries,
+        threads::CosmeticThread,
+        threads::ThreadOutput,
+        threads::ThreadKind,
+        threads::ClearanceFit,
+        possible_threads::PossibleThread,
+        possible_threads::ThreadGuess,
+        possible_threads::ThreadGuessStrength,
+        possible_threads::ThreadReason,
+        possible_threads::ThreadReasonKind,
+        possible_threads::PartSource,
+        possible_threads::FaceNote,
+        possible_threads::FaceNoteKind,
         features::Features,
         features::Hole,
         features::HoleStep,
@@ -175,6 +188,7 @@ golf_bind_macro::module! {
         results::RecordSource,
         results::Mesh,
         results::Clash,
+        results::ThreadFit,
         results::Diff,
         results::DiffRegion,
         results::DiffTotals,
@@ -264,14 +278,14 @@ def import_transfer(data: bytes) -> TransferImport: ...
 class TransferImport:
     @property
     def assembly(self) -> Assembly: ...
-    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain]]: ...
+    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain | CosmeticThread]]: ...
     def warnings(self) -> list[str]: ...
     def display(self) -> str | None: ...
 
 def import_step(data: bytes, max_length: float | None = None, search_limit: int | None = None) -> StepImport: ...
 def import_step_file(path: str, max_length: float | None = None, search_limit: int | None = None) -> StepImport: ...
-def export_step(value: Part | Assembly | Sequence[Part]) -> bytes: ...
-def export_step_file(value: Part | Assembly | Sequence[Part], path: str) -> None: ...
+def export_step(value: Part | Assembly | Sequence[Part], threads: ThreadOutput = ...) -> bytes: ...
+def export_step_file(value: Part | Assembly | Sequence[Part], path: str, threads: ThreadOutput = ...) -> None: ...
 def export_transfer(assembly: Assembly, chord: float = ..., angle: float = ..., preserve_ids: bool = ...) -> bytes: ...
 
 def import_cad_file(path: str) -> StepImport: ...
@@ -320,6 +334,12 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
+    def possible_threads(self) -> list[list[PossibleThread]]:
+        """The possible threads of each placed part, in `iter_placed_parts` order, as
+        `Part.possible_threads` gives them, with the evidence of mating parts: a hole of one placed
+        part and a shaft of another on one axis whose diameters both fit a thread make it `Strong`
+        in both.
+        """
     def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
 
@@ -357,7 +377,7 @@ class PlacedPart:
 class GolfError(Exception):
     kind: str
     operation: str
-    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]
+    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]
     debug_record_keys: list[VolatileRecordKey]
     operand_indices: list[int | None]
 

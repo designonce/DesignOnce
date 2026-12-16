@@ -9,6 +9,7 @@ use golf_sw_features::Document;
 use golf_sw_features::ParameterKind;
 use golf_sw_features::Record;
 use golf_sw_features::StreamName;
+use golf_sw_features::ThreadEnd;
 use golf_sw_features::archive::ClassTable;
 use golf_sw_features::archive::ScanRules;
 use golf_sw_features::archive::TagKind;
@@ -612,4 +613,356 @@ fn the_part_colour_comes_from_the_display_state_of_the_active_configuration() {
     assert_eq!(with_key("Long_<Display State-1>"), []);
     assert_eq!(with_key("Other_<Display State-1>"), []);
     assert_eq!(with_key("Default_"), []);
+}
+
+// --- Hole Wizard features ---------------------------------------------------
+
+/// Each Hole Wizard feature of the active tree: its name, standard, fastener, size, thread, the
+/// designation of a tapped hole, and the names of its cosmetic threads.
+type Hole = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Vec<String>,
+);
+
+fn holes(doc: &Document) -> Vec<Hole> {
+    let tree = doc
+        .trees
+        .iter()
+        .find(|t| t.active)
+        .expect("a tree is active");
+    tree.hole_wizards
+        .iter()
+        .map(|h| {
+            (
+                tree.records[h.record].name.clone(),
+                h.standard.clone(),
+                h.fastener.clone(),
+                h.size.clone(),
+                h.thread.clone(),
+                h.designation(),
+                h.cosmetic_threads
+                    .iter()
+                    .map(|&i| tree.records[i].name.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn hole(
+    name: &str,
+    [standard, fastener, size, thread]: [&str; 4],
+    designation: Option<&str>,
+    threads: &[&str],
+) -> Hole {
+    (
+        name.to_owned(),
+        standard.to_owned(),
+        fastener.to_owned(),
+        size.to_owned(),
+        thread.to_owned(),
+        designation.map(str::to_owned),
+        threads.iter().map(|&t| t.to_owned()).collect(),
+    )
+}
+
+#[test]
+fn hole_wizard_blocks_of_inch_tapped_holes_match_their_sketch_and_cosmetic_threads() {
+    let bytes = golf_test_data::NIST_CTC_05_ASME1_RD_SW1802_SLDPRT.bytes();
+    let doc = read(&bytes).expect("the NIST part is a SolidWorks 2018 file");
+    let tapped = ["ANSI Inch", "Tapped hole"];
+    assert_eq!(
+        holes(&doc),
+        [
+            hole(
+                "3/8-16 Tapped Hole1",
+                [tapped[0], tapped[1], "3/8-16", "3/8-16 UNC"],
+                Some("3/8-16 UNC"),
+                &[
+                    "Hole Thread1",
+                    "Hole Thread2",
+                    "Hole Thread3",
+                    "Hole Thread4"
+                ],
+            ),
+            // A counterbore keeps the thread last chosen, and has no designation.
+            hole(
+                "CBORE for #00 Binding Head Machine Screw1",
+                ["ANSI Inch", "Binding Head Screw", "#00", "3/8-16 UNC"],
+                None,
+                &[],
+            ),
+            hole(
+                "1/2-13 Tapped Hole1",
+                [tapped[0], tapped[1], "1/2-13", "1/2-13 UNC"],
+                Some("1/2-13 UNC"),
+                &["Hole Thread5", "Hole Thread6", "Hole Thread7"],
+            ),
+        ]
+    );
+    let threads =
+        golf_sw_features::threads(&golf_xt_extract::extract(&bytes).expect("the file extracts"));
+    assert_eq!(threads.standalone, []);
+    let lengths = threads
+        .holes
+        .iter()
+        .map(|t| (t.feature_id, t.designation.as_str(), t.tap_drill, t.length))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lengths,
+        [
+            (
+                129,
+                "3/8-16 UNC",
+                0.3125 * 0.0254,
+                golf_sw_features::ThreadLength::Blind(0.0254)
+            ),
+            (
+                250,
+                "1/2-13 UNC",
+                0.4219 * 0.0254,
+                golf_sw_features::ThreadLength::Blind(0.01905)
+            ),
+        ]
+    );
+    // The tap drills are the sketches' `Tap Drill Dia.`, and the depths the `D1` of each of the
+    // seven cosmetic threads.
+    let c = check(&doc);
+    assert_eq!(
+        (
+            c.hole_wizard_features,
+            c.hole_wizards_read,
+            c.tapped_holes,
+            c.tap_drills_checked,
+            c.tap_drills_matched,
+            c.thread_depths_checked,
+            c.thread_depths_matched,
+        ),
+        (3, 3, 2, 2, 2, 7, 7)
+    );
+}
+
+#[test]
+fn the_cosmetic_threads_of_tapped_holes_decode_and_match_their_dimensions() {
+    let bytes = golf_test_data::NIST_CTC_05_ASME1_RD_SW1802_SLDPRT.bytes();
+    let doc = read(&bytes).expect("the NIST part is a SolidWorks 2018 file");
+    let tree = &doc.trees[0];
+    let threads = tree
+        .cosmetic_threads
+        .iter()
+        .map(|t| {
+            (
+                tree.records[t.record].name.as_str(),
+                t.end,
+                t.internal,
+                t.direction,
+                t.description.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    // 1 in and 0.75 in, as the file writes them; the second hole's threads have no text.
+    let (one, three_quarters) = (ThreadEnd::Blind(0.0254), ThreadEnd::Blind(0.01905));
+    let (down, across) = ([0., 0., -1.], [-1., 0., 0.]);
+    let small = "3/8-16 Tapped Hole";
+    assert_eq!(
+        threads,
+        [
+            ("Hole Thread1", one, true, down, small),
+            ("Hole Thread2", one, true, down, small),
+            ("Hole Thread3", one, true, down, small),
+            ("Hole Thread4", one, true, down, small),
+            ("Hole Thread5", three_quarters, true, across, ""),
+            ("Hole Thread6", three_quarters, true, across, ""),
+            ("Hole Thread7", three_quarters, true, across, ""),
+        ]
+    );
+    // Each thread's `D1` shows its length, and its `D2` its major diameter.
+    let c = check(&doc);
+    assert_eq!(
+        (
+            c.cosmetic_thread_features,
+            c.cosmetic_threads_read,
+            c.standalone_threads,
+            c.cosmetic_thread_ends_checked,
+            c.cosmetic_thread_ends_matched,
+            c.cosmetic_thread_lengths_checked,
+            c.cosmetic_thread_lengths_matched,
+            c.cosmetic_thread_diameters_checked,
+            c.cosmetic_thread_diameters_matched,
+        ),
+        (7, 7, 0, 7, 7, 7, 7, 7, 7)
+    );
+}
+
+#[test]
+fn a_metric_tapped_hole_through_the_part_has_no_thread_depth() {
+    let bytes = golf_test_data::GEAR_PLATE2_SLDPRT.bytes();
+    let doc = read(&bytes).expect("the NIST part is a SolidWorks 2016 file");
+    assert_eq!(
+        holes(&doc),
+        [hole(
+            "M6x1.0 Tapped Hole1",
+            ["ANSI Metric", "Tapped hole", "M6x1.0", "M6x1.0"],
+            Some("M6x1.0"),
+            &[
+                "Hole Thread1",
+                "Hole Thread2",
+                "Hole Thread3",
+                "Hole Thread4"
+            ],
+        )]
+    );
+    let tree = &doc.trees[0];
+    let wizard = &tree.hole_wizards[0];
+    assert_eq!(
+        wizard.dimension_names,
+        ["Thru Tap Drill Dia.", "Thru Tap Drill Depth"]
+    );
+    assert!(wizard.has_cosmetic_thread());
+    assert_eq!(wizard.tap_drill(), Some(0.005));
+    assert_eq!(
+        wizard.thread_length(),
+        Some(golf_sw_features::ThreadLength::Through)
+    );
+    // Its four threads run up to the next face: the far side of the plate.
+    assert_eq!(
+        tree.cosmetic_threads
+            .iter()
+            .map(|t| (t.end, t.internal, t.length()))
+            .collect::<Vec<_>>(),
+        [(
+            ThreadEnd::UpToNext,
+            true,
+            Some(golf_sw_features::ThreadLength::Through)
+        ); 4]
+    );
+    let c = check(&doc);
+    assert_eq!((c.tap_drills_checked, c.tap_drills_matched), (1, 1));
+    assert_eq!(
+        (
+            c.cosmetic_thread_diameters_checked,
+            c.cosmetic_thread_diameters_matched
+        ),
+        (4, 4)
+    );
+}
+
+#[test]
+fn a_screws_cosmetic_thread_decodes_on_its_shank_in_the_active_configuration() {
+    let bytes = golf_test_data::CHC_SLDPRT.bytes();
+    let doc = read(&bytes).expect("the screw is a SolidWorks 2023 file");
+    let tree = doc
+        .trees
+        .iter()
+        .find(|t| t.active)
+        .expect("a tree is active");
+    let configuration = doc
+        .keywords
+        .as_ref()
+        .and_then(|k| {
+            k.configurations
+                .iter()
+                .find(|c| c.id == Some(i64::from(tree.configuration)))
+        })
+        .map(|c| c.name.as_str());
+    assert_eq!(
+        (tree.configuration, configuration),
+        (370, Some("Vis CHC M3x10"))
+    );
+    let [thread] = tree.cosmetic_threads.as_slice() else {
+        panic!("{:?}", tree.cosmetic_threads);
+    };
+    // The design table sets the shank's diameter and the thread's length, not the thread's size:
+    // every configuration keeps `M1.6` and a minor diameter of 1.202 mm.
+    assert_eq!(
+        (
+            tree.records[thread.record].name.as_str(),
+            thread.end,
+            thread.internal,
+            thread.standard.as_str(),
+            thread.kind.as_str(),
+            thread.size.as_str(),
+            thread.description.as_str(),
+            thread.designation(),
+        ),
+        (
+            "LONGUEUR_FILETAGE",
+            ThreadEnd::Blind(0.01),
+            false,
+            "ISO",
+            "Filetages mécaniques",
+            "M1.6",
+            "M1.6 Filetages mécaniques",
+            Some("M1.6"),
+        )
+    );
+    // The `DIAMETRE` sketch's 3 mm, from the tip's 0.25 mm chamfer towards the head.
+    assert_eq!(
+        (
+            round(thread.major_diameter()),
+            round(thread.minor_diameter()),
+            thread.start.map(round),
+            thread.direction,
+        ),
+        (3.0, 1.202, [0.0, -9.75, 0.0], [0.0, 1.0, 0.0])
+    );
+    let threads =
+        golf_sw_features::threads(&golf_xt_extract::extract(&bytes).expect("the file extracts"));
+    assert_eq!(threads.holes, []);
+    assert_eq!(
+        threads
+            .standalone
+            .iter()
+            .map(|t| (
+                t.feature_id,
+                t.designation.as_deref(),
+                t.callout.as_str(),
+                t.length
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            66,
+            Some("M1.6"),
+            "M1.6 Filetages mécaniques (ISO)",
+            Some(golf_sw_features::ThreadLength::Blind(0.01))
+        )]
+    );
+    // `HAUTEUR_FILETAGE` shows the length (10 mm), and `D2` the minor diameter (1.2 mm).
+    let c = check(&doc);
+    assert_eq!(
+        (
+            c.cosmetic_thread_features,
+            c.cosmetic_threads_read,
+            c.standalone_threads,
+            c.cosmetic_thread_ends_checked,
+            c.cosmetic_thread_ends_matched,
+            c.cosmetic_thread_lengths_checked,
+            c.cosmetic_thread_lengths_matched,
+            c.cosmetic_thread_diameters_checked,
+            c.cosmetic_thread_diameters_matched,
+        ),
+        (1, 1, 1, 1, 1, 1, 1, 1, 1)
+    );
+}
+
+#[test]
+fn a_counted_class_that_keywords_contradicts_is_replaced_by_the_keywords_class() {
+    // In five configurations of the screw the count has drifted by `HAUTEUR_6PANS`, an extrusion,
+    // and its tag's index lands on `moCosmeticThread_c`. `LONGUEUR`, an extrusion of the same
+    // `KeyWords` element and type, has `moICE_c`'s new-class tag.
+    let doc =
+        read(&golf_test_data::CHC_SLDPRT.bytes()).expect("the screw is a SolidWorks 2023 file");
+    let classes = doc
+        .trees
+        .iter()
+        .flat_map(|t| &t.records)
+        .filter(|r| r.name == "HAUTEUR_6PANS")
+        .map(|r| r.class_name.as_deref())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!((doc.trees.len(), classes), (84, [Some("moICE_c")].into()));
 }

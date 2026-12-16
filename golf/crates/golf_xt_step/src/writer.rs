@@ -297,7 +297,7 @@ impl Writer {
             "SHAPE_REPRESENTATION",
             vec![s(""), refs(&items), r(context)],
         );
-        let definition = self.product(name, representation);
+        let (definition, _) = self.product(name, representation);
         for ((child, _), &placement) in children.iter().zip(&placements) {
             let usage_id = (self.len() + 1).to_string();
             let usage = self.add(
@@ -341,9 +341,14 @@ impl Writer {
         }
     }
 
+    /// The millimetre, the unit of every length written.
+    pub(crate) fn millimetre(&self) -> Id {
+        self.mm
+    }
+
     /// A product named `name` whose shape is `representation`; returns its
-    /// `PRODUCT_DEFINITION`.
-    pub(crate) fn product(&mut self, name: &str, representation: Id) -> Id {
+    /// `PRODUCT_DEFINITION` and `PRODUCT_DEFINITION_SHAPE`.
+    pub(crate) fn product(&mut self, name: &str, representation: Id) -> (Id, Id) {
         let context = self.product_context;
         let product = self.add("PRODUCT", vec![s(name), s(name), s(""), refs(&[context])]);
         self.add(
@@ -367,7 +372,7 @@ impl Writer {
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(shape), r(representation)],
         );
-        definition
+        (definition, shape)
     }
 
     pub(crate) fn finish(self) -> StepData {

@@ -9,11 +9,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!
 //! - the feature list of `swXmlContents/KeyWords`, as a [`KeywordList`];
 //! - one [`FeatureTree`] per configuration: the [`Record`]s of its objects that own a name, with
-//!   their [`Parameter`]s, [`Sketch`]es and [`FaceRef`]s;
+//!   their [`Parameter`]s, [`Sketch`]es and [`FaceRef`]s, its [`HoleWizard`]s and its
+//!   [`CosmeticThread`]s;
 //! - the SolidWorks attributes of the part stream's faces and edges, as a [`PartitionTopology`];
 //! - an assembly's components, as an [`Assembly`] ([`read_assembly`] reads only these);
 //! - the colours of the active configuration, as [`Appearance`]s ([`appearances`] reads only
 //!   these).
+//!
+//! [`threads`] reads only the threads of the active configuration's tapped holes and cosmetic
+//! threads.
 //!
 //! [`check`] compares the decoded data with the file's other sources and returns [`Checks`].
 //! [`to_json`] writes a [`Document`] as JSON. The [`archive`] module reads the object encoding of
@@ -43,9 +47,11 @@ mod appearance;
 pub mod archive;
 mod assembly;
 mod check;
+mod holes;
 mod json;
 mod keywords;
 mod sketch;
+mod threads;
 mod topology;
 mod tree;
 mod xml;
@@ -60,6 +66,9 @@ pub use assembly::read_assembly_for_configuration;
 pub use check::Checks;
 pub use check::check;
 use golf_xt_extract::Extracted;
+pub use holes::HoleThread;
+pub use holes::HoleWizard;
+pub use holes::ThreadLength;
 pub use json::to_json;
 pub use keywords::KeywordConfiguration;
 pub use keywords::KeywordDimension;
@@ -69,6 +78,11 @@ pub use sketch::Sketch;
 pub use sketch::SketchArc;
 pub use sketch::SketchLine;
 pub use sketch::SketchPoint;
+pub use threads::CosmeticThread;
+pub use threads::PartThreads;
+pub use threads::StandaloneThread;
+pub use threads::ThreadEnd;
+pub use threads::threads;
 pub use topology::AttributeValue;
 pub use topology::EntityAttributes;
 pub use topology::FaceId;

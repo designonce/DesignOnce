@@ -7,6 +7,13 @@
 // `wireframe`, or hidden) plus 6 × the sides drawn (0 front, 1 back, 2 both).
 
 import { Color, DataTexture, FloatType, type Material, RGBAFormat } from 'three';
+import {
+  THREAD_FRAGMENT,
+  THREAD_FRAGMENT_PARS,
+  THREAD_VERTEX,
+  THREAD_VERTEX_PARS,
+  ThreadTexture,
+} from './thread-shading.ts';
 
 /** The surface options a face's texel holds. */
 export type FaceStyle = {
@@ -36,7 +43,10 @@ function sideOf(alpha: number): number {
 
 export class StyleTexture {
   texture: DataTexture;
-  private readonly maxTextureSize: number;
+  /** The threads the body's faces are shaded with, which the same materials read. */
+  readonly threads = new ThreadTexture();
+  /** The context's largest texture side, as last read: the context may be lost when this asks. */
+  private readonly maxTextureSize: () => number;
   private faces = 1;
   private instances = 1;
   private readonly faceStyles = new Map<number, FaceStyle>();
@@ -46,7 +56,7 @@ export class StyleTexture {
   /** How many texels draw each of `SIDES`, kept as texels are written. */
   private sideCounts = [1, 0, 0];
 
-  constructor(maxTextureSize = 16384) {
+  constructor(maxTextureSize: () => number = () => 16384) {
     this.maxTextureSize = maxTextureSize;
     this.texture = this.make();
   }
@@ -113,18 +123,18 @@ export class StyleTexture {
 
   dispose(): void {
     this.texture.dispose();
+    this.threads.dispose();
   }
 
   /** Makes room for at least this many faces and instances. */
   fit(faces: number, instances: number): void {
     // Test the allocated dimensions before replacing either texture. Doubling must stop at the
     // device limit even when the requested face count still fits.
+    const limit = this.maxTextureSize();
     const nextFaces =
-      faces > this.faces
-        ? Math.min(this.maxTextureSize, Math.max(faces, this.faces * 2))
-        : this.faces;
+      faces > this.faces ? Math.min(limit, Math.max(faces, this.faces * 2)) : this.faces;
     const nextInstances = Math.max(instances, this.instances);
-    if (faces > this.maxTextureSize || nextInstances > this.maxTextureSize) {
+    if (faces > limit || nextInstances > limit) {
       throw new RangeError('style textures exceed MAX_TEXTURE_SIZE');
     }
     if (nextFaces === this.faces && nextInstances === this.instances) return;
@@ -252,7 +262,10 @@ if (styleMode < 0.5 && vStyle.a < 1.0) discard;
 if (styleMode > 0.5 || vStyle.a >= 1.0) discard;
 #endif`;
 
-/** Makes a material read its colours from a body's style texture, and draw the faces of `pass`. */
+/**
+ * Makes a material read its colours from a body's style texture, light its threads' faces as if
+ * they had their ridges, and draw the faces of `pass`.
+ */
 export function useStyleTexture(
   material: Material,
   styles: () => StyleTexture,
@@ -264,22 +277,31 @@ export function useStyleTexture(
   material.customProgramCacheKey = () => `${material.onBeforeCompile.toString()}|pass ${pass}`;
   const uniforms = {
     styleMap: { value: styles().texture },
+    threadMap: { value: styles().threads.texture },
     styleBackground: { value: new Color(1, 1, 1) },
   };
   material.userData.styleFaces = { styleMap: uniforms.styleMap, pass } satisfies StyleFaces;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.styleMap = uniforms.styleMap;
+    shader.uniforms.threadMap = uniforms.threadMap;
     shader.uniforms.styleBackground = uniforms.styleBackground;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${STYLE_VERTEX_PARS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${STYLE_VERTEX}`);
+      .replace(
+        '#include <common>',
+        `#include <common>\n${STYLE_VERTEX_PARS}\n${THREAD_VERTEX_PARS}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>\n${STYLE_VERTEX}\n${THREAD_VERTEX}`,
+      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
 #define STYLE_PASS ${PASS_DEFINE[pass]}
 uniform vec3 styleBackground;
-${STYLE_FRAGMENT_PARS}`,
+${STYLE_FRAGMENT_PARS}
+${THREAD_FRAGMENT_PARS}`,
       )
       .replace(
         '#include <color_fragment>',
@@ -289,6 +311,10 @@ if (vStyle.r >= 0.0) diffuseColor.rgb = vStyle.rgb;
 diffuseColor.a *= vStyle.a - 2.0 * styleMode;`,
       )
       .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>\n${THREAD_FRAGMENT}`,
+      )
+      .replace(
         '#include <colorspace_fragment>',
         `if (styleMode > 0.5 && styleMode < 1.5) gl_FragColor = vec4(styleBackground, 1.0);
 #include <colorspace_fragment>`,
@@ -296,6 +322,7 @@ diffuseColor.a *= vStyle.a - 2.0 * styleMode;`,
   };
   material.onBeforeRender = () => {
     uniforms.styleMap.value = styles().texture;
+    uniforms.threadMap.value = styles().threads.texture;
     uniforms.styleBackground.value.set(background());
   };
 }

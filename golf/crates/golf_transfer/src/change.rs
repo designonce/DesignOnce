@@ -113,6 +113,8 @@ impl PartChange {
             vertices: gone(&old_ids.vertices, &new_ids.vertices),
             edges: gone(&old_ids.edges, &new_ids.edges),
             faces: gone(&old_ids.faces, &new_ids.faces),
+            threads: gone(&old_ids.threads, &new_ids.threads),
+            face_notes: gone(&old_ids.face_notes, &new_ids.face_notes),
         };
         let mut added = new.by_id()?;
         let kept = |table: &[Id], old: &[Id]| {
@@ -127,6 +129,24 @@ impl PartChange {
             &kept(&new_ids.faces, &old_ids.faces),
         );
         added.marks = changed_marks(&old, &new, &old_ids.faces, &new_ids.faces)?;
+        let old_threads = old
+            .by_id()?
+            .threads
+            .into_iter()
+            .map(|thread| (thread.id, thread))
+            .collect::<HashMap<_, _>>();
+        added
+            .threads
+            .retain(|thread| old_threads.get(&thread.id) != Some(thread));
+        let old_notes = old
+            .by_id()?
+            .face_notes
+            .into_iter()
+            .map(|note| (note.id, note))
+            .collect::<HashMap<_, _>>();
+        added
+            .face_notes
+            .retain(|note| old_notes.get(&note.id) != Some(note));
         let old_colours: HashMap<_, _> = old
             .faces
             .iter()
@@ -274,6 +294,8 @@ fn entity_text(entity: &b::Entity) -> String {
         b::Entity::Wireframe(key) => Id::from(key).text("Wireframe"),
         b::Entity::Mark(key) => Id::from(key).text("Mark"),
         b::Entity::Profile(key) => Id::from(key).text("Profile"),
+        b::Entity::Thread(key) => Id::from(key).text("Thread"),
+        b::Entity::FaceNote(key) => Id::from(key).text("FaceNote"),
     }
 }
 
@@ -453,6 +475,8 @@ struct Ids {
     vertices: Vec<Id>,
     edges: Vec<Id>,
     faces: Vec<Id>,
+    threads: Vec<Id>,
+    face_notes: Vec<Id>,
 }
 
 impl Part {
@@ -463,6 +487,8 @@ impl Part {
             vertices: self.vertices.iter().map(|v| v.id).collect(),
             edges: self.edges.iter().map(|e| e.id).collect(),
             faces: self.faces.iter().map(|f| f.id).collect(),
+            threads: self.threads.iter().map(|t| t.id).collect(),
+            face_notes: self.face_notes.iter().map(|n| n.id).collect(),
         }
     }
 
@@ -509,6 +535,7 @@ impl Part {
         part.edges.sort_by_key(|row| row.id);
         part.faces.sort_by_key(|row| row.id);
         part.colour = change.added.colour;
+        part.program.clone_from(&change.added.program);
         if let Some(rename) = &change.rename {
             part.name.clone_from(&rename.new);
         }
@@ -543,6 +570,49 @@ impl Part {
                 marks,
             })
             .collect();
+        let keep = out(&ids.threads, &removed.threads)?;
+        let mut threads = part
+            .threads
+            .iter()
+            .zip(keep)
+            .filter(|(_, keep)| *keep)
+            .map(|(thread, _)| (thread.id, thread.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        threads.extend(
+            added
+                .threads
+                .iter()
+                .map(|thread| (thread.id, thread.clone())),
+        );
+        part.threads = threads.into_values().collect();
+        let refers = |face: &Reference| match face {
+            Reference::Id { id } => faces.contains(id),
+            Reference::Index(_) => false,
+        };
+        if !part
+            .threads
+            .iter()
+            .all(|thread| thread.faces.iter().all(refers))
+        {
+            return Err(Error::Change(ChangeError::ThreadsMissingFace));
+        }
+        let keep = out(&ids.face_notes, &removed.face_notes)?;
+        let mut notes = part
+            .face_notes
+            .iter()
+            .zip(keep)
+            .filter(|(_, keep)| *keep)
+            .map(|(note, _)| (note.id, note.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        notes.extend(added.face_notes.iter().map(|note| (note.id, note.clone())));
+        part.face_notes = notes.into_values().collect();
+        if !part
+            .face_notes
+            .iter()
+            .all(|note| note.faces.iter().all(refers))
+        {
+            return Err(Error::Change(ChangeError::FaceNotesMissingFace));
+        }
         let mut colours: HashMap<_, _> = change.face_colours.iter().copied().collect();
         for face in &mut part.faces {
             if let Some(colour) = colours.remove(&face.id) {
@@ -666,6 +736,14 @@ impl Part {
             row.face = face(row.face)?;
             Ok::<_, Error>(())
         })?;
+        part.threads
+            .iter_mut()
+            .flat_map(|thread| &mut thread.faces)
+            .chain(part.face_notes.iter_mut().flat_map(|note| &mut note.faces))
+            .try_for_each(|row| {
+                *row = face(*row)?;
+                Ok::<_, Error>(())
+            })?;
         Ok(part)
     }
 }

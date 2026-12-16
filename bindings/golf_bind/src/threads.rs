@@ -1,7 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! The threads `Part.thread`, `Part.tapped_hole` and `Part.threaded_rod` cut.
+//! The threads `Part.thread`, `Part.tapped_hole` and `Part.threaded_rod` record or cut.
 
 use golf_bind_macro::class;
 use golf_bind_macro::enumeration;
@@ -17,7 +17,7 @@ fn handed(spec: api::ThreadSpec, left_handed: bool, starts: u32) -> api::Result<
     })
 }
 
-/// A thread to cut: a standard thread a designation names, or a groove of one's own drawn in the
+/// A thread: a standard thread a designation names, or a groove of one's own drawn in the
 /// plane through the axis. With no class, a standard thread has its standard's basic profile,
 /// which an external and an internal thread of one spec share; a class moves its side's profile
 /// away from the mating thread by its allowance. Each constructor takes `left_handed` and
@@ -183,6 +183,24 @@ impl ThreadSpec {
         self.minor_diameter(side)
     }
 
+    /// The diameter of the clearance hole for a bolt of this thread, in millimetres: ISO 273's
+    /// for an ISO metric thread (JIS B 1001's class 4 for `ExtraCoarse`), ASME B18.2.8's for a
+    /// unified one. Other threads raise `InvalidArgumentError`, as do `ExtraCoarse` for a unified
+    /// thread and a size the standard does not list, naming the nearest sizes it lists.
+    fn clearance_diameter(
+        &self,
+        #[bind(default = api::ClearanceFit::Medium)] fit: api::ClearanceFit,
+    ) -> api::Result<f64> {
+        self.clearance_diameter(fit)
+    }
+
+    /// The diameter of the drill for tapping the thread, in millimetres: ISO 2306's for an ISO
+    /// metric thread, and the common drill for a UNC or UNF thread to 1 inch. Other threads, and
+    /// threads of more than one start, raise `InvalidArgumentError`.
+    fn tap_drill_diameter(&self) -> api::Result<f64> {
+        self.tap_drill_diameter()
+    }
+
     /// The designations of the series' sizes.
     fn listed(series: api::ThreadSeries) -> Vec<String> {
         api::ThreadSpec::listed(series)
@@ -200,7 +218,8 @@ impl ThreadSpec {
 
 /// How a thread ends: `Through` at full depth to the end, on through a chamfer or a fillet into
 /// the air at an open end and square elsewhere; `RunOut` rising out of the face over its last
-/// pitch; `Chamfer` as `Through` after the open end is chamfered, or keeping its own chamfer.
+/// pitch; `Chamfer` as `Through`, with the open end chamfered when the thread is recorded, or
+/// keeping its own chamfer.
 #[enumeration(wraps = api::ThreadEnd)]
 pub enum ThreadEnd {
     Through,
@@ -231,4 +250,101 @@ pub enum ThreadSeries {
     TaperPipe,
     Npt,
     Trapezoidal,
+}
+
+/// A thread a part records on a plain cylinder and does not model, as `Part.thread`,
+/// `Part.tapped_hole` and `Part.threaded_rod` make it. The part's mass, meshes and images leave
+/// out its groove; `Part.model_threads` cuts it. An edit keeps the thread while it keeps some of
+/// its faces on its cylinder. Two threads are equal when they are the same entity of the same
+/// part.
+#[class(wraps = api::CosmeticThread, list, identity_copy, eq, hash)]
+impl CosmeticThread {
+    /// Its id, such as `Thread(2v1)`.
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
+        self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change
+    /// `debug_record_key()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// an edit removed it or `model_threads` cut it.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::CosmeticThread>> {
+        self.resolve(part)
+    }
+
+    /// The thread it records, with its class.
+    fn spec(&self, part: &api::Part) -> api::Result<api::ThreadSpec> {
+        self.spec(part)
+    }
+
+    /// Outside a shaft or inside a hole.
+    fn side(&self, part: &api::Part) -> api::Result<api::ThreadSide> {
+        self.side(part)
+    }
+
+    /// The faces of its cylinder.
+    fn faces(&self, part: &api::Part) -> api::Result<Vec<api::Face>> {
+        self.faces(part)
+    }
+
+    /// Its axis, through the point it was placed from and pointing the way it runs.
+    fn axis(&self, part: &api::Part) -> api::Result<api::Axis> {
+        self.axis(part)
+    }
+
+    /// From where to where along its axis it runs, in millimetres: as it was placed, cut short
+    /// where its cylinder now ends sooner.
+    fn band(&self, part: &api::Part) -> api::Result<(f64, f64)> {
+        self.band(part).map(|[from, to]| (from, to))
+    }
+
+    /// How far along its axis it runs, in millimetres.
+    fn length(&self, part: &api::Part) -> api::Result<f64> {
+        self.length(part)
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        format!("CosmeticThread({}v{})", self.id().index, self.id().version)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        format!("CosmeticThread({}v{})", self.id().index, self.id().version)
+    }
+}
+
+/// How closely a clearance hole fits its bolt. The thread gives the standard: ISO 273's fine,
+/// medium and coarse holes for a metric bolt, ASME B18.2.8's close, normal and loose holes for a
+/// unified bolt. `ExtraCoarse` is JIS B 1001's class 4, mainly for cast-in holes, for metric bolts
+/// from M4 to M39 (not M7); unified bolts have none. JIS B 1001's classes 1 to 3 are ISO 273's.
+#[enumeration(wraps = api::ClearanceFit)]
+pub enum ClearanceFit {
+    Fine,
+    Medium,
+    Coarse,
+    ExtraCoarse,
+}
+
+/// How an exported file gives a part's cosmetic threads: `Cosmetic` keeps the cylinders plain,
+/// and a STEP file notes each thread on its faces, which golf reads back as a thread, with circles
+/// at its ends at the other diameter for other programs; `Modelled` cuts each groove, as
+/// `Part.with_threads_modelled` does.
+#[enumeration(wraps = api::ThreadOutput)]
+pub enum ThreadOutput {
+    Cosmetic,
+    Modelled,
+}
+
+/// What a found thread is: `Modelled` in the part's faces, or `Cosmetic`, a thread the part
+/// records on a plain cylinder.
+#[enumeration(wraps = api::ThreadKind)]
+pub enum ThreadKind {
+    Modelled,
+    Cosmetic,
 }

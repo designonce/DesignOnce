@@ -21,7 +21,7 @@ fn header(version: u16) -> Vec<u8> {
 #[test]
 fn header_and_version_are_written() {
     let bytes = empty().to_bytes().expect("encode");
-    assert_eq!(bytes[..10], header(20));
+    assert_eq!(bytes[..10], header(21));
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn empty_model_round_trips() {
 
 #[test]
 fn older_versions_require_a_rerun() {
-    for version in 2..=19 {
+    for version in 2..=20 {
         let error = File::from_bytes(&header(version))
             .expect_err("old headers are refused before decoding");
         assert!(matches!(error, Error::OlderVersion(v) if v == version));
@@ -49,7 +49,7 @@ fn older_versions_require_a_rerun() {
 
 #[test]
 fn unsupported_versions_are_rejected() {
-    for version in [0, 1, 21, u16::MAX] {
+    for version in [0, 1, 22, u16::MAX] {
         assert!(
             matches!(File::from_bytes(&header(version)), Err(Error::Version(v)) if v == version)
         );
@@ -173,6 +173,9 @@ fn part_of(faces: Vec<golf_transfer::Face>) -> golf_transfer::Part {
             product: None,
         },
         marks: Vec::new(),
+        threads: Vec::new(),
+        face_notes: Vec::new(),
+        program: None,
     }
 }
 

@@ -27,6 +27,8 @@ use crate::geometry::EdgeKey;
 use crate::geometry::Entity;
 use crate::geometry::Face;
 use crate::geometry::FaceKey;
+use crate::geometry::FaceNote;
+use crate::geometry::FaceNoteKey;
 use crate::geometry::Handle;
 use crate::geometry::Key;
 use crate::geometry::Keyed;
@@ -46,6 +48,8 @@ use crate::geometry::SlotMap;
 use crate::geometry::StoredCurve;
 use crate::geometry::Surface;
 use crate::geometry::SurfaceKey;
+use crate::geometry::ThreadKey;
+use crate::geometry::ThreadNote;
 use crate::geometry::Umm;
 use crate::geometry::Vertex;
 use crate::geometry::VertexKey;
@@ -154,6 +158,12 @@ pub enum OperationError {
     /// [`ChangeMap::copied`] was given a pair of records of different kinds.
     #[error("a copy must map records of the same kind")]
     WrongEntityKind,
+    /// A thread given to a batch has no faces.
+    #[error("a thread must lie on one or more faces")]
+    ThreadFaces,
+    /// A face note given to a batch has no faces.
+    #[error("a face note must be on one or more faces")]
+    FaceNoteFaces,
     /// A batch's marks keep or continue one mark of the part more than once.
     #[error("a batch keeps or continues the mark {0:?} more than once")]
     RepeatedMark(MarkKey),
@@ -306,12 +316,16 @@ struct Geometry {
     shells: SlotMap<Shell, Arc<Shell>>,
     marks: SlotMap<Mark, Arc<Mark>>,
     profiles: SlotMap<Profile, Arc<Profile>>,
+    threads: SlotMap<ThreadNote, Arc<ThreadNote>>,
+    face_notes: SlotMap<FaceNote, Arc<FaceNote>>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Metadata {
     colour: Option<Colour>,
     name: Option<String>,
+    /// The program that wrote the file the part was read from.
+    program: Option<String>,
     face_colours: BTreeMap<FaceKey, Colour>,
     /// Each face's marks, in the order the face lists them.
     face_marks: BTreeMap<FaceKey, Arc<[MarkKey]>>,
@@ -335,11 +349,16 @@ pub enum MarkInput {
 struct MetadataEdit {
     colour: Option<Option<Colour>>,
     name: Option<String>,
+    program: Option<String>,
     product: Option<Product>,
     faces: BTreeMap<DraftId, Option<Colour>>,
     marks: BTreeMap<DraftId, Vec<MarkInput>>,
     /// Profile edits, in the order they were made.
     profiles: Vec<ProfileEdit>,
+    /// Thread edits, in the order they were made.
+    threads: Vec<ThreadEdit>,
+    /// Face note edits, in the order they were made.
+    face_notes: Vec<FaceNoteEdit>,
 }
 
 /// One edit of a part's profiles in a batch.
@@ -347,6 +366,21 @@ enum ProfileEdit {
     Add(Profile),
     Replace(ProfileKey, Profile),
     Remove(ProfileKey),
+}
+
+/// One edit of a part's threads in a batch. A replacement's faces are keys of the part before
+/// the batch; an addition's are the faces of the batch's references.
+enum ThreadEdit {
+    Add(ThreadNote, Vec<DraftId>, Vec<SourceEntity>),
+    Replace(ThreadKey, ThreadNote),
+    Remove(ThreadKey),
+}
+
+/// One edit of a part's face notes in a batch, with faces as in [`ThreadEdit`].
+enum FaceNoteEdit {
+    Add(FaceNote, Vec<DraftId>, Vec<SourceEntity>),
+    Replace(FaceNoteKey, FaceNote),
+    Remove(FaceNoteKey),
 }
 
 impl Geometry {
@@ -799,6 +833,12 @@ impl Part {
         self.metadata.name.as_deref()
     }
 
+    /// The program that wrote the file the part was read from, as the file names it; `None`
+    /// where the file did not say or the part was not read from a file.
+    pub fn program(&self) -> Option<&str> {
+        self.metadata.program.as_deref()
+    }
+
     pub(in crate::part) fn missing(&self, entity: Entity) -> AccessError {
         AccessError::Missing {
             part: self.key(),
@@ -953,6 +993,8 @@ impl Part {
             wireframes: BTreeMap::new(),
             marks: BTreeMap::new(),
             profiles: BTreeMap::new(),
+            threads: BTreeMap::new(),
+            face_notes: BTreeMap::new(),
             created: BTreeSet::new(),
         };
         Ok((fork, changes))
@@ -979,6 +1021,8 @@ pub struct ChangeMap {
     wireframes: BTreeMap<WireframeKey, Option<WireframeKey>>,
     marks: BTreeMap<MarkKey, Option<MarkKey>>,
     profiles: BTreeMap<ProfileKey, Option<ProfileKey>>,
+    threads: BTreeMap<ThreadKey, Option<ThreadKey>>,
+    face_notes: BTreeMap<FaceNoteKey, Option<FaceNoteKey>>,
     created: BTreeSet<Entity>,
 }
 
@@ -998,6 +1042,8 @@ impl PartialEq for ChangeMap {
             && self.wireframes == other.wireframes
             && self.marks == other.marks
             && self.profiles == other.profiles
+            && self.threads == other.threads
+            && self.face_notes == other.face_notes
             && self.created == other.created
     }
 }
@@ -1036,6 +1082,8 @@ impl ChangeMap {
             wireframes: BTreeMap::new(),
             marks: BTreeMap::new(),
             profiles: BTreeMap::new(),
+            threads: BTreeMap::new(),
+            face_notes: BTreeMap::new(),
             created: BTreeSet::new(),
         }
     }
@@ -1081,6 +1129,12 @@ impl ChangeMap {
                 }
                 (Entity::Profile(a), Entity::Profile(b)) => {
                     map.profiles.insert(a, Some(b));
+                }
+                (Entity::Thread(a), Entity::Thread(b)) => {
+                    map.threads.insert(a, Some(b));
+                }
+                (Entity::FaceNote(a), Entity::FaceNote(b)) => {
+                    map.face_notes.insert(a, Some(b));
                 }
                 (Entity::Curve(a), Entity::Curve(b)) => {
                     map.curves.insert(a, Some(b));
@@ -1187,6 +1241,18 @@ impl ChangeMap {
                 .copied()
                 .unwrap_or_else(|| self.implicit_identity.then_some(key))
                 .map(Entity::Profile),
+            Entity::Thread(key) => self
+                .threads
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| self.implicit_identity.then_some(key))
+                .map(Entity::Thread),
+            Entity::FaceNote(key) => self
+                .face_notes
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| self.implicit_identity.then_some(key))
+                .map(Entity::FaceNote),
         }
     }
 
@@ -1253,6 +1319,16 @@ impl ChangeMap {
     /// The key of the profile that `key` became; `None` where it was removed.
     pub fn profile(&self, key: ProfileKey) -> Result<Option<ProfileKey>, OperationError> {
         self.replacement(key, &self.profiles)
+    }
+
+    /// The key of the thread that `key` became; `None` where it was removed.
+    pub fn thread(&self, key: ThreadKey) -> Result<Option<ThreadKey>, OperationError> {
+        self.replacement(key, &self.threads)
+    }
+
+    /// The key of the face note that `key` became; `None` where it was removed.
+    pub fn face_note(&self, key: FaceNoteKey) -> Result<Option<FaceNoteKey>, OperationError> {
+        self.replacement(key, &self.face_notes)
     }
 
     /// Each body, sheet and wireframe this map replaces or removes, with its replacement.
@@ -1412,6 +1488,26 @@ impl ChangeMap {
             ),
             Entity::Profile,
         );
+        Self::compose(
+            &mut self.threads,
+            &next.threads,
+            (
+                self.implicit_identity,
+                next.implicit_identity,
+                &self.created,
+            ),
+            Entity::Thread,
+        );
+        Self::compose(
+            &mut self.face_notes,
+            &next.face_notes,
+            (
+                self.implicit_identity,
+                next.implicit_identity,
+                &self.created,
+            ),
+            Entity::FaceNote,
+        );
         self.implicit_identity &= next.implicit_identity;
         self.created = std::mem::take(&mut self.created)
             .into_iter()
@@ -1492,7 +1588,7 @@ pub struct Operation {
     command_targets: BTreeSet<Entity>,
     batch_open: bool,
     tolerances: Vec<ToleranceEvent>,
-    dropped_marks: Vec<DroppedMarks>,
+    annotations: provenance::AnnotationEvents,
     unresolved: BTreeSet<Entity>,
     /// The owners [`Operation::choose_product`] chose, made the product at the commit.
     chosen_product: Option<BTreeSet<Owner>>,
@@ -1568,7 +1664,7 @@ impl Operation {
             command_targets: BTreeSet::new(),
             batch_open: false,
             tolerances: Vec::new(),
-            dropped_marks: Vec::new(),
+            annotations: provenance::AnnotationEvents::default(),
             unresolved: BTreeSet::new(),
             chosen_product: None,
         }
@@ -1581,9 +1677,27 @@ impl Operation {
         if count == 0 {
             return;
         }
-        match self.dropped_marks.iter_mut().find(|d| d.face == face) {
+        let dropped = &mut self.annotations.dropped_marks;
+        match dropped.iter_mut().find(|d| d.face == face) {
             Some(held) => held.count = held.count.max(count),
-            None => self.dropped_marks.push(DroppedMarks { face, count }),
+            None => dropped.push(DroppedMarks { face, count }),
+        }
+    }
+
+    /// Records that the operation left out `thread`, a thread of a source part, as when it
+    /// removed or rebuilt every face of its cylinder. A thread recorded again is listed once.
+    pub fn record_dropped_thread(&mut self, thread: EntityIdentity) {
+        if !self.annotations.dropped_threads.contains(&thread) {
+            self.annotations.dropped_threads.push(thread);
+        }
+    }
+
+    /// Records that the operation made `thread`, a thread of its part, to mate with `from`, a
+    /// thread of a source part, on the other side of its faces, as a cut does where its tool
+    /// records a thread. A pair recorded again is listed once.
+    pub fn record_made_thread(&mut self, thread: ThreadKey, from: EntityIdentity) {
+        if !self.annotations.made_threads.contains(&(thread, from)) {
+            self.annotations.made_threads.push((thread, from));
         }
     }
 
@@ -2001,6 +2115,12 @@ pub struct BatchResult {
     made_marks: Vec<(MarkKey, Vec<SourceEntity>)>,
     /// The key of each profile the batch added or replaced, in the order of the calls.
     profiles: Vec<ProfileKey>,
+    /// Each thread the batch added, with the threads it came from.
+    made_threads: Vec<(ThreadKey, Vec<SourceEntity>)>,
+    /// The key of each thread the batch added or replaced, in the order of the calls.
+    threads: Vec<ThreadKey>,
+    /// Each face note the batch added, with the face notes it came from.
+    made_face_notes: Vec<(FaceNoteKey, Vec<SourceEntity>)>,
 }
 
 impl BatchResult {
@@ -2008,6 +2128,23 @@ impl BatchResult {
     /// [`Batch::add_profile`] and [`Batch::replace_profile`] calls.
     pub fn profiles(&self) -> &[ProfileKey] {
         &self.profiles
+    }
+
+    /// The key of each thread the batch added or replaced, in the order of
+    /// [`Batch::add_thread`] and [`Batch::replace_thread`] calls.
+    pub fn threads(&self) -> &[ThreadKey] {
+        &self.threads
+    }
+
+    /// Each thread [`Batch::add_thread`] added, with the sources it was given.
+    pub fn made_threads(&self) -> &[(ThreadKey, Vec<SourceEntity>)] {
+        &self.made_threads
+    }
+
+    /// The key of each face note the batch added, in the order of [`Batch::add_face_note`]
+    /// calls.
+    pub fn face_notes(&self) -> impl Iterator<Item = FaceNoteKey> + '_ {
+        self.made_face_notes.iter().map(|(key, _)| *key)
     }
 
     fn key<T: Keyed>(

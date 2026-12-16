@@ -4,6 +4,8 @@
 // The types of golf_js, the wasm-bindgen output. Kernel code never imports golf itself: the host
 // is given the module, so Node tests give the Node build and the worker gives the web build.
 
+import type { TransferThread } from '../transfer/read.ts';
+
 /** The golf_js module. */
 export type GolfModule = typeof import('../../golf_js/golf_js.js');
 
@@ -39,6 +41,8 @@ export type LocalBody = {
   scope: BodyScope;
   /** The owner's handle on `part`. The row owns it. */
   owner: GolfOwner;
+  /** The threads the part records on the owner's faces, in the owner's frame. */
+  threads: TransferThread[];
   isolated?: GolfPart;
 };
 

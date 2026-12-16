@@ -16,6 +16,7 @@ use golf_live_protocol::Export;
 use golf_live_protocol::Format;
 use golf_live_protocol::Phase;
 use golf_live_protocol::SessionMethod;
+use golf_live_protocol::ThreadOutput;
 use serde_json::Value;
 use serde_json::json;
 
@@ -144,6 +145,28 @@ fn feature_error_kind(error: &FeatureLookupError) -> ErrorKind {
 #[error("the run has no parts: it showed none or was committed already")]
 pub struct NothingToCommit;
 
+/// A thread choice asked of a transfer file, which keeps each thread's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("threads is for STEP, STL and GLB: a transfer file keeps each thread's record")]
+pub struct TransferThreads;
+
+/// How an export of `format` writes the threads parts record when asked for `threads`: as notes
+/// in STEP and plain cylinders in meshes where it is not asked.
+///
+/// # Errors
+///
+/// [`TransferThreads`] where a transfer file is asked for a choice.
+pub fn export_threads(
+    format: Format,
+    threads: Option<ThreadOutput>,
+) -> Result<api::ThreadOutput, TransferThreads> {
+    match (format, threads) {
+        (Format::Transfer, Some(_)) => Err(TransferThreads),
+        (_, Some(ThreadOutput::Modelled)) => Ok(api::ThreadOutput::Modelled),
+        (_, Some(ThreadOutput::Cosmetic) | None) => Ok(api::ThreadOutput::Cosmetic),
+    }
+}
+
 /// The parts of the committed run, in order, and what is asked about them.
 #[derive(Clone, Debug, Default)]
 pub struct Session {
@@ -260,11 +283,15 @@ fn shown_member(shown: &Shown) -> api::Result<api::Member> {
     })
 }
 
-fn step_file(shown: &Shown) -> api::Result<Vec<u8>> {
-    api::export_group(&api::Group {
-        name: String::new(),
-        members: vec![shown_member(shown)?],
-    })
+/// The STEP file of `shown`, its threads as `threads` asks.
+fn step_file(shown: &Shown, threads: api::ThreadOutput) -> api::Result<Vec<u8>> {
+    api::export_group_with(
+        &api::Group {
+            name: String::new(),
+            members: vec![shown_member(shown)?],
+        },
+        &api::StepOptions { threads },
+    )
     .map(String::into_bytes)
 }
 
@@ -354,7 +381,7 @@ impl Session {
             // A diff's regions show a change; they are not parts the script makes.
             valid &= report.valid || shown.region.is_some();
             events.progress(Phase::Step);
-            let step = match step_file(shown) {
+            let step = match step_file(shown, api::ThreadOutput::Cosmetic) {
                 Ok(bytes) => {
                     let name = format!("parts/{}.step", shown.file_name());
                     outputs.push(Output {
@@ -422,18 +449,20 @@ impl Session {
             }
         };
         let preview = preview(run, &mut outputs, events);
-        Reply::ok(
-            json!({
-                "status": if valid { "ok" } else { "invalid" },
-                "parts": parts,
-                "diffs": diffs(run),
-                "clashes": run.clashes,
-                "assembly": assembly,
-                "transfer": transfer,
-                "preview": preview,
-            }),
-            outputs,
-        )
+        let mut reply = json!({
+            "status": if valid { "ok" } else { "invalid" },
+            "parts": parts,
+            "diffs": diffs(run),
+            "clashes": run.clashes,
+            "assembly": assembly,
+            "transfer": transfer,
+            "preview": preview,
+        });
+        let warnings = contacts::thread_warnings(&run.shown.iter().collect::<Vec<_>>());
+        if !warnings.is_empty() {
+            reply["warnings"] = json!(warnings);
+        }
+        Reply::ok(reply, outputs)
     }
 
     /// Makes the run's parts the session's, leaving the run empty. An empty run is an error, as
@@ -630,7 +659,8 @@ impl Session {
                 Err(error) => return Reply::error(error),
             };
             events.progress(Phase::Mesh);
-            let (meshed, warnings) = contacts::meshed(&chosen);
+            let (meshed, mut warnings) = contacts::meshed(&chosen);
+            warnings.extend(contacts::thread_warnings(&chosen));
             events.progress(Phase::Measure);
             return Reply::ok(
                 contacts::survey(&meshed, params.within, params.all, warnings),
@@ -699,6 +729,10 @@ impl Session {
             Ok(c) => c,
             Err(error) => return Reply::error(error),
         };
+        let threads = match export_threads(params.format, params.threads) {
+            Ok(threads) => threads,
+            Err(error) => return bad_request(error.to_string()),
+        };
         events.progress(Phase::Export);
         if params.format == Format::Transfer {
             let name = format!("assembly.{}", Format::Transfer.extension());
@@ -744,13 +778,19 @@ impl Session {
             Format::Stl | Format::Glb => chosen
                 .iter()
                 .map(|shown| {
-                    shown
-                        .mesh()
-                        .map_err(|e| e.to_string())
-                        .map(|m| match m.counted_issues() {
-                            Some(_) => Cow::Borrowed(m),
-                            None => Cow::Owned(m.single_precision()),
-                        })
+                    let mesh = match threads {
+                        api::ThreadOutput::Modelled => shown
+                            .mesh_with_threads_modelled()
+                            .map(Cow::Owned)
+                            .map_err(|e| e.to_string()),
+                        api::ThreadOutput::Cosmetic => {
+                            shown.mesh().map(Cow::Borrowed).map_err(|e| e.to_string())
+                        }
+                    };
+                    mesh.map(|m| match m.counted_issues() {
+                        Some(_) => m,
+                        None => Cow::Owned(m.single_precision()),
+                    })
                 })
                 .collect(),
         };
@@ -759,7 +799,10 @@ impl Session {
         let written = match params.format {
             Format::Step | Format::Transfer => chosen
                 .iter()
-                .map(|&shown| (shown, step_file(shown).map_err(|e| e.to_string()), None))
+                .map(|&shown| {
+                    let bytes = step_file(shown, threads).map_err(|e| e.to_string());
+                    (shown, bytes, None)
+                })
                 .collect::<Vec<_>>(),
             // STL holds a closed surface, so a mesh with issues is not written.
             Format::Stl => chosen
@@ -802,7 +845,7 @@ impl Session {
         };
         let mut files = Vec::new();
         let mut outputs = Vec::new();
-        for (shown, written, warning) in written {
+        for (i, (shown, written, warning)) in written.into_iter().enumerate() {
             let name = format!("{}.{}", shown.file_name(), params.format.extension());
             let bytes = match written {
                 Ok(b) => b,
@@ -811,7 +854,8 @@ impl Session {
                     continue;
                 }
             };
-            let check = read_back(shown, params.format, &bytes);
+            let mesh = meshes.get(i).and_then(|m| m.as_deref().ok());
+            let check = read_back(shown, params.format, &bytes, threads, mesh);
             let mut file = json!({"part": shown.name, "file": name, "check": check});
             if let Some(warning) = warning {
                 file["warning"] = json!(warning);
@@ -955,8 +999,15 @@ fn add_member(
     }
 }
 
-/// What reading a written file back found: whether it holds the part, closed.
-fn read_back(shown: &Shown, format: Format, bytes: &[u8]) -> Value {
+/// What reading `bytes` back found: a STEP file's volume against the part's, with its grooves cut
+/// where `threads` asks; a mesh file's against `mesh`, the mesh written.
+fn read_back(
+    shown: &Shown,
+    format: Format,
+    bytes: &[u8],
+    threads: api::ThreadOutput,
+    mesh: Option<&api::Mesh>,
+) -> Value {
     match format {
         Format::Transfer => match api::import_transfer(bytes) {
             Err(e) => json!({"ok": false, "message": e.to_string()}),
@@ -970,7 +1021,14 @@ fn read_back(shown: &Shown, format: Format, bytes: &[u8]) -> Value {
                     .iter()
                     .map(|p| p.volume().ok())
                     .collect::<Vec<_>>();
-                let expected = shown.part.volume().ok();
+                let expected = match threads {
+                    api::ThreadOutput::Cosmetic => shown.part.volume().ok(),
+                    api::ThreadOutput::Modelled => shown
+                        .part
+                        .with_threads_modelled()
+                        .and_then(|part| part.volume())
+                        .ok(),
+                };
                 let same = match (volumes.as_slice(), expected) {
                     ([Some(v)], Some(e)) => close(*v, e),
                     ([_], None) => true,
@@ -992,10 +1050,10 @@ fn read_back(shown: &Shown, format: Format, bytes: &[u8]) -> Value {
             Err(e) => json!({"ok": false, "message": e.to_string()}),
             Ok(m) => mesh_check(&m, m.is_closed()),
         },
-        Format::Glb => match (mesh_files::read_glb(bytes), shown.mesh()) {
+        Format::Glb => match (mesh_files::read_glb(bytes), mesh) {
             (Err(e), _) => json!({"ok": false, "message": e.to_string()}),
-            (_, Err(e)) => json!({"ok": false, "message": e.to_string()}),
-            (Ok(nodes), Ok(written)) => match nodes.as_slice() {
+            (_, None) => json!({"ok": false, "message": "no mesh was written"}),
+            (Ok(nodes), Some(written)) => match nodes.as_slice() {
                 [(_, m)] => mesh_check(m, closed(m, written)),
                 _ => json!({"ok": false, "message": format!("{} nodes, not 1", nodes.len())}),
             },

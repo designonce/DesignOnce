@@ -5,7 +5,8 @@
 // vertex shader turns to face the screen, so its width is in CSS pixels. A depth offset of two pixels puts
 // lines on the surface. Hidden edges use a second draw with the opposite depth test. Contours use
 // these same quads, with extra depth lift for the curved surface next to a silhouette. Marks,
-// curves on faces that bound nothing, are drawn with the edges, dashed.
+// curves on faces that bound nothing, are drawn with the edges, dashed, and so are the circles at
+// a thread's ends.
 
 import {
   BufferGeometry,
@@ -210,11 +211,11 @@ export class EdgeLayer {
     this.write();
   }
 
-  /** A layer of only the edges with these ids, as they are now. */
+  /** A layer of only the edges with these ids, or of the records these ids name, as they are now. */
   subset(ids: ReadonlySet<string>): EdgeLayer {
     const layer = new EdgeLayer();
     for (const [id, line] of this.lines) {
-      if (ids.has(id)) {
+      if (ids.has(line.record ?? id)) {
         layer.lines.set(id, line);
       }
     }
@@ -227,7 +228,7 @@ export class EdgeLayer {
   excluding(ids: ReadonlySet<string>): EdgeLayer {
     const layer = new EdgeLayer();
     for (const [id, line] of this.lines) {
-      if (!ids.has(id)) layer.lines.set(id, line);
+      if (!ids.has(line.record ?? id)) layer.lines.set(id, line);
     }
     layer.points = this.points?.filter((point) => !ids.has(point.id));
     layer.write();
@@ -240,7 +241,7 @@ export class EdgeLayer {
     const triangles: number[] = [];
     const sides = 10;
     for (const [id, line] of this.lines) {
-      if (!ids.has(id)) continue;
+      if (!ids.has(line.record ?? id)) continue;
       const points = line.points;
       for (let i = 0; i + 5 < points.length; i += 3) {
         const a = new Vector3(points[i], points[i + 1], points[i + 2]);

@@ -280,15 +280,22 @@ pub fn read_data(data: &StepData, options: &ReadOptions) -> Result<StepRead, Rea
             (bits, tolerance)
         })
         .collect::<HashMap<_, _>>();
-    let loaded = solids
+    let (threads, texts, thread_warnings) = crate::threads::sources(data, options.max_length);
+    let notes = crate::notes::FileNotes::new(data, threads, texts);
+    let loaded: HashMap<Id, Loaded> = solids
         .par_iter()
         .map(|&(solid, rep)| {
             (
                 solid,
-                load_part(data, &colors, options, &defaults, solid, rep),
+                load_part(data, &colors, options, &defaults, &notes, solid, rep),
             )
         })
         .collect();
+    let placed = loaded
+        .values()
+        .flat_map(|loaded| &loaded.threads)
+        .copied()
+        .collect::<HashSet<_>>();
     let mut reader = Reader {
         data,
         loaded,
@@ -319,6 +326,15 @@ pub fn read_data(data: &StepData, options: &ReadOptions) -> Result<StepRead, Rea
         unplaced
             .into_iter()
             .map(|solid| problem(solid, Problem::NotPlaced)),
+    );
+    reader.warnings.extend(thread_warnings);
+    reader.warnings.extend(
+        notes
+            .threads
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !placed.contains(i))
+            .map(|(_, source)| problem(source.id, Problem::ThreadNotPlaced)),
     );
     let mut names = ReadNames {
         definitions: reader
@@ -609,10 +625,12 @@ fn split_sheets(part: &mut Part) -> Result<(), golf_core::part::OperationError> 
 
 /// A solid read into a part.
 struct Loaded {
-    /// The part, with its colours, or why it couldn't be read.
+    /// The part, with its colours and threads, or why it couldn't be read.
     part: Result<Part, ReadWarning>,
     warnings: Vec<ReadWarning>,
     report: ReadReport,
+    /// The indices of the threads placed on the part's faces.
+    threads: Vec<usize>,
 }
 
 /// A solid's shells, given simply or as a complex instance, each with its kind: a solid's outer
@@ -660,6 +678,7 @@ fn load_part(
     colors: &HashMap<Id, Colour>,
     options: &ReadOptions,
     defaults: &HashMap<u64, f64>,
+    notes: &crate::notes::FileNotes,
     solid: Id,
     rep: Option<Id>,
 ) -> Loaded {
@@ -674,6 +693,7 @@ fn load_part(
         });
     let mut warnings = Vec::new();
     let mut report = ReadReport::default();
+    let mut placed = Vec::new();
     let part = (|| {
         let geometry = Geometry {
             data,
@@ -704,10 +724,16 @@ fn load_part(
         builder.add_shells(&shells).at(solid)?;
         let mut color_of = vec![solid];
         color_of.extend(shells.iter().map(|&(s, _)| s));
+        let read_faces = std::mem::take(&mut builder.faces);
         let (result, built, built_report) = builder.finish(&color_of);
         warnings.extend(built);
         report = built_report;
-        result.at(solid)?;
+        let result = result.at(solid)?;
+        let faces = read_faces
+            .into_iter()
+            .map(|(id, face)| Ok((id, result.face(face)?)))
+            .collect::<Result<HashMap<_, _>, golf_core::part::OperationError>>()
+            .at(solid)?;
         operation.remove_unused().at(solid)?;
         report.edges = operation.part().at(solid)?.edges().count();
         let part = operation.part().at(solid)?;
@@ -768,6 +794,17 @@ fn load_part(
         batch.materialize().at(solid)?;
         let mut part = operation.commit().at(solid)?.0;
         split_sheets(&mut part).at(solid)?;
+        if !notes.threads.is_empty() {
+            let file_tolerance = stated.unwrap_or(tolerance);
+            match crate::threads::place(&mut part, &notes.threads, &faces, rep, file_tolerance) {
+                Ok((found, unplaced)) => {
+                    placed = found;
+                    warnings.extend(unplaced);
+                }
+                Err(error) => warnings.push(problem(solid, error)),
+            }
+        }
+        crate::notes::place(data, &mut part, notes, &faces).at(solid)?;
         Ok(part)
     })();
     if let Some(stated) = stated {
@@ -778,6 +815,7 @@ fn load_part(
         part,
         warnings,
         report,
+        threads: placed,
     }
 }
 

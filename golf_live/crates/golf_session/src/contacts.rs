@@ -84,6 +84,30 @@ pub fn meshed<'a>(shown: &[&'a Shown]) -> (Vec<(&'a Shown, MeshedFaces)>, Vec<St
     (meshed, warnings)
 }
 
+/// A warning for each external thread that fits threads in two or more of the other parts: a
+/// bolt screwed into every part it passes through.
+pub fn thread_warnings(shown: &[&Shown]) -> Vec<String> {
+    let threaded = shown
+        .iter()
+        .filter(|s| !s.part.threads().is_empty())
+        .collect::<Vec<_>>();
+    if threaded.len() < 3 {
+        return Vec::new();
+    }
+    let found = threaded
+        .iter()
+        .map(|s| s.world_part())
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|parts| {
+            api::threads_fitting_several_parts(&parts.iter().map(|p| &**p).collect::<Vec<_>>())
+        });
+    let names = threaded.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
+    match found {
+        Ok(found) => found.iter().map(|f| f.message(&names)).collect(),
+        Err(e) => vec![format!("the threads that fit could not be found: {e}")],
+    }
+}
+
 /// Each pair of the parts that touch, overlap, or are within `within` of each other, with how: with
 /// `all`, every pair of their faces, and otherwise at most [`FACE_PAIRS`].
 pub fn survey(

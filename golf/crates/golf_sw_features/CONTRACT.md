@@ -17,7 +17,8 @@
 - `class_source` says how the class name was found: `NewTag` (the record starts with a new-class
   tag: certain), `Counted` (looked up in the map as the scanner counted it: right where the count is
   right), `Keywords` (the only class that records with the same `KeyWords` element and type have),
-  or `Unknown`.
+  or `Unknown`. A counted class is dropped where records with new-class tags give the record's
+  `KeyWords` element and type only other classes.
 - `owner` is the last record with an id before a record without one, in the same stream. `keyword`
   is the `KeyWords` entry with the record's id (`ResolvedFeatures` records, and `Config-<n>` records
   whose id `ResolvedFeatures` lacks).
@@ -36,6 +37,37 @@
   cut, revolve, boss, sweep or loft class (`Guess`).
 - `face_refs` are the `...IdRep_c` objects in a record's range, each with the `moFR_c` objects after
   it as (feature id, time stamp, entity id).
+- `hole_wizards` are the records of the feature stream with an id that are Hole Wizard features
+  (class `moHoleWzd_c`, or `KeyWords` element `HoleWizard`) whose data block reads: the first offset
+  between the feature and the next Hole Wizard feature (or the stream's end) where two `CString`s,
+  three u32, three `CString`s, five finite f64, a `CString`, two u32 and two more `CString`s read,
+  with no empty dimension name, and with no empty standard, fastener, size or description unless the
+  family is 5 (a simple hole). `cosmetic_threads` are the cosmetic thread features between the
+  feature and its block. A hole is tapped for family 3 and hole type 243 (blind) or 254 (through);
+  only a tapped hole has a `designation`, `tap_drill` (inch where the standard's name has `Inch`,
+  else millimetres, in metres) and `thread_length`. `modelled_thread_length` is the length its
+  cosmetic threads give (`CosmeticThread::length`) when all that give one agree, else
+  `thread_length`.
+- `cosmetic_threads` are the cosmetic thread features of the feature stream whose data reads: the
+  records with an id of class `moCosmeticThread_c`, `moDerivedCosmeticThread_c` or
+  `moCThreadInstanceId_c`, or of another class not from a new-class tag whose `KeyWords` element and
+  type are those of such a record, or of unknown class. The data is the first offset between the
+  feature and the next record with an id that follows the `moCThreadData_c` name or a byte with bit
+  7 set, and has u32 1, u32 0 or 1, u32 0, an end of 0, 1 or 2, a side of 0 or 1, a positive thread
+  depth and radius, a finite non-negative length, a unit direction (within 1e-9) and, on a shaft, a
+  thread depth less than the radius. The four strings are empty where none read 177 to 420 bytes
+  after the header. Where the string after the size is empty, the description is the string after it
+  and any zero bytes, if one reads there (files of 2019 and later). `length` is `None` for a blind
+  thread of length 0, and `Through` for one through or up to next.
+- `threads` reads only the active configuration's tree. `holes` has one `HoleThread` per tapped hole
+  with a designation: the feature id, name, designation, the callout
+  `<description> (<standard>, <thread>)`, tap drill and `modelled_thread_length`. `standalone` has
+  one `StandaloneThread` per cosmetic thread outside the Hole Wizard features: the feature id, name,
+  the designation (the size when there is a standard, else that of a tapped hole a face reference of
+  the feature names, else `metric_designation`), the callout, the thread's data and its length.
+  `metric_designation` is `M<d>x<p>` when there is no standard, the major diameter is within 0.5e-6
+  mm of a whole tenth of a millimetre `d`, and the thread depth is that of an ISO 261 pitch `p`
+  within 0.5e-3 mm of minor diameter.
 - `partition` is the active configuration's partition read with `golf_xt`: every face and edge that
   has attributes, with their names and values, the lengths of straight edges and the radii of
   circles. `EntityAttributes::face_id` reads `FACE_ID_2001`.

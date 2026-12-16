@@ -398,6 +398,7 @@ pickled_handles! {
     Mark, _reduce_mark, _restore_mark;
     Sketch, _reduce_sketch, _restore_sketch;
     Chain, _reduce_chain, _restore_chain;
+    CosmeticThread, _reduce_cosmetic_thread, _restore_cosmetic_thread;
 }
 
 /// Pickling for a class that holds only handles: it saves them as a tuple of lists of handles,
@@ -723,6 +724,35 @@ impl ThreadSpecArg {
     }
 }
 
+/// What an argument that takes the faces to thread takes: faces, or a found `Hole`, whose
+/// narrowest cylinder step gives them.
+#[derive(FromPyObject)]
+pub enum ThreadFacesArg<'py> {
+    Hole(Bound<'py, crate::py::Hole>),
+    Faces(<crate::py::Face as HasMany>::Many),
+    /// Any other value, which [`ThreadFacesArg::faces`] refuses as an invalid argument, as golf_js
+    /// does.
+    Other(Py<PyAny>),
+}
+
+impl ThreadFacesArg<'_> {
+    /// The faces: a hole's narrowest cylinder step.
+    pub fn faces(self, operation: &'static str) -> api::Result<Vec<api::Face>> {
+        match self {
+            Self::Hole(hole) => {
+                let hole = hole.borrow();
+                let step = hole.0.info.thread_step(operation)?;
+                Ok(hole.0.face_handles(&step))
+            }
+            Self::Faces(faces) => Ok(faces.into_api()),
+            Self::Other(_) => Err(crate::__convert::invalid(
+                operation,
+                "the faces to thread are faces or a Hole",
+            )),
+        }
+    }
+}
+
 /// What a selection's `filter_by` and `filter_out` take: a `Filter`, or a callable given each
 /// shape.
 #[derive(FromPyObject)]
@@ -802,6 +832,7 @@ pub fn entity(py: Python<'_>, value: api::EntityHandle) -> PyResult<Py<PyAny>> {
         api::EntityHandle::Sketch(v) => Py::new(py, crate::py::Sketch(v)).map(Py::into_any),
         api::EntityHandle::Chain(v) => Py::new(py, crate::py::Chain(v)).map(Py::into_any),
         api::EntityHandle::Mark(v) => Py::new(py, crate::py::Mark(v)).map(Py::into_any),
+        api::EntityHandle::Thread(v) => Py::new(py, crate::py::CosmeticThread(v)).map(Py::into_any),
     }
 }
 
@@ -845,6 +876,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ReturnedEntity {
         }
         if let Ok(item) = obj.cast::<crate::py::Mark>() {
             return Ok(Self(api::EntityHandle::Mark(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::CosmeticThread>() {
+            return Ok(Self(api::EntityHandle::Thread(item.try_borrow()?.0)));
         }
 
         Err(PyTypeError::new_err("expected a Golf handle"))

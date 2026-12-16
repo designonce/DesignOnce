@@ -367,6 +367,7 @@ fn build_sweep(
             BooleanOp::Fuse,
             mapping,
             Some(&sources),
+            crate::boolean::ToolThreads::Plain,
         )?;
         if caps == Caps::On {
             continue;

@@ -53,6 +53,7 @@ rust_library(
         "matching",
         "part",
         "placement",
+        "possible_threads",
         "product",
         "profiles",
         "sheets",

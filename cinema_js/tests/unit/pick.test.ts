@@ -489,6 +489,40 @@ test('a mark is hit as a mark, with no vertices at its ends', () => {
   }
 });
 
+test("a thread's line is hit as a mark of the thread", () => {
+  const { scene } = stacked();
+  const line = {
+    id: 'Thread(2v1)/3',
+    record: 'Thread(2v1)',
+    points: new Float32Array([-2, -3, 5, 3, 4, 5]),
+    vertices: [],
+    face: 'Face(1v1)',
+  };
+  scene.updateBody({
+    model: 'm',
+    body: 'box',
+    whole: false,
+    faces: [],
+    removedFaces: [],
+    edges: [line],
+    removedEdges: [],
+    bounds: { min: [-5, -5, -5], max: [5, 5, 5] },
+    closed: true,
+    warnings: [],
+  });
+  const camera = { direction: [0, 0, -1], up: [0, 1, 0], target: [0, 0, 0], height: 50 } as const;
+  const rect = { left: 0, top: 0, width: 100, height: 100 };
+  for (const view of [camera, { ...camera, projection: 'perspective', fov: 50, distance: 50 }]) {
+    const hits = pickAt(scene, view as CameraState, 51, 49, rect).filter(
+      (h) => h.kind !== 'face' && h.instance === '/0',
+    );
+    assert.deepEqual(
+      hits.map((h) => [h.kind, h.id]),
+      [['mark', 'Thread(2v1)']],
+    );
+  }
+});
+
 test('an edge 4 px from the cursor is hit, and one 8 px away is not', () => {
   const { scene } = stacked();
   // Looking down, 50 mm high on a 100 px canvas: 0.5 mm per pixel; the edge x = 5 is at 60 px.

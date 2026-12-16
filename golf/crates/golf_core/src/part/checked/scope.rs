@@ -21,6 +21,16 @@ fn members(part: &Part, owners: &[Owner]) -> Result<BTreeSet<Entity>, OperationE
                     .flat_map(|&face| part.face_mark_keys(face))
                     .map(|&mark| Entity::Mark(mark)),
             );
+            records.extend(
+                part.threads()
+                    .filter(|(_, thread)| thread.faces.iter().any(|f| members.faces.contains(f)))
+                    .map(|(key, _)| Entity::Thread(key)),
+            );
+            records.extend(
+                part.face_notes()
+                    .filter(|(_, note)| note.faces.iter().any(|f| members.faces.contains(f)))
+                    .map(|(key, _)| Entity::FaceNote(key)),
+            );
             records.extend(members.faces.into_iter().map(Entity::Face));
             records.extend(supports.curves.into_iter().map(Entity::Curve));
             records.extend(supports.surfaces.into_iter().map(Entity::Surface));
@@ -162,6 +172,14 @@ impl Operation {
                 &keep,
                 &shared,
             )?;
+            restore(&mut g.threads, &old.threads, Entity::Thread, &keep, &shared)?;
+            restore(
+                &mut g.face_notes,
+                &old.face_notes,
+                Entity::FaceNote,
+                &keep,
+                &shared,
+            )?;
             restore(
                 Arc::make_mut(&mut part.owners.bodies),
                 &original.owners.bodies,
@@ -243,6 +261,8 @@ impl Part {
         restrict(&mut g.shells, Entity::Shell, keep);
         restrict(&mut g.marks, Entity::Mark, keep);
         restrict(&mut g.profiles, Entity::Profile, keep);
+        restrict(&mut g.threads, Entity::Thread, keep);
+        restrict(&mut g.face_notes, Entity::FaceNote, keep);
         restrict(Arc::make_mut(&mut self.owners.bodies), Entity::Body, keep);
         restrict(Arc::make_mut(&mut self.owners.sheets), Entity::Sheet, keep);
         restrict(
@@ -263,6 +283,49 @@ impl Part {
         Ok(())
     }
 
+    /// Leaves out of each thread the faces the part does not have.
+    fn keep_thread_faces(&mut self) {
+        let geometry = &self.geometry;
+        let trimmed = geometry
+            .threads
+            .iter()
+            .filter(|(_, thread)| {
+                thread
+                    .faces
+                    .iter()
+                    .any(|&f| !geometry.faces.contains_key(f))
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for key in trimmed {
+            let g = Arc::make_mut(&mut self.geometry);
+            if let Some(thread) = g.threads.get_mut(key) {
+                Arc::make_mut(thread)
+                    .faces
+                    .retain(|&f| g.faces.contains_key(f));
+            }
+        }
+    }
+
+    /// Leaves out of each face note the faces the part does not have.
+    fn keep_face_note_faces(&mut self) {
+        let geometry = &self.geometry;
+        let trimmed = geometry
+            .face_notes
+            .iter()
+            .filter(|(_, note)| note.faces.iter().any(|&f| !geometry.faces.contains_key(f)))
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for key in trimmed {
+            let g = Arc::make_mut(&mut self.geometry);
+            if let Some(note) = g.face_notes.get_mut(key) {
+                Arc::make_mut(note)
+                    .faces
+                    .retain(|&f| g.faces.contains_key(f));
+            }
+        }
+    }
+
     /// Forks the selected bodies. Their local records keep their keys and validity.
     pub fn fork_bodies(&self, keys: &[BodyKey]) -> Result<(Part, ChangeMap), OperationError> {
         self.fork_owners(&keys.iter().copied().map(Owner::Body).collect::<Vec<_>>())
@@ -276,6 +339,8 @@ impl Part {
             return Ok((fork, map));
         }
         fork.restrict_to(&keep)?;
+        fork.keep_thread_faces();
+        fork.keep_face_note_faces();
         let mut tracking = self.tracking.fork(self, false, false);
         tracking.restrict(&keep);
         fork.tracking = Arc::new(tracking);

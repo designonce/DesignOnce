@@ -2,7 +2,7 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! A corpus of real-world CAD files for testing golf: mostly STEP files from
-//! many exporters, plus an STL, a SolidWorks part and Parasolid XT files.
+//! many exporters, plus an STL, SolidWorks parts and Parasolid XT files.
 //!
 //! `data/` has one folder per source, each with a `LICENCE.md` that gives the
 //! files' source, author and licence. Each file has a static named after it in
@@ -108,6 +108,11 @@ pub static BOILER_4_0: TestData = TestData {
     file: "onshape-la-pavoni/Boiler 4.0.step",
     label: "Boiler 4.0",
 };
+#[doc = "`CHC.SLDPRT`"]
+pub static CHC_SLDPRT: TestData = TestData {
+    file: "arig/CHC.SLDPRT",
+    label: "CHC",
+};
 #[doc = "`cone.step`"]
 pub static CONE: TestData = TestData {
     file: "admix/cone.step",
@@ -163,6 +168,11 @@ pub static FILLET_POCKET: TestData = TestData {
     file: "admix/fillet-pocket.step",
     label: "fillet-pocket",
 };
+#[doc = "`Gear_Plate2.SLDPRT`"]
+pub static GEAR_PLATE2_SLDPRT: TestData = TestData {
+    file: "nist/Gear_Plate2.SLDPRT",
+    label: "Gear_Plate2",
+};
 #[doc = "`Harness 2.3 - Harness 2.3.step`"]
 pub static HARNESS_2_3_HARNESS_2_3: TestData = TestData {
     file: "onshape-la-pavoni/Harness 2.3 - Harness 2.3.step",
@@ -187,6 +197,11 @@ pub static MULTIFEATURE: TestData = TestData {
 pub static MULTIFEATURE2: TestData = TestData {
     file: "admix/multifeature2.step",
     label: "multifeature2",
+};
+#[doc = "`nist_ctc_05_asme1_rd_sw1802.SLDPRT`"]
+pub static NIST_CTC_05_ASME1_RD_SW1802_SLDPRT: TestData = TestData {
+    file: "nist/nist_ctc_05_asme1_rd_sw1802.SLDPRT",
+    label: "nist_ctc_05_asme1_rd_sw1802",
 };
 #[doc = "`nist_mtc_crada_polycarb-window.SLDPRT`"]
 pub static NIST_MTC_CRADA_POLYCARB_WINDOW_SLDPRT: TestData = TestData {
@@ -284,6 +299,7 @@ pub static WET3: TestData = TestData {
 pub static ALL: &[&TestData] = &[
     &BLOCK_X_B,
     &BOILER_4_0,
+    &CHC_SLDPRT,
     &CONE,
     &CRYSTAL_BALL,
     &CSINK_THRU,
@@ -295,11 +311,13 @@ pub static ALL: &[&TestData] = &[
     &FEATDIFF_SWAP,
     &FEATDIFF_TRANSFORM,
     &FILLET_POCKET,
+    &GEAR_PLATE2_SLDPRT,
     &HARNESS_2_3_HARNESS_2_3,
     &IM01,
     &IM01_ROT,
     &MULTIFEATURE,
     &MULTIFEATURE2,
+    &NIST_CTC_05_ASME1_RD_SW1802_SLDPRT,
     &NIST_MTC_CRADA_POLYCARB_WINDOW_SLDPRT,
     &NURBS_CHAMFER,
     &NUT_X_T,

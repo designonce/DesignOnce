@@ -545,6 +545,7 @@ mod tests {
                 issues: Vec::new(),
             },
             edges: Vec::new(),
+            threads: Vec::new(),
             colour: DEFAULT_COLOUR,
             face_colours: std::collections::BTreeMap::new(),
             style,

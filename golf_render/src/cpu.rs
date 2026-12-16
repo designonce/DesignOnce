@@ -3,11 +3,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Draws a scene on the CPU, looking along the view's direction without
 //! perspective: triangles shaded by the angle between their normal and a light above and left of
-//! the viewer, with a depth buffer, faint bodies mixed over the others, and the bodies' edges drawn
-//! over them.
+//! the viewer, with a depth buffer, faint bodies mixed over the others, the faces of threads that
+//! are not modelled lit as if they had the flanks of their ridges, and the bodies' edges drawn over
+//! them.
 
 use std::cmp::Ordering;
 
+use crate::DVec3;
 use crate::Image;
 use crate::OrthoCamera;
 use crate::RenderBackend;
@@ -133,25 +135,41 @@ fn faces(
                 {
                     continue;
                 }
-                // Lit from above and left of the viewer, from either side.
-                let facing = normal.dot(light).abs() as f32;
-                let shade = look().ambient + (1. - look().ambient) * facing;
-                let rgb = match highlighted {
+                let base = match highlighted {
                     true => look().highlight,
                     false => part.face_colour(*face),
-                }
-                .map(|c| c * shade);
+                };
+                // Lit from above and left of the viewer, from either side.
+                let lit = |normal: DVec3| {
+                    let facing = normal.dot(light).abs() as f32;
+                    base.map(|c| c * (look().ambient + (1. - look().ambient) * facing))
+                };
+                let rgb = lit(normal);
+                // At a point of a thread's face, the normal tilts on the flanks of its ridges.
+                let thread = part
+                    .threads
+                    .iter()
+                    .find(|t| t.faces.contains(face))
+                    .map(|thread| (thread, thread.fade(camera.scale)))
+                    .filter(|(_, fade)| *fade > 0.);
+                let rgb_at = |weights: [f64; 3]| match thread {
+                    Some((thread, fade)) => {
+                        let point = a * weights[0] + b * weights[1] + c * weights[2];
+                        lit(thread.normal(point, normal, fade))
+                    }
+                    None => rgb,
+                };
                 let corners = t.map(|i| points[i as usize]);
                 match see_through {
-                    false => fill((w, h), corners, |i, d| {
+                    false => fill((w, h), corners, |i, d, weights| {
                         if d < depth[i] {
                             depth[i] = d;
-                            colour[i] = rgb;
+                            colour[i] = rgb_at(weights);
                         }
                     }),
-                    true => fill((w, h), corners, |i, d| {
+                    true => fill((w, h), corners, |i, d, weights| {
                         if d < depth[i] {
-                            layers[i].push((d, rgb));
+                            layers[i].push((d, rgb_at(weights)));
                         }
                     }),
                 }
@@ -221,7 +239,7 @@ fn caps(scene: &Scene, camera: &OrthoCamera, colour: &mut [[f32; 3]], depth: &mu
                     f if f < 0. => -1,
                     _ => continue,
                 };
-                fill((w, h), t.map(|i| points[i as usize]), |i, d| {
+                fill((w, h), t.map(|i| points[i as usize]), |i, d, _| {
                     if d > on_plane[i].1 {
                         winding[i] += step;
                     }
@@ -342,8 +360,13 @@ fn depth_bias(camera: &OrthoCamera, scene: &Scene) -> f64 {
 }
 
 /// Calls `paint` with the index and depth of each pixel whose centre the triangle, given in pixels
-/// and depth, covers. A centre on an edge two triangles share is covered by one of them.
-fn fill((w, h): (usize, usize), [a, b, c]: [[f64; 3]; 3], mut paint: impl FnMut(usize, f64)) {
+/// and depth, covers, and the weights of the triangle's corners there. A centre on an edge two
+/// triangles share is covered by one of them.
+fn fill(
+    (w, h): (usize, usize),
+    [a, b, c]: [[f64; 3]; 3],
+    mut paint: impl FnMut(usize, f64, [f64; 3]),
+) {
     let area = turn(a, b, c);
     if area.abs() < SMALLEST_AREA {
         return;
@@ -366,7 +389,7 @@ fn fill((w, h): (usize, usize), [a, b, c]: [[f64; 3]; 3], mut paint: impl FnMut(
                 });
             if covered {
                 let d = weights[0] * a[2] + weights[1] * b[2] + weights[2] * c[2];
-                paint(y * w + x, d);
+                paint(y * w + x, d, weights);
             }
         }
     }

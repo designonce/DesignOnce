@@ -13,7 +13,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!   and [`Part::cylinder`]; Booleans such as [`Part::fuse`] and [`Part::cut`]; edits such as
 //!   [`Part::fillet`], [`Part::chamfer`] and [`Part::shell`]; reads such as [`Part::volume`],
 //!   [`Part::mesh`] and [`Part::validate`]. [`Part::thread`], [`Part::tapped_hole`] and
-//!   [`Part::threaded_rod`] cut standard threads a [`ThreadSpec`] names.
+//!   [`Part::threaded_rod`] record standard threads a [`ThreadSpec`] names, and
+//!   [`Part::model_threads`] cuts their grooves.
 //! - [`Sketch`]: closed loops of curves on a [`Plane`], which [`Sketch::extrude`] and the other
 //!   builders turn into parts. [`Chain`] is an open run of curves, and [`Path`] a curve in space to
 //!   sweep along.
@@ -83,6 +84,7 @@ mod owner;
 mod part;
 mod pickle;
 mod placement;
+mod possible_threads;
 mod product;
 mod profile;
 mod sheets;
@@ -102,9 +104,12 @@ pub use clearance::How;
 pub use clearance::MeshedFaces;
 pub use clearance::Overlap;
 pub use clearance::State;
+pub use clearance::ThreadFit;
+pub use clearance::ThreadInSeveralParts;
 pub use clearance::contacts;
 pub use clearance::contacts_within;
 pub use clearance::distance;
+pub use clearance::threads_fitting_several_parts;
 pub use diff::Diff;
 pub use diff::DiffMethod;
 pub use diff::DiffOptions;
@@ -149,6 +154,7 @@ pub use features::Pocket;
 pub use features::SharpCorner;
 pub use features::ThinWall;
 pub use features::Thread;
+pub use features::ThreadKind;
 pub use golf_core::geometry::Axis;
 pub use golf_core::geometry::Curvature;
 pub use golf_core::geometry::CurveMoments;
@@ -192,12 +198,16 @@ pub use io::Group;
 pub use io::GroupTransferOccurrences;
 pub use io::Member;
 pub use io::StepImport;
+pub use io::StepOptions;
+pub use io::ThreadOutput;
 pub use io::TransferDisplay;
 pub use io::TransferEntity;
 pub use io::TransferImport;
 pub use io::apply_transfer_change;
 pub use io::export_group;
+pub use io::export_group_with;
 pub use io::export_step;
+pub use io::export_step_with;
 pub use io::export_transfer;
 pub use io::export_transfer_snapshot;
 pub use io::export_transfer_with_display;
@@ -232,6 +242,15 @@ pub use pickle::RestoredGroup;
 pub use placement::Align;
 pub use placement::Location;
 pub use placement::Plane;
+pub use possible_threads::FaceNote;
+pub use possible_threads::FaceNoteKind;
+pub use possible_threads::PartSource;
+pub use possible_threads::PossibleThread;
+pub use possible_threads::ThreadGuess;
+pub use possible_threads::ThreadGuessStrength;
+pub use possible_threads::ThreadReason;
+pub use possible_threads::ThreadReasonKind;
+pub use possible_threads::possible_threads_placed;
 pub use profile::Extruded;
 pub use profile::Extrusion;
 pub use profile::Made;
@@ -249,9 +268,12 @@ pub use spline::EndCondition;
 pub use spline::Knots;
 pub use spline::Spacing;
 pub use spline::SplineBuilder;
+pub use threads::ClearanceFit;
+pub use threads::ClearanceSize;
 pub use threads::Hand;
 pub use threads::IntoThreadSpec;
 pub use threads::ThreadEnd;
+pub use threads::ThreadFaces;
 pub use threads::ThreadOptions;
 pub use threads::ThreadSeries;
 pub use threads::ThreadSide;
@@ -264,6 +286,7 @@ pub use topology::ModellingEdge;
 pub use topology::ModellingFace;
 pub use topology::ModellingMark;
 pub use topology::ModellingSketch;
+pub use topology::ModellingThread;
 pub use topology::ModellingVertex;
 pub use topology::Shape;
 pub use topology::ShapeList;

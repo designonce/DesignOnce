@@ -342,6 +342,7 @@ pub fn apply_combine_sheets(
                     Placing::Rigid(Rigid::IDENTITY),
                     None,
                     &mut origins,
+                    None,
                 )?;
                 for (entity, _) in origins {
                     match entity {

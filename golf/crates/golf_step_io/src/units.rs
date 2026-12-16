@@ -102,6 +102,15 @@ pub(crate) fn context_units(data: &StepData, context: Id) -> Units {
     units
 }
 
+/// The size of length unit `unit`, in millimetres, where it is one the reader knows.
+pub(crate) fn length_unit(data: &StepData, unit: Id) -> Option<f64> {
+    let unit = data.get(unit)?;
+    match unit.is("LENGTH_UNIT") {
+        true => factor(data, unit, 1e3, 0),
+        false => None,
+    }
+}
+
 /// A unit's size in the base unit (mm or radians), where `si` is the size of
 /// the unprefixed SI unit (a metre is 1000 mm).
 fn factor(data: &StepData, unit: &Entity, si: f64, depth: usize) -> Option<f64> {

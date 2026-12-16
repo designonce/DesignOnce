@@ -153,12 +153,24 @@
 - `Machined::build(part, hints, groups, approaches)` takes the hints, groups and approaches of the
   same part. `build_without_occlusion` runs the checks that can work without the visibility mesh,
   including hole entry and exit rays. `find_occluded` fills in occluded regions from approaches.
-- `threads` are the modelled threads, of two kinds, in the order of their least face keys.
-  - Helicoid faces about one axis, within 1e-3 mm, whose rises agree and whose tapers agree, to
-    within the rounding of a few operations, make a screw. The screw's faces that neighbour one
-    another, through each other or through the cylinders and cones about its axis that widen as it
-    does, make a thread. Faces furthest from the axis, after the taper, are its major faces and
-    nearest its minor faces, within the faces' tolerance; a cylinder or cone between them is not the
+- `modelled_threads(part)` finds the modelled threads alone, in the order of their least faces, with
+  what it skipped.
+- `threads` are the modelled threads, of two kinds (`ThreadKind::Modelled`), and the threads the
+  part records and does not model (`ThreadKind::Cosmetic`), together in the order of their least
+  face keys.
+  - A NURBS face is a helicoid without taper where one isocurve across the middle of its parameter
+    box is within its bound of the helix nearest it, and every sample of the box, four along each
+    knot span each way, turned back along that helix to the angle zero, is within the bound of one
+    line in the plane of radius and height, which is its profile. The bound is the largest tolerance
+    of the face and its edges, which the STEP reader raises to the gaps it measures between the
+    file's edges and faces. One that rises less than the bound over its turn, or whose profile stays
+    within it of one radius, is not. Below, the bound is its tolerance.
+  - Helicoid faces about one axis, within 1e-3 mm, whose rises and tapers agree, so that their
+    helices stay within the two faces' tolerances of each other over the length the faces span along
+    the axis, make a screw. The screw's faces that neighbour one another, through each other or
+    through the cylinders and cones about its axis that widen as it does within the same tolerances,
+    make a thread. Faces furthest from the axis, after the taper, are its major faces and nearest
+    its minor faces, within the faces' tolerance; a cylinder or cone between them is not the
     thread's. Its other faces, and every helicoid whose profile is a line, are its flanks.
   - Its axis starts where its flanks start along the axis and points the way its diameters grow, or
     the first helicoid's way for a parallel thread; its diameters are at that origin and its
@@ -182,11 +194,20 @@
     inside. Of several, the nearest crest diameter wins, then the first in `Series::ALL`'s order.
     Where none agrees, or the pitch or form is unknown, it is `None`.
   - Neighbouring cylinder faces of one radius, within 1e-5 mm, about one axis make a chain. Two
-    chains about one axis, of different radii, both next to exactly the same two NURBS faces make a
-    thread: the larger chain gives the major diameter and the smaller the minor, and the two NURBS
-    faces are its flanks. Its axis is the larger chain's first face's, its side that face's, and its
-    length the flanks' reach along the axis. Its taper is zero; its pitch, starts, hand, flank
-    angle, pitch diameter and designation are `None`.
+    chains about one axis, of different radii, both next to exactly the same two NURBS faces that
+    are no thread's helicoids make a thread: the larger chain gives the major diameter and the
+    smaller the minor, and the two NURBS faces are its flanks. Its axis is the larger chain's first
+    face's, its side that face's, and its length the flanks' reach along the axis. Its taper is
+    zero; its pitch, starts, hand, flank angle, pitch diameter and designation are `None`.
+  - A recorded thread is read from its record. Its axis starts where its band starts, clipped to its
+    faces' reach along the axis, and runs the way the thread does; `length` is the clipped band's.
+    Its faces are its minor faces inside a hole and its major faces on a shaft; it has no flanks.
+    Its side, hand, starts, pitch, flank angle and diameters are its spec's, its taper zero, and
+    `designation` its spec's, with its class. `record` is its record's key; a modelled thread has
+    none.
+- Holes are found from the part's faces other than modelled threads', so a recorded thread's
+  cylinder is a hole's bore. `Hole::thread` is the index in `threads` of the recorded thread that
+  has a face of the hole, or `None`.
 - `occluded` are the faces `seen_from_none` gives, grouped where they neighbour one another, each
   group in key order, the groups in the order of their first faces.
 - A sharp corner is a vertex where exactly three edges meet, each a join concave along any part of

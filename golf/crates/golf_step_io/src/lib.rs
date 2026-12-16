@@ -29,11 +29,16 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!   where that joins the faces beside it within the uncertainty, and otherwise kept at a tenth of
 //!   its width; each with a warning.
 //!
+//! - Threads become thread notes on the faces read: from golf's own attribute, from AP242 hole
+//!   callouts whose text names a thread, and from CATIA's thread cylinders on a coaxial hole.
+//!   [`add_threads`] records threads that readers of other formats find, as a callout's are.
+//!
 //! Anything that can't be read is left out with a [`ReadWarning`], rather than failing the file.
 //!
 //! [`write`](fn@crate::write) writes an assembly as a STEP file (AP214), and [`write_reported`]
 //! also gives a [`WriteReport`] of what it approximated. [`write_products`] writes a tree of
-//! [`ProductDefinition`]s instead of an assembly.
+//! [`ProductDefinition`]s instead of an assembly. Each part's thread notes are written as an
+//! attribute on their faces' shape aspect, which [`read`] reads back.
 //!
 //! # Examples
 //!
@@ -104,12 +109,14 @@ mod error;
 mod faceted;
 mod gaps;
 mod geometry;
+mod notes;
 mod read;
 mod shape;
 mod shells;
 mod slivers;
 mod structure;
 mod style;
+mod threads;
 mod units;
 mod write;
 
@@ -128,6 +135,10 @@ pub use read::ReadReport;
 pub use read::StepRead;
 pub use read::read;
 pub use read::read_data;
+pub use threads::FoundThread;
+pub use threads::SIZE_ROUNDING;
+pub use threads::add_threads;
+pub use threads::holes_on_axis;
 pub use write::Missing;
 pub use write::ProductDefinition;
 pub use write::ProductUse;

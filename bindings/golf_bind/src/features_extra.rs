@@ -7,11 +7,15 @@ use golf_bind_macro::enumeration;
 
 use crate::api;
 
-/// A modelled thread, not a cosmetic thread designation.
+/// A thread found in a part: modelled in its faces, or a cosmetic thread the part records on a
+/// plain cylinder, read from its record.
 #[class(wraps = api::Thread, identity_copy)]
 impl Thread {
     fn is_current(&self, part: &api::Part) -> bool {
         self.source.current(part)
+    }
+    fn kind(&self) -> api::ThreadKind {
+        self.info.kind
     }
     fn axis(&self) -> api::Axis {
         self.info.axis
@@ -39,13 +43,13 @@ impl Thread {
     fn pitch_diameter(&self) -> Option<f64> {
         self.info.pitch_diameter
     }
-    /// Its side: "External" on a shaft, "Internal" in a hole.
-    fn side(&self) -> String {
-        format!("{:?}", self.info.side)
+    /// Outside a shaft or inside a hole.
+    fn side(&self) -> api::ThreadSide {
+        self.info.side
     }
-    /// Which way it turns: "Right" or "Left"; None for a thread of NURBS flanks.
-    fn hand(&self) -> Option<String> {
-        self.info.hand.map(|hand| format!("{hand:?}"))
+    /// Which way it turns; None for a thread of NURBS flanks that are not helicoids.
+    fn hand(&self) -> Option<api::ThreadHand> {
+        self.info.hand
     }
     fn pitch(&self) -> Option<f64> {
         self.info.pitch
@@ -65,10 +69,18 @@ impl Thread {
     fn length(&self) -> f64 {
         self.info.length
     }
-    /// The standard thread it is, such as "M6" or "1/2-14 NPT"; None where no listed thread
-    /// agrees with it.
+    /// The standard thread it is, such as "M6" or "1/2-14 NPT": for a modelled thread the listed
+    /// thread that agrees with it, with no class, or None; for a cosmetic thread the one it
+    /// records, with its class.
     fn designation(&self) -> Option<String> {
         self.info.designation.clone()
+    }
+    /// The part's record of a cosmetic thread, which `model_threads` and `bore_clearance` take;
+    /// None for a modelled thread.
+    fn cosmetic(&self) -> Option<api::CosmeticThread> {
+        self.info
+            .cosmetic
+            .and_then(|id| self.handles.threads.get(&id).copied())
     }
 }
 

@@ -19,6 +19,7 @@ use crate::ModellingFace;
 use crate::ModellingMark;
 use crate::ModellingSheet;
 use crate::ModellingSketch;
+use crate::ModellingThread;
 use crate::ModellingVertex;
 use crate::ModellingWireframe;
 use crate::Part;
@@ -42,6 +43,8 @@ pub struct EntitySet {
     pub vertices: ShapeList<ModellingVertex>,
     /// Marks.
     pub marks: Vec<ModellingMark>,
+    /// Threads the part records.
+    pub threads: Vec<ModellingThread>,
     /// Sketches.
     pub sketches: Vec<ModellingSketch>,
     /// Chains.
@@ -63,6 +66,7 @@ impl FromIterator<EntityHandle> for EntitySet {
                 EntityHandle::Edge(value) => edges.push(value),
                 EntityHandle::Vertex(value) => vertices.push(value),
                 EntityHandle::Mark(value) => set.marks.push(value),
+                EntityHandle::Thread(value) => set.threads.push(value),
                 EntityHandle::Sketch(value) => set.sketches.push(value),
                 EntityHandle::Chain(value) => set.chains.push(value),
             }
@@ -96,6 +100,9 @@ pub struct Changes {
     pub unresolved: EntitySet,
     /// Each affected input entity whose successors the edit established.
     pub continuations: Vec<Continuation>,
+    /// The edited part's threads the edit left out, as none of their faces are left on their
+    /// cylinders, in record order. They refer to the input revision.
+    pub dropped_threads: Vec<ModellingThread>,
 }
 
 /// A Boolean edit and its operand-derived geometry.
@@ -107,6 +114,9 @@ pub struct BooleanEdit {
     pub tool_faces: ShapeList<ModellingFace>,
     /// New edges where faces of different operands meet.
     pub intersection_edges: ShapeList<ModellingEdge>,
+    /// The threads the edit made to mate with a tool's threads, as a cut does with a tool that
+    /// records a thread, in the order it made them.
+    pub threads_made: Vec<ModellingThread>,
 }
 
 impl BooleanEdit {
@@ -135,10 +145,17 @@ impl BooleanEdit {
             .copied()
             .filter(|edge| intersections.contains(&edge.id()))
             .collect();
+        let threads_made = part
+            .operation_record()
+            .into_iter()
+            .flat_map(|report| &report.made_threads)
+            .filter_map(|&(key, _)| ModellingThread::new(part.part(), key).ok())
+            .collect();
         Self {
             changes,
             tool_faces,
             intersection_edges,
+            threads_made,
         }
     }
 }
@@ -243,6 +260,7 @@ impl EntityHandle {
             Self::Edge(value) => Self::Edge(value.historical()),
             Self::Vertex(value) => Self::Vertex(value.historical()),
             Self::Mark(value) => Self::Mark(value.historical()),
+            Self::Thread(value) => Self::Thread(value.historical()),
             Self::Sketch(value) => Self::Sketch(value.historical()),
             Self::Chain(value) => Self::Chain(value.historical()),
         }
@@ -278,7 +296,18 @@ impl Part {
                 .filter_map(|id| edit_handle(part, id).map(EntityHandle::historical))
                 .collect()
         };
+        let dropped_threads = report
+            .dropped_threads
+            .iter()
+            .filter(|thread| thread.part == report.input)
+            .filter_map(|thread| edit_handle(&before, thread.key))
+            .filter_map(|handle| match handle.historical() {
+                EntityHandle::Thread(thread) => Some(thread),
+                _ => None,
+            })
+            .collect();
         Ok(Changes {
+            dropped_threads,
             created: handles(self, changes.created),
             modified: handles(self, modified.into_iter().collect()),
             removed: handles(&before, changes.removed),

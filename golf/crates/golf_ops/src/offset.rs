@@ -982,6 +982,7 @@ fn shell_local(
         BooleanOp::Cut,
         crate::Mapping::new(),
         Some(&sources),
+        crate::boolean::ToolThreads::Plain,
     )?;
     validate(operation, Empty::Refused)
 }

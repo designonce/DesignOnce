@@ -1,8 +1,8 @@
 # Files from NIST
 
-Source of the data: the National Institute of Standards and Technology (NIST). Neither file is
-changed. Their use here does not imply a recommendation or endorsement by NIST. These files are not
-covered by this repository's MIT OR Apache-2.0 licence; the terms below apply.
+Source of the data: the National Institute of Standards and Technology (NIST). No file is changed.
+Their use here does not imply a recommendation or endorsement by NIST. These files are not covered
+by this repository's MIT OR Apache-2.0 licence; the terms below apply.
 
 ## `nut.x_t`
 
@@ -30,3 +30,23 @@ covered by this repository's MIT OR Apache-2.0 licence; the terms below apply.
   information and may be distributed or copied. Use of appropriate byline/photo/image credits is
   requested." The data package also says: "We would appreciate acknowledgment if any of the project
   results are used, however, the use of the NIST logo is not allowed."
+
+## `Gear_Plate2.SLDPRT`
+
+- Source: the NIST Robotic Grasping and Manipulation task board 1 CAD files,
+  <https://www.nist.gov/system/files/documents/2021/04/16/taskboard_1_cad.zip>, entry
+  `Gear_Plate2.SLDPRT` (SHA-256 `d070374a2418c49846c9bf200da65521b7b07fd7758358f1375e167f5ad10f2b`).
+- Author: NIST. SolidWorks 2016 wrote the file.
+- Licence: a work of NIST employees. NIST's terms (<https://www.nist.gov/open/license>): works of
+  NIST employees "generally are not subject to copyright protection within the United States". NIST
+  asks: "Please explicitly acknowledge the National Institute of Standards and Technology as the
+  source of the data."
+
+## `nist_ctc_05_asme1_rd_sw1802.SLDPRT`
+
+- Source: the NIST MBE PMI validation and conformance testing models,
+  <https://www.nist.gov/system/files/documents/noindex/2024/05/07/NIST-FTC-CTC-PMI-CAD-models.zip>,
+  file `nist_ctc_05_asme1_rd_sw1802.SLDPRT` (SHA-256
+  `f82fa0aad91639b54bdab058aecc3f9576d0ae4634356f16395d7d998e1dc772`).
+- Author: NIST. SolidWorks 2018 wrote the file.
+- Licence: a work of NIST employees, under the same NIST terms as `Gear_Plate2.SLDPRT` above.

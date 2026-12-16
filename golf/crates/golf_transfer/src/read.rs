@@ -34,6 +34,10 @@ pub struct IdMap {
     pub faces: HashMap<Id, Vec<b::FaceKey>>,
     /// The rebuilt marks of each file id.
     pub marks: HashMap<Id, Vec<g::MarkKey>>,
+    /// The rebuilt thread of each file id.
+    pub threads: HashMap<Id, g::ThreadKey>,
+    /// The rebuilt face note of each file id.
+    pub face_notes: HashMap<Id, g::FaceNoteKey>,
     /// The key of each profile given to [`Part::to_part_with_slots`], in order.
     pub profiles: Vec<g::ProfileKey>,
 }
@@ -265,6 +269,8 @@ impl Part {
             self.vertices.iter().map(|v| v.id).collect(),
             self.edges.iter().map(|e| e.id).collect(),
             self.faces.iter().map(|f| f.id).collect(),
+            self.threads.iter().map(|t| t.id).collect(),
+            self.face_notes.iter().map(|n| n.id).collect(),
         ] {
             if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
                 return Err(Error::Records(RecordError::RepeatedId));
@@ -367,6 +373,9 @@ impl Part {
             )?;
             shells.push(part.add_shell_contents(contents)?);
         }
+        if let Some(program) = &self.program {
+            part.set_program(program.clone())?;
+        }
         if let Some(name) = &self.name {
             part.set_name(name.clone())?;
         }
@@ -387,14 +396,14 @@ impl Part {
                 part.set_face_colour(key, f.colour.map(Colour::to_kernel).transpose()?)?;
                 Ok::<_, Error>(())
             })?;
+        let by_id = topology.faces.iter().zip(&faces).fold(
+            HashMap::<Id, Vec<_>>::new(),
+            |mut map, (f, &key)| {
+                map.entry(f.id).or_default().push(key);
+                map
+            },
+        );
         if !self.marks.is_empty() {
-            let by_id = topology.faces.iter().zip(&faces).fold(
-                HashMap::<Id, Vec<_>>::new(),
-                |mut map, (f, &key)| {
-                    map.entry(f.id).or_default().push(key);
-                    map
-                },
-            );
             self.marks.iter().try_for_each(|row| {
                 let id = get(&self.faces, at(row.face)?, Table::Faces)?.id;
                 let marks = row
@@ -419,6 +428,47 @@ impl Part {
                 Ok::<_, Error>(())
             })?;
         }
+        let threads = self
+            .threads
+            .iter()
+            .map(|thread| {
+                let mut faces = Vec::new();
+                for &face in &thread.faces {
+                    let id = get(&self.faces, at(face)?, Table::Faces)?.id;
+                    faces.extend(
+                        by_id
+                            .get(&id)
+                            .ok_or(Error::Records(RecordError::ThreadOutsideShells))?,
+                    );
+                }
+                Ok((
+                    thread.id,
+                    part.add_thread(thread.to_kernel()?, &faces, Vec::new())?,
+                ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let notes = self
+            .face_notes
+            .iter()
+            .map(|note| {
+                let mut faces = Vec::new();
+                for &face in &note.faces {
+                    let id = get(&self.faces, at(face)?, Table::Faces)?.id;
+                    faces.extend(
+                        by_id
+                            .get(&id)
+                            .ok_or(Error::Records(RecordError::FaceNoteOutsideShells))?,
+                    );
+                }
+                if faces.is_empty() {
+                    return Err(Error::Records(RecordError::FaceNoteOutsideShells));
+                }
+                Ok((
+                    note.id,
+                    part.add_face_note(note.to_kernel(), &faces, Vec::new())?,
+                ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         let result = part.materialize()?;
         let mut shells = shells.into_iter();
         let bodies = ownership.bodies.iter().map(|body| {
@@ -529,6 +579,22 @@ impl Part {
         }
         for (f, key) in topology.faces.iter().zip(faces) {
             map.faces.entry(f.id).or_default().push(result.face(key)?);
+        }
+        for (id, index) in threads {
+            let key = result
+                .threads()
+                .get(index)
+                .copied()
+                .ok_or(Error::Records(RecordError::ThreadOutsideShells))?;
+            map.threads.insert(id, key);
+        }
+        let made = result.face_notes().collect::<Vec<_>>();
+        for (id, index) in notes {
+            let key = made
+                .get(index)
+                .copied()
+                .ok_or(Error::Records(RecordError::FaceNoteOutsideShells))?;
+            map.face_notes.insert(id, key);
         }
         let marked = operation.part()?;
         for row in &self.marks {

@@ -12,6 +12,9 @@ use golf_bind_macro::enumeration;
 
 use crate::api;
 
+/// The faces `thread` and `cut_thread` take, which the bindings also give as a found `Hole`.
+type ThreadFaces = Vec<api::Face>;
+
 /// Curve-to-curve matching where `match_curves`, and matching by length otherwise.
 fn loft_matching(match_curves: bool) -> api::LoftMatching {
     match match_curves {
@@ -129,6 +132,8 @@ impl JsPart {
                 js_sys::Reflect::set(&row, &"part".into(), &local.snapshot().into())?;
             }
             let placement = source.owner_placement(owner).map_err(failed)?;
+            let threads = display_threads(source, owner, placement.rigid())?;
+            js_sys::Reflect::set(&row, &"threads".into(), &threads)?;
             let pose: crate::placement::JsLocation = api::Location::from_pose(*placement.raw())
                 .map_err(crate::__js::error)?
                 .into();
@@ -203,6 +208,59 @@ fn display_owner(part: &api::Part, key: golf::part::Owner) -> api::Result<wasm_b
         golf::part::Owner::Sheet(key) => JsSheet::from(part.sheet(&key.into())?).into(),
         golf::part::Owner::Wireframe(key) => JsWireframe::from(part.wireframe(&key.into())?).into(),
     })
+}
+
+/// The threads on `owner`'s faces as Cinema's transfer reader takes them, in the owner's frame:
+/// `placement` takes it to the part's.
+#[cfg(feature = "js")]
+fn display_threads(
+    source: &golf::part::Part,
+    owner: golf::part::Owner,
+    placement: golf::spaces::Rigid<golf::geometry::Isometry<3>>,
+) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+    use golf::transfer::Reference;
+    use golf::transfer::geometry::Transform;
+    use wasm_bindgen::JsValue;
+    fn failed(e: impl std::fmt::Display) -> JsValue {
+        JsValue::from_str(&e.to_string())
+    }
+    let faces = source.owner_members(owner).map_err(failed)?.faces;
+    let to_owner = placement.inverse().map_err(failed)?;
+    let rows = source
+        .threads()
+        .filter(|(_, thread)| {
+            !thread.faces.is_empty() && thread.faces.iter().all(|face| faces.contains(face))
+        })
+        .map(|(key, thread)| {
+            let row = golf::transfer::Thread::from_kernel(source, key, |face| {
+                Ok(Reference::Id { id: face.into() })
+            })
+            .map_err(failed)?;
+            Ok(serde_json::json!({
+                "id": row.id,
+                "faces": row
+                    .faces
+                    .iter()
+                    .map(|face| match face {
+                        Reference::Id { id } => serde_json::json!({ "id": id }),
+                        Reference::Index(index) => serde_json::json!(index),
+                    })
+                    .collect::<Vec<_>>(),
+                "designation": row.designation,
+                "side": row.side,
+                "hand": row.hand,
+                "starts": row.starts,
+                "pitch": row.pitch,
+                "frame": Transform::from_kernel(to_owner.compose(thread.frame).map_err(failed)?),
+                "radius": row.radius,
+                "phase": row.phase,
+                "extent": row.extent,
+                "major": row.major,
+                "minor": row.minor,
+            }))
+        })
+        .collect::<Result<Vec<_>, JsValue>>()?;
+    js_sys::JSON::parse(&serde_json::Value::Array(rows).to_string())
 }
 
 #[cfg(feature = "js")]
@@ -414,6 +472,11 @@ impl Part {
 
     fn name(&self) -> Option<String> {
         self.name().map(str::to_owned)
+    }
+
+    /// Where the part was read from: its name and the program that wrote its file.
+    fn source(&self) -> api::PartSource {
+        self.source()
     }
 
     /// Shortens the record of what each entity identity became, so that resolving a handle reads
@@ -1218,40 +1281,69 @@ impl Part {
         self.hole(&locations, radius, depth)
     }
 
-    /// Cuts the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, into the cylinder
-    /// the faces make: outside a shaft or inside a hole, as the faces' material is. The faces'
-    /// diameter must be the thread's. `length` is how far it goes, by default to the other end;
-    /// `start_end` and `far_end` how it ends, by default on through a chamfer or a fillet into
-    /// the air at an open end, and `ThreadEnd.RunOut` elsewhere; `through` a point the middle of
-    /// a ridge passes through; `start` an edge round the end of the cylinder the thread starts
-    /// from, by default its lowest end along its axis. A taper thread raises
-    /// `UnsupportedError`; a groove that cuts through a wall is refused and the part is unchanged.
+    /// Records the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, on the cylinder
+    /// the faces make, outside a shaft or inside a hole, as the faces' material is, and returns
+    /// it. `faces` may be a `Hole` that `features()` found, which threads its narrowest cylinder
+    /// step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
+    /// must be the thread's. `length` is how far it goes, by default to the other end;
+    /// `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
+    /// into the air at an open end, and `ThreadEnd.RunOut` elsewhere, with `ThreadEnd.Chamfer`
+    /// cutting its chamfer now; `through` a point the middle of a ridge passes through; `start` an
+    /// edge round the end of the cylinder the thread starts from, by default its lowest end along
+    /// its axis. A taper thread raises `UnsupportedError`; a custom groove raises
+    /// `InvalidArgumentError`: cut it with `cut_thread`.
     #[bind(edit)]
     #[allow(clippy::too_many_arguments)]
     fn thread(
         &mut self,
-        faces: Vec<api::Face>,
+        faces: ThreadFaces,
         spec: ThreadSpec,
         length: Option<f64>,
-        start_end: Option<api::ThreadEnd>,
-        far_end: Option<api::ThreadEnd>,
+        start_finish: Option<api::ThreadEnd>,
+        far_finish: Option<api::ThreadEnd>,
         through: Option<Point3>,
-        // Last: JavaScript takes no other argument after an optional class.
         start: Option<&api::Edge>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::CosmeticThread> {
         let options = api::ThreadOptions {
             start: start.copied(),
             length,
-            ends: [start_end, far_end],
+            ends: [start_finish, far_finish],
             through,
         };
         self.thread_with(&faces, spec, &options)
     }
 
+    /// Cuts the groove of `spec`, a custom groove from `ThreadSpec.custom`, into the cylinder the
+    /// faces make, with the options `thread` takes. A standard thread raises
+    /// `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
+    /// that cuts through a wall is refused and the part is unchanged.
+    #[bind(edit)]
+    #[allow(clippy::too_many_arguments)]
+    fn cut_thread(
+        &mut self,
+        faces: ThreadFaces,
+        spec: ThreadSpec,
+        length: Option<f64>,
+        start_finish: Option<api::ThreadEnd>,
+        far_finish: Option<api::ThreadEnd>,
+        through: Option<Point3>,
+        start: Option<&api::Edge>,
+    ) -> api::Result<api::Changes> {
+        let options = api::ThreadOptions {
+            start: start.copied(),
+            length,
+            ends: [start_finish, far_finish],
+            through,
+        };
+        self.cut_thread(&faces, spec, &options)
+    }
+
     /// A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
-    /// through the part, threaded from the location for `thread_depth` or all of it. The middle of
-    /// the groove crosses the location's xy plane along its +x, where `threaded_rod` puts the
-    /// middle of its ridge.
+    /// through the part, with the thread recorded from the location for `thread_depth` or all of
+    /// it; returns the threads in location order. `entry` is how the thread ends at the
+    /// location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
+    /// crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
+    /// ridge.
     #[bind(edit)]
     fn tapped_hole(
         &mut self,
@@ -1259,18 +1351,78 @@ impl Part {
         spec: ThreadSpec,
         depth: Option<f64>,
         thread_depth: Option<f64>,
-    ) -> api::Result<()> {
-        self.tapped_hole(&locations, spec, depth, thread_depth)
+        entry: Option<api::ThreadEnd>,
+    ) -> api::Result<Vec<api::CosmeticThread>> {
+        self.tapped_hole(&locations, spec, depth, thread_depth, entry)
     }
 
-    /// A rod of the thread's major diameter, threaded all along: along z, its middle at the origin
-    /// as `cylinder` places it, the middle of a ridge crossing the xy plane along +x.
+    /// A rod of the thread's major diameter with the thread recorded all along: along z, its
+    /// middle at the origin as `cylinder` places it, the middle of a ridge crossing the xy plane
+    /// along +x. `ends` is how the thread ends at both ends: `ThreadEnd.Chamfer` chamfers them
+    /// now. `threads()` gives the recorded thread.
     fn threaded_rod(
         spec: ThreadSpec,
         length: f64,
         at: Option<&api::Location>,
+        ends: Option<api::ThreadEnd>,
     ) -> api::Result<api::Part> {
-        api::Part::threaded_rod(spec, length, at)
+        api::Part::threaded_rod(spec, length, at, ends)
+    }
+
+    /// Opens each of `threads`, internal threads of this part, to a clearance hole for its bolt,
+    /// in one edit: every cylinder on its axis narrower than the hole, from end to end of the run
+    /// of such cylinders, is bored out, and the thread's record is removed and listed in
+    /// `Changes.dropped_threads()`. The hole is the standard's for `fit` (ISO 273 for metric
+    /// threads, or JIS B 1001 class 4 for `ExtraCoarse`; ASME B18.2.8 for unified ones), or
+    /// `diameter` where given, which must be larger than the thread's major diameter and is for
+    /// threads of one size. External threads raise `InvalidArgumentError`, as do sizes the
+    /// standard does not list.
+    #[bind(edit)]
+    fn bore_clearance(
+        &mut self,
+        threads: Vec<api::CosmeticThread>,
+        #[bind(default = api::ClearanceFit::Medium)] fit: api::ClearanceFit,
+        diameter: Option<f64>,
+    ) -> api::Result<api::Changes> {
+        let size = match diameter {
+            Some(diameter) => api::ClearanceSize::Diameter(diameter),
+            None => api::ClearanceSize::Fit(fit),
+        };
+        self.bore_clearance(&threads, size)
+    }
+
+    /// The threads the part records on plain cylinders, in record order.
+    fn threads(&self) -> Vec<api::CosmeticThread> {
+        self.threads()
+    }
+
+    /// The plain cylinders that may be threads, the strongest guess first: most programs write a
+    /// thread to a STEP file as a plain cylinder at its minor diameter, tap drill or major
+    /// diameter. Each has guesses at its thread with the reasons for each, from its size, the
+    /// shapes at its ends, and the callouts, names, colours and program the file gave. Cylinders
+    /// with a thread, recorded or modelled, are left out. Accept a `Strong` guess with
+    /// `thread(t.faces(), g.spec())` without asking; check `Likely` and `Possible` guesses against
+    /// design documents or the user first. An accepted thread is not listed again.
+    fn possible_threads(&self) -> api::Result<Vec<api::PossibleThread>> {
+        self.possible_threads()
+    }
+
+    /// Cuts the grooves of `threads`, or of every recorded thread where None or empty, and
+    /// removes their records, in one edit: each on the cylinder as it is now, ending as it was
+    /// recorded. A groove that cuts through a wall raises `InvalidArgumentError`
+    /// naming its thread, and the part is unchanged.
+    #[bind(edit)]
+    fn model_threads(
+        &mut self,
+        threads: Option<Vec<api::CosmeticThread>>,
+    ) -> api::Result<api::Changes> {
+        self.model_threads(&threads.unwrap_or_default())
+    }
+
+    /// A copy of the part with every recorded thread's groove cut, as `model_threads` cuts them.
+    /// The part keeps the copy, so asking again cuts nothing.
+    fn with_threads_modelled(&self) -> api::Result<api::Part> {
+        self.with_threads_modelled()
     }
 
     /// A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
@@ -1301,7 +1453,8 @@ impl Part {
     }
 
     /// Triangles within `chord` of the faces, each side turning by at most `angle` degrees. A face
-    /// that cannot be meshed has no triangles, and `issues` lists it.
+    /// that cannot be meshed has no triangles, and `issues` lists it. Recorded threads are not in
+    /// the mesh: their cylinders are plain; mesh `with_threads_modelled()` for the grooves.
     fn mesh(&self, chord: f64, angle: f64) -> api::Result<api::Mesh> {
         self.mesh(chord, angle)
     }
@@ -1336,9 +1489,12 @@ impl Part {
 
     #[bind(repr)]
     fn repr(&self) -> String {
+        let name = self
+            .name()
+            .map(|name| format!("name={name:?}, "))
+            .unwrap_or_default();
         format!(
-            "Part(name={:?}, faces={}, edges={})",
-            self.name(),
+            "Part({name}faces={}, edges={})",
             self.faces().len(),
             self.edges().len()
         )

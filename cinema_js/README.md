@@ -10,7 +10,7 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 
 `createViewer(element, options)` gives a viewer of golf models in a web page. It can:
 
-- load transfer files (`.golf-transfer`, version 20 only; re-export older files with the current
+- load transfer files (`.golf-transfer`, version 21 only; re-export older files with the current
   Golf) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
   instance of its own; by default the kernel reads them in the background, and requests wait for
   that read. Set `preloadKernel: false` to defer it until the first kernel request.
@@ -589,6 +589,7 @@ Open `/system.html` with the example server for the turntable arm of
 | `oss//cinema_js:browser_report`            | report walkthrough                                            |
 | `oss//cinema_js:browser_edges_styles`      | CAD edges and styles in Chromium                              |
 | `oss//cinema_js:browser_contours`          | styled surface contours in Chromium                           |
+| `oss//cinema_js:browser_context_loss`      | a lost WebGL context: changes, then the same picture          |
 | `oss//cinema_js:browser_cube_capture`      | the view cube and capture in Chromium                         |
 | `oss//cinema_js:browser_grid`              | the ground grid in both projections and up axes               |
 | `oss//cinema_js:browser_perspective`       | off-centre photo-size capture and face picking                |

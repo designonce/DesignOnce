@@ -39,6 +39,19 @@
   annulus with a face colour and a body colour, and, for the precedence of SolidWorks appearances,
   on the same annulus with `FACE_ID_2001` and `ATOM_ID_2001` attributes (unit tests in
   `convert/colour.rs`).
+- The threads of SolidWorks tapped holes read back with golf as one internal thread per bore, with
+  the Hole Wizard's designation and depth (through for a hole through the part), and with no face
+  note: tested on `Gear_Plate2.SLDPRT` (M6x1.0 through 5 mm, four bores) and
+  `nist_ctc_05_asme1_rd_sw1802.SLDPRT` (3/8-16 UNC 1 in deep four times, 1/2-13 UNC 0.75 in deep
+  three times) in golf_xt_io's contract tests. A hole with no bore reads as a `ThreadNotPlaced`
+  warning, and a designation golf cannot read as a warning and the callout as a face note on its
+  bores (unit tests in `convert/threads.rs`).
+- A SolidWorks cosmetic thread outside the holes reads back with golf on the coaxial cylinder faces
+  of its radius and side, as an external thread on a shaft: tested with `CHC.SLDPRT`'s thread named
+  M3 on its 3 mm shank. A thread of the other side, off the axis by 1 mm or of a radius 1 mm larger
+  is not placed and reads as a `ThreadNotPlaced` warning. One whose spec does not fit its cylinder,
+  M6x1 on the 16 in boss of `nist_ctc_05_asme1_rd_sw1802.SLDPRT`, reads as a `ThreadMisfit` warning
+  and its callout as a face note (unit tests in `convert/threads.rs`).
 - `convert_bytes` returns `ConvertError::NoBody` or `ConvertError::NoPart` when the file holds no
   body or no part, and converts a stream whose node data breaks as far as it reads.
 - `convert_path` and `xt-to-step` accept SolidWorks assemblies. `convert_bytes` asks for a path when

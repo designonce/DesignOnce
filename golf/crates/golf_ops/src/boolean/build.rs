@@ -36,6 +36,7 @@ use super::tolerances::Own;
 use super::tolerances::Tolerances;
 use crate::OpError;
 use crate::curves::Uncertainty;
+use crate::curves::pcurve_covers_edge;
 use crate::curves::pcurve_over;
 
 type EdgeKey = BatchRef<golf_core::part::Edge>;
@@ -996,26 +997,6 @@ impl Builder<'_, '_, '_> {
     }
 }
 
-/// Whether `pcurve` is valid over `range` of `curve`: either `range` lies within its stored
-/// domain, or both `pcurve` and `curve` share a full period over which `pcurve` was validated.
-fn pcurve_covers_edge(
-    pcurve: &golf_core::geometry::Pcurve,
-    curve: golf_core::geometry::SpaceCurveRef<'_>,
-    range: (Umm, Umm),
-) -> bool {
-    if pcurve.within_domain(range) {
-        return true;
-    }
-    let (Umm(dom_lo), Umm(dom_hi)) = pcurve.domain();
-    matches!(
-        (pcurve.curve().period(), curve.period()),
-        (Some(pp), Some(cp))
-            if pp == cp
-                && golf_spaces::rounding::is_whole_period(dom_lo, dom_hi, pp)
-                && pcurve.defined_over(range)
-    )
-}
-
 /// Parameter `t` of an edge found some other way, as the stop of `stops` nearest it whose point is
 /// within `reach` of its own: the merging distance, and the distance points joined at the stop
 /// were apart, as a point joined there may be that far from the stop's point. `t` where none is.
@@ -1195,57 +1176,5 @@ mod tests {
             );
             assert!(!both.contains(independent.borrowed()));
         }
-    }
-
-    #[test]
-    fn pcurve_covers_edge_distinguishes_partial_and_full_period_periodic_fits() {
-        let circle = golf_core::geometry::SpaceCurve::free(
-            golf_core::geometry::Curve::Circle(
-                golf_core::geometry::Circle::full(1.).expect("radius 1"),
-            ),
-            golf_spaces::Rigid::IDENTITY,
-        );
-        let period = circle.period().expect("periodic");
-        // A partial periodic arc fitted only over [0, 1] does not cover [0, 3].
-        let partial = golf_core::geometry::Pcurve::new(
-            golf_core::geometry::Curve::Circle(
-                golf_core::geometry::Circle::new(1., 1.).expect("arc 1"),
-            ),
-            golf_spaces::Rigid::IDENTITY,
-        );
-        assert!(pcurve_covers_edge(
-            &partial,
-            circle.borrowed(),
-            (Umm(0.), Umm(1.))
-        ));
-        assert!(!pcurve_covers_edge(
-            &partial,
-            circle.borrowed(),
-            (Umm(0.), Umm(3.))
-        ));
-        // A full-period circle pcurve with matching period covers a wrapped range.
-        let full = golf_core::geometry::Pcurve::new(
-            golf_core::geometry::Curve::Circle(
-                golf_core::geometry::Circle::full(1.).expect("full circle"),
-            ),
-            golf_spaces::Rigid::IDENTITY,
-        );
-        assert!(pcurve_covers_edge(
-            &full,
-            circle.borrowed(),
-            (Umm(period - 1.), Umm(period + 1.))
-        ));
-        // Close-but-unequal periods are rejected on distant laps to prevent phase drift.
-        let slightly_different = golf_core::geometry::Pcurve::new(
-            golf_core::geometry::Curve::Circle(
-                golf_core::geometry::Circle::full(1. + 1e-13).expect("slightly larger radius"),
-            ),
-            golf_spaces::Rigid::IDENTITY,
-        );
-        assert!(!pcurve_covers_edge(
-            &slightly_different,
-            circle.borrowed(),
-            (Umm(1e9), Umm(1e9 + 1.))
-        ));
     }
 }

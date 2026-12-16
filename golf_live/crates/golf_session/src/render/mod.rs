@@ -124,12 +124,33 @@ pub struct ScenePart {
     pub mesh: Mesh,
     /// Each edge as points along it.
     pub edges: Vec<(EntityId, Vec<Point3>)>,
+    /// The threads the part records and does not model, drawn on their faces.
+    pub threads: Vec<SceneThread>,
     pub markers: Vec<(EntityId, Point3)>,
     pub colour: Colour,
     pub face_colours: BTreeMap<EntityId, Colour>,
     pub style: Style,
     /// Faces and edges drawn in the highlight colour.
     pub highlighted: Vec<EntityId>,
+}
+
+/// A thread a part records on faces and does not model, in the scene's frame, drawn on the faces
+/// as if they had its ridges, their flanks lit along its helix (`golf_render::ThreadShade`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneThread {
+    pub faces: Vec<EntityId>,
+    /// A point on the axis, the axis the way the thread runs, and the unit direction square to it
+    /// where the middle of a ridge (on a shaft) or of a groove (in a hole) crosses `phase`.
+    pub origin: Point3,
+    pub axis: Vector3,
+    pub x: Vector3,
+    pub pitch: f64,
+    pub starts: u32,
+    pub left_hand: bool,
+    pub phase: f64,
+    /// Where the thread starts and stops along the axis from `origin`.
+    pub extent: [f64; 2],
+    pub external: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +357,26 @@ pub fn to_screenshot(scene: &Scene) -> golf_render::Scene {
                 },
                 highlighted_faces,
                 highlighted_edges,
+                threads: part
+                    .threads
+                    .iter()
+                    .map(|thread| golf_render::ThreadShade {
+                        faces: (0..)
+                            .zip(&face_ids)
+                            .filter(|(_, id)| thread.faces.contains(id))
+                            .map(|(i, _)| i)
+                            .collect(),
+                        origin: thread.origin,
+                        axis: thread.axis,
+                        x: thread.x,
+                        pitch: thread.pitch,
+                        starts: thread.starts,
+                        left_hand: thread.left_hand,
+                        phase: thread.phase,
+                        extent: thread.extent,
+                        external: thread.external,
+                    })
+                    .collect(),
             }
         })
         .collect();

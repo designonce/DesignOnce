@@ -56,6 +56,7 @@ pub use run::ShowStyle;
 pub use run::Shown;
 pub use run::ShownClash;
 pub use run::ShownDiff;
+pub use run::ShownThreadFit;
 pub use section::Section;
 pub use section::SectionError;
 pub use session::EXTRAS_TRANSFER;
@@ -69,3 +70,5 @@ pub use session::Reply;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::SceneError;
 pub use session::Session;
+pub use session::TransferThreads;
+pub use session::export_threads;

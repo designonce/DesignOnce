@@ -373,7 +373,8 @@ parameter-space values and refreshes their boundary bindings.
 
 - `Curve::recognised(nurbs, tolerance)` and `Surface::recognised` take a NURBS as a simpler kind
   within a tenth of the tolerance, with the furthest it was found from it at samples, as an
-  estimated error.
+  estimated error. `Sinusoid::nearest_helix(nurbs)` is the circular helix `Curve::recognised` tries,
+  unchecked.
 
 - `Curve::chord_leaves(range, limits)` cuts a curve into leaves, in order along it and in its own
   frame: parts close enough to straight to stand for by their chords. Over a leaf, and over a part

@@ -455,6 +455,20 @@ pub struct Export {
     #[serde(default)]
     pub parts: Option<Vec<String>>,
     pub format: Format,
+    /// How the files give the threads parts record: in STEP a note by default, in STL and GLB
+    /// plain cylinders by default. A transfer file keeps each thread's record and takes neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<ThreadOutput>,
+}
+
+/// How an export gives the threads parts record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadOutput {
+    /// The cylinders stay plain; STEP notes each thread on its faces.
+    Cosmetic,
+    /// Each groove is cut into the part.
+    Modelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -315,7 +315,7 @@ fn same_parameters(
 ///
 /// [`OpError::Operation`] when a record of the operation's part cannot be read or its marks cannot
 /// be set. Other errors when a mark cannot be clipped to its face.
-pub fn settle_marks(operation: &mut Operation, sources: &[&Part]) -> Result<(), OpError> {
+pub(crate) fn settle_marks(operation: &mut Operation, sources: &[&Part]) -> Result<(), OpError> {
     if operation.part()?.marks().next().is_none()
         && sources.iter().all(|s| s.marks().next().is_none())
     {

@@ -12,20 +12,20 @@ writes both bindings from the descriptions:
 The Python and JavaScript wrappers of a class `X` are separate types, `PyX` and `JsX`, so a build
 with both features on compiles too, as `cargo build --workspace` builds it.
 
-| File                         | What                                                                                                           |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `src/placement.rs`           | `Location`, `Axis`, `Plane`, `Align`                                                                           |
-| `src/sketch.rs`              | `SketchCurve`, the `Sketch` and `Chain` handles a part keeps, `Extruded`, `ChainOffset`                        |
-| `src/path.rs`                | `Path`, `PathSplineBuilder`, `EndCondition`, `Spacing`, `Knots`                                                |
-| `src/part.rs`                | `Part`, `Keep`, `Tolerance`                                                                                    |
-| `src/topology.rs`            | `Body`, `Sheet`, `Wireframe`, `Face`, `Edge`, `Vertex`, `Filter`, `SortBy`, the kinds and the three selections |
-| `src/results.rs`             | `BoundingBox`, `Distance`, `Issue`, `Record`, `RecordSource`, `Mesh`, `StepImport`                             |
-| `src/features.rs`            | Holes, walls and steps for scripts and section views                                                           |
-| `src/features_extra.rs`      | Threads, pockets and preparation diagnostics                                                                   |
-| `src/threads.rs`             | `ThreadSpec`, `ThreadEnd`, `ThreadSide`, `ThreadHand`, `ThreadSeries`: the threads `Part.thread` cuts          |
-| `src/files.rs`               | Shared STL functions and the JavaScript Group and STEP interface                                               |
-| `src/__py/assembly.rs`       | Python assemblies, placements, STEP and transfer I/O                                                           |
-| `src/__py.rs`, `src/__js.rs` | What the generated wrappers call: errors, points, colours, ids, list traits                                    |
+| File                         | What                                                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/placement.rs`           | `Location`, `Axis`, `Plane`, `Align`                                                                                                  |
+| `src/sketch.rs`              | `SketchCurve`, the `Sketch` and `Chain` handles a part keeps, `Extruded`, `ChainOffset`                                               |
+| `src/path.rs`                | `Path`, `PathSplineBuilder`, `EndCondition`, `Spacing`, `Knots`                                                                       |
+| `src/part.rs`                | `Part`, `Keep`, `Tolerance`                                                                                                           |
+| `src/topology.rs`            | `Body`, `Sheet`, `Wireframe`, `Face`, `Edge`, `Vertex`, `Filter`, `SortBy`, the kinds and the three selections                        |
+| `src/results.rs`             | `BoundingBox`, `Distance`, `Issue`, `Record`, `RecordSource`, `Mesh`, `StepImport`                                                    |
+| `src/features.rs`            | Holes, walls and steps for scripts and section views                                                                                  |
+| `src/features_extra.rs`      | Threads, pockets and preparation diagnostics                                                                                          |
+| `src/threads.rs`             | `ThreadSpec`, `ThreadEnd`, `ThreadSide`, `ThreadHand`, `ThreadSeries`, `CosmeticThread`, `ThreadOutput`, `ThreadKind`, `ClearanceFit` |
+| `src/files.rs`               | Shared STL functions and the JavaScript Group and STEP interface                                                                      |
+| `src/__py/assembly.rs`       | Python assemblies, placements, STEP and transfer I/O                                                                                  |
+| `src/__py.rs`, `src/__js.rs` | What the generated wrappers call: errors, points, colours, ids, list traits, and the faces or `Hole` that `thread` takes              |
 
 Python placements retain their target definitions. File-ID lookups follow the current placement
 indices. Removing an imported part and placing it elsewhere preserves its file IDs. A new part or
@@ -70,9 +70,9 @@ A hole's axis points into it from its entry, its depth excludes a cone tip, and 
 the entry, including counterbores and countersinks. Optional step fields are absent when
 inapplicable. Every step's `start()` is measured from the entry along the axis, and `length()`
 includes the extent of cone tips and countersinks. An undercut's length equals its depth.
-`tip_angle()` and `half_angle()` are in radians. Threads are modelled geometry, not cosmetic
-designations; pockets expose region faces, floors and an upward direction. Thin-wall nearest points
-correspond to their two faces.
+`tip_angle()` and `half_angle()` are in radians. A thread's `kind()` says whether it is modelled in
+the faces or a cosmetic thread the part records; pockets expose region faces, floors and an upward
+direction. Thin-wall nearest points correspond to their two faces.
 
 Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
 both of one thread. The nearest-point search stops after at most 200 steps; a found distance can be

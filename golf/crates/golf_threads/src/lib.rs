@@ -9,7 +9,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! `"Rc1/2"`, `"1/2-14 NPT"` or `"Tr20x8P4-LH"`, and refuses a size its standard does not list.
 //! A [`Spec`] is a listed thread, or the ISO metric form at any size ([`Spec::iso_form`]). It gives
 //! the thread's [`Form`], pitch, lead and hand, the [`Diameters`] of each [`Side`], the
-//! [`Limits`] its class allows, and the [`Taper`] of a taper pipe thread.
+//! [`Limits`] its class allows, and the [`Taper`] of a taper pipe thread. It also gives the plain
+//! holes that go with a thread: its [tap drill](Spec::tap_drill) and the
+//! [clearance hole](Spec::clearance_hole) of a metric or unified bolt of its size.
 //!
 //! The series, each by its own spelling:
 //!
@@ -46,6 +48,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 mod designation;
 mod error;
+mod holes;
 mod inch;
 mod metric;
 mod number;
@@ -57,6 +60,8 @@ mod unified;
 pub use designation::Designation;
 pub use error::ThreadError;
 pub use spec::Spec;
+pub use spec::SpecRecord;
+pub use spec::ThreadRecord;
 
 /// The family of standard threads a designation belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +101,31 @@ pub enum Side {
     External,
     /// The thread inside a hole: a nut's or a tapped hole's.
     Internal,
+}
+
+impl Side {
+    /// The side a thread that mates with one on this side is on.
+    pub fn other(self) -> Self {
+        match self {
+            Side::External => Side::Internal,
+            Side::Internal => Side::External,
+        }
+    }
+}
+
+/// How closely a clearance hole fits its bolt. The thread gives the standard: ISO 273's fine,
+/// medium and coarse holes for a metric bolt, ASME B18.2.8's close, normal and loose holes for a
+/// unified bolt. JIS B 1001's classes 1, 2 and 3 are ISO 273's fine, medium and coarse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(missing_docs)]
+pub enum ClearanceFit {
+    Fine,
+    #[default]
+    Medium,
+    Coarse,
+    /// JIS B 1001's class 4, which it applies mainly to cast-in holes, for metric bolts from M4
+    /// to M39. ISO 273 and ASME B18.2.8 have no such hole.
+    ExtraCoarse,
 }
 
 /// Which way a thread turns as it advances.
@@ -177,6 +207,24 @@ impl Bounds {
     pub fn contains(&self, diameter: f64) -> bool {
         self.min.is_none_or(|min| diameter >= min) && self.max.is_none_or(|max| diameter <= max)
     }
+}
+
+/// The fewest decimals of a millimetre CAD programs print a diameter to: a hundredth.
+const PRINTED_DECIMALS: usize = 2;
+
+/// How far a cylinder's diameter, in millimetres, may be outside a thread's limits and still take
+/// it: `tolerance`, the largest tolerance of its faces or the precision its file states, and half
+/// the last digit of the diameter as a file printed it. The printed text is the shortest that reads
+/// back as the diameter, with at least two decimals: a hole of 4.917 for M6, whose basic minor
+/// diameter is 4.917468, is within 0.0005; one of 4.92 would have 0.005.
+pub fn diameter_allowance(diameter: f64, tolerance: f64) -> f64 {
+    let text = diameter.abs().to_string();
+    let decimals = text
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+        .max(PRINTED_DECIMALS);
+    let printed = 0.5 * 10_f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+    tolerance + printed.max(golf_spaces::rounding::of(diameter.abs()))
 }
 
 /// The limits of size a thread's class allows on one side, in millimetres.

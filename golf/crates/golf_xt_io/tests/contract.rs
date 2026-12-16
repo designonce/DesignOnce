@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 
 use golf_core::part::ShellKind;
 use golf_test_data::TestData;
+use golf_threads::Side;
 use golf_xt_io::ReadError;
 use golf_xt_io::ReadOptions;
 use golf_xt_io::read;
@@ -161,4 +162,109 @@ fn a_missing_surface_makes_the_conversion_incomplete() {
         BTreeMap::from([(BodySkip::NoFace, 1)])
     );
     assert_eq!(imported.step.assembly.parts().count(), 0);
+}
+
+/// How far a thread's length may be from the hole's, in millimetres: the bore's extent is
+/// measured from its geometry.
+const THREAD_LENGTH: f64 = 1e-9;
+
+/// A thread as its callout, side, length in millimetres and face count.
+type Thread = (String, Side, f64, usize);
+
+/// Each thread of the file's parts, sorted by callout then length; with the read's warnings and
+/// the parts' face notes.
+fn threads(file: TestData) -> (Vec<Thread>, Vec<String>, Vec<String>) {
+    let imported = read(&file.bytes(), &ReadOptions::default()).expect("the file reads");
+    let parts = imported
+        .step
+        .assembly
+        .parts()
+        .map(|(_, part)| part)
+        .collect::<Vec<_>>();
+    let mut found = parts
+        .iter()
+        .flat_map(|part| part.threads())
+        .map(|(_, thread)| {
+            (
+                thread.spec.callout(),
+                thread.side,
+                thread.band[1].at() - thread.band[0].at(),
+                thread.faces.len(),
+            )
+        })
+        .collect::<Vec<_>>();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
+    let warnings = imported
+        .step
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let notes = parts
+        .iter()
+        .flat_map(|part| part.face_notes())
+        .map(|(_, note)| note.text.clone())
+        .collect();
+    (found, warnings, notes)
+}
+
+/// Asserts that `found` is `count` threads of each callout, internal, `length` long and on one
+/// face, in the order given.
+fn assert_threads(found: &[Thread], expected: &[(&str, usize, f64)]) {
+    let expected = expected
+        .iter()
+        .flat_map(|&(callout, count, length)| std::iter::repeat_n((callout, length), count))
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for ((callout, side, length, faces), (want, want_length)) in found.iter().zip(expected) {
+        assert_eq!((callout.as_str(), *side, *faces), (want, Side::Internal, 1));
+        assert!(
+            (length - want_length).abs() <= THREAD_LENGTH,
+            "{callout}: {length} mm, expected {want_length} mm"
+        );
+    }
+}
+
+#[test]
+fn a_solidworks_tapped_hole_through_the_plate_threads_each_bore_through() {
+    let (found, warnings, notes) = threads(golf_test_data::GEAR_PLATE2_SLDPRT);
+    // M6x1.0 through a 5 mm plate, four times.
+    assert_threads(&found, &[("M6", 4, 5.0)]);
+    assert_eq!(warnings, Vec::<String>::new());
+    // A callout read as a thread leaves no note.
+    assert_eq!(notes, Vec::<String>::new());
+}
+
+#[test]
+fn solidworks_blind_tapped_holes_thread_each_bore_as_deep_as_the_hole_wizard_says() {
+    let (found, warnings, notes) = threads(golf_test_data::NIST_CTC_05_ASME1_RD_SW1802_SLDPRT);
+    // 1/2-13 UNC 0.75 in deep three times, 3/8-16 UNC 1 in deep four times.
+    assert_threads(&found, &[("1/2-13 UNC", 3, 19.05), ("3/8-16 UNC", 4, 25.4)]);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(notes, Vec::<String>::new());
+}
+
+#[test]
+fn a_solidworks_screws_thread_that_does_not_fit_its_shank_is_a_warning_and_a_face_note() {
+    // The active configuration, `Vis CHC M3x10`: a 3 mm shank 10 mm long with a 0.25 mm chamfer at
+    // the tip. Its cosmetic thread says `M1.6` in every configuration of the file: the design table
+    // changes the shank, not the thread. An M1.6 thread does not fit a 3 mm shank, so golf records
+    // none and keeps the callout on the shank's face.
+    let (found, warnings, notes) = threads(golf_test_data::CHC_SLDPRT);
+    assert_eq!(found, []);
+    // Each warning names the converted file's instance first.
+    let problems = warnings
+        .iter()
+        .map(|w| {
+            w.split_once(": ")
+                .map_or(w.as_str(), |(_, problem)| problem)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        problems,
+        [
+            "M1.6 thread on a Ø3 face does not fit: on a shaft it needs Ø1.496 to 1.6, so it is left out"
+        ]
+    );
+    assert_eq!(notes, ["M1.6 Filetages mécaniques (ISO)"]);
 }

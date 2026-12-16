@@ -1127,6 +1127,28 @@ def a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten():
 a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten()
 
 
+def a_cosmetic_thread_follows_its_part_and_pickles_with_it():
+    part = golf_py.Part.cuboid(20, 10, 10)
+    first, second = part.tapped_hole([golf_py.Location.translation(x, 0, 5) for x in (-5, 5)], "M4")
+    assert part.threads() == [first, second]
+    assert first.stable_id().startswith("Thread#"), first.stable_id()
+    part.move_by(golf_py.Location.translation(0, 0, 1))
+    assert first.resolve(part) == [first]
+    loaded_first, loaded = pickle.loads(pickle.dumps((first, part)))
+    (loaded_first,) = loaded_first.resolve(loaded)
+    assert loaded_first.spec(loaded).designation() == "M4"
+    changes = part.model_threads([first])
+    assert changes.removed().threads() == [first]
+    assert part.threads() == [second]
+    assert first.resolve(part) == []
+    modelled = part.with_threads_modelled()
+    assert modelled.threads() == []
+    assert part.threads() == [second]
+
+
+a_cosmetic_thread_follows_its_part_and_pickles_with_it()
+
+
 def compat_shapes_load_with_their_explicit_part():
     from golf_py.compat import Rectangle
 

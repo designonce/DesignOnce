@@ -2,8 +2,9 @@
 
 Imports Parasolid XT, SolidWorks, Solid Edge and NX files into golf assemblies. It converts the file
 to STEP data with `golf_xt_step`, in memory, and reads that data with `golf_step_io::read_data`, so
-an import gives the same `StepRead` as a STEP import: placed parts, names, colours, warnings and the
-reader's report. `golf` re-exports it as `golf::xt_io`.
+an import gives the same `StepRead` as a STEP import: placed parts, names, colours, threads,
+warnings and the reader's report. The threads are those of SolidWorks tapped holes and cosmetic
+threads. `golf` re-exports it as `golf::xt_io`.
 
 | Function    | Input      | Accepts                                                                 |
 | ----------- | ---------- | ----------------------------------------------------------------------- |

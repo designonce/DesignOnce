@@ -1263,6 +1263,7 @@ fn same_named_group_occurrences_stay_separate_but_named_part_groups_combine() {
         &golf_live_protocol::Export {
             format: golf_live_protocol::Format::Transfer,
             parts: None,
+            threads: None,
         },
         &mut NoEvents,
     );
@@ -2016,6 +2017,60 @@ fn every_export_reads_back_closed() {
         }
         assert_eq!(reply.outputs.len(), count);
     }
+}
+
+#[test]
+fn an_export_notes_threads_in_step_and_cuts_them_only_where_asked() {
+    let rod = Part::threaded_rod("M6", 10., None, None).expect("an M6 rod");
+    let mut session = Session::new();
+    session
+        .commit(&mut run_of(&[("rod", &rod)]))
+        .expect("a run with a rod");
+    let export = |format: &str, threads: Option<&str>| {
+        let params = serde_json::from_value(json!({"format": format, "threads": threads}))
+            .expect("an export");
+        session.export(&params, &mut NoEvents)
+    };
+    let noted = |reply: &golf_session::Reply| {
+        let value = ok(reply);
+        assert_eq!(value["files"][0]["check"]["ok"], true, "{value}");
+        String::from_utf8(reply.outputs[0].bytes.clone())
+            .expect("STEP is text")
+            .contains("SHAPE_ASPECT(")
+    };
+    assert!(noted(&export("step", None)));
+    assert!(noted(&export("step", Some("cosmetic"))));
+    assert!(!noted(&export("step", Some("modelled"))));
+    // A mesh's volume is within a hundredth of the part's at the run's chord.
+    let meshed = |threads, part: &Part| {
+        let reply = export("stl", threads);
+        let value = ok(&reply);
+        assert_eq!(value["files"][0]["check"]["ok"], true, "{value}");
+        let volume = golf::facets::read_stl(&reply.outputs[0].bytes)
+            .expect("the STL reads back")
+            .volume()
+            .expect("a closed mesh has a volume");
+        let expected = part.volume().expect("the part has a volume");
+        assert!(
+            (volume - expected).abs() < expected / 100.,
+            "{volume} for {expected}"
+        );
+    };
+    let cut = rod
+        .with_threads_modelled()
+        .expect("the rod's thread is cut");
+    meshed(None, &rod);
+    meshed(Some("cosmetic"), &rod);
+    meshed(Some("modelled"), &cut);
+    let [plain, grooved] = [&rod, &cut].map(|p| p.volume().expect("a volume"));
+    assert!(grooved < plain - 1., "{grooved} is not below {plain}");
+    let refused = export("transfer", Some("modelled"));
+    assert!(!refused.is_ok());
+    assert_eq!(
+        refused.value["error"]["kind"], "bad_request",
+        "{}",
+        refused.value
+    );
 }
 
 #[test]
@@ -3723,6 +3778,50 @@ fn a_shown_clash_is_its_regions_in_its_group_and_the_reply_lists_it() {
             "volume": null,
             "uncertainty": 0.,
             "parts": ["clash-corner[0]"],
+            "thread_fits": [],
+        }])
+    );
+}
+
+#[test]
+fn a_shown_clash_lists_a_bolt_in_its_tapped_hole_as_a_thread_fit_and_shows_no_part() {
+    let mut plate = Part::cuboid(20., 20., 10., None).expect("a plate");
+    plate
+        .tapped_hole(
+            &[Location::translation(0., 0., 5.).expect("finite location")],
+            "M6",
+            None,
+            None,
+            None,
+        )
+        .expect("an M6 tapped hole");
+    let bolt = Part::threaded_rod("M6", 30., None, None).expect("an M6 rod");
+    let clash = plate.overlap(&bolt, None).expect("an overlap");
+    let mut run = Run::new();
+    for (part, name) in [(&plate, "plate"), (&bolt, "bolt")] {
+        run.show(
+            part,
+            golf_session::ShowOptions {
+                name: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .expect("a named part");
+    }
+    run.show_clash(&clash, Some("fit".into()), None)
+        .expect("a clash with only a thread fit");
+    let checked = ok(&Session::new().check_run(&mut run, &Renderer::cpu(), false, &mut NoEvents));
+    assert_eq!(run.names(), ["plate", "bolt"]);
+    let ids = [&plate, &bolt].map(|part| part.threads()[0].id().to_string());
+    assert_eq!(
+        checked["clashes"],
+        json!([{
+            "name": "fit",
+            "method": "exact",
+            "volume": 0.,
+            "uncertainty": 0.,
+            "parts": [],
+            "thread_fits": [{"threads": ids, "volume": clash.thread_fits[0].volume}],
         }])
     );
 }
@@ -4173,4 +4272,33 @@ fn saved_rotated_bounds_are_tight_around_the_geometry() {
             "{width} != {diameter}"
         );
     }
+}
+
+#[test]
+fn a_bolt_screwed_into_two_parts_is_a_warning_of_the_run_and_of_contacts() {
+    let tapped = |z: f64| {
+        let at = Location::translation(0., 0., z).expect("finite location");
+        let mut plate = Part::cuboid(20., 20., 10., Some(&at)).expect("a plate");
+        plate
+            .tapped_hole(
+                &[Location::translation(0., 0., z + 5.).expect("finite location")],
+                "M8",
+                None,
+                None,
+                None,
+            )
+            .expect("an M8 tapped hole");
+        plate
+    };
+    let (top, base) = (tapped(5.), tapped(-5.));
+    let bolt = Part::threaded_rod("M8", 24., None, None).expect("an M8 bolt");
+    let mut run = run_of(&[("bolt", &bolt), ("top", &top), ("base", &base)]);
+    let warning = "M8 thread of bolt fits threads in top and base: a bolt clamps only where the \
+                   parts it passes through have clearance holes.";
+    let checked = ok(&Session::new().check_run(&mut run, &Renderer::cpu(), false, &mut NoEvents));
+    assert_eq!(checked["warnings"], json!([warning]));
+    let mut session = Session::new();
+    session.commit(&mut run).expect("a run with parts");
+    let survey = ok(&contacts(&mut session, json!({})));
+    assert_eq!(survey["warnings"], json!([warning]));
 }

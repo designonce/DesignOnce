@@ -59,6 +59,7 @@ pub fn scaled(target: &Part, by: f64) -> Result<(Part, OperationRecord), OpError
             Placing::Scaled(by),
             target.colour(),
             &mut origins,
+            None,
         )?;
         let members = chosen.as_ref().map(|chosen| {
             origins

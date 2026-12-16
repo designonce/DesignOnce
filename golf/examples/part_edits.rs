@@ -80,6 +80,9 @@ fn box_array() -> Result<Part> {
             ..template.ownership.clone()
         },
         marks: Vec::new(),
+        threads: Vec::new(),
+        face_notes: Vec::new(),
+        program: None,
     };
     fn shift(reference: &mut transfer::Reference, by: u32) {
         let transfer::Reference::Index(index) = reference else {

@@ -136,6 +136,12 @@ impl<'ir> Records<'ir> {
         }
     }
 
+    /// How close two points must be to be one, in millimetres: the file's linear tolerance, no
+    /// more than golf's STEP reader allows.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
     /// `body` as a part in its own coordinates, one solid for each shell, with the file's colours.
     /// A face that cannot be made is left out.
     pub fn body(&self, body: &'ir IrBody) -> BodyPart<'ir> {

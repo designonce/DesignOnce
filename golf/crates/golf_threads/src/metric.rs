@@ -1596,6 +1596,36 @@ impl MetricClass {
         })
     }
 
+    /// The class of the other side that this one pairs with, by the quality of its pitch grade:
+    /// 6g and 6H, 5g6g and 5H, 8g and 8H. An internal class is in position H, with the pitch
+    /// grade, 4 to 8, on both diameters. An external class is in position g, with the pitch grade
+    /// and the major diameter's grade nearest it: 4, 6 for 5 to 7, or 8. `None` where ISO 965-1
+    /// gives no tolerance of that class for the size.
+    pub(crate) fn mating(&self, diameter: f64, pitch: f64) -> Option<Self> {
+        let class = match self.side {
+            Side::External => {
+                let grade = self.pitch_grade.clamp(4, 8);
+                MetricClass {
+                    side: Side::Internal,
+                    position: Position::H,
+                    pitch_grade: grade,
+                    crest_grade: grade,
+                }
+            }
+            Side::Internal => MetricClass {
+                side: Side::External,
+                position: Position::G,
+                pitch_grade: self.pitch_grade,
+                crest_grade: match self.pitch_grade {
+                    ..=4 => 4,
+                    5..=7 => 6,
+                    8.. => 8,
+                },
+            },
+        };
+        class.check(diameter, pitch).ok().map(|()| class)
+    }
+
     /// Checks that ISO 965-1 gives this class's deviation and tolerances for the size.
     pub(crate) fn check(&self, diameter: f64, pitch: f64) -> Result<(), String> {
         let tolerances = PitchTolerances::of(pitch)

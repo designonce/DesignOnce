@@ -3,8 +3,10 @@
 Reads any CAD file [cadmpeg](https://github.com/cadmpeg/cadmpeg) decodes, such as CATIA, NX, Creo,
 Inventor, SolidWorks, Solid Edge, Rhino, IGES and STEP, into a golf assembly. Each B-rep body is
 built as a golf part from cadmpeg's records: each face on its surface, bounded by loops of edges cut
-from their curves at their vertices. It is not part of the `golf` crate, as cadmpeg is built for
-native targets only.
+from their curves at their vertices. Cosmetic threads and threaded holes become thread notes on
+their faces where the file gives a designation, or a major diameter and pitch; a thread with only a
+diameter becomes a face note that `possible_threads` reads. It is not part of the `golf` crate, as
+cadmpeg is built for native targets only.
 
 ## SolidWorks source reference
 

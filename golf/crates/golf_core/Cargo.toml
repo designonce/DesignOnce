@@ -41,6 +41,8 @@ golf_facets = { workspace = true }
 golf_slotmap = { workspace = true }
 # oss//golf/crates/golf_spaces:golf_spaces
 golf_spaces = { workspace = true }
+# oss//golf/crates/golf_threads:golf_threads
+golf_threads = { workspace = true }
 
 [dev-dependencies]
 # This repo

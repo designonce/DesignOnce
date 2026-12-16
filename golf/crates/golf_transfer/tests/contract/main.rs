@@ -6,7 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 mod api;
 mod change;
 mod codec;
+mod face_notes;
 mod marks;
 mod model;
 mod occurrence_files;
 mod owners;
+mod threads;

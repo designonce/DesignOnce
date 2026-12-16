@@ -303,6 +303,12 @@ impl Face {
         self.area(part)
     }
 
+    /// The text the file the part was read from gave about the face: callouts that point at it
+    /// and were not read as a thread, and its name. Edits keep the notes of the faces they keep.
+    fn notes(&self, part: &api::Part) -> api::Result<Vec<api::FaceNote>> {
+        self.notes(part)
+    }
+
     fn centre(&self, part: &api::Part) -> api::Result<Point3> {
         self.centre(part)
     }

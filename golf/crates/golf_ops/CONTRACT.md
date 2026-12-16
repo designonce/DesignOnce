@@ -195,8 +195,8 @@
   such a split is refused, as `Unsupported`. So is one where two faces cross (in `imprint`) and such
   an end is at no edge of the tool that only one face uses, as a sheet's edge is.
 - The record's `marks` names the marks made, by face and place, so a split that cut nothing off is
-  seen. `split_faces` and `imprint` settle the part's marks as `settle_marks` does, and their
-  report's `dropped_marks` counts the marks now part of a boundary.
+  seen. `split_faces` and `imprint` settle the part's marks as `settle` does, and their report's
+  `dropped_marks` counts the marks now part of a boundary.
 - Refused: a tolerance that is not positive and finite, as `Tolerance`, and a curve that crosses
   itself in the surface's parameters, as `Invalid`; cuts none of which has a part inside its face,
   as `Invalid`; and a mesh face, as `Unsupported`.
@@ -272,8 +272,8 @@
 ## Marks
 
 - Direct `apply_*` calls do not generally settle marks. The modelling API's `edit_session` settles
-  them after the edits. Call `settle_marks` explicitly when using an open operation;
-  `apply_booleans` also settles when it is the first step.
+  them after the edits. Call `settle` explicitly when using an open operation; `apply_booleans` also
+  settles when it is the first step.
 
 - After a Boolean or fillet, a retained mark can end inside an edge without splitting that edge.
   `add_mark` splits such an edge when adding a mark.
@@ -291,16 +291,44 @@
 - A mark bounds nothing: area, mass, meshes, rays, contacts, loops and Booleans' classification do
   not read it. `split_faces`, `imprint` and the slices cut a face's marks with the face, as their
   sections say. Booleans and the other operations that rebuild a face carry its marks through
-  `settle_marks(operation, sources)`, with the part before the operation first: each face that
-  changed keeps the parts of its marks inside it, cut where they meet its edges, without the parts
-  along them; a face with no marks takes those of each source face it came from on the same placed
-  surface with the same parameters, cut the same way. For each source face, the report's
-  `dropped_marks` counts its marks that the result does not keep whole as marks (the pieces of a
-  mark keep its pcurve, so together they must cover its range): those of a face removed or rebuilt
-  on another surface, those cut short, and those now part of a boundary. `apply_booleans` settles
-  when it is the operation's first step; an operation that runs a Boolean after other steps calls
-  `settle_marks` with the part it started from. `new_marks(before, after)` names the marks made
-  since `before`.
+  `settle(operation, sources)`, with the part before the operation first: each face that changed
+  keeps the parts of its marks inside it, cut where they meet its edges, without the parts along
+  them; a face with no marks takes those of each source face it came from on the same placed surface
+  with the same parameters, cut the same way. For each source face, the report's `dropped_marks`
+  counts its marks that the result does not keep whole as marks (the pieces of a mark keep its
+  pcurve, so together they must cover its range): those of a face removed or rebuilt on another
+  surface, those cut short, and those now part of a boundary. `apply_booleans` settles when it is
+  the operation's first step; an operation that runs a Boolean after other steps calls `settle` with
+  the part it started from. `new_marks(before, after)` names the marks made since `before`.
+
+## Threads
+
+- `settle(operation, sources)` also carries each source part's threads: a thread keeps the result
+  faces that came from its faces and lie on its cylinder, with its side, radius and axis, within the
+  larger of `BASE_TOLERANCE` and the face's tolerance. A face split keeps every piece; a face moved
+  off the cylinder leaves it. The part's own threads keep their keys, and a tool's thread comes
+  across as a new thread its identity leads to, once, through any copies the operation makes of the
+  tool. A copy the operation makes of one of the part's own threads, as when it joins the part's
+  overlapping bodies, gives its faces back to that thread and is removed. A thread left with no
+  faces is removed, and the report's `dropped_threads` names it, once, as do the reports of Boolean
+  pieces.
+
+- A Boolean's tool brings its threads with its faces: a fused tool's thread is kept. A scaled tool
+  brings none.
+
+- A cut by `boolean`, `boolean_with`, `boolean_all`, `apply_booleans` or `named_boolean_in_frames`
+  leaves, where its tool records a thread, the thread that mates with it (`threads::mating`): the
+  spec's `mating()`, on the other side, at its `blank_diameter`, on the same frame, band and phase,
+  with no ends asked for. Over the thread's band the tool is cut down to that diameter on a shaft,
+  or opened out to it in a hole, before the cut; outside the band it cuts as it is. The faces on the
+  mating cylinder come from the tool thread's faces, and `settle` records the mating thread on them
+  and in the report's `made_threads`, with the tool's thread. `boolean_in_frames`, `query_boolean`,
+  pieces, exclusive or and the operations' own cuts cut the tool's space as it is.
+
+- `settle` carries each source part's face notes the same way, on any surface: a note keeps the
+  result faces that came from its faces, every piece of a split face. The part's own notes keep
+  their keys, and a tool's note comes across as a new note its identity leads to. A note left with
+  no faces is removed, and no report names it. A Boolean's tool brings its notes with its faces.
 
 - Where `split_faces`, `imprint` or a slice makes a part of a mark into an edge, the new edge
   records the mark as its source: `Entity::Mark(face, place)` of the part before the operation.

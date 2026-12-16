@@ -154,6 +154,8 @@ pub use smooth::SmoothComponent;
 pub use thin::THIN_WALL;
 pub use thin::ThinWall;
 pub use threads::Thread;
+pub use threads::ThreadKind;
+pub use threads::modelled_threads;
 pub use walls::DRAFT_TOLERANCE;
 pub use walls::WALL_TOLERANCE;
 pub use walls::WallEdge;

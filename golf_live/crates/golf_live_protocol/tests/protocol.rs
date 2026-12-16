@@ -25,6 +25,7 @@ use golf_live_protocol::Request;
 use golf_live_protocol::Response;
 use golf_live_protocol::ResponseBody;
 use golf_live_protocol::SessionMethod;
+use golf_live_protocol::ThreadOutput;
 use golf_live_protocol::View;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -104,6 +105,7 @@ fn each_request_reads_back_what_it_writes() {
             params: Export {
                 parts: None,
                 format: Format::Glb,
+                threads: Some(ThreadOutput::Modelled),
             },
             folder: "exports".into(),
         }),

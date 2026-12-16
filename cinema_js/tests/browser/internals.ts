@@ -16,6 +16,7 @@ export { meshByFace, sampleEdges } from '../../src/kernel/mesh.ts';
 export { decodeBase64, loadGolfModule } from '../../src/kernel/wasm-loader.ts';
 export { BodyBuffers } from '../../src/render/body-buffers.ts';
 export { DEFAULT_PART_COLOR, Scene } from '../../src/render/scene.ts';
+export { threadLines, threadShades } from '../../src/transfer/read.ts';
 
 /** golf, ready on the page. */
 export async function loadGolf(): Promise<GolfModule> {

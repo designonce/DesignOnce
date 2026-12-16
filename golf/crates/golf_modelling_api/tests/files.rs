@@ -8,9 +8,12 @@ use std::f64::consts::PI;
 use golf_modelling_api::Axis;
 use golf_modelling_api::Colour;
 use golf_modelling_api::ErrorKind;
+use golf_modelling_api::FaceNoteKind;
 use golf_modelling_api::Location;
 use golf_modelling_api::Part;
 use golf_modelling_api::SurfaceKind;
+use golf_modelling_api::ThreadGuessStrength;
+use golf_modelling_api::ThreadSide;
 use golf_modelling_api::export_step;
 use golf_modelling_api::import_parasolid_file;
 use golf_modelling_api::import_step;
@@ -466,4 +469,89 @@ fn view_transfer_bytes_do_not_depend_on_restore_order() {
         Arc::ptr_eq(outer, inner),
         "shared occurrences keep one definition"
     );
+}
+
+#[test]
+fn a_solidworks_screws_misfit_thread_is_a_face_note_and_its_shank_a_likely_m3() {
+    // The screw's cosmetic thread says M1.6 on its 3 mm shank, which is chamfered 0.25 at its tip.
+    let read = import_parasolid_file(&golf_test_data::CHC_SLDPRT.path()).expect("the screw read");
+    let [warning] = &read.warnings[..] else {
+        panic!("one warning: {:?}", read.warnings);
+    };
+    assert!(
+        warning.ends_with(
+            "M1.6 thread on a Ø3 face does not fit: on a shaft it needs Ø1.496 to 1.6, so it is \
+             left out"
+        ),
+        "{warning}"
+    );
+    let part = &read.parts[0];
+    assert_eq!(part.threads(), []);
+    let threads = part.possible_threads().expect("possible threads");
+    let [shank] = &threads[..] else {
+        panic!("one possible thread: {}", threads.len());
+    };
+    assert_eq!(shank.side(), ThreadSide::External);
+    let guesses = shank
+        .guesses()
+        .iter()
+        .map(|g| {
+            (
+                g.spec().designation().expect("a designation"),
+                g.strength(),
+                g.reasons()
+                    .iter()
+                    .map(|r| r.text().to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let texts = |list: &[&str]| list.iter().map(|&t| t.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        guesses,
+        [
+            (
+                "M3".to_owned(),
+                ThreadGuessStrength::Likely,
+                texts(&[
+                    "Ø3 is M3's major diameter",
+                    "an end is chamfered at 45°, 0.25 deep, about one thread depth (0.2706)",
+                ])
+            ),
+            (
+                "M3x0.35".to_owned(),
+                ThreadGuessStrength::Likely,
+                texts(&[
+                    "Ø3 is M3x0.35's major diameter",
+                    "an end is chamfered at 45°, 0.25 deep, about one thread depth (0.1894)",
+                ])
+            ),
+            (
+                "M1.6".to_owned(),
+                ThreadGuessStrength::Possible,
+                texts(&[
+                    "callout 'M1.6 Filetages mécaniques (ISO)' names M1.6, but Ø3 does not fit it"
+                ])
+            ),
+        ]
+    );
+    let notes = shank.faces()[0].notes(part).expect("the shank's notes");
+    assert_eq!(
+        notes
+            .iter()
+            .map(|n| (n.kind(), n.text()))
+            .collect::<Vec<_>>(),
+        [(FaceNoteKind::Callout, "M1.6 Filetages mécaniques (ISO)")]
+    );
+    // golf's own thread refuses M1.6 on the shank too, on a copy of the part.
+    let mut screw =
+        Part::from_pickle_bytes(&part.pickle_bytes().expect("pickled")).expect("restored");
+    let faces = screw.possible_threads().expect("possible threads")[0]
+        .faces()
+        .to_vec();
+    let error = screw
+        .thread(&faces, "M1.6")
+        .expect_err("M1.6 on a 3 mm shank");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert!(error.message.contains("these faces' is 3"), "{error}");
 }

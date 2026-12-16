@@ -44,6 +44,8 @@ use golf_step::write_real;
 
 use crate::shells;
 
+mod threads;
+
 const SCHEMA: &str = "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }";
 
 /// The fewest spans a surface written as an approximation starts with, and the most.
@@ -109,6 +111,10 @@ pub enum WriteError {
     /// [`SurfacingError`](golf_surfacing::SurfacingError).
     #[error(transparent)]
     Surfacing(#[from] golf_surfacing::SurfacingError),
+    /// A thread's faces could not be measured along its axis: any
+    /// [`FaceError`](golf_core::geometry::FaceError).
+    #[error(transparent)]
+    Face(#[from] golf_core::geometry::FaceError),
 }
 
 /// What [`WriteError::Unsupported`] found that STEP has no form for.
@@ -541,6 +547,11 @@ struct File<'a> {
     /// Representation items with no body, part or nearer use colour.
     fallback_items: HashMap<Ref, Vec<Ref>>,
     occurrences: usize,
+    /// The thread notes of each representation of a part's owner, written with the shape of the
+    /// product that holds it.
+    notes: HashMap<Ref, Vec<threads::Note>>,
+    /// The general property every thread's attribute is an instance of, once written.
+    thread_property: Option<Ref>,
 }
 
 impl<'a> File<'a> {
@@ -582,6 +593,8 @@ impl<'a> File<'a> {
             product_items: HashMap::new(),
             fallback_items: HashMap::new(),
             occurrences: 0,
+            notes: HashMap::new(),
+            thread_property: None,
         };
         // The base tolerance's context, for assemblies and presentation, is written first.
         file.context(golf_core::part::BASE_TOLERANCE)?;
@@ -703,7 +716,8 @@ impl<'a> File<'a> {
         let (name, representation) = self.owner_representation(part, leaf.owner)?;
         let definition =
             self.product(part.name().filter(|name| !name.is_empty()).unwrap_or(name))?;
-        self.shape_definition(definition, representation);
+        let shape = self.shape_definition(definition, representation);
+        self.write_notes(shape, &[representation]);
         let product = Product {
             definition,
             representation,
@@ -753,8 +767,10 @@ impl<'a> File<'a> {
         let mut items = vec![self.origin];
         let mut style_items = Vec::new();
         let mut fallback_items = Vec::new();
+        let mut owner_representations = Vec::new();
         for owner in owners {
             let (_, representation) = self.owner_representation(part, owner)?;
+            owner_representations.push(representation);
             let at = part.owner_placement(owner)?.rigid();
             let item = if at == Rigid::IDENTITY {
                 *self
@@ -782,7 +798,8 @@ impl<'a> File<'a> {
         ));
         self.product_items.insert(representation, style_items);
         self.fallback_items.insert(representation, fallback_items);
-        self.shape_definition(definition, representation);
+        let shape = self.shape_definition(definition, representation);
+        self.write_notes(shape, &owner_representations);
         Ok(Some(Product {
             definition,
             representation,
@@ -808,13 +825,15 @@ impl<'a> File<'a> {
         )))
     }
 
-    fn shape_definition(&mut self, definition: Ref, representation: Ref) {
+    /// The product definition shape of `definition`, represented by `representation`.
+    fn shape_definition(&mut self, definition: Ref, representation: Ref) -> Ref {
         let shape = self
             .data
             .add(format_args!("PRODUCT_DEFINITION_SHAPE('','',{definition})"));
         self.data.add(format_args!(
             "SHAPE_DEFINITION_REPRESENTATION({shape},{representation})"
         ));
+        shape
     }
 
     /// A representation placing each component, with each linked to `parent` as a component.
@@ -994,6 +1013,7 @@ impl<'a> File<'a> {
             vertices: HashMap::new(),
             edges: HashMap::new(),
             coloured: Vec::new(),
+            written: HashMap::new(),
         };
         let (item, kind, members) = match record.contents() {
             ShellContents::Wire(edges) => {
@@ -1060,6 +1080,7 @@ impl<'a> File<'a> {
             vertices: HashMap::new(),
             edges: HashMap::new(),
             coloured: Vec::new(),
+            written: HashMap::new(),
         };
         let (items, kind) = match groups {
             Some(groups) => {
@@ -1102,6 +1123,7 @@ impl<'a> File<'a> {
             }
         };
         let faces = std::mem::take(&mut brep.coloured);
+        let written = std::mem::take(&mut brep.written);
         let context = self.context(uncertainty(part, shells.iter().flatten().copied())?)?;
         let representation = self.data.add(format_args!(
             "{kind}('',{},{context})",
@@ -1121,16 +1143,24 @@ impl<'a> File<'a> {
         for (face, own) in faces {
             self.coloured(face, Some(own))?;
         }
-        self.marks(part, shells.iter().flatten().copied(), representation)?;
+        let circles = self.thread_notes(part, &written, context, representation)?;
+        self.marks(
+            part,
+            shells.iter().flatten().copied(),
+            &circles,
+            representation,
+        )?;
         Ok(representation)
     }
 
-    /// The marks of `faces`, a `GEOMETRIC_CURVE_SET` for each face that has any, in a wireframe
-    /// representation joined to `representation`, in its coordinates.
+    /// The marks of `faces`, a `GEOMETRIC_CURVE_SET` for each face that has any, and one of the
+    /// `circles` at each thread's band ends, in a wireframe representation joined to
+    /// `representation`, in its coordinates.
     fn marks(
         &mut self,
         part: &Part,
         faces: impl IntoIterator<Item = FaceKey>,
+        circles: &[threads::Circles],
         representation: Ref,
     ) -> Result<()> {
         let mut sets = Vec::new();
@@ -1154,6 +1184,22 @@ impl<'a> File<'a> {
                 self.data
                     .add(format_args!("GEOMETRIC_CURVE_SET('',{})", List(&curves))),
             );
+        }
+        for ends in circles {
+            let curves = ends
+                .iter()
+                .map(|(frame, radius)| {
+                    let axes = placed_axes(self.data, frame, false)?;
+                    Ok(self
+                        .data
+                        .add(format_args!("CIRCLE('',{axes},{})", finite(*radius)?)))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            sets.push(self.data.add(format_args!(
+                "GEOMETRIC_CURVE_SET({},{})",
+                string(crate::threads::THREAD),
+                List(&curves)
+            )));
         }
         if sets.is_empty() {
             return Ok(());
@@ -1318,6 +1364,8 @@ struct Brep<'a, 'b> {
     vertices: HashMap<VertexKey, Ref>,
     edges: HashMap<EdgeKey, Ref>,
     coloured: StyledFaces,
+    /// Each face written, as its `ADVANCED_FACE`.
+    written: HashMap<FaceKey, Ref>,
 }
 
 impl Brep<'_, '_> {
@@ -1372,6 +1420,7 @@ impl Brep<'_, '_> {
         if let Some(own) = self.part.own_face_colour(f) {
             self.coloured.push((written, own));
         }
+        self.written.insert(f, written);
         Ok(written)
     }
 

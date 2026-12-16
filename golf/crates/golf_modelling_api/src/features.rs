@@ -9,6 +9,7 @@ use golf_features::Hints;
 pub use golf_features::HoleKind;
 use golf_features::Machined;
 use golf_features::Skipped;
+pub use golf_features::ThreadKind;
 use golf_spaces::MeshTolerance;
 use golf_visibility::MeshedBody;
 use golf_visibility::VisibilityError;
@@ -45,7 +46,7 @@ pub struct FeatureDetails {
     pub thin_walls: Vec<ThinWall>,
     /// The holes, in the order of their axes, then along each axis.
     pub holes: Vec<Hole>,
-    /// The modelled threads.
+    /// The threads, modelled and cosmetic, in the order of their least face keys.
     pub threads: Vec<Thread>,
     /// The regions sunk into the part from a flat floor, in the order of their regions.
     pub pockets: Vec<Pocket>,
@@ -100,6 +101,12 @@ pub struct Hole {
     /// hole's.
     /// `None` where the ray could not be checked.
     pub exit_occluded: Option<bool>,
+    /// The cosmetic thread on its faces, if any, as [`FeatureDetails::threads`] lists it.
+    pub thread: Option<Thread>,
+    /// The possible thread on its faces, if any, as [`Part::possible_threads`] lists it: its
+    /// guesses at the hole's thread. Saved feature details leave it out.
+    #[serde(skip)]
+    pub possible_thread: Option<crate::PossibleThread>,
 }
 
 /// The kind of one step of a [`Hole`] along its axis, which sets the [`HoleSection`] fields that
@@ -165,13 +172,17 @@ pub struct HoleSection {
     pub base: Option<Vec<EntityId>>,
 }
 
-/// A modelled thread: geometry in the part, not a thread note. It is helicoid faces about one
-/// axis, as golf makes threads, with the cylinders or cones about the axis that neighbour them; or
-/// two chains of cylinders about one axis, of different radii, both meeting the same two faces,
-/// its flanks, as imported threads often are. Nothing exact gives the pitch of the second kind,
-/// so it and what follows from it are `None`.
+/// A thread of a part. A modelled one is helicoid faces about one axis, as golf models threads,
+/// with the cylinders or cones about the axis that neighbour them; NURBS faces that are helicoids
+/// with straight profiles within the tolerance of the face and its edges, as imported threads
+/// often are, count as helicoid faces. Or it is two chains of cylinders about one axis, of
+/// different radii, both meeting the same two other NURBS faces, its flanks. Nothing exact gives
+/// the pitch of that kind, so it and what follows from it are `None`. A cosmetic one is a thread
+/// the part records on a plain cylinder, read from its record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
+    /// Modelled in the part's faces, or recorded on a plain cylinder.
+    pub kind: ThreadKind,
     /// The thread's axis. For a thread of helicoid faces it starts at the end of the flanks where
     /// the diameters are least and points along the thread; for the other kind it is the larger
     /// chain's first cylinder's axis.
@@ -210,9 +221,13 @@ pub struct Thread {
     pub taper: f64,
     /// How far the flanks reach along the axis, in millimetres.
     pub length: f64,
-    /// The standard thread it is, such as `"M6"` or `"1/2-14 NPT"`, with its starts and hand but
-    /// no class: the listed thread whose form, pitch, taper and diameters agree with it.
+    /// The standard thread it is, such as `"M6"` or `"1/2-14 NPT"`, with its starts and hand: for
+    /// a modelled thread the listed thread whose form, pitch, taper and diameters agree with it,
+    /// with no class; for a cosmetic one the thread it was recorded as, with its class.
     pub designation: Option<String>,
+    /// The id of a cosmetic thread's record, a [`ModellingThread`](crate::ModellingThread) of the
+    /// part; `None` for a modelled thread.
+    pub cosmetic: Option<EntityId>,
 }
 
 /// A region sunk into the part from a flat floor.
@@ -399,6 +414,18 @@ impl Part {
             }
         }
         let mut details = result.project(&machined, &groups);
+        let possible = self.possible_threads()?;
+        for hole in &mut details.holes {
+            hole.possible_thread = possible
+                .iter()
+                .find(|thread| {
+                    thread
+                        .faces()
+                        .iter()
+                        .any(|face| hole.faces.contains(&face.id()))
+                })
+                .cloned();
+        }
         for row in &mut details.preparation_skipped {
             row.entity = self.entity_handle(row.debug_record_key);
             row.tracked = row.entity.is_some();
@@ -556,6 +583,42 @@ impl FeatureDetails {
         if !self.skipped_messages.is_empty() {
             self.status = FeatureStatus::Partial;
         }
+        let threads: Vec<Thread> = source
+            .threads
+            .iter()
+            .map(|thread| Thread {
+                kind: thread.kind,
+                axis: thread.axis,
+                major_diameter: thread.major_diameter,
+                minor_diameter: thread.minor_diameter,
+                pitch_diameter: thread.pitch_diameter,
+                major_faces: thread
+                    .major_faces
+                    .iter()
+                    .copied()
+                    .map(EntityId::from)
+                    .collect(),
+                minor_faces: thread
+                    .minor_faces
+                    .iter()
+                    .copied()
+                    .map(EntityId::from)
+                    .collect(),
+                flanks: thread.flanks.iter().copied().map(EntityId::from).collect(),
+                faces: thread.faces().map(EntityId::from).collect(),
+                side: thread.side,
+                hand: thread.hand,
+                pitch: thread.pitch,
+                starts: thread.starts,
+                flank_angle_radians: thread.flank_angle,
+                taper: thread.taper,
+                length: thread.length,
+                designation: thread.designation.map(|d| d.to_string()),
+                cosmetic: thread
+                    .record
+                    .map(|key| EntityId::from(golf_core::part::Entity::Thread(key))),
+            })
+            .collect();
         Self {
             thin_walls: source
                 .thin_walls
@@ -578,40 +641,11 @@ impl FeatureDetails {
                     faces: hole.faces().into_iter().map(EntityId::from).collect(),
                     entry_occluded: hole.entry_occluded,
                     exit_occluded: hole.exit_occluded,
+                    thread: hole.thread.and_then(|i| threads.get(i).cloned()),
+                    possible_thread: None,
                 })
                 .collect(),
-            threads: source
-                .threads
-                .iter()
-                .map(|thread| Thread {
-                    axis: thread.axis,
-                    major_diameter: thread.major_diameter,
-                    minor_diameter: thread.minor_diameter,
-                    pitch_diameter: thread.pitch_diameter,
-                    major_faces: thread
-                        .major_faces
-                        .iter()
-                        .copied()
-                        .map(EntityId::from)
-                        .collect(),
-                    minor_faces: thread
-                        .minor_faces
-                        .iter()
-                        .copied()
-                        .map(EntityId::from)
-                        .collect(),
-                    flanks: thread.flanks.iter().copied().map(EntityId::from).collect(),
-                    faces: thread.faces().map(EntityId::from).collect(),
-                    side: thread.side,
-                    hand: thread.hand,
-                    pitch: thread.pitch,
-                    starts: thread.starts,
-                    flank_angle_radians: thread.flank_angle,
-                    taper: thread.taper,
-                    length: thread.length,
-                    designation: thread.designation.map(|d| d.to_string()),
-                })
-                .collect(),
+            threads,
             pockets: source
                 .pockets
                 .iter()
@@ -796,7 +830,12 @@ mod tests {
         let encoded = bitcode::serialize(&found).expect("feature details can be saved");
         let restored: FeatureDetails =
             bitcode::deserialize(&encoded).expect("feature details can be restored");
-        assert_eq!(restored, found);
+        // Saved details leave out the holes' possible threads.
+        let mut saved = found.clone();
+        for hole in &mut saved.holes {
+            hole.possible_thread = None;
+        }
+        assert_eq!(restored, saved);
 
         let healthy = Part::cuboid(10., 10., 10., None)?.features(0.1, 15.)?;
         assert_eq!(healthy.status, FeatureStatus::Complete);
@@ -1112,6 +1151,7 @@ mod tests {
             failed_directions: vec![],
         };
         let thread = source::Thread {
+            kind: ThreadKind::Modelled,
             axis: Axis::new(Point3::new(1., 2., 3.), Vector3::new(2., 3., 4.))
                 .expect("the thread direction is nonzero"),
             major_diameter: 8.25,
@@ -1130,6 +1170,7 @@ mod tests {
             designation: Some(
                 golf_threads::Designation::parse("M16xPh3P1.5-LH").expect("a listed thread"),
             ),
+            record: None,
         };
         let corner = source::SharpCorner {
             vertices: vec![vertices[2], vertices[0]],
@@ -1146,6 +1187,7 @@ mod tests {
                 sections: sections.clone(),
                 entry_occluded: Some(true),
                 exit_occluded: Some(false),
+                thread: Some(0),
             }],
             threads: vec![thread.clone()],
             pockets: vec![],
@@ -1167,6 +1209,7 @@ mod tests {
         assert_eq!(converted.axis, Axis::Z);
         assert_eq!(converted.kind, HoleKind::Complex);
         assert_eq!(converted.diameter, 3.25);
+        assert_eq!(converted.thread.as_ref(), projected.threads.first());
         assert_eq!(converted.depth, 9.5);
         assert_eq!(converted.entry_occluded, Some(true));
         assert_eq!(converted.exit_occluded, Some(false));
@@ -1309,6 +1352,7 @@ mod tests {
         });
         assert_eq!(projected.threads.len(), 1);
         let t = &projected.threads[0];
+        assert_eq!(t.kind, thread.kind);
         assert_eq!(t.axis, thread.axis);
         assert_eq!(t.major_diameter, thread.major_diameter);
         assert_eq!(t.minor_diameter, thread.minor_diameter);

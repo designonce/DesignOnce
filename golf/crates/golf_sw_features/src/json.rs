@@ -8,12 +8,15 @@ use std::fmt::Write as _;
 use crate::AppearanceTarget;
 use crate::AttributeValue;
 use crate::Certainty;
+use crate::CosmeticThread;
 use crate::Document;
 use crate::EntityAttributes;
 use crate::FeatureTree;
+use crate::HoleWizard;
 use crate::KeywordList;
 use crate::ParameterKind;
 use crate::Record;
+use crate::ThreadEnd;
 
 /// Writes `doc` as one JSON object. Records whose class has no decoder carry
 /// their bytes as `raw_hex`.
@@ -260,6 +263,100 @@ fn tree(w: &mut Writer, t: &FeatureTree) {
     for r in &t.records {
         record(w, r);
     }
+    w.close(']');
+    w.key("hole_wizards");
+    w.open('[');
+    for h in &t.hole_wizards {
+        hole_wizard(w, h);
+    }
+    w.close(']');
+    w.key("cosmetic_threads");
+    w.open('[');
+    for c in &t.cosmetic_threads {
+        cosmetic_thread(w, c);
+    }
+    w.close(']');
+    w.close('}');
+}
+
+fn cosmetic_thread(w: &mut Writer, c: &CosmeticThread) {
+    w.open('{');
+    let (end, length) = match c.end {
+        ThreadEnd::Blind(length) => ("blind", Some(length)),
+        ThreadEnd::Through => ("through", None),
+        ThreadEnd::UpToNext => ("up_to_next", None),
+    };
+    for (k, v) in [
+        ("record", c.record as f64),
+        ("offset", c.offset as f64),
+        ("thread_depth", c.thread_depth),
+        ("radius", c.radius),
+    ] {
+        w.key(k);
+        w.num(v);
+    }
+    w.key("end");
+    w.string(end);
+    w.key("length");
+    match length {
+        Some(length) => w.num(length),
+        None => w.raw("null"),
+    }
+    w.key("internal");
+    w.raw(if c.internal { "true" } else { "false" });
+    for (k, v) in [("start", c.start), ("direction", c.direction)] {
+        w.key(k);
+        w.open('[');
+        v.iter().for_each(|x| w.num(*x));
+        w.close(']');
+    }
+    for (k, v) in [
+        ("standard", &c.standard),
+        ("kind", &c.kind),
+        ("size", &c.size),
+        ("description", &c.description),
+    ] {
+        w.key(k);
+        w.string(v);
+    }
+    w.close('}');
+}
+
+fn hole_wizard(w: &mut Writer, h: &HoleWizard) {
+    w.open('{');
+    for (k, v) in [
+        ("record", h.record as f64),
+        ("offset", h.offset as f64),
+        ("hole_type", f64::from(h.hole_type)),
+        ("family", f64::from(h.family)),
+        ("standard_index", f64::from(h.standard_index)),
+    ] {
+        w.key(k);
+        w.num(v);
+    }
+    w.key("dimension_names");
+    w.open('[');
+    h.dimension_names.iter().for_each(|n| w.string(n));
+    w.close(']');
+    for (k, v) in [
+        ("standard", &h.standard),
+        ("fastener", &h.fastener),
+        ("size", &h.size),
+        ("description", &h.description),
+        ("thread", &h.thread),
+    ] {
+        w.key(k);
+        w.string(v);
+    }
+    w.key("values");
+    w.open('[');
+    h.values.iter().for_each(|v| w.num(*v));
+    w.close(']');
+    w.key("designation");
+    w.opt_string(h.designation().as_deref());
+    w.key("cosmetic_threads");
+    w.open('[');
+    h.cosmetic_threads.iter().for_each(|&i| w.num(i as f64));
     w.close(']');
     w.close('}');
 }

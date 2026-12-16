@@ -10,6 +10,7 @@ use anyhow::Result;
 use anyhow::bail;
 use golf::modelling_api as api;
 use golf_live_protocol::Format;
+use golf_live_protocol::ThreadOutput;
 use golf_session::Run;
 use golf_session::mesh_files;
 use serde_json::Value;
@@ -21,9 +22,16 @@ pub(crate) fn write(
     output: Option<&Path>,
     format: &str,
     parts: &[String],
+    threads: Option<&str>,
 ) -> Result<Value> {
     let format: Format =
         serde_json::from_value(json!(format)).context("Expected step, transfer, glb or stl")?;
+    let threads = threads
+        .map(|threads| {
+            serde_json::from_value::<ThreadOutput>(json!(threads))
+                .context("Expected --threads cosmetic or modelled")
+        })
+        .transpose()?;
     let root = super::project_root(start)?;
     let artifact = super::SavedModel::read(&root, model)?;
     let name = super::logical_name(&root, &artifact.folder)?;
@@ -32,7 +40,7 @@ pub(crate) fn write(
         fingerprint,
         group,
     } = artifact;
-    let bytes = encode(&group, format, parts)?;
+    let bytes = encode(&group, format, parts, threads)?;
     let destination = output.map_or_else(
         || {
             let name = folder.file_name().unwrap_or_default().to_string_lossy();
@@ -53,10 +61,18 @@ pub(crate) fn write(
     )
 }
 
-fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Result<Vec<u8>> {
+/// The file of the parts named, or of every part, with their threads as `threads` asks.
+fn encode(
+    group: &api::AssemblyModel,
+    format: Format,
+    parts: &[String],
+    threads: Option<ThreadOutput>,
+) -> Result<Vec<u8>> {
+    let threads = golf_session::export_threads(format, threads)?;
+    let options = api::StepOptions { threads };
     if parts.is_empty() {
         match format {
-            Format::Step => return Ok(group.export_step()?.into_bytes()),
+            Format::Step => return Ok(group.export_step_with(&options)?.into_bytes()),
             Format::Transfer => return Ok(super::public_transfer(group)?),
             _ => {}
         }
@@ -201,12 +217,21 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
                 ..Default::default()
             },
         };
-        return Ok(selected.export_step()?.into_bytes());
+        return Ok(selected.export_step_with(&options)?.into_bytes());
     }
     let meshes = chosen
         .iter()
         .map(|shown| {
-            let mesh = shown.mesh().map_err(|error| anyhow::anyhow!("{error}"))?;
+            let modelled;
+            let mesh = match threads {
+                api::ThreadOutput::Modelled => {
+                    modelled = shown.mesh_with_threads_modelled()?;
+                    &modelled
+                }
+                api::ThreadOutput::Cosmetic => {
+                    shown.mesh().map_err(|error| anyhow::anyhow!("{error}"))?
+                }
+            };
             if format == Format::Stl
                 && let Some(issues) = mesh.counted_issues()
             {
@@ -276,11 +301,12 @@ mod tests {
                 roots: vec![placement("plain", None), placement("overridden", Some(red))],
             },
         };
-        let plain = String::from_utf8(encode(&model, Format::Step, &["plain".into()])?)?;
+        let plain = String::from_utf8(encode(&model, Format::Step, &["plain".into()], None)?)?;
         assert_eq!(plain.matches("=STYLED_ITEM('color',").count(), 2);
         assert_eq!(plain.matches("=PRESENTATION_STYLE_BY_CONTEXT(").count(), 0);
 
-        let overridden = String::from_utf8(encode(&model, Format::Step, &["overridden".into()])?)?;
+        let overridden =
+            String::from_utf8(encode(&model, Format::Step, &["overridden".into()], None)?)?;
         assert_eq!(overridden.matches("=STYLED_ITEM('color',").count(), 2);
         assert_eq!(
             overridden
@@ -375,7 +401,7 @@ mod tests {
             .iter()
             .map(|shown| shown.name.clone())
             .collect();
-        let transfer = encode(&model, Format::Transfer, &selected)?;
+        let transfer = encode(&model, Format::Transfer, &selected, None)?;
         let golf::transfer::File::Model { model: wire } =
             golf::transfer::File::from_bytes(&transfer)?
         else {
@@ -384,7 +410,7 @@ mod tests {
         assert_eq!(wire.parts.len(), 1);
         let transfer = wire.read_assembly()?.assembly;
 
-        let step = String::from_utf8(encode(&model, Format::Step, &selected)?)?;
+        let step = String::from_utf8(encode(&model, Format::Step, &selected, None)?)?;
         let read = api::AssemblyImport::from_step(step.as_bytes(), &Default::default())?;
         assert_eq!(read.model.parts.len(), 1);
         assert_eq!(read.model.parts[0].num_solids(), 2);
@@ -449,13 +475,63 @@ mod tests {
     }
 
     #[test]
+    fn threads_are_notes_in_step_unless_asked_modelled_and_a_transfer_takes_no_choice() -> Result<()>
+    {
+        use golf::transfer::AssemblyLayout;
+        use golf::transfer::Definition;
+        use golf::transfer::PlacementRecord;
+
+        let rod_model = |rod: api::Part| api::AssemblyModel {
+            parts: vec![std::sync::Arc::new(rod)],
+            layout: AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
+                assemblies: Vec::new(),
+                roots: vec![PlacementRecord {
+                    occurrence_id: Default::default(),
+                    target: Definition::Part(0),
+                    name: Some("rod".into()),
+                    location: Default::default(),
+                    colour: None,
+                    bodies: None,
+                }],
+            },
+        };
+        let rod = api::Part::threaded_rod("M6", 10., None, None)?;
+        let cut_rod = rod.with_threads_modelled()?;
+        let model = rod_model(rod);
+        for parts in [Vec::new(), vec!["rod".to_owned()]] {
+            let noted = |threads| -> Result<bool> {
+                let step = String::from_utf8(encode(&model, Format::Step, &parts, threads)?)?;
+                Ok(step.contains("SHAPE_ASPECT("))
+            };
+            assert!(noted(None)?);
+            assert!(noted(Some(ThreadOutput::Cosmetic))?);
+            assert!(!noted(Some(ThreadOutput::Modelled))?);
+        }
+        // A mesh with the threads modelled is the mesh of the rod with its thread cut.
+        assert_eq!(
+            encode(&model, Format::Stl, &[], Some(ThreadOutput::Modelled))?,
+            encode(&rod_model(cut_rod), Format::Stl, &[], None)?
+        );
+        let refused = encode(&model, Format::Transfer, &[], Some(ThreadOutput::Modelled))
+            .expect_err("a transfer file takes no thread choice");
+        assert_eq!(
+            refused.downcast_ref::<golf_session::TransferThreads>(),
+            Some(&golf_session::TransferThreads)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn step_and_transfer_export_restore_the_same_snapshot() {
         let root = tempfile::tempdir().expect("project");
         fixture::configure(root.path());
         let group = fixture::box_group("stand");
         let payload = root.path().join("build/stand");
         let fingerprint = fixture::save(&payload, &group, b"private");
-        let transfer = write(root.path(), None, None, "transfer", &[]).expect("export transfer");
+        let transfer =
+            write(root.path(), None, None, "transfer", &[], None).expect("export transfer");
         assert_eq!(transfer["artifact"], "stand");
         assert_eq!(transfer["fingerprint"], fingerprint);
         let dest = root.path().join("build/exports/stand.golf-transfer");
@@ -463,7 +539,7 @@ mod tests {
             fs::read(dest).expect("read exported transfer"),
             fixture::expected_transfer(&group)
         );
-        let result = write(root.path(), None, None, "step", &[]).expect("export STEP");
+        let result = write(root.path(), None, None, "step", &[], None).expect("export STEP");
         assert_eq!(result["fingerprint"], fingerprint);
         let dest = root.path().join("build/exports/stand.step");
         let step = fs::read(dest).expect("read exported STEP");

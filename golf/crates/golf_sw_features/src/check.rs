@@ -10,6 +10,8 @@ use crate::ClassSource;
 use crate::Document;
 use crate::FeatureTree;
 use crate::ParameterKind;
+use crate::Record;
+use crate::ThreadEnd;
 
 /// Displayed length units and metres-to-unit factors, in the order tried.
 const LENGTH_UNITS: [(&str, f64); 5] = [
@@ -117,6 +119,46 @@ pub struct Checks {
     /// [`ArchiveInfo::features_bytes_structured`](crate::ArchiveInfo::features_bytes_structured)
     /// of the tree.
     pub features_bytes_structured: usize,
+    /// Records of the feature stream with an id whose class is `moHoleWzd_c` or whose `KeyWords`
+    /// element is `HoleWizard`.
+    pub hole_wizard_features: usize,
+    /// Hole Wizard features whose data block was read ([`FeatureTree::hole_wizards`]).
+    pub hole_wizards_read: usize,
+    /// Read Hole Wizard features that are tapped holes.
+    pub tapped_holes: usize,
+    /// Tapped holes whose sketch, among their `KeyWords` `DissectableChildren`, has a dimension
+    /// with the block's diameter name.
+    pub tap_drills_checked: usize,
+    /// Checked tapped holes whose tap drill diameter that dimension shows, in
+    /// [`length_unit`](Self::length_unit).
+    pub tap_drills_matched: usize,
+    /// Cosmetic threads of blind tapped holes whose `KeyWords` entry has a `D1` dimension.
+    pub thread_depths_checked: usize,
+    /// Checked cosmetic threads whose `D1` is not 0 and shows the hole's thread depth.
+    pub thread_depths_matched: usize,
+    /// Records of the feature stream with an id whose class is a cosmetic thread class, whose
+    /// `KeyWords` element and type are a cosmetic thread's, or whose class is unknown and whose
+    /// thread data reads.
+    pub cosmetic_thread_features: usize,
+    /// Cosmetic thread features whose data was read ([`FeatureTree::cosmetic_threads`]).
+    pub cosmetic_threads_read: usize,
+    /// Read cosmetic threads outside Hole Wizard features.
+    pub standalone_threads: usize,
+    /// Read cosmetic threads with a `KeyWords` entry.
+    pub cosmetic_thread_ends_checked: usize,
+    /// Checked cosmetic threads that are blind exactly when their entry has a length dimension:
+    /// one whose text has no `<MOD-DIAM>`.
+    pub cosmetic_thread_ends_matched: usize,
+    /// Blind read cosmetic threads whose entry has a length dimension.
+    pub cosmetic_thread_lengths_checked: usize,
+    /// Checked cosmetic threads whose length that dimension shows.
+    pub cosmetic_thread_lengths_matched: usize,
+    /// Read cosmetic threads whose entry has a diameter dimension: one whose text has
+    /// `<MOD-DIAM>`.
+    pub cosmetic_thread_diameters_checked: usize,
+    /// Checked cosmetic threads whose diameter that dimension shows: the major diameter of a
+    /// thread inside a hole, the minor diameter of one on a shaft.
+    pub cosmetic_thread_diameters_matched: usize,
     /// Assembly components.
     pub components: usize,
     /// Components with a rigid transform ([`Component::is_rigid`](crate::Component::is_rigid)).
@@ -194,6 +236,8 @@ pub fn check(doc: &Document) -> Checks {
         class_conflicts(&mut c, doc, tree);
         dimensions(&mut c, doc, tree);
     }
+    holes(&mut c, doc, tree);
+    cosmetic_threads(&mut c, doc, tree);
     sketches(&mut c, doc, tree);
     faces(&mut c, doc, tree);
     c
@@ -221,6 +265,143 @@ fn class_conflicts(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
 fn shows_as(stored: f64, factor: f64, value: f64, decimals: u32) -> bool {
     let half_step = 0.5 * 10f64.powi(-i32::try_from(decimals).unwrap_or(0));
     (stored * factor - value).abs() <= half_step * (1.0 + 1e-9)
+}
+
+/// The Hole Wizard counts, with each tapped hole's tap drill diameter and thread depth compared
+/// with the `KeyWords` dimensions of its sketch and cosmetic threads.
+fn holes(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
+    let stream = tree.feature_stream();
+    let keyword = |r: &Record| {
+        r.keyword
+            .and_then(|k| doc.keywords.as_ref()?.features.get(k))
+    };
+    c.hole_wizard_features = tree
+        .records
+        .iter()
+        .filter(|r| r.stream == stream && r.id.is_some())
+        .filter(|r| {
+            r.class_name.as_deref() == Some("moHoleWzd_c")
+                || keyword(r).is_some_and(|k| k.element == "HoleWizard")
+        })
+        .count();
+    c.hole_wizards_read = tree.hole_wizards.len();
+    let tapped = tree.hole_wizards.iter().filter(|h| h.is_tapped());
+    c.tapped_holes = tapped.clone().count();
+    let factor = c
+        .length_unit
+        .and_then(|unit| LENGTH_UNITS.iter().find(|(u, _)| *u == unit))
+        .map(|(_, factor)| *factor);
+    let (Some(kw), Some(factor)) = (&doc.keywords, factor) else {
+        return;
+    };
+    let by_id = |id: i64| kw.features.iter().find(|f| f.id == Some(id));
+    for hole in tapped {
+        let children = keyword(&tree.records[hole.record])
+            .and_then(|k| {
+                k.attributes
+                    .iter()
+                    .find(|(n, _)| n == "DissectableChildren")
+            })
+            .map(|(_, v)| {
+                v.split(',')
+                    .filter_map(|id| id.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_else(Vec::new);
+        let diameter = children
+            .into_iter()
+            .filter_map(by_id)
+            .flat_map(|k| &k.dimensions)
+            .find(|d| d.name == hole.dimension_names[0]);
+        if let (Some(d), Some(value), Some(tap_drill)) =
+            (diameter, diameter.and_then(|d| d.value), hole.tap_drill())
+        {
+            c.tap_drills_checked += 1;
+            c.tap_drills_matched += usize::from(shows_as(tap_drill, factor, value, d.decimals));
+        }
+        let Some(crate::ThreadLength::Blind(depth)) = hole.thread_length() else {
+            continue;
+        };
+        for d in hole
+            .cosmetic_threads
+            .iter()
+            .filter_map(|&i| keyword(&tree.records[i]))
+            .filter_map(|k| k.dimensions.iter().find(|d| d.name == "D1"))
+        {
+            let Some(value) = d.value else { continue };
+            c.thread_depths_checked += 1;
+            // A `D1` of 0 is shown with no decimals, which any depth under half a unit would show.
+            c.thread_depths_matched +=
+                usize::from(value != 0. && shows_as(depth, factor, value, d.decimals));
+        }
+    }
+}
+
+/// The cosmetic thread counts, with each thread's end, length and diameter compared with the
+/// dimensions of its `KeyWords` entry.
+fn cosmetic_threads(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
+    let named = crate::threads::cosmetic_thread_records(
+        &tree.records,
+        tree.feature_stream(),
+        doc.keywords.as_ref(),
+    );
+    c.cosmetic_thread_features = (0..tree.records.len())
+        .filter(|&i| named[i] || tree.cosmetic_threads.iter().any(|t| t.record == i))
+        .count();
+    c.cosmetic_threads_read = tree.cosmetic_threads.len();
+    c.standalone_threads = tree
+        .cosmetic_threads
+        .iter()
+        .filter(|t| {
+            !tree
+                .hole_wizards
+                .iter()
+                .any(|h| h.cosmetic_threads.contains(&t.record))
+        })
+        .count();
+    let factor = c
+        .length_unit
+        .and_then(|unit| LENGTH_UNITS.iter().find(|(u, _)| *u == unit))
+        .map(|(_, factor)| *factor);
+    let (Some(kw), Some(factor)) = (&doc.keywords, factor) else {
+        return;
+    };
+    for thread in &tree.cosmetic_threads {
+        let Some(entry) = tree.records[thread.record]
+            .keyword
+            .and_then(|k| kw.features.get(k))
+        else {
+            continue;
+        };
+        let (diameters, lengths): (Vec<_>, Vec<_>) = entry
+            .dimensions
+            .iter()
+            .partition(|d| d.text.contains("<MOD-DIAM>"));
+        let blind = match thread.end {
+            ThreadEnd::Blind(length) => Some(length),
+            ThreadEnd::Through | ThreadEnd::UpToNext => None,
+        };
+        c.cosmetic_thread_ends_checked += 1;
+        c.cosmetic_thread_ends_matched += usize::from(blind.is_some() == !lengths.is_empty());
+        if let (Some(length), Some(d)) = (blind, lengths.first())
+            && let Some(value) = d.value
+        {
+            c.cosmetic_thread_lengths_checked += 1;
+            c.cosmetic_thread_lengths_matched +=
+                usize::from(shows_as(length, factor, value, d.decimals));
+        }
+        if let Some(d) = diameters.first()
+            && let Some(value) = d.value
+        {
+            let diameter = match thread.internal {
+                true => thread.major_diameter(),
+                false => thread.minor_diameter(),
+            };
+            c.cosmetic_thread_diameters_checked += 1;
+            c.cosmetic_thread_diameters_matched +=
+                usize::from(shows_as(diameter, factor, value, d.decimals));
+        }
+    }
 }
 
 fn dimensions(c: &mut Checks, doc: &Document, tree: &FeatureTree) {

@@ -25,11 +25,13 @@ pickled_groups! {
             py::VertexList(s.vertices.clone()),
             py_handles(&s.marks, py::Mark),
             py_handles(&s.sketches, py::Sketch),
-            py_handles(&s.chains, py::Chain)
+            py_handles(&s.chains, py::Chain),
+            py_handles(&s.threads, py::CosmeticThread)
         ),
         |bodies: Vec<py::Body>, sheets: Vec<py::Sheet>, wireframes: Vec<py::Wireframe>,
          faces: py::FaceList, edges: py::EdgeList, vertices: py::VertexList,
-         marks: Vec<py::Mark>, sketches: Vec<py::Sketch>, chains: Vec<py::Chain>| api::EntitySet {
+         marks: Vec<py::Mark>, sketches: Vec<py::Sketch>, chains: Vec<py::Chain>,
+         threads: Vec<py::CosmeticThread>| api::EntitySet {
             bodies: clones(bodies, |v| v.0),
             sheets: clones(sheets, |v| v.0),
             wireframes: clones(wireframes, |v| v.0),
@@ -39,6 +41,7 @@ pickled_groups! {
             marks: clones(marks, |v| v.0),
             sketches: clones(sketches, |v| v.0),
             chains: clones(chains, |v| v.0),
+            threads: clones(threads, |v| v.0),
         };
     Changes, _reduce_changes, _restore_changes,
         |c| (
@@ -46,15 +49,18 @@ pickled_groups! {
             py::EntitySet(c.modified.clone()),
             py::EntitySet(c.removed.clone()),
             py::EntitySet(c.unresolved.clone()),
-            c.continuations.iter().cloned().map(py::Continuation).collect::<Vec<_>>()
+            c.continuations.iter().cloned().map(py::Continuation).collect::<Vec<_>>(),
+            c.dropped_threads.iter().copied().map(py::CosmeticThread).collect::<Vec<_>>()
         ),
         |created: py::EntitySet, modified: py::EntitySet, removed: py::EntitySet,
-         unresolved: py::EntitySet, continuations: Vec<py::Continuation>| api::Changes {
+         unresolved: py::EntitySet, continuations: Vec<py::Continuation>,
+         dropped_threads: Vec<py::CosmeticThread>| api::Changes {
             created: created.0,
             modified: modified.0,
             removed: removed.0,
             unresolved: unresolved.0,
             continuations: clones(continuations, |v| v.0),
+            dropped_threads: clones(dropped_threads, |v| v.0),
         };
     Extrusion, _reduce_extrusion, _restore_extrusion,
         |e| (
@@ -69,12 +75,15 @@ pickled_groups! {
         |e| (
             py::Changes(e.changes.clone()),
             py::FaceList(e.tool_faces.clone()),
-            py::EdgeList(e.intersection_edges.clone())
+            py::EdgeList(e.intersection_edges.clone()),
+            e.threads_made.iter().copied().map(py::CosmeticThread).collect::<Vec<_>>()
         ),
-        |changes: py::Changes, faces: py::FaceList, edges: py::EdgeList| api::BooleanEdit {
+        |changes: py::Changes, faces: py::FaceList, edges: py::EdgeList,
+         threads_made: Vec<py::CosmeticThread>| api::BooleanEdit {
             changes: changes.0,
             tool_faces: faces.0,
             intersection_edges: edges.0,
+            threads_made: clones(threads_made, |v| v.0),
         };
     EdgeTreatment, _reduce_edge_treatment, _restore_edge_treatment,
         |e| (py::Changes(e.changes.clone()), py::FaceList(e.treatment_faces.clone())),
@@ -151,6 +160,12 @@ fn _restore_continuation(
     linked!(
         Body, Sheet, Wireframe, Face, Edge, Vertex, Mark, Sketch, Chain
     );
+    if let Ok(value) = before.cast::<py::CosmeticThread>() {
+        return Ok(py::Continuation(api::Continuation {
+            before: api::EntityHandle::Thread(value.try_borrow()?.0),
+            after: after.0,
+        }));
+    }
     Err(PyTypeError::new_err("expected a Golf handle"))
 }
 

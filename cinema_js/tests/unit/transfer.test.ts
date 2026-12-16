@@ -24,7 +24,11 @@ import {
   isTransfer,
   modelEvents,
   readTransfer,
+  type TransferFace,
   type TransferModel,
+  type TransferThread,
+  threadLines,
+  threadShades,
 } from '../../src/transfer/read.ts';
 import { golf, wireAndPoint } from './golf.ts';
 import { asInstance } from './instances.ts';
@@ -351,7 +355,7 @@ test('a chosen product places its owners alone, and one the part lacks is refuse
       [
         parts.map((part) => {
           const [version, owned, others] = part[7] as unknown[];
-          return [...part.slice(0, 7), [version, owned, others, product], part[8]];
+          return [...part.slice(0, 7), [version, owned, others, product], ...part.slice(8)];
         }),
         ...record.slice(1),
       ],
@@ -558,7 +562,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 20) =>
+const fileBytes = (value: unknown, version = 21) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -623,7 +627,7 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 20);
+  assert.equal(snapshot[8], 21);
   const regular = model(golf.export_transfer(group, 0.1, 15));
   const saved = model(snapshot);
   const geometry = (file: TransferModel) =>
@@ -635,18 +639,18 @@ test('a saved model draws the same occurrences as its ordinary export', () => {
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 21]) {
+  for (const version of [0, 1, 22]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 20$`),
+      new RegExp(`version ${version}; this viewer reads version 21$`),
     );
   }
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
@@ -674,6 +678,9 @@ test('a part reads its marks, and needs its ownership and marks', () => {
     'marked',
     ownershipRow(),
     [[0, [[[4, 1], pcurve, [0, 2], 1e-6, [line]]]]],
+    [],
+    [],
+    null,
   ];
   assert.deepEqual(asBody(part).marks, [
     {
@@ -688,14 +695,166 @@ test('a part reads its marks, and needs its ownership and marks', () => {
       ],
     },
   ]);
-  assert.deepEqual(asBody([...part.slice(0, 8), []]).marks, []);
-  assert.throws(() => asBody([...part.slice(0, 8), null]), /a part's marks is not a record/);
-  assert.deepEqual(asBody([...part.slice(0, 8), [[0, []]]]).marks, [{ face: 0, marks: [] }]);
-  assert.throws(() => asBody([...part.slice(0, 8), [[0, null]]]), /mark list is not a record/);
-  assert.throws(() => asBody([...part.slice(0, 8), [[0]]]), /a face's marks is missing fields/);
-  assert.throws(() => asBody(part.slice(0, 8)), /a part is missing fields/);
-  assert.throws(() => asBody([...part.slice(0, 7), null, []]), /body table is not a record/);
+  assert.deepEqual(asBody([...part.slice(0, 8), [], [], [], null]).marks, []);
+  assert.throws(
+    () => asBody([...part.slice(0, 8), null, [], [], null]),
+    /a part's marks is not a record/,
+  );
+  assert.deepEqual(asBody([...part.slice(0, 8), [[0, []]], [], [], null]).marks, [
+    { face: 0, marks: [] },
+  ]);
+  assert.throws(
+    () => asBody([...part.slice(0, 8), [[0, null]], [], [], null]),
+    /mark list is not a record/,
+  );
+  assert.throws(
+    () => asBody([...part.slice(0, 8), [[0]], [], [], null]),
+    /a face's marks is missing fields/,
+  );
+  assert.throws(() => asBody(part.slice(0, 9)), /a part is missing fields/);
+  assert.throws(
+    () => asBody([...part.slice(0, 7), null, [], [], [], null]),
+    /body table is not a record/,
+  );
   assert.throws(() => asBody([...part, null]), /extra fields/);
+});
+
+test("a part reads its threads' rows, and needs them", () => {
+  const frame = [
+    [1, 2, 3],
+    [0, 0, 0, 1],
+  ];
+  const spec = ['listed', 'M6x1-6H', null];
+  const thread = [
+    [7, 1],
+    [0, 2],
+    spec,
+    'M6x1-6H',
+    'internal',
+    'right',
+    1,
+    1,
+    frame,
+    2.5,
+    [0, 10],
+    [true, false],
+    [null, 'run_out'],
+    0.25,
+    [-1, 10],
+    6,
+    4.917,
+  ];
+  const part = [[], [], [], [], [], null, 'tapped', ownershipRow(), [], [thread], [], null];
+  assert.deepEqual(asBody(part).threads, [
+    {
+      id: { index: 7, version: 1 },
+      faces: [0, 2],
+      designation: 'M6x1-6H',
+      side: 'internal',
+      hand: 'right',
+      starts: 1,
+      pitch: 1,
+      frame: { translation: [1, 2, 3], rotation: [0, 0, 0, 1] },
+      radius: 2.5,
+      phase: 0.25,
+      extent: [-1, 10],
+      major: 6,
+      minor: 4.917,
+    },
+  ]);
+  // Read from a file of this version, a part keeps its thread rows.
+  const faceless = [...part.slice(0, 9), [thread.map((v, i) => (i === 1 ? [] : v))], [], null];
+  const read = model(fileBytes(['model', [[faceless], [], null, emptyAssembly]]));
+  assert.equal(read.source.parts[0].threads?.[0].designation, 'M6x1-6H');
+  const withThread = (changed: unknown[]) => [...part.slice(0, 9), [changed], [], null];
+  assert.throws(() => asBody(part.slice(0, 9)), /a part is missing fields/);
+  assert.throws(
+    () => asBody([...part.slice(0, 9), null, [], null]),
+    /a part's threads is not a record/,
+  );
+  assert.throws(() => asBody(withThread(thread.slice(0, 16))), /a thread is missing fields/);
+  assert.throws(() => asBody(withThread([...thread, null])), /a thread has extra fields/);
+  const at = (index: number, value: unknown) => thread.map((v, i) => (i === index ? value : v));
+  assert.throws(() => asBody(withThread(at(4, 'outside'))), /side is neither/);
+  assert.throws(() => asBody(withThread(at(5, 'Left'))), /hand is neither/);
+  assert.throws(() => asBody(withThread(at(14, [0]))), /extent is missing fields/);
+  assert.throws(() => asBody(withThread(at(16, null))), /numbers are not finite/);
+});
+
+test('a thread is drawn as circles at the other diameter at its ends, and shades its faces', () => {
+  // An M6 thread along x from 0 to 3.5 mm: the frame turns z onto x and starts at (1, 2, 3).
+  const half = Math.SQRT1_2;
+  const thread = (side: 'external' | 'internal'): TransferThread => ({
+    id: { index: 7, version: 1 },
+    faces: [1, { id: { index: 9, version: 1 } }],
+    designation: 'M6',
+    side,
+    hand: 'left',
+    starts: 2,
+    pitch: 1,
+    frame: { translation: [1, 2, 3], rotation: [0, half, 0, half] },
+    radius: side === 'external' ? 3 : 2.5,
+    phase: 0.25,
+    extent: [0, 3.5],
+    major: 6,
+    minor: 5,
+  });
+  const faces = [
+    { id: { index: 3, version: 1 } },
+    { id: { index: 4, version: 2 } },
+  ] as TransferFace[];
+  // Each line as its radius about the axis and its distance along it, where all its points share
+  // them, to a micrometre.
+  const circle = (points: Float32Array) => {
+    const at = (i: number) => {
+      const [x, y, z] = [points[i] - 1, points[i + 1] - 2, points[i + 2] - 3];
+      return [Math.hypot(y, z), x].map((v) => Math.round(v * 1000) / 1000);
+    };
+    const first = at(0);
+    for (let i = 3; i < points.length; i += 3) assert.deepEqual(at(i), first);
+    return first;
+  };
+  const shaft = threadLines([thread('external')], faces);
+  assert.deepEqual(
+    shaft.map((line) => [line.id, line.record, line.face, line.vertices, circle(line.points)]),
+    [
+      ['Thread(7v1)/0', 'Thread(7v1)', 'Face(4v2)', [], [2.5, 0]],
+      ['Thread(7v1)/1', 'Thread(7v1)', 'Face(4v2)', [], [2.5, 3.5]],
+    ],
+  );
+  // Each circle is closed.
+  const { points } = shaft[0];
+  assert.deepEqual([...points.subarray(0, 3)], [...points.subarray(points.length - 3)]);
+  // In a hole, the end circles are at the major diameter.
+  assert.deepEqual(
+    threadLines([thread('internal')], faces).map((line) => circle(line.points)),
+    [
+      [3, 0],
+      [3, 3.5],
+    ],
+  );
+  const round = (v: number[]) => v.map((c) => Math.round(c * 1e9) / 1e9 + 0);
+  const [shade] = threadShades([thread('internal')], faces);
+  assert.deepEqual(
+    { ...shade, axis: round(shade.axis), x: round(shade.x) },
+    {
+      id: 'Thread(7v1)',
+      faces: ['Face(4v2)', 'Face(9v1)'],
+      origin: [1, 2, 3],
+      axis: [1, 0, 0],
+      x: [0, 0, -1],
+      pitch: 1,
+      starts: 2,
+      leftHand: true,
+      phase: 0.25,
+      extent: [0, 3.5],
+      external: false,
+    },
+  );
+  assert.throws(
+    () => threadLines([{ ...thread('external'), faces: [5] }], faces),
+    /a thread refers to a missing face/,
+  );
 });
 
 test("a face's marks are lines named by the face, and a change replaces them", () => {
@@ -762,7 +921,7 @@ test('malformed packed positions, normals and triangle widths are rejected', () 
       null,
       mesh,
     ];
-    const part = [[], [], [], [], [face], null, null, ownershipRow(), []];
+    const part = [[], [], [], [], [face], null, null, ownershipRow(), [], [], [], null];
     assert.throws(
       () => readTransfer(fileBytes(['model', [[part], [], null, emptyAssembly]])),
       /whole points|whole triangles/,
@@ -1423,8 +1582,8 @@ test('rejecting a change with a missing part version or colour face leaves both 
         [
           [
             [
-              [[], [], [], [], []],
-              [[], [], [], [], [], null, null, [successor, [], [], null], []],
+              [[], [], [], [], [], [], []],
+              [[], [], [], [], [], null, null, [successor, [], [], null], [], [], [], null],
               [[[face, 1], null]],
               null,
               [from, successor, null, []],
@@ -1981,7 +2140,7 @@ test('a body whose bounding shell is open, a wire or a point is refused', () => 
       shell,
       [],
     ]);
-    return [...part.slice(0, 7), [version, [...bodies, ...made], [], product], part[8]];
+    return [...part.slice(0, 7), [version, [...bodies, ...made], [], product], ...part.slice(8)];
   };
   const refused = /a body whose bounding shell is open, a wire or a point/;
   const sheetAndPoint = fixture('sheet-and-point');
@@ -2034,7 +2193,7 @@ test('a body whose bounding shell is open, a wire or a point is refused', () => 
       const [id, contents] = body[4] as unknown[];
       return [...body.slice(0, 4), [id, contents, false], ...body.slice(5)];
     });
-    return [...part.slice(0, 7), [version, opened, others, product], part[8]];
+    return [...part.slice(0, 7), [version, opened, others, product], ...part.slice(8)];
   };
   const solid = golf.Part.cuboid(1, 2, 3);
   const solidModel = golf.export_transfer(new golf.Group('').with_part(solid), 0.1, 15);

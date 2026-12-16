@@ -40,6 +40,7 @@ mod entity_comparison;
 mod entity_sweep;
 mod extrude;
 mod face_matching;
+mod face_notes;
 mod fillet;
 mod heal;
 mod loft;
@@ -64,6 +65,7 @@ mod sweep;
 mod sweep_framed;
 mod sweep_helical;
 mod sweep_translated;
+mod threads;
 
 pub use boolean::BooleanOp;
 pub use boolean::Copied;
@@ -155,7 +157,6 @@ pub use marks::MarkRecord;
 pub use marks::add_mark;
 pub use marks::apply_add_mark;
 pub use marks::new_marks;
-pub use marks::settle_marks;
 pub use matching::Alignment;
 pub use matching::CandidateParts;
 pub use matching::Coverage;
@@ -246,6 +247,7 @@ pub use sweep_helical::sweep_helical;
 pub use sweep_helical::sweep_helical_open;
 pub use sweep_translated::sweep_translated;
 pub use sweep_translated::sweep_translated_open;
+pub use threads::settle;
 
 fn read_snapshot(
     operation: &mut golf_core::part::Operation,
@@ -372,6 +374,20 @@ pub enum OpError {
     /// face of that operand. It always comes in a [`Context`](Self::Context).
     #[error("the edges and sections of face {1:?} of operand {0} do not close round its regions")]
     OpenRegion(usize, golf_core::part::FaceKey),
+    /// A Boolean traced where face `faces[0]` of the target and face `faces[1]` of the tool meet
+    /// to point `at`, in the target's frame, inside both faces and on neither one's boundary: it
+    /// could not find the rest of that section.
+    #[error(
+        "the section of face {:?} of the target and face {:?} of the tool stops at {at:?}, inside both",
+        .faces[0],
+        .faces[1]
+    )]
+    UntracedSection {
+        /// The face of the target, then the face of the tool.
+        faces: [golf_core::part::FaceKey; 2],
+        /// Where the section stops.
+        at: golf_spaces::Point3,
+    },
     /// The result's volume, in cubic millimetres, is zero, negative or NaN.
     #[error("the result's volume is {0}, not positive")]
     NotPositive(f64),

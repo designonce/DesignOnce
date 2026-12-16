@@ -240,13 +240,45 @@ fn placed_copy(
     Ok((Part::from_part(copy)?, revisions))
 }
 
+/// How an exported file gives the threads parts record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThreadOutput {
+    /// The cylinders stay plain. A STEP file notes each thread on its faces, which
+    /// [`import_step`] reads back: its designation, spec, side, hand, starts and where it runs.
+    /// Circles at the other diameter at its ends show it in other programs.
+    #[default]
+    Cosmetic,
+    /// Each thread's groove is cut, as [`Part::with_threads_modelled`] cuts it, and a STEP file
+    /// holds no thread notes.
+    Modelled,
+}
+
+/// How to write a STEP file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StepOptions {
+    /// How the file gives the threads parts record.
+    pub threads: ThreadOutput,
+}
+
 /// The text of a STEP file of the parts, each where it is, named by its name or else `part<i>`,
-/// with their part and face colours.
+/// with their part and face colours, and their threads as notes, as [`export_step_with`] writes
+/// them with the default options.
 ///
 /// # Errors
 ///
 /// [`Io`](ErrorKind::Io) where the STEP writer fails.
 pub fn export_step(parts: &[&Part]) -> Result<String> {
+    export_step_with(parts, &StepOptions::default())
+}
+
+/// The text of a STEP file of the parts, each where it is, named by its name or else `part<i>`,
+/// with their part and face colours, and their threads as `options` asks.
+///
+/// # Errors
+///
+/// - [`Io`](ErrorKind::Io) where the STEP writer fails.
+/// - The errors of [`Part::with_threads_modelled`] where `options` asks to model threads.
+pub fn export_step_with(parts: &[&Part], options: &StepOptions) -> Result<String> {
     let root = Group {
         name: String::new(),
         members: parts
@@ -254,7 +286,7 @@ pub fn export_step(parts: &[&Part]) -> Result<String> {
             .map(|p| Member::Part(Arc::new(p.snapshot())))
             .collect(),
     };
-    written(&root, "export_step")
+    written(&root, options, "export_step")
 }
 
 /// Parts and groups of parts under one name, as build123d's labelled compounds are.
@@ -354,20 +386,81 @@ macro_rules! imported_parts {
 imported_parts!(StepImport);
 imported_parts!(TransferImport);
 
-/// The text of a STEP file of the group: each group an assembly of its members, and each part named
-/// as [`export_step`] names it, by its place in its own group.
+/// The text of a STEP file of the group, as [`export_group_with`] writes it with the default
+/// options.
 ///
 /// # Errors
 ///
 /// [`Io`](ErrorKind::Io) where the STEP writer fails, and
 /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the group cannot be made an assembly.
 pub fn export_group(group: &Group) -> Result<String> {
-    written(group, "export_group")
+    export_group_with(group, &StepOptions::default())
+}
+
+/// The text of a STEP file of the group: each group an assembly of its members, each part named
+/// as [`export_step`] names it, by its place in its own group, and their threads as `options`
+/// asks. A part that is a member several times is one product.
+///
+/// # Errors
+///
+/// - [`Io`](ErrorKind::Io) where the STEP writer fails.
+/// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the group cannot be made an assembly.
+/// - The errors of [`Part::with_threads_modelled`] where `options` asks to model threads.
+pub fn export_group_with(group: &Group, options: &StepOptions) -> Result<String> {
+    written(group, options, "export_group")
 }
 
 /// The STEP text of the group as the root assembly.
-fn written(group: &Group, operation: &'static str) -> Result<String> {
-    write(&group_assembly(group, operation, true)?.0, operation)
+fn written(group: &Group, options: &StepOptions, operation: &'static str) -> Result<String> {
+    let group = match options.threads {
+        ThreadOutput::Cosmetic => std::borrow::Cow::Borrowed(group),
+        ThreadOutput::Modelled => std::borrow::Cow::Owned(modelled(group, &mut HashMap::new())?),
+    };
+    write(&group_assembly(&group, operation, true)?.0, operation)
+}
+
+/// The group with each part's threads cut, a part that is a member several times cut once.
+fn modelled(
+    group: &Group,
+    parts: &mut HashMap<golf_core::part::PartKey, Arc<Part>>,
+) -> Result<Group> {
+    let members = group
+        .members
+        .iter()
+        .map(|member| {
+            Ok(match member {
+                Member::Part(shown) => Member::Part(modelled_part(shown, parts)?),
+                Member::Shown {
+                    part: shown,
+                    name,
+                    colour,
+                } => Member::Shown {
+                    part: modelled_part(shown, parts)?,
+                    name: name.clone(),
+                    colour: *colour,
+                },
+                Member::Group(nested) => Member::Group(modelled(nested, parts)?),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Group {
+        name: group.name.clone(),
+        members,
+    })
+}
+
+/// The part with its threads cut, kept in `parts` by the part's key.
+fn modelled_part(
+    part: &Arc<Part>,
+    parts: &mut HashMap<golf_core::part::PartKey, Arc<Part>>,
+) -> Result<Arc<Part>> {
+    let key = part.part().key();
+    if let Some(modelled) = parts.get(&key) {
+        return Ok(modelled.clone());
+    }
+    let modelled = Arc::new(part.with_threads_modelled()?);
+    parts.insert(key, modelled.clone());
+    Ok(modelled)
 }
 
 type ScriptUses = Vec<(golf_transfer::ScriptUse, Vec<golf_core::part::LeafKey>)>;
@@ -1459,6 +1552,17 @@ impl crate::AssemblyModel {
     ///   be followed.
     /// - [`Io`](ErrorKind::Io) where the STEP writer fails.
     pub fn export_step(&self) -> Result<String> {
+        self.export_step_with(&StepOptions::default())
+    }
+
+    /// The STEP text of the assembly, as [`export_step`](Self::export_step) writes it, with the
+    /// parts' threads as `options` asks.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`export_step`](Self::export_step), and of
+    /// [`Part::with_threads_modelled`] where `options` asks to model threads.
+    pub fn export_step_with(&self, options: &StepOptions) -> Result<String> {
         use golf_step_io::ProductDefinition;
         use golf_step_io::ProductUse;
         use golf_transfer::Definition;
@@ -1466,6 +1570,18 @@ impl crate::AssemblyModel {
         self.layout
             .validate(self.parts.len())
             .map_err(|e| ModelError::invalid(OP, e.to_string()))?;
+        let modelled = match options.threads {
+            ThreadOutput::Cosmetic => Vec::new(),
+            ThreadOutput::Modelled => self
+                .parts
+                .iter()
+                .map(|part| part.with_threads_modelled())
+                .collect::<Result<Vec<_>>>()?,
+        };
+        let parts = match options.threads {
+            ThreadOutput::Cosmetic => self.parts.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            ThreadOutput::Modelled => modelled.iter().collect(),
+        };
         // The owners a placement of one body places, for each such placement, and one product
         // for each part and set of owners.
         let rows = self
@@ -1480,7 +1596,7 @@ impl crate::AssemblyModel {
             let (Definition::Part(index), Some(bodies)) = (row.target, &row.bodies) else {
                 continue;
             };
-            let part = self.parts[index].part();
+            let part = parts[index].part();
             let owners = crate::product::chosen_bodies(part, bodies, OP)?
                 .into_iter()
                 .map(golf_core::part::Owner::Body)
@@ -1521,15 +1637,14 @@ impl crate::AssemblyModel {
                     .map_err(failed)?,
             })
         };
-        let mut definitions: Vec<_> = self
-            .parts
+        let mut definitions: Vec<_> = parts
             .iter()
             .map(|part| ProductDefinition::Part(part.part()))
             .chain(
                 subsets
                     .iter()
                     .map(|(index, owners)| ProductDefinition::Owners {
-                        part: self.parts[*index].part(),
+                        part: parts[*index].part(),
                         owners: owners.clone(),
                     }),
             )

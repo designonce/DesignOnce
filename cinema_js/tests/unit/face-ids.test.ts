@@ -20,6 +20,7 @@ import {
   WebGLRenderTarget,
 } from 'three';
 import { FaceIdPass, type IdDraw } from '../../src/render/face-ids.ts';
+import type { GpuLimits } from '../../src/render/gpu-context.ts';
 
 test('growing boxes read only their pixels from one full-view face ID render', () => {
   const geometry = new BufferGeometry();
@@ -37,10 +38,9 @@ test('growing boxes read only their pixels from one full-view face ID render', (
   let checks = 0;
   const renderer = {
     getContext: () => ({
-      MAX_RENDERBUFFER_SIZE: 0x84e8,
       FRAMEBUFFER: 0x8d40,
+      isContextLost: () => false,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
-      getParameter: () => 12,
       checkFramebufferStatus: () => {
         checks++;
         return 0x8cd5;
@@ -81,7 +81,7 @@ test('growing boxes read only their pixels from one full-view face ID render', (
       }
     },
   } as unknown as WebGLRenderer;
-  const pass = new FaceIdPass(renderer);
+  const pass = new FaceIdPass(renderer, limits(12));
   const texture = new Texture();
   const draw = {
     geometry,
@@ -144,10 +144,9 @@ test('an oversized view uses bounded box targets and renders each changed box', 
   let complete = true;
   const renderer = {
     getContext: () => ({
-      MAX_RENDERBUFFER_SIZE: 0x84e8,
       FRAMEBUFFER: 0x8d40,
+      isContextLost: () => false,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
-      getParameter: () => 12,
       checkFramebufferStatus: () => (complete ? 0x8cd5 : 0),
     }),
     getRenderTarget: () => null,
@@ -185,7 +184,7 @@ test('an oversized view uses bounded box targets and renders each changed box', 
       for (let i = 0; i < pixels.length; i += 4) pixels[i] = Math.max(1, renders - 4);
     },
   } as unknown as WebGLRenderer;
-  const pass = new FaceIdPass(renderer);
+  const pass = new FaceIdPass(renderer, limits(12));
   const camera = new OrthographicCamera(-1, 1, 1, -1);
   const rect = { left: 0, top: 0, width: 10, height: 10 };
   const box = (right: number, bottom: number) => ({ left: 1, top: 1, right, bottom });
@@ -211,6 +210,11 @@ test('an oversized view uses bounded box targets and renders each changed box', 
   }
 });
 
+/** Limits of `size` for both, as a context gives them when it is made. */
+function limits(size: number): () => GpuLimits {
+  return () => ({ maxTextureSize: size, maxRenderbufferSize: size });
+}
+
 /** A renderer that records the scenes it draws, without a drawing context. */
 function fakeRenderer(drawn: Object3D[][] = []): WebGLRenderer {
   return {
@@ -218,10 +222,9 @@ function fakeRenderer(drawn: Object3D[][] = []): WebGLRenderer {
     getClearColor: () => new Color(),
     getClearAlpha: () => 1,
     getContext: () => ({
-      MAX_RENDERBUFFER_SIZE: 0x84e8,
       FRAMEBUFFER: 0x8d40,
+      isContextLost: () => false,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
-      getParameter: () => 4096,
       checkFramebufferStatus: () => 0x8cd5,
     }),
     getScissor: (out: unknown) => out,
@@ -272,7 +275,7 @@ test('the ID pass keeps a body mesh between reads and frees it, not the geometry
     disposed++;
     return original.call(this);
   };
-  const pass = new FaceIdPass(fakeRenderer());
+  const pass = new FaceIdPass(fakeRenderer(), limits(4096));
   // An occluder's copy shares the source's instance buffers, so the pass never disposes it.
   const occluder = new InstancedMesh(new BufferGeometry(), new MeshBasicMaterial(), 1);
   try {
@@ -294,7 +297,7 @@ test('the ID pass keeps a body mesh between reads and frees it, not the geometry
 
 test('the ID pass draws every body with one shader and its ids in uniforms, reused between reads', () => {
   const drawn: Object3D[][] = [];
-  const pass = new FaceIdPass(fakeRenderer(drawn));
+  const pass = new FaceIdPass(fakeRenderer(drawn), limits(4096));
   const a = new BufferGeometry();
   const b = new BufferGeometry();
   try {
@@ -337,7 +340,7 @@ test('contour textures follow the camera without checking the framebuffer each d
     },
   };
   renderer.getContext = () => counted as unknown as WebGL2RenderingContext;
-  const pass = new FaceIdPass(renderer, true);
+  const pass = new FaceIdPass(renderer, limits(4096), true);
   const geometry = new BufferGeometry();
   const camera = new OrthographicCamera(-1, 1, 1, -1);
   try {

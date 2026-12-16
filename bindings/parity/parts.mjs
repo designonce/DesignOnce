@@ -300,10 +300,12 @@ function featureValues(part) {
           s.start(),
           s.length(),
         ]),
+        h.thread() === undefined ? null : faces(h.thread().faces()),
       ]),
     threads: found
       .threads()
       .map((t) => [
+        g.ThreadKind[t.kind()],
         axis(t.axis()),
         t.major_diameter(),
         t.minor_diameter(),
@@ -312,14 +314,15 @@ function featureValues(part) {
         faces(t.flanks()),
         faces(t.faces()),
         t.pitch_diameter(),
-        t.side(),
-        t.hand(),
+        g.ThreadSide[t.side()],
+        t.hand() === undefined ? null : g.ThreadHand[t.hand()],
         t.pitch(),
         t.starts(),
         t.flank_angle(),
         t.taper(),
         t.length(),
         t.designation(),
+        t.cosmetic() === undefined ? null : t.cosmetic().debug_record_key().text(),
       ]),
     pockets: found.pockets().map((p) => [p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())]),
     occluded: found.occluded().map((o) => faces(o.faces())),
@@ -1097,6 +1100,138 @@ const defaults = {
   },
 };
 
+function cosmeticThreadValues() {
+  const keys = (threads) => threads.to_array().map((t) => t.debug_record_key().text());
+  const part = g.Part.cuboid(20, 10, 10);
+  const holes = part.tapped_hole(list(g.LocationList, [at(-5, 0, 5), at(5, 0, 5)]), "M4", undefined, 6);
+  const rod = g.Part.threaded_rod("M3", 6, at(0, 0, 3));
+  const threads = rod.threads();
+  if (threads.length !== 1) throw new Error("the rod has one thread");
+  const facts = (t, p) => {
+    const a = t.axis(p);
+    return [
+      t.debug_record_key().text(),
+      t.spec(p).designation(),
+      g.ThreadSide[t.side(p)],
+      [...nums(a.origin()), ...nums(a.direction())],
+      nums(t.band(p)),
+      t.length(p),
+      t
+        .faces(p)
+        .to_array()
+        .map((f) => f.debug_record_key().text()),
+    ];
+  };
+  const recorded = holes.to_array().map((t) => facts(t, part));
+  const changes = part.model_threads(list(g.CosmeticThreadList, [holes.get(0)]));
+  const chamfered = g.Part.threaded_rod("M3", 6, at(0, 0, 3), g.ThreadEnd.Chamfer);
+  const plate = g.Part.cuboid(10, 10, 6);
+  plate.tapped_hole(list(g.LocationList, [at(0, 0, 3)]), "M3");
+  const bolt = g.Part.threaded_rod("M3", 10);
+  const shaft = g.Part.cylinder(1.5, 6);
+  const cylinder = shaft.faces().of_kind(shaft, g.SurfaceKind.Cylinder);
+  const shaftThread = shaft.thread(cylinder, "M3", undefined, g.ThreadEnd.Chamfer);
+  const m4 = g.ThreadSpec.named("M4");
+  const drilled = g.Part.cuboid(10, 10, 6);
+  drilled.hole(list(g.LocationList, [at(0, 0, 3)]), m4.minor_diameter(g.ThreadSide.Internal) / 2);
+  const [hole] = drilled.features().holes().to_array();
+  const holeThread = drilled.thread(hole, m4);
+  const opened = g.Part.cuboid(20, 10, 6);
+  const tapped = opened.tapped_hole(list(g.LocationList, [at(-5, 0, 3), at(5, 0, 3)]), "M3");
+  const cleared = opened.bore_clearance(list(g.CosmeticThreadList, [tapped.get(0)]));
+  const widened = opened.bore_clearance(list(g.CosmeticThreadList, [tapped.get(1)]), g.ClearanceFit.Medium, 3.6);
+  const cutPlate = g.Part.cuboid(10, 10, 6);
+  const made = cutPlate.cut(bolt).threads_made();
+  const rods = list(g.PartList, [rod]);
+  return [
+    recorded,
+    facts(threads.get(0), rod),
+    keys(changes.removed().threads()),
+    keys(part.threads()),
+    holes.get(0).resolve(part).length,
+    [chamfered.threads().length, chamfered.faces().length, rod.with_threads_modelled().faces().length],
+    [shaftThread.toString(), shaft.threads().length, shaft.faces().length],
+    [
+      holeThread.debug_record_key().text(),
+      holeThread
+        .faces(drilled)
+        .to_array()
+        .map((f) => f.debug_record_key().text()),
+    ],
+    [keys(cleared.dropped_threads()), keys(widened.dropped_threads()), opened.threads().length, opened.faces().length],
+    [
+      m4.clearance_diameter(),
+      m4.clearance_diameter(g.ClearanceFit.Fine),
+      m4.clearance_diameter(g.ClearanceFit.ExtraCoarse),
+      m4.tap_drill_diameter(),
+    ],
+    keys(made),
+    [g.step_text(rods).includes("SHAPE_ASPECT("), g.step_text(rods, g.ThreadOutput.Modelled).includes("SHAPE_ASPECT(")],
+    plate
+      .overlap(bolt)
+      .thread_fits()
+      .flatMap((f) => keys(f.threads())),
+  ];
+}
+
+function possibleThreadValues() {
+  const plate = g.Part.cuboid(20, 20, 20);
+  plate.hole(list(g.LocationList, [at(0, 0, 10)]), 2.5);
+  const rod = g.Part.cylinder(4, 20);
+  const facts = (part) =>
+    part
+      .possible_threads()
+      .to_array()
+      .map((t) => [
+        t.diameter(),
+        g.ThreadSide[t.side()],
+        t.length(),
+        t
+          .faces()
+          .to_array()
+          .map((f) => f.debug_record_key().text()),
+        t
+          .guesses()
+          .to_array()
+          .map((guess) => [
+            guess.spec().designation(),
+            g.ThreadGuessStrength[guess.strength()],
+            guess.length() ?? null,
+            guess
+              .reasons()
+              .to_array()
+              .map((r) => [g.ThreadReasonKind[r.kind()], r.text()]),
+          ]),
+      ]);
+  const found = facts(plate);
+  const bolt = g.Part.cylinder(3, 30);
+  const pair = g.import_assembly(g.export_transfer(new g.Group("pair").with_part(plate).with_part(bolt)));
+  const placed = pair
+    .possible_threads()
+    .map((threads) =>
+      threads.flatMap((t) =>
+        t
+          .guesses()
+          .to_array()
+          .map((guess) => [guess.spec().designation(), g.ThreadGuessStrength[guess.strength()]]),
+      ),
+    );
+  const thread = plate.possible_threads().get(0);
+  plate.thread(thread.faces(), thread.guesses().get(0).spec());
+  const source = plate.source();
+  return [
+    found,
+    facts(rod),
+    placed,
+    plate.possible_threads().length,
+    [source.name() ?? null, source.program() ?? null],
+    plate
+      .faces()
+      .to_array()
+      .map((f) => f.notes(plate).length),
+  ];
+}
+
 function splitChangeValues() {
   const part = g.Part.cuboid(12, 8, 4);
   const before = part.bodies().get(0);
@@ -1120,6 +1255,8 @@ function splitChangeValues() {
 
 const values = {
   "split changes": splitChangeValues,
+  "cosmetic threads": cosmeticThreadValues,
+  "possible threads": possibleThreadValues,
   "owner meshes": ownerMeshValues,
   sweep_translated: translatedSweepValues,
   sweep_helical: helicalSweepValues,

@@ -31,6 +31,9 @@ const DECIMAL_READING: f64 = 1e-9;
 /// writes them to four decimals.
 const UNIFIED_LEAD_DIGITS: f64 = 0.000_05;
 
+/// The most characters of a text taken as one designation by [`Designation::find_in`].
+const LONGEST_DESIGNATION: usize = 64;
+
 /// A standard thread as a designation names it: a listed size, its number of starts, its hand and
 /// its class.
 ///
@@ -71,6 +74,20 @@ impl Class {
             Class::Unified(class) => class.side,
             Class::Pipe(_) => Side::External,
             Class::Trapezoidal(_) => Side::Internal,
+        }
+    }
+
+    /// The class of the other side that this one pairs with, on a thread of `diameter` and
+    /// `pitch`: [`MetricClass::mating`]'s, or the unified class of the same fit, 2A and 2B. `None`
+    /// for a pipe or trapezoidal class, whose other side has no class in golf.
+    pub(crate) fn mating(self, diameter: f64, pitch: f64) -> Option<Self> {
+        match self {
+            Class::Metric(class) => class.mating(diameter, pitch).map(Class::Metric),
+            Class::Unified(class) => Some(Class::Unified(UnifiedClass {
+                side: class.side.other(),
+                ..class
+            })),
+            Class::Pipe(_) | Class::Trapezoidal(_) => None,
         }
     }
 }
@@ -175,6 +192,43 @@ impl Designation {
         Ok(designation)
     }
 
+    /// The designations in a text such as a drawing's callout or a part's name, in the order they
+    /// appear and not overlapping. Each starts at the start of a word, which a count such as `2X`
+    /// may run into, and is the longest run of up to 64 characters that [`parse`](Self::parse)
+    /// reads.
+    pub fn find_in(text: &str) -> Vec<Designation> {
+        let chars = text.char_indices().collect::<Vec<_>>();
+        let mut found = Vec::new();
+        let mut k = 0;
+        while k < chars.len() {
+            let (start, c) = chars[k];
+            let after_word = k.checked_sub(1).map(|j| chars[j].1).is_none_or(|before| {
+                matches!(before, 'X' | 'x')
+                    || !(before.is_alphanumeric() || ".,/-".contains(before))
+            });
+            let longest = (after_word && (c.is_ascii_alphanumeric() || c == '#'))
+                .then(|| {
+                    (k + 1..=(k + LONGEST_DESIGNATION).min(chars.len()))
+                        .rev()
+                        .find_map(|next| {
+                            let end = chars.get(next).map_or(text.len(), |&(end, _)| end);
+                            Designation::parse(&text[start..end])
+                                .ok()
+                                .map(|designation| (next, designation))
+                        })
+                })
+                .flatten();
+            match longest {
+                Some((next, designation)) => {
+                    found.push(designation);
+                    k = next;
+                }
+                None => k += 1,
+            }
+        }
+        found
+    }
+
     /// Every size the standard of a series lists, smallest first and from the coarsest pitch,
     /// with one start, right-handed and with no class. Taper pipe sizes come as `R`, `Rc` and
     /// `Rp` in turn.
@@ -207,6 +261,14 @@ impl Designation {
     /// The series the designation belongs to.
     pub fn series(&self) -> Series {
         self.size.series()
+    }
+
+    /// The same designation with no class: the size, pitch, starts and hand alone.
+    pub fn without_class(self) -> Designation {
+        Designation {
+            class: None,
+            ..self
+        }
     }
 
     /// The side the designation names, by its class (`6g` is external) or its letters (`Rc` is

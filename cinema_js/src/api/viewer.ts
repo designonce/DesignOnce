@@ -57,6 +57,7 @@ import {
   modelEvents,
   readTransfer,
   type TransferModel,
+  threadLines,
   transferOwnerKey,
 } from '../transfer/read.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
@@ -2969,6 +2970,27 @@ export class Viewer implements ModelHost, SectionHost {
                 m.id,
                 m.points,
               ]),
+              // A thread's end circles are made again from its row: compare what they and its
+              // faces' shading are made from, so that a change to either is not skipped.
+              ...(body.threads ?? []).flatMap((t) => {
+                const from = JSON.stringify([
+                  t.frame,
+                  t.extent,
+                  t.radius,
+                  t.side,
+                  t.hand,
+                  t.starts,
+                  t.major,
+                  t.minor,
+                  t.pitch,
+                  t.phase,
+                  t.faces,
+                ]);
+                return threadLines([t], body.faces ?? []).map((line): [string, unknown] => [
+                  line.id,
+                  `${line.face} ${from}`,
+                ]);
+              }),
             ]);
           const oldEdges = lines(old);
           const newEdges = lines(current);

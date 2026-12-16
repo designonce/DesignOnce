@@ -344,6 +344,28 @@ fn side_and_normal(
         None => surface.geometry.project(&local, None),
     }
     .ok()?;
+    side_at(surface, &local, uv)
+}
+
+/// [`side_and_normal`] at the nearest point of all, searched for from `hint`: for a point whose
+/// nearest may be on another part of the surface than the hint's, as the next turn of a helicoid.
+fn nearest_side_and_normal(
+    surface: crate::geometry::PlacedOwnerRef<'_, Surface>,
+    p: &Point3,
+    hint: Option<UVmm>,
+) -> Option<(f64, UVmm, Vector3)> {
+    let local = surface.isometry.inverse_transform_point(*p);
+    let uv = surface.geometry.project(&local, hint).ok()?;
+    side_at(surface, &local, uv)
+}
+
+/// The signed distance of `local`, in the surface's frame, from its point at `uv` along its
+/// normal there, the parameters, and the normal placed.
+fn side_at(
+    surface: crate::geometry::PlacedOwnerRef<'_, Surface>,
+    local: &Point3,
+    uv: UVmm,
+) -> Option<(f64, UVmm, Vector3)> {
     let n =
         crate::intersect::march::unit_normal(surface.geometry, surface.geometry.derivatives(uv))?;
     Some((
@@ -1232,27 +1254,33 @@ fn sampled_with(
     };
     let mut surface = surface;
     surface.isometry = frame;
+    let sample_from = |t: f64, point: Point3, found: Option<(f64, UVmm, Vector3)>| Sample {
+        t,
+        point,
+        side: found.map(|(s, uv, _)| (s, uv)),
+        normal: found.map(|(_, _, n)| n),
+        slope: found.map(|(_, _, n)| n.dot(curve.tangent(Umm(t)))),
+    };
     let sample = |t: f64, hint: Option<UVmm>| {
         let point = curve.point(Umm(t));
-        let found = side_and_normal(surface, &point, hint);
-        Sample {
-            t,
-            point,
-            side: found.map(|(s, uv, _)| (s, uv)),
-            normal: found.map(|(_, _, n)| n),
-            slope: found.map(|(_, _, n)| n.dot(curve.tangent(Umm(t)))),
-        }
+        sample_from(t, point, side_and_normal(surface, &point, hint))
     };
     let at = |k: usize| match k == steps {
         true => hi,
         false => lo + (hi - lo) * k as f64 / steps as f64,
     };
-    // Each sample projected from the one before, so that a surface found by searching is only
-    // refined from a point near the foot.
+    // Each sample's nearest point searched for from the one before, so that the search starts near
+    // the foot. Only refined from it, the foot would stay on the part of the surface the one
+    // before is near, and miss where the curve crosses another, as the next turn of a helicoid.
     let mut coarse: Vec<Sample> = Vec::with_capacity(steps + 1);
     for k in 0..=steps {
         let hint = coarse.last().and_then(|s| s.side).map(|(_, uv)| uv);
-        coarse.push(sample(at(k), hint));
+        let point = curve.point(Umm(at(k)));
+        coarse.push(sample_from(
+            at(k),
+            point,
+            nearest_side_and_normal(surface, &point, hint),
+        ));
     }
     // A point's distance from the surface changes by no more than the length along the curve, so
     // the curve can come back to the surface between two samples on one side only where their
@@ -1726,6 +1754,34 @@ fn grid_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_beside_a_helicoid_meets_each_of_its_turns() {
+        use crate::geometry::Line;
+        use crate::geometry::SpaceCurve;
+
+        // A line up through ten turns of a flank, at distance 5 half a turn round from where the
+        // flank starts: it crosses each turn, 1 apart, at heights 0.5 to 9.5.
+        const TOLERANCE: f64 = 1e-7;
+        let flank = crate::intersect::face::tests::flank(10.);
+        let (line, iso) = Line::between(&Point3::new(-5., 0., -0.5), &Point3::new(-5., 0., 10.5))
+            .expect("distinct ends");
+        let curve = SpaceCurve::free(
+            Curve::Line(line),
+            golf_spaces::Rigid::new(iso).expect("valid test placement"),
+        );
+        let heights = curve_surface(&curve, (0., line.length()), &flank, TOLERANCE)
+            .iter()
+            .map(|m| m.as_point().expect("the line crosses the flank").point.z)
+            .collect::<Vec<_>>();
+        // A point within the tolerance of a turn is within the tolerance over the cosine of the
+        // turn's slope, 1 a turn round 5, of its height.
+        let along = TOLERANCE * (1. + (1. / (core::f64::consts::TAU * 5.)).powi(2)).sqrt();
+        assert_eq!(heights.len(), 10, "{heights:?}");
+        for (k, z) in heights.iter().enumerate() {
+            assert!((z - (0.5 + k as f64)).abs() <= along, "{heights:?}");
+        }
+    }
 
     #[test]
     fn a_line_crosses_a_plane_when_its_rise_exceeds_coordinate_rounding() {

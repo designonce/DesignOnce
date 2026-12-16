@@ -53,6 +53,7 @@ pub(crate) struct Handles {
     pub faces: BTreeMap<api::EntityId, api::Face>,
     pub edges: BTreeMap<api::EntityId, api::Edge>,
     pub vertices: BTreeMap<api::EntityId, api::Vertex>,
+    pub threads: BTreeMap<api::EntityId, api::CosmeticThread>,
 }
 
 /// Use the same ordered set for capture and both pickle directions.
@@ -61,6 +62,7 @@ pub(crate) struct Ids {
     pub faces: BTreeSet<api::EntityId>,
     pub edges: BTreeSet<api::EntityId>,
     pub vertices: BTreeSet<api::EntityId>,
+    pub threads: BTreeSet<api::EntityId>,
 }
 
 pub(crate) trait Roles {
@@ -88,9 +90,18 @@ macro_rules! face_roles {
 face_roles! {
     HoleSection: faces;
     ThinWall: faces;
-    Thread: faces, major_faces, minor_faces, flanks;
     Pocket: faces, floors;
     FeatureFaces: faces;
+}
+
+impl Roles for model::Thread {
+    fn collect_ids(&self, ids: &mut Ids) {
+        ids.faces.extend(&self.faces);
+        ids.faces.extend(&self.major_faces);
+        ids.faces.extend(&self.minor_faces);
+        ids.faces.extend(&self.flanks);
+        ids.threads.extend(self.cosmetic);
+    }
 }
 
 impl Roles for model::Hole {
@@ -98,6 +109,9 @@ impl Roles for model::Hole {
         ids.faces.extend(&self.faces);
         for step in &self.sections {
             step.collect_ids(ids);
+        }
+        if let Some(thread) = &self.thread {
+            thread.collect_ids(ids);
         }
     }
 }
@@ -178,13 +192,15 @@ pub struct Finding<T> {
 
 impl<T> Finding<T> {
     fn children<U: Clone>(&self, rows: &[U]) -> Vec<Finding<U>> {
-        rows.iter()
-            .map(|info| Finding {
-                source: self.source,
-                info: info.clone(),
-                handles: self.handles.clone(),
-            })
-            .collect()
+        rows.iter().map(|info| self.child(info)).collect()
+    }
+
+    fn child<U: Clone>(&self, info: &U) -> Finding<U> {
+        Finding {
+            source: self.source,
+            info: info.clone(),
+            handles: self.handles.clone(),
+        }
     }
 
     pub(crate) fn face_handles(&self, ids: &[api::EntityId]) -> Vec<api::Face> {
@@ -258,6 +274,16 @@ impl Finding<model::FeatureDetails> {
         }
         for id in ids.vertices {
             handles.vertices.insert(id, part.vertex(&id)?);
+        }
+        for id in ids.threads {
+            let Some(api::EntityHandle::Thread(thread)) = part.entity_handle(id) else {
+                return Err(api::ModelError::new(
+                    api::ErrorKind::NotFound,
+                    "features",
+                    format!("the part has no thread {id}"),
+                ));
+            };
+            handles.threads.insert(id, thread);
         }
         Ok(Self {
             source: Source {
@@ -384,6 +410,17 @@ impl Hole {
 
     fn steps(&self) -> Vec<api::HoleStep> {
         self.children(&self.info.sections)
+    }
+
+    /// The cosmetic thread that taps it, as `Features.threads()` lists it; None where none does.
+    fn thread(&self) -> Option<api::Thread> {
+        self.info.thread.as_ref().map(|thread| self.child(thread))
+    }
+
+    /// The possible thread on its faces, as `Part.possible_threads()` lists it, with the guesses
+    /// at its thread; None where there is none, and for a hole read back from a pickle.
+    fn possible_thread(&self) -> Option<api::PossibleThread> {
+        self.info.possible_thread.clone()
     }
 }
 

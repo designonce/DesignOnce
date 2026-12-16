@@ -26,6 +26,8 @@ pub enum EntityHandle {
     Chain(crate::ModellingChain),
     /// A tracked mark.
     Mark(crate::ModellingMark),
+    /// A tracked thread.
+    Thread(crate::ModellingThread),
 }
 
 macro_rules! conversions {
@@ -40,6 +42,7 @@ conversions! {
     Face: crate::ModellingFace, Edge: crate::ModellingEdge, Vertex: crate::ModellingVertex,
     Body: crate::ModellingBody, Sheet: crate::ModellingSheet, Wireframe: crate::ModellingWireframe,
     Sketch: crate::ModellingSketch, Chain: crate::ModellingChain, Mark: crate::ModellingMark,
+    Thread: crate::ModellingThread,
 }
 
 impl EntityHandle {
@@ -55,6 +58,7 @@ impl EntityHandle {
             Self::Sketch(value) => value.id(),
             Self::Chain(value) => value.id(),
             Self::Mark(value) => value.id(),
+            Self::Thread(value) => value.id(),
         }
     }
 }
@@ -116,8 +120,13 @@ impl EntityHandle {
                 .ok()
                 .filter(|h| h.id() == id)
                 .map(EntityHandle::Mark),
+            EntityKind::Thread => crate::ModellingThread::new(part, id.key(id.kind)?)
+                .ok()
+                .filter(|h| h.id() == id)
+                .map(EntityHandle::Thread),
             EntityKind::Chain
             | EntityKind::Sketch
+            | EntityKind::FaceNote
             | EntityKind::Shell
             | EntityKind::Curve
             | EntityKind::Surface => None,
@@ -187,6 +196,12 @@ impl Part {
                     v.resolve(self)?
                         .into_iter()
                         .map(EntityHandle::Mark)
+                        .filter(|h| seen.insert(*h)),
+                ),
+                EntityHandle::Thread(v) => result.extend(
+                    v.resolve(self)?
+                        .into_iter()
+                        .map(EntityHandle::Thread)
                         .filter(|h| seen.insert(*h)),
                 ),
             }

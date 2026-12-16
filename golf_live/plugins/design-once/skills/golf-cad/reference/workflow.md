@@ -230,5 +230,6 @@ When the user requests a STEP deliverable, run
 `golf export step --model build/stand --out build/exports/stand.step`. The reply identifies the
 output file and the saved model used to write it.
 
-Add `--part` to select parts for a STEP or transfer export. The export keeps their positions, shared
-definitions, and inherited colors.
+STEP keeps cosmetic threads as notes on plain cylinders (`--threads cosmetic`, the default); add
+`--threads modelled` to cut them, in STEP, STL or GLB. Add `--part` to select parts for a STEP or
+transfer export. The export keeps their positions, shared definitions, and inherited colors.

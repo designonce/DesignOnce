@@ -22,7 +22,7 @@ export interface OccurrenceRef {
 }
 export interface TransferEntity {
     readonly file_id: string;
-    readonly entity: Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain;
+    readonly entity: Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain | CosmeticThread;
 }
 "#;
 
@@ -144,6 +144,28 @@ impl Assembly {
             }
         }
         Ok(placed)
+    }
+
+    /// The possible threads of each placed part, in `iter_placed_parts` order: one array of
+    /// `PossibleThread` for each, in the part's own coordinates, as `Part.possible_threads` gives
+    /// them, with the evidence of mating parts: a hole of one placed part and a shaft of another on
+    /// one axis, along a shared length, whose diameters both fit a thread make it `Strong` in both.
+    pub fn possible_threads(&self) -> Result<Array, JsValue> {
+        let placed = self.iter_placed_parts()?;
+        let parts = placed
+            .iter()
+            .map(|p| (p.part.as_ref(), p.location))
+            .collect::<Vec<_>>();
+        let found = api::possible_threads_placed(&parts).map_err(crate::__js::error)?;
+        Ok(found
+            .into_iter()
+            .map(|threads| {
+                threads
+                    .into_iter()
+                    .map(|t| JsValue::from(js::PossibleThread::from(t)))
+                    .collect::<Array>()
+            })
+            .collect())
     }
 
     /// Resolves an occurrence against this assembly.

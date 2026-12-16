@@ -344,7 +344,7 @@ fn sewn(
                     parts.push(part);
                 }
             }
-            crate::marks::settle_marks(&mut operation, &parts)?;
+            crate::threads::settle(&mut operation, &parts)?;
             return Ok((operation, sheets));
         }
         keep.extend(folding);

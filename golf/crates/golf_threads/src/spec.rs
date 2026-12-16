@@ -2,6 +2,7 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use crate::Bounds;
+use crate::ClearanceFit;
 use crate::Designation;
 use crate::Diameters;
 use crate::Form;
@@ -13,6 +14,7 @@ use crate::ThreadError;
 use crate::designation::Class;
 use crate::designation::Size;
 use crate::designation::metric_index;
+use crate::holes;
 use crate::metric;
 use crate::metric::MetricClass;
 use crate::number;
@@ -20,6 +22,12 @@ use crate::pipe;
 use crate::trapezoidal;
 use crate::unified;
 use crate::unified::UnifiedClass;
+
+/// How much of the height of a Whitworth form's round crest [`Spec::blank_diameter`] cuts flat, as
+/// a share of it. A crest round reaches the crest diameter only along a line, so a cylinder there
+/// only touches it; cut halfway down, the crest diameter is still within ISO 228-1's tolerance of
+/// it.
+const ROUND_CREST_CUT: f64 = 0.5;
 
 /// A thread to make: a listed thread a [`Designation`] names, or the ISO metric form at a size of
 /// the caller's, with the hand, number of starts, class and allowance it is made with.
@@ -307,6 +315,26 @@ impl Spec {
         }
     }
 
+    /// The text of the thread's callout: a listed thread's designation, or for
+    /// [`iso_form`](Self::iso_form) `M`, the diameter, `x` and the pitch, with its class.
+    pub fn callout(&self) -> String {
+        match self.thread {
+            Thread::Listed(designation) => designation.to_string(),
+            Thread::IsoForm {
+                diameter,
+                pitch,
+                class,
+                ..
+            } => {
+                let size = format!("M{}x{}", number::format(diameter), number::format(pitch));
+                match class {
+                    Some(class) => format!("{size}-{class}"),
+                    None => size,
+                }
+            }
+        }
+    }
+
     /// The shape of the thread's profile.
     pub fn form(&self) -> Form {
         match self.thread {
@@ -398,6 +426,58 @@ impl Spec {
         }
     }
 
+    /// The diameter of the plain cylinder a thread of this side is made on, in millimetres: the
+    /// crest of its [`diameters`](Self::diameters), the major diameter outside and the minor
+    /// inside. A Whitworth form's round crest is cut halfway down its height.
+    pub fn blank_diameter(&self, side: Side) -> f64 {
+        let d = self.diameters(side);
+        let (peak, s) = match side {
+            Side::External => (d.major / 2., 1.),
+            Side::Internal => (d.minor / 2., -1.),
+        };
+        let radius = match self.form() {
+            Form::Whitworth => {
+                let (sin, _) =
+                    golf_spaces::real::sin_cos((self.form().flank_angle() / 2.).to_radians());
+                peak - s * ROUND_CREST_CUT * crate::WHITWORTH_RADIUS * self.pitch() * (1. - sin)
+            }
+            Form::Iso | Form::Npt | Form::Trapezoidal => peak,
+        };
+        2. * radius
+    }
+
+    /// The thread on the other side that mates with this one: the same size, pitch, hand, starts
+    /// and allowance, with the class of the other side that pairs with this one's, such as 6H for
+    /// 6g or 2B for 2A. No class where this one has none, or where golf has no class of the other
+    /// side to pair with it: a pipe or trapezoidal class, or a metric class with no tolerance for
+    /// the size.
+    pub fn mating(&self) -> Spec {
+        let thread = match self.thread {
+            Thread::Listed(designation) => {
+                let diameter = self.basic_diameters(Side::External).major;
+                Thread::Listed(Designation {
+                    class: (designation.class)
+                        .and_then(|class| class.mating(diameter, self.pitch())),
+                    ..designation
+                })
+            }
+            Thread::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                class,
+            } => Thread::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                class: class.and_then(|class| class.mating(diameter, pitch)),
+            },
+        };
+        Spec { thread, ..*self }
+    }
+
     /// The diameters of one side's basic profile, in millimetres: [`diameters`](Self::diameters)
     /// with no allowance. A taper thread's are at its gauge plane.
     pub fn basic_diameters(&self, side: Side) -> Diameters {
@@ -478,6 +558,187 @@ impl Spec {
         })
     }
 
+    /// The drill for tapping the thread, in millimetres: ISO 2306's for a metric thread, and for a
+    /// UNC or UNF thread from `#0` to 1 inch the drill of the common table for about 75 % of the
+    /// thread's depth. `None` for other threads, the ISO form at a size of the caller's and
+    /// threads of more than one start.
+    pub fn tap_drill(&self) -> Option<f64> {
+        let Thread::Listed(designation) = self.thread else {
+            return None;
+        };
+        if designation.starts != 1 {
+            return None;
+        }
+        match designation.size {
+            Size::Metric(index) => {
+                let size = metric::SIZES[index];
+                Some(holes::metric_tap_drill(size.diameter, size.pitch))
+            }
+            Size::Unified(index) => {
+                let size = unified::SIZES[index];
+                holes::unified_tap_drill(size.size, size.tpi)
+                    .map(|inches| inches * number::MM_PER_INCH)
+            }
+            _ => None,
+        }
+    }
+
+    /// The clearance hole for a bolt of the thread's nominal diameter, in millimetres: ISO 273's
+    /// for an ISO metric thread, and JIS B 1001's class 4 for `ExtraCoarse`; ASME B18.2.8's
+    /// minimum hole for a unified thread, its close, normal and loose fits for `Fine`, `Medium`
+    /// and `Coarse`.
+    ///
+    /// # Errors
+    ///
+    /// [`ThreadError::NotListed`] for a thread that is neither ISO metric nor unified, for
+    /// `ExtraCoarse` with a unified thread, or a size the standard does not list (ISO 273 lists M1
+    /// to M64; JIS B 1001 class 4 M4 to M39 except M7; ASME B18.2.8 `#0` to `#10`, 1/4 to 7/16
+    /// inch by sixteenths and 1/2 to 1 1/2 inch by eighths); the error names the nearest sizes it
+    /// lists.
+    pub fn clearance_hole(&self, fit: ClearanceFit) -> Result<f64, ThreadError> {
+        let thread = self.callout();
+        match self.thread {
+            Thread::Listed(Designation {
+                size: Size::Unified(index),
+                ..
+            }) => {
+                let hole: fn([f64; 3]) -> f64 = match fit {
+                    ClearanceFit::Fine => |[close, _, _]| close,
+                    ClearanceFit::Medium => |[_, normal, _]| normal,
+                    ClearanceFit::Coarse => |[_, _, loose]| loose,
+                    ClearanceFit::ExtraCoarse => {
+                        return Err(ThreadError::NotListed {
+                            thread,
+                            standard: "JIS B 1001 class 4",
+                            listed: "it lists metric bolts only, and ASME B18.2.8, which lists \
+                                     unified bolts, has no hole larger than its loose one"
+                                .to_owned(),
+                        });
+                    }
+                };
+                let size = unified::SIZES[index];
+                let holes = holes::unified_clearance_holes(size.size).ok_or_else(|| {
+                    ThreadError::NotListed {
+                        thread,
+                        standard: "ASME B18.2.8",
+                        listed: holes::nearest_unified_clearance_bolts(size.diameter),
+                    }
+                })?;
+                Ok(hole(holes) * number::MM_PER_INCH)
+            }
+            Thread::Listed(Designation {
+                size: Size::Metric(index),
+                ..
+            }) => metric_clearance_hole(metric::SIZES[index].diameter, fit, thread),
+            Thread::IsoForm { diameter, .. } => metric_clearance_hole(diameter, fit, thread),
+            Thread::Listed(_) => Err(ThreadError::NotListed {
+                thread,
+                standard: "ISO 273",
+                listed: "it lists clearance holes for ISO metric bolts only, and ASME B18.2.8 \
+                         for unified bolts"
+                    .to_owned(),
+            }),
+        }
+    }
+
+    /// Whether the pitch is the coarsest its standard lists for the diameter: ISO 261's coarse
+    /// pitch, the UNC series, the one pitch of a pipe size, and the coarsest trapezoidal pitch.
+    /// `false` for the ISO form at a size of the caller's.
+    pub fn is_coarse(&self) -> bool {
+        let Thread::Listed(designation) = self.thread else {
+            return false;
+        };
+        match designation.size {
+            Size::Metric(index) => metric::SIZES[index].coarse,
+            Size::Unified(index) => unified::SIZES[index].series == unified::UnifiedSeries::Coarse,
+            Size::ParallelPipe(_) | Size::TaperPipe(..) | Size::Npt(_) => true,
+            Size::Trapezoidal(index) => index.checked_sub(1).is_none_or(|before| {
+                trapezoidal::SIZES[before].diameter != trapezoidal::SIZES[index].diameter
+            }),
+        }
+    }
+
+    /// The diameters, in millimetres, of a plain cylinder that a model shows the thread on
+    /// without modelling it. Inside a hole: from the basic minor diameter to the largest minor
+    /// diameter of grade 6 (`6H`, `2B`). On a shaft: from the smallest major diameter of `6g`
+    /// (`2A`, class B) to the basic major diameter. `None` for threads whose tolerances golf does
+    /// not have, as [`limits`](Self::limits).
+    pub fn cosmetic_diameters(&self, side: Side) -> Option<Bounds> {
+        let plain = self.without_class();
+        let basic = plain.basic_diameters(side);
+        Some(match side {
+            Side::Internal => Bounds {
+                min: Some(basic.minor),
+                max: plain.limits(side)?.minor.max,
+            },
+            Side::External => {
+                let classed = match plain.thread {
+                    Thread::Listed(Designation {
+                        size: Size::Metric(_),
+                        ..
+                    })
+                    | Thread::IsoForm { .. } => plain.with_class("6g").ok()?,
+                    Thread::Listed(_) => plain,
+                };
+                Bounds {
+                    min: classed.limits(side)?.major.min,
+                    max: Some(basic.major),
+                }
+            }
+        })
+    }
+
+    /// The least and greatest diameters, in millimetres, of a plain cylinder that a file may show
+    /// the thread on without modelling it. On a shaft: from the least of the
+    /// [`cosmetic_diameters`](Self::cosmetic_diameters), the [`blank_diameter`](Self::blank_diameter)
+    /// and the major diameter, to the basic or made major diameter. Inside a hole: from the basic or
+    /// made minor diameter to the basic or made major diameter, as programs model a tapped hole at
+    /// its minor diameter, its tap drill or its major diameter.
+    pub fn recorded_diameters(&self, side: Side) -> [f64; 2] {
+        let basic = self.basic_diameters(side);
+        let made = self.diameters(side);
+        let major = basic.major.max(made.major);
+        match side {
+            Side::External => {
+                let low = self
+                    .cosmetic_diameters(side)
+                    .and_then(|bounds| bounds.min)
+                    .unwrap_or(made.major)
+                    .min(made.major)
+                    .min(self.blank_diameter(side));
+                [low, major]
+            }
+            Side::Internal => [basic.minor.min(made.minor), major],
+        }
+    }
+
+    /// The same thread with no class and no allowance.
+    fn without_class(&self) -> Spec {
+        let thread = match self.thread {
+            Thread::Listed(designation) => Thread::Listed(Designation {
+                class: None,
+                ..designation
+            }),
+            Thread::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                ..
+            } => Thread::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                class: None,
+            },
+        };
+        Spec {
+            thread,
+            allowance: None,
+        }
+    }
+
     fn class(&self) -> Option<Class> {
         match self.thread {
             Thread::Listed(designation) => designation.class,
@@ -510,6 +771,95 @@ impl Spec {
     }
 }
 
+/// A [`Spec`] in a form that can be saved: [`Spec::record`] writes it and [`Spec::from_record`]
+/// reads it back to the same spec.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpecRecord {
+    /// The thread.
+    pub thread: ThreadRecord,
+    /// The allowance on the diameter that [`Spec::with_allowance`] set, in millimetres.
+    pub allowance: Option<f64>,
+}
+
+/// The thread of a [`SpecRecord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ThreadRecord {
+    /// A listed thread, by its designation's canonical spelling, with its starts, hand and class.
+    Listed(String),
+    /// The ISO metric form at a size of the caller's, as [`Spec::iso_form`] makes it.
+    IsoForm {
+        /// The major diameter, in millimetres.
+        diameter: f64,
+        /// The pitch, in millimetres.
+        pitch: f64,
+        /// The number of starts.
+        starts: u32,
+        /// The hand.
+        hand: Hand,
+        /// The class, as [`Spec::with_class`] reads it.
+        class: Option<String>,
+    },
+}
+
+impl Spec {
+    /// The spec as a [`SpecRecord`].
+    pub fn record(&self) -> SpecRecord {
+        let thread = match self.thread {
+            Thread::Listed(designation) => ThreadRecord::Listed(designation.to_string()),
+            Thread::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                class,
+            } => ThreadRecord::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                class: class.map(|class| class.to_string()),
+            },
+        };
+        SpecRecord {
+            thread,
+            allowance: self.allowance,
+        }
+    }
+
+    /// The spec a [`SpecRecord`] holds.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Spec::named`], [`Spec::iso_form`], [`Spec::with_starts`],
+    /// [`Spec::with_class`] and [`Spec::with_allowance`] for the record's values.
+    pub fn from_record(record: &SpecRecord) -> Result<Self, ThreadError> {
+        let spec = match &record.thread {
+            ThreadRecord::Listed(designation) => Spec::named(designation)?,
+            &ThreadRecord::IsoForm {
+                diameter,
+                pitch,
+                starts,
+                hand,
+                ref class,
+            } => {
+                let spec = Spec::iso_form(diameter, pitch)?.with_starts(starts)?;
+                let spec = match hand {
+                    Hand::Right => spec,
+                    Hand::Left => spec.left_handed(),
+                };
+                match class {
+                    Some(class) => spec.with_class(class)?,
+                    None => spec,
+                }
+            }
+        };
+        match record.allowance {
+            Some(allowance) => spec.with_allowance(allowance),
+            None => Ok(spec),
+        }
+    }
+}
+
 impl std::str::FromStr for Spec {
     type Err = ThreadError;
 
@@ -528,4 +878,41 @@ fn positive(what: &'static str, value: f64) -> Result<(), ThreadError> {
             value,
         })
     }
+}
+
+/// The clearance hole of `fit` for a metric bolt of `diameter`, in millimetres: ISO 273's, or JIS
+/// B 1001's class 4 for `ExtraCoarse`.
+fn metric_clearance_hole(
+    diameter: f64,
+    fit: ClearanceFit,
+    thread: String,
+) -> Result<f64, ThreadError> {
+    let iso = |hole: fn([f64; 3]) -> f64| holes::clearance_holes(diameter).map(hole);
+    let (hole, standard, nearest): (_, _, fn(f64) -> String) = match fit {
+        ClearanceFit::Fine => (
+            iso(|[h, _, _]| h),
+            "ISO 273",
+            holes::nearest_clearance_bolts,
+        ),
+        ClearanceFit::Medium => (
+            iso(|[_, h, _]| h),
+            "ISO 273",
+            holes::nearest_clearance_bolts,
+        ),
+        ClearanceFit::Coarse => (
+            iso(|[_, _, h]| h),
+            "ISO 273",
+            holes::nearest_clearance_bolts,
+        ),
+        ClearanceFit::ExtraCoarse => (
+            holes::jis_class_4_hole(diameter),
+            "JIS B 1001 class 4",
+            holes::nearest_jis_class_4_bolts,
+        ),
+    };
+    hole.ok_or_else(|| ThreadError::NotListed {
+        thread,
+        standard,
+        listed: nearest(diameter),
+    })
 }

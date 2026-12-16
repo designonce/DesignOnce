@@ -93,7 +93,7 @@ JS_CLASS_MEMBERS = {
 }
 # Methods described once for each language, with the arguments each has: Python's take a renderer.
 LANGUAGE_ARGUMENTS = {
-    "function export_step": (["value"], ["parts"]),
+    "function export_step": (["value", "threads"], ["parts", "threads"]),
     "function export_transfer": (
         ["assembly", "chord", "angle", "preserve_ids"],
         ["group", "chord", "angle", "preserve_ids"],
@@ -187,7 +187,7 @@ def javascript(text):
             | JS_CLASS_MEMBERS.get(name, set())
             | (JS_ONLY_LIST_MEMBERS if name.endswith("List") else set())
         )
-        if name in {"Face", "Edge", "Vertex"}:
+        if name in {"Face", "Edge", "Vertex", "CosmeticThread"}:
             drop = drop | {"toString"}  # Python exposes the same text through __repr__.
         if name == "PlacedPart":
             for accessor in ("part", "location", "bodies", "occurrence_ref"):

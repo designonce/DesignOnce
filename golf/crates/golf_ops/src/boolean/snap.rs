@@ -242,6 +242,11 @@ pub(crate) fn sources(
             map.insert(Entity::Body(new), of(Entity::Body(key))?);
         }
     }
+    for (key, _) in b.threads() {
+        if let Some(new) = changes.thread(key)? {
+            map.insert(Entity::Thread(new), of(Entity::Thread(key))?);
+        }
+    }
     Ok(map)
 }
 

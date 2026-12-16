@@ -169,6 +169,14 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Sets the program that wrote the file the part was read from.
+    pub fn set_program(&mut self, program: String) -> Result<(), OperationError> {
+        self.operation.part()?;
+        self.submitted = true;
+        self.metadata.program = Some(program);
+        Ok(())
+    }
+
     /// Sets which owners make up the part.
     ///
     /// # Errors
@@ -530,6 +538,183 @@ impl Batch<'_> {
             .profiles
             .iter()
             .filter(|edit| !matches!(edit, ProfileEdit::Remove(_)))
+            .count()
+    }
+
+    /// Adds `thread` to the part on the faces `faces` name, in place of its own
+    /// [`faces`](ThreadNote::faces), made from `sources`: threads of this part or of committed parts,
+    /// each of which then leads to it. A face the batch replaces one for one is followed, and one it
+    /// removes is left out. The new key is in the [`BatchResult`]'s
+    /// [`threads`](BatchResult::threads) at the index this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::ThreadFaces`] where `faces` is empty, and
+    /// [`ForeignBatch`](OperationError::ForeignBatch) or [`Removed`](OperationError::Removed) where
+    /// a reference is from another batch or was removed.
+    pub fn add_thread(
+        &mut self,
+        thread: ThreadNote,
+        faces: &[BatchRef<Face>],
+        sources: Vec<SourceEntity>,
+    ) -> Result<usize, OperationError> {
+        let checked = match faces.is_empty() {
+            true => Err(OperationError::ThreadFaces),
+            false => faces
+                .iter()
+                .try_for_each(|&face| self.face_input(face).map(|_| ())),
+        };
+        if let Err(error) = checked {
+            return self.operation.fail(error);
+        }
+        self.submitted = true;
+        let faces = faces.iter().map(|face| face.id).collect();
+        self.metadata
+            .threads
+            .push(ThreadEdit::Add(thread, faces, sources));
+        Ok(self.thread_count() - 1)
+    }
+
+    /// Replaces the part's thread `key` with `thread`, which keeps the key and its identity. Its
+    /// faces are keys of the part before this batch; a face the batch replaces one for one is
+    /// followed, and one it removes is left out. The key is in the [`BatchResult`]'s
+    /// [`threads`](BatchResult::threads) at the index this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such thread or a face is not a face of the
+    /// part.
+    pub fn replace_thread(
+        &mut self,
+        key: ThreadKey,
+        thread: ThreadNote,
+    ) -> Result<usize, OperationError> {
+        let checked = self
+            .operation
+            .part()?
+            .thread(key)
+            .map_err(OperationError::from)
+            .and_then(|_| self.thread_faces(&thread));
+        if let Err(error) = checked {
+            return self.operation.fail(error);
+        }
+        self.submitted = true;
+        self.metadata.threads.push(ThreadEdit::Replace(key, thread));
+        Ok(self.thread_count() - 1)
+    }
+
+    /// Removes the part's thread `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such thread.
+    pub fn remove_thread(&mut self, key: ThreadKey) -> Result<(), OperationError> {
+        if let Err(error) = self.operation.part()?.thread(key) {
+            return self.operation.fail(error.into());
+        }
+        self.submitted = true;
+        self.metadata.threads.push(ThreadEdit::Remove(key));
+        Ok(())
+    }
+
+    fn thread_faces(&self, thread: &ThreadNote) -> Result<(), OperationError> {
+        let part = self.operation.part()?;
+        thread
+            .faces
+            .iter()
+            .try_for_each(|&face| part.face_record(face).map(|_| ()))
+            .map_err(OperationError::from)
+    }
+
+    /// Adds `note` to the part on the faces `faces` name, in place of its own
+    /// [`faces`](FaceNote::faces), made from `sources`: face notes of this part or of committed
+    /// parts, each of which then leads to it. A face the batch replaces one for one is followed,
+    /// and one it removes is left out. The new key is in the [`BatchResult`]'s
+    /// [`face_notes`](BatchResult::face_notes) at the index this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::FaceNoteFaces`] where `faces` is empty, and
+    /// [`ForeignBatch`](OperationError::ForeignBatch) or [`Removed`](OperationError::Removed) where
+    /// a reference is from another batch or was removed.
+    pub fn add_face_note(
+        &mut self,
+        note: FaceNote,
+        faces: &[BatchRef<Face>],
+        sources: Vec<SourceEntity>,
+    ) -> Result<usize, OperationError> {
+        let checked = match faces.is_empty() {
+            true => Err(OperationError::FaceNoteFaces),
+            false => faces
+                .iter()
+                .try_for_each(|&face| self.face_input(face).map(|_| ())),
+        };
+        if let Err(error) = checked {
+            return self.operation.fail(error);
+        }
+        self.submitted = true;
+        let faces = faces.iter().map(|face| face.id).collect();
+        self.metadata
+            .face_notes
+            .push(FaceNoteEdit::Add(note, faces, sources));
+        Ok(self
+            .metadata
+            .face_notes
+            .iter()
+            .filter(|edit| matches!(edit, FaceNoteEdit::Add(..)))
+            .count()
+            - 1)
+    }
+
+    /// Replaces the part's face note `key` with `note`, which keeps the key and its identity. Its
+    /// faces are keys of the part before this batch, followed as
+    /// [`replace_thread`](Self::replace_thread) follows a thread's.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such note or a face is not a face of the
+    /// part.
+    pub fn replace_face_note(
+        &mut self,
+        key: FaceNoteKey,
+        note: FaceNote,
+    ) -> Result<(), OperationError> {
+        let checked = self.operation.part().and_then(|part| {
+            part.face_note(key)?;
+            note.faces
+                .iter()
+                .try_for_each(|&face| part.face_record(face).map(|_| ()))
+                .map_err(OperationError::from)
+        });
+        if let Err(error) = checked {
+            return self.operation.fail(error);
+        }
+        self.submitted = true;
+        self.metadata
+            .face_notes
+            .push(FaceNoteEdit::Replace(key, note));
+        Ok(())
+    }
+
+    /// Removes the part's face note `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such note.
+    pub fn remove_face_note(&mut self, key: FaceNoteKey) -> Result<(), OperationError> {
+        if let Err(error) = self.operation.part()?.face_note(key) {
+            return self.operation.fail(error.into());
+        }
+        self.submitted = true;
+        self.metadata.face_notes.push(FaceNoteEdit::Remove(key));
+        Ok(())
+    }
+
+    fn thread_count(&self) -> usize {
+        self.metadata
+            .threads
+            .iter()
+            .filter(|edit| !matches!(edit, ThreadEdit::Remove(_)))
             .count()
     }
 

@@ -38,7 +38,9 @@ fn entity_id(entity: golf_core::geometry::Entity) -> EntityId {
         | Entity::Curve(_)
         | Entity::Surface(_)
         | Entity::Mark(..)
-        | Entity::Profile(_) => {
+        | Entity::Profile(_)
+        | Entity::Thread(_)
+        | Entity::FaceNote(_) => {
             panic!("features diagnose the topology of bodies")
         }
     }
@@ -75,6 +77,10 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         assert_eq!(a.depth, e.depth);
         assert_eq!(a.entry_occluded, e.entry_occluded);
         assert_eq!(a.exit_occluded, e.exit_occluded);
+        assert_eq!(
+            a.thread.as_ref(),
+            e.thread.and_then(|i| actual.threads.get(i))
+        );
         assert_eq!(a.faces, ids(e.faces()));
         all_ids.extend(&a.faces);
         assert_eq!(a.sections.len(), e.sections.len());
@@ -202,6 +208,7 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.threads)
         .for_each(|(a, e)| {
+            assert_eq!(a.kind, e.kind);
             assert_eq!(a.axis, e.axis);
             assert_eq!(a.major_diameter, e.major_diameter);
             assert_eq!(a.minor_diameter, e.minor_diameter);
@@ -317,7 +324,9 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         | EntityKind::Wireframe
         | EntityKind::Mark
         | EntityKind::Sketch
-        | EntityKind::Chain => {
+        | EntityKind::Chain
+        | EntityKind::Thread
+        | EntityKind::FaceNote => {
             panic!("unexpected feature entity {id:?}")
         }
     });

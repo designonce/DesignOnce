@@ -680,3 +680,100 @@ fn profile_removal_reports_the_input_kind_and_survives_metadata_edits()
     assert_eq!(sketch.resolve(&restored)?, []);
     Ok(())
 }
+
+/// A rod of radius 3 along z from 0 to 10, with an M6 thread recorded on its cylinder through the
+/// kernel.
+fn threaded_rod() -> Part {
+    use golf_core::geometry::Surface;
+    use golf_core::part::ThreadBound;
+    use golf_core::part::ThreadNote;
+    let (mut part, _) = Part::cylinder(3., 10., None)
+        .expect("a rod")
+        .into_part()
+        .fork()
+        .expect("an editable rod");
+    let faces = part
+        .faces()
+        .filter(|(_, face)| matches!(**face.surface_local().geometry, Surface::Cylinder(_)))
+        .map(|(key, _)| key)
+        .collect::<Vec<_>>();
+    let thread = ThreadNote {
+        faces: Vec::new(),
+        spec: golf_threads::Spec::named("M6").expect("M6 is listed"),
+        side: golf_threads::Side::External,
+        frame: golf_spaces::Rigid::IDENTITY,
+        radius: 3.,
+        band: [ThreadBound::End(0.), ThreadBound::End(10.)],
+        ends: [None, None],
+        phase: 0.,
+    };
+    part.edit(|op| {
+        let mut batch = op.batch()?;
+        let faces = faces
+            .iter()
+            .map(|&face| batch.face(face))
+            .collect::<Result<Vec<_>, _>>()?;
+        batch.add_thread(thread, &faces, Vec::new())?;
+        batch.materialize()?;
+        Ok::<_, golf_core::part::OperationError>(())
+    })
+    .expect("the thread is recorded");
+    Part::from_part(part).expect("a part")
+}
+
+/// The part's one thread.
+fn only_thread(part: &Part) -> (golf_core::part::ThreadKey, golf_core::part::ThreadNote) {
+    let threads = part
+        .part()
+        .threads()
+        .map(|(key, thread)| (key, thread.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(threads.len(), 1, "one thread");
+    threads[0].clone()
+}
+
+#[test]
+fn a_loaded_part_group_and_assembly_keep_their_threads_and_identities() {
+    use std::sync::Arc;
+
+    use golf_modelling_api::AssemblyModel;
+    use golf_modelling_api::Group;
+    use golf_modelling_api::Member;
+
+    let part = threaded_rod();
+    let (key, thread) = only_thread(&part);
+    let id = part.part().tracked_id(key).expect("the thread is tracked");
+    let check = |loaded: &Part| {
+        let (loaded_key, loaded_thread) = only_thread(loaded);
+        assert_eq!(loaded_thread, thread);
+        assert_eq!(loaded.part().resolve(id), Ok(vec![loaded_key]));
+    };
+    check(&Part::from_pickle_bytes(&part.pickle_bytes().expect("a pickle")).expect("a load"));
+
+    let group = Group {
+        name: String::new(),
+        members: vec![Member::Part(Arc::new(part.snapshot()))],
+    };
+    let restored = Group::from_pickle_bytes(&group.pickle_bytes().expect("a group pickle"))
+        .expect("the group loads");
+    let [Member::Part(loaded)] = restored.members.as_slice() else {
+        panic!("the group holds its part");
+    };
+    check(loaded);
+
+    let model = AssemblyModel {
+        parts: vec![Arc::new(part.snapshot())],
+        layout: golf_transfer::AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: Vec::new(),
+            occurrence_id: Default::default(),
+            name: "model".into(),
+        },
+    };
+    let restored = AssemblyModel::from_pickle_bytes(&model.pickle_bytes().expect("a pickle"))
+        .expect("the assembly loads");
+    let [loaded] = restored.parts.as_slice() else {
+        panic!("the assembly holds its part");
+    };
+    check(loaded);
+}

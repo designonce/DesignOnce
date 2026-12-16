@@ -21,6 +21,7 @@ mod cookie;
 mod exclusive;
 mod imprint;
 mod marks;
+mod mating;
 pub(crate) use clean::Scope;
 pub(crate) use clean::clean;
 pub(crate) use imprint::imprint;
@@ -88,6 +89,16 @@ pub enum BooleanOp {
     Common,
 }
 
+/// What a cut does where a tool records a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolThreads {
+    /// Cuts the thread that mates with it, as [`mating::mated_tool`] makes the tool: a modelling
+    /// edit's cut.
+    Mate,
+    /// Cuts the tool's space as it is: a query's, a comparison's or another operation's own cut.
+    Plain,
+}
+
 /// One of the two operands' faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct FaceId(pub usize, pub FaceKey);
@@ -119,6 +130,11 @@ fn empty_result<'a>(op: BooleanOp, operands: impl IntoIterator<Item = &'a Part>)
 
 /// Combines the target with the tool in place and returns the operation record.
 ///
+/// A cut leaves, where the tool records a thread on a cylinder, the thread that mates with it:
+/// over the thread's band the tool cuts at the mating thread's [blank
+/// diameter](golf_threads::Spec::blank_diameter), and the faces it cuts there record the mating
+/// thread. The report lists those threads in `made_threads`.
+///
 /// # Errors
 ///
 /// [`OpError::Operation`] when `tool` is not a committed version. [`OpError::Unsupported`] when an
@@ -147,18 +163,36 @@ pub fn boolean_with(
     op: BooleanOp,
     mapping: Mapping,
 ) -> Result<OperationRecord, OpError> {
+    edit_boolean(target, tool, op, mapping, ToolThreads::Mate)
+}
+
+/// [`boolean`] as a query or another operation's step needs it: a cut leaves no mating threads.
+pub(crate) fn plain_boolean(
+    target: &mut Part,
+    tool: &Part,
+    op: BooleanOp,
+) -> Result<OperationRecord, OpError> {
+    edit_boolean(target, tool, op, Mapping::new(), ToolThreads::Plain)
+}
+
+fn edit_boolean(
+    target: &mut Part,
+    tool: &Part,
+    op: BooleanOp,
+    mapping: Mapping,
+    threads: ToolThreads,
+) -> Result<OperationRecord, OpError> {
     tool.check_committed_source()?;
     target.edit_with_report(|operation| {
-        let before = if operation.part()?.marks().next().is_some() || tool.marks().next().is_some()
-        {
+        let before = if operation.part()?.annotated() || tool.annotated() {
             Some(crate::read_snapshot(operation)?)
         } else {
             None
         };
-        apply_boolean(operation, tool, op, mapping, None)?;
+        apply_boolean(operation, tool, op, mapping, None, threads)?;
         match before {
-            Some(before) => crate::marks::settle_marks(operation, &[&before, tool]),
-            None => crate::marks::settle_marks(operation, &[]),
+            Some(before) => crate::threads::settle(operation, &[&before, tool]),
+            None => crate::threads::settle(operation, &[]),
         }
     })
 }
@@ -169,6 +203,7 @@ pub(crate) fn apply_boolean(
     op: BooleanOp,
     mapping: Mapping,
     sources: Option<&Copied>,
+    threads: ToolThreads,
 ) -> Result<(), OpError> {
     operation.step(|operation| {
         if let Some(copied) = sources {
@@ -190,7 +225,7 @@ pub(crate) fn apply_boolean(
         } else {
             operation.register_body_operands(tool.bodies().map(|(key, _)| (tool.key(), key)));
         }
-        build_boolean(operation, tool, op, mapping, sources, &[])
+        build_boolean(operation, tool, op, mapping, sources, &[], threads)
     })
 }
 
@@ -201,7 +236,20 @@ fn build_boolean(
     mapping: Mapping,
     sources: Option<&Copied>,
     prior_inputs: &[&Part],
+    threads: ToolThreads,
 ) -> Result<(), OpError> {
+    if op == BooleanOp::Cut && threads == ToolThreads::Mate && tool.threads().next().is_some() {
+        let (mated, origins) = mating::mated_tool(tool, sources)?;
+        return build_boolean(
+            operation,
+            &mated,
+            op,
+            Mapping::new(),
+            Some(&origins),
+            prior_inputs,
+            ToolThreads::Plain,
+        );
+    }
     for part in [operation.part()?, tool] {
         if !solids_only(part)? {
             return Err(OpError::Unsupported(
@@ -286,6 +334,7 @@ fn union_of_bodies(tool: &Part, sources: Option<&Copied>) -> Result<(Part, Copie
             Mapping::new(),
             Some(&origins),
             &[],
+            ToolThreads::Plain,
         )?;
     }
     let (union, report) = united.commit_report()?;
@@ -580,6 +629,7 @@ fn copy_body_for_contact(part: &Part, key: golf_core::part::BodyKey) -> Result<P
         Placing::Rigid(golf_spaces::Rigid::IDENTITY),
         part.colour(),
         &mut Vec::new(),
+        None,
     )?;
     batch.materialize()?;
     Ok(operation.commit()?.0)
@@ -715,6 +765,7 @@ fn append_operands(
             Placing::Rigid(golf_spaces::Rigid::IDENTITY),
             colour,
             &mut origins,
+            originals,
         )?;
         for (new, source) in origins {
             let inputs = originals
@@ -1066,7 +1117,8 @@ fn overlaps_loose(loose: &[arrange::LoosePart], s: usize, range: (f64, f64)) -> 
         .any(|&(l, from, to)| l == s && lo.max(from) + near < hi.min(to))
 }
 
-/// Applies tools in order.
+/// Applies tools in order. A cut leaves the threads that mate with the tools', as [`boolean`]'s
+/// does.
 ///
 /// # Errors
 ///
@@ -1085,7 +1137,8 @@ pub fn boolean_all(
     target.edit_with_report(|operation| apply_booleans(operation, tools, op))
 }
 
-/// The caller commits the operation after applying the tools.
+/// The caller commits the operation after applying the tools. A cut leaves the threads that mate
+/// with the tools', as [`boolean`]'s does.
 ///
 /// # Errors
 ///
@@ -1101,27 +1154,40 @@ pub fn apply_booleans(
     tools: &[&Part],
     op: BooleanOp,
 ) -> Result<(), OpError> {
-    let marked = operation.part()?.marks().next().is_some()
-        || tools.iter().any(|t| t.marks().next().is_some());
+    apply_booleans_with(operation, tools, op, ToolThreads::Mate)
+}
+
+fn apply_booleans_with(
+    operation: &mut Operation,
+    tools: &[&Part],
+    op: BooleanOp,
+    threads: ToolThreads,
+) -> Result<(), OpError> {
+    let marked = operation.part()?.annotated() || tools.iter().any(|t| t.annotated());
     let before = if marked && operation.report()?.input == operation.part()?.key() {
         Some(crate::read_snapshot(operation)?)
     } else {
         None
     };
     operation.step(|operation| {
-        boolean_steps(operation, tools, op)?;
-        // Marks are carried from the parts the operation started from.
+        boolean_steps(operation, tools, op, threads)?;
+        // Marks and threads are carried from the parts the operation started from.
         if let Some(before) = before {
             let sources = std::iter::once(&*before)
                 .chain(tools.iter().copied())
                 .collect::<Vec<_>>();
-            crate::marks::settle_marks(operation, &sources)?;
+            crate::threads::settle(operation, &sources)?;
         }
         Ok(())
     })
 }
 
-fn boolean_steps(operation: &mut Operation, tools: &[&Part], op: BooleanOp) -> Result<(), OpError> {
+fn boolean_steps(
+    operation: &mut Operation,
+    tools: &[&Part],
+    op: BooleanOp,
+    threads: ToolThreads,
+) -> Result<(), OpError> {
     operation.step(|operation| {
         tools
             .iter()
@@ -1132,7 +1198,7 @@ fn boolean_steps(operation: &mut Operation, tools: &[&Part], op: BooleanOp) -> R
                 .flat_map(|tool| tool.bodies().map(|(key, _)| (tool.key(), key))),
         );
         if let [tool] = tools {
-            return build_boolean(operation, tool, op, Mapping::new(), None, &[]);
+            return build_boolean(operation, tool, op, Mapping::new(), None, &[], threads);
         }
         if op == BooleanOp::Fuse && tools.len() > 1 {
             let part = operation.part()?;
@@ -1170,7 +1236,15 @@ fn boolean_steps(operation: &mut Operation, tools: &[&Part], op: BooleanOp) -> R
             .collect::<Vec<_>>();
         for group in groups {
             match group.as_slice() {
-                &[one] => build_boolean(operation, tools[one], op, Mapping::new(), None, &inputs)?,
+                &[one] => build_boolean(
+                    operation,
+                    tools[one],
+                    op,
+                    Mapping::new(),
+                    None,
+                    &inputs,
+                    threads,
+                )?,
                 many => {
                     let operands = many
                         .iter()
@@ -1185,6 +1259,7 @@ fn boolean_steps(operation: &mut Operation, tools: &[&Part], op: BooleanOp) -> R
                         Mapping::new(),
                         Some(&sources),
                         &inputs,
+                        threads,
                     )?;
                 }
             }
@@ -1256,17 +1331,23 @@ pub fn combined_in_frames(
             Placing::Rigid(golf_spaces::Rigid::new(placement)?),
             base_colour,
             &mut origins,
+            None,
         )?;
     }
     let result = batch.materialize()?;
-    let origins = origins
-        .into_iter()
-        .try_fold(Copied::new(), |mut map, (reference, source)| {
-            map.entry(result.resolve(reference)?)
-                .or_default()
-                .push(source);
-            Ok::<_, OpError>(map)
-        })?;
+    let mut origins =
+        origins
+            .into_iter()
+            .try_fold(Copied::new(), |mut map, (reference, source)| {
+                map.entry(result.resolve(reference)?)
+                    .or_default()
+                    .push(source);
+                Ok::<_, OpError>(map)
+            })?;
+    origins.extend(
+        (result.made_threads().iter())
+            .map(|(key, sources)| (Entity::Thread(*key), sources.clone())),
+    );
     Ok((operation.commit()?.0, origins))
 }
 
@@ -1354,15 +1435,17 @@ fn unscalable(error: golf_core::geometry::GeometryError) -> OpError {
     }
 }
 
-/// Copies a whole part with its explicit colours and body defaults.
+/// Copies a whole part with its explicit colours and body defaults. Each copied thread comes from
+/// the sources `originals` gives its thread, or else from that thread.
 pub(crate) fn copy_into(
     batch: &mut golf_core::part::Batch<'_>,
     part: &Part,
     placing: Placing,
     base_colour: Option<golf_core::part::Colour>,
     origins: &mut Vec<(BatchEntity, SourceEntity)>,
+    originals: Option<&Copied>,
 ) -> Result<(), OpError> {
-    copy_records(batch, part, None, placing, base_colour, origins)
+    copy_records(batch, part, None, placing, base_colour, origins, originals)
 }
 
 pub(crate) fn copy_records(
@@ -1372,6 +1455,7 @@ pub(crate) fn copy_records(
     placing: Placing,
     base_colour: Option<golf_core::part::Colour>,
     origins: &mut Vec<(BatchEntity, SourceEntity)>,
+    originals: Option<&Copied>,
 ) -> Result<(), OpError> {
     let golf_core::part::Supports {
         curves: curve_keys,
@@ -1414,7 +1498,11 @@ pub(crate) fn copy_records(
         origins.push((BatchEntity::Curve(made), part.source(Entity::Curve(key))?));
         curves.insert(key, made);
     }
-    let supports = CopiedSupports { surfaces, curves };
+    let copying = Copying {
+        surfaces,
+        curves,
+        originals,
+    };
     if body.is_none() && part.owners().nth(1).is_some() {
         for key in part.owners() {
             copy_body(
@@ -1424,15 +1512,16 @@ pub(crate) fn copy_records(
                 placing,
                 base_colour,
                 origins,
-                &supports,
+                &copying,
             )?;
         }
         return Ok(());
     }
-    copy_body(batch, part, body, placing, base_colour, origins, &supports)
+    copy_body(batch, part, body, placing, base_colour, origins, &copying)
 }
 
-struct CopiedSupports {
+/// The supports a copy has made, and the sources it gives the threads it copies.
+struct Copying<'a> {
     surfaces: HashMap<
         golf_core::geometry::SurfaceKey,
         golf_core::part::BatchRef<golf_core::geometry::Surface>,
@@ -1441,6 +1530,8 @@ struct CopiedSupports {
         golf_core::geometry::CurveKey,
         golf_core::part::BatchRef<golf_core::geometry::StoredCurve>,
     >,
+    /// The sources of the copied part's threads, where a thread has others than its own.
+    originals: Option<&'a Copied>,
 }
 
 fn copy_body(
@@ -1450,9 +1541,14 @@ fn copy_body(
     placing: Placing,
     base_colour: Option<golf_core::part::Colour>,
     origins: &mut Vec<(BatchEntity, SourceEntity)>,
-    supports: &CopiedSupports,
+    copying: &Copying,
 ) -> Result<(), OpError> {
     let owner = body.or_else(|| part.owners().next());
+    // A thread's sizes are fixed, so a scaled copy leaves its threads out.
+    let motion = match placing {
+        Placing::Rigid(motion) => Some(motion),
+        Placing::Scaled(_) => None,
+    };
     let placement = owner
         .map(|key| part.owner_placement(key))
         .transpose()?
@@ -1498,7 +1594,7 @@ fn copy_body(
         let rec = part.edge_record(key)?;
         let tolerance = placing.length(rec.tolerance());
         let made = batch.add_edge(
-            supports.curves[&rec.curve_key()],
+            copying.curves[&rec.curve_key()],
             local_placement(rec.placement_local)?,
             placing.range(rec.range()),
             rec.ends().map(|v| vertices[&v]),
@@ -1536,7 +1632,7 @@ fn copy_body(
             .collect::<Result<_, OpError>>()?;
         let tolerance = placing.length(rec.tolerance());
         let made = batch.add_face(
-            supports.surfaces[&rec.surface_key()],
+            copying.surfaces[&rec.surface_key()],
             local_placement(rec.placement_local)?,
             rec.same_sense(),
             loops,
@@ -1570,6 +1666,30 @@ fn copy_body(
         }
         origins.push((BatchEntity::Face(made), part.source(Entity::Face(key))?));
         faces.insert(key, made);
+    }
+    if let Some(motion) = motion {
+        for (key, thread) in part.threads() {
+            let on = (thread.faces.iter())
+                .filter_map(|face| faces.get(face).copied())
+                .collect::<Vec<_>>();
+            if !on.is_empty() {
+                let sources =
+                    match (copying.originals).and_then(|map| map.get(&Entity::Thread(key))) {
+                        Some(sources) => sources.clone(),
+                        None => vec![part.source(Entity::Thread(key))?],
+                    };
+                batch.add_thread(thread.moved(motion)?, &on, sources)?;
+            }
+        }
+    }
+    for (key, note) in part.face_notes() {
+        let on = (note.faces.iter())
+            .filter_map(|face| faces.get(face).copied())
+            .collect::<Vec<_>>();
+        if !on.is_empty() {
+            let source = part.source(Entity::FaceNote(key))?;
+            batch.add_face_note(note.clone(), &on, vec![source])?;
+        }
     }
     let mut shells = HashMap::new();
     let keys = match body {
@@ -1656,6 +1776,7 @@ pub(crate) fn gather(
                 Placing::Rigid(golf_spaces::Rigid::IDENTITY),
                 base_colour,
                 &mut origins,
+                None,
             )?;
         }
         for (entity, source) in origins {
@@ -1671,6 +1792,7 @@ pub type QuerySources = [Vec<(Entity, golf_core::part::EntityIdentity)>; 2];
 
 /// Computes a Boolean without editing inputs or copying memo values.
 /// The callback receives the result, its report, and original sources grouped by operand position.
+/// A cut is of the space `b` holds: where `b` records a thread, it does not cut the mating one.
 ///
 /// # Errors
 ///
@@ -1694,6 +1816,8 @@ pub fn query_boolean<T>(
 }
 
 /// Returns the Boolean result in the supplied frames with its completed cache and operand sources.
+/// A cut is of the space `b` holds, for queries and comparisons: where `b` records a thread, it
+/// does not cut the mating one, as [`named_boolean_in_frames`] does.
 ///
 /// # Errors
 ///
@@ -1711,10 +1835,11 @@ pub fn boolean_in_frames(
     b_frame: golf_core::geometry::Isometry<3>,
     op: BooleanOp,
 ) -> Result<(Part, OperationRecord, QuerySources), OpError> {
-    named_boolean_in_frames(a, a_frame, b, b_frame, op, None)
+    in_frames(a, a_frame, b, b_frame, op, None, ToolThreads::Plain)
 }
 
-/// Gives the result the supplied name in the same operation as its geometry.
+/// Gives the result the supplied name in the same operation as its geometry. A cut, as an edit,
+/// leaves the threads that mate with those `b` records, as [`boolean`] does.
 ///
 /// # Errors
 ///
@@ -1733,13 +1858,25 @@ pub fn named_boolean_in_frames(
     op: BooleanOp,
     name: Option<&str>,
 ) -> Result<(Part, OperationRecord, QuerySources), OpError> {
+    in_frames(a, a_frame, b, b_frame, op, name, ToolThreads::Mate)
+}
+
+fn in_frames(
+    a: &Part,
+    a_frame: golf_core::geometry::Isometry<3>,
+    b: &Part,
+    b_frame: golf_core::geometry::Isometry<3>,
+    op: BooleanOp,
+    name: Option<&str>,
+    threads: ToolThreads,
+) -> Result<(Part, OperationRecord, QuerySources), OpError> {
     a.check_committed_source()?;
     b.check_committed_source()?;
     let (left, left_sources) = combined_in_frames(&[(a, a_frame)], a.colour(), name)?;
     let (right, right_sources) = combined_in_frames(&[(b, b_frame)], b.colour(), None)?;
     let left_key = left.key();
     let mut operation = Operation::new(left)?;
-    apply_booleans(&mut operation, &[&right], op)?;
+    apply_booleans_with(&mut operation, &[&right], op, threads)?;
     let (result, mut report) = operation.commit_report()?;
     let mut operands: QuerySources = std::array::from_fn(|_| Vec::new());
     for (entity, source) in std::mem::take(&mut report.sources) {

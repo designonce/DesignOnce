@@ -44,7 +44,7 @@ export type ModelChange = {
   changedParts: string[];
   /** The part shown under that name before this change, if any. */
   before?: GolfPart;
-  beforeBodies?: Pick<LocalBody, 'part' | 'key' | 'scope'>[];
+  beforeBodies?: Pick<LocalBody, 'part' | 'key' | 'scope' | 'threads'>[];
 };
 
 function releaseBefore(change: ModelChange): void {
@@ -137,6 +137,7 @@ export class KernelHost {
             sameStream,
             previous?.scope,
             row,
+            previous?.key === row.key ? previous.threads : [],
           );
           if (change) this.emit({ v: 1, kind: 'changes', payload: this.withFileIds(change) });
         }
@@ -332,9 +333,12 @@ export class KernelHost {
   ): ShowEffect {
     const tree = this.models.get(model) ?? new ModelTree();
     const beforeBodies = record
-      ? tree
-          .definition(name)
-          ?.bodies?.map((row) => ({ key: row.key, scope: row.scope, part: snapshot(row.part) }))
+      ? tree.definition(name)?.bodies?.map((row) => ({
+          key: row.key,
+          scope: row.scope,
+          threads: row.threads,
+          part: snapshot(row.part),
+        }))
       : undefined;
     let effect: ShowEffect;
     try {
