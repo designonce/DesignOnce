@@ -297,19 +297,94 @@ rounded_faces = rounding.treatment_faces()
 - Threads. Each takes a `ThreadSpec` or a designation: `"M6"`, `"M8x1-6g"`, `"1/4-20 UNC-2A"`,
   `"G1/2"`, `"Rp1/2"`, `"Tr20x4"`, `"Tr20x8P4-LH"`. Unlisted sizes and pitches are refused.
 
-  - `Part.threaded_rod("M6", 20)`: a rod along z, centred like `cylinder`, threaded all along.
-  - `plate.tapped_hole([Location.translation(0, 0, top)], "M6", depth=None, thread_depth=None)`: a
-    hole at the minor diameter placed as `hole` places it, threaded from the location. A rod and a
-    hole of one spec at one location fit: the ridge's middle and the groove's are on the location's
-    +x.
-  - `part.thread(faces, "M6")` threads an existing cylinder, outside a shaft or inside a hole. Its
-    diameter must suit the thread (an M6 shaft is 5.82 to 6, an M6 hole 4.917 to 5.153), and the
-    message says the range when it does not. Keyword options: `length`, `start` (a circle edge at
-    the end to start from), `start_end` and `far_end` (`ThreadEnd.Through`, `RunOut` or `Chamfer`),
-    `through` (a point the middle of a ridge passes through). By default the groove runs through an
-    open end, also through a chamfer or fillet made first, and runs out over its last pitch against
-    a shoulder, a hole's floor or part-way; `ThreadEnd.Through` stops it square there instead.
-    Chamfer a bolt's end or countersink a hole first, then thread it.
+  A standard thread is cosmetic: the part records it on a plain cylinder (a shaft's at the major
+  diameter, a hole's at the minor) and its faces, volume and mass do not change. The viewer and
+  `golf render` draw it as a drawing does: the cylinder shaded along the helix, with a circle at
+  each end. `mesh()` leaves it out. `model_threads` cuts the grooves.
+
+  - `Part.threaded_rod("M6", 20, at=None, ends=None)`: a rod along z, centred like `cylinder`,
+    threaded all along. Its thread is `rod.threads()[0]`. `ends=ThreadEnd.Chamfer` chamfers both
+    ends now.
+
+  - `plate.tapped_hole([Location.translation(0, 0, top)], "M6", depth=None, thread_depth=None, entry=None)`:
+    a hole at the minor diameter placed as `hole` places it, threaded from the location. It returns
+    a `CosmeticThread` for each location. `entry=ThreadEnd.Chamfer` chamfers the hole's mouth now. A
+    rod and a hole of one spec at one location fit: the ridge's middle and the groove's are on the
+    location's +x.
+
+  - `part.thread(faces, "M6")` threads an existing cylinder, outside a shaft or inside a hole, and
+    returns its `CosmeticThread`. `faces` may be a `Hole` from `part.features().holes()`, which
+    threads its narrowest cylinder step. The diameter must suit the thread (an M6 shaft is 5.82 to
+    6, an M6 hole 4.917 to 5.153), and the message says the range when it does not. Keyword options:
+    `length`, `start` (a circle edge at the end to start from), `start_finish` and `far_finish`
+    (`ThreadEnd.Through`, `RunOut` or `Chamfer`; `Chamfer` cuts its chamfer now), `through` (a point
+    the middle of a ridge passes through). When cut, the groove runs through an open end, also
+    through a chamfer or fillet, and runs out over its last pitch against a shoulder, a hole's floor
+    or part-way; `ThreadEnd.Through` stops it square there instead.
+
+  - `part.cut_thread(faces, spec)` cuts a custom groove (`ThreadSpec.custom`) at once, with the
+    options of `thread`, and returns `Changes`. `thread` refuses a custom groove.
+
+  - `part.threads()` lists the part's cosmetic threads. A `CosmeticThread`, such as
+    `CosmeticThread(1v1)`, follows its cylinder through later edits, as a face handle does:
+    `resolve(part)`, `spec(part)`, `side(part)`, `faces(part)`, `axis(part)`, `band(part)` (a tuple:
+    where it starts and stops along the axis) and `length(part)`.
+
+  - `part.model_threads()` cuts every recorded thread, `part.model_threads([thread])` only those
+    given, in one edit; `part.with_threads_modelled()` gives a cut copy and leaves the part as it
+    is. An edit that removes all of a thread's cylinder drops its record:
+    `changes.dropped_threads()` lists it. A cut with a threaded tool, such as a bolt, records the
+    fitting thread in the part: `edit.threads_made()` lists it.
+
+  - `spec.clearance_diameter(fit=ClearanceFit.Medium)` gives the clearance hole for a bolt (`Fine`,
+    `Medium` or `Coarse`): ISO 273's for metric (M6 is 6.4, 6.6 or 7), ASME B18.2.8's close, normal
+    or loose for unified (1/4 is 0.266, 0.281 or 0.297 inch). `ExtraCoarse` is JIS B 1001's class 4,
+    for cast-in holes, metric M4 to M39 only (M6 is 7.8). Other threads and sizes the standard does
+    not list are refused. `spec.tap_drill_diameter()` gives the tap drill.
+
+  - `part.bore_clearance(threads, fit=ClearanceFit.Medium, diameter=None)` opens internal threads to
+    clearance holes in one edit: every narrower cylinder on the thread's axis is bored out, and the
+    records are dropped and listed in `changes.dropped_threads()`. `diameter` must be larger than
+    the major diameter, for threads of one size.
+
+  - A bolted joint: a bolt clamps only the parts it passes through freely. Tap the hole in every
+    part (or cut it with the bolt), then open it with `bore_clearance` in every part but the last:
+
+    ```python
+    top = Part.cuboid(30, 30, 10, Location.translation(0, 0, 15))  # z = 10 to 20
+    base = Part.cuboid(30, 30, 10, Location.translation(0, 0, 5))  # z = 0 to 10
+    top.tapped_hole([Location.translation(0, 0, 20)], "M8")
+    base.tapped_hole([Location.translation(0, 0, 10)], "M8")
+    top.bore_clearance(top.threads())  # a 9 mm hole: the bolt clamps top to base
+    bolt = Part.threaded_rod("M8", 16, Location.translation(0, 0, 12))
+    ```
+
+    A build's reply (`warnings`) and `golf contacts` warn when a bolt's thread fits threads in two
+    or more parts.
+
+  - A SolidWorks part read with `import_cad_file` has a thread on each bore of its Hole Wizard
+    tapped holes, with the hole's designation and depth, and on each face of its other cosmetic
+    threads, internal or external. A thread golf cannot read or place keeps its callout as a face
+    note, which `possible_threads()` reads. So does a thread whose size does not fit its cylinder,
+    with a warning such as `M1.6 thread on a Ø3 face does not fit`: any file's threads are checked
+    as `part.thread` checks them.
+
+  - `part.possible_threads()` lists the plain cylinders that may be threads, as most programs write
+    threads to STEP files: a `PossibleThread` with `faces()`, `side()`, `axis()`, `diameter()`,
+    `length()` and `guesses()`, the strongest first. Each `ThreadGuess` has `spec()`, `strength()`
+    (`ThreadGuessStrength.Strong`, `Likely` or `Possible`), `reasons()` (each a `ThreadReason` with
+    `kind()`, a `ThreadReasonKind`, and a line of `text()`) and `length()` (a callout's depth, or
+    `None`). The reasons are the diameter (the thread's minor diameter, tap drill or major
+    diameter), a 45° chamfer or a drill point at an end, and what the file said: a callout or a name
+    naming the thread, Solid Edge's thread colour, the program that wrote it; a clearance hole's
+    diameter counts against. Accept a `Strong` guess without asking, with
+    `part.thread(t.faces(), t.guesses()[0].spec())`; check `Likely` and `Possible` guesses against
+    the design documents or the user first. Cylinders with a thread are not listed, so an accepted
+    one drops out. A found `Hole`'s `possible_thread()` is the `PossibleThread` on its faces.
+    `assembly.possible_threads()` gives a list for each placed part, in `iter_placed_parts()` order,
+    and adds `MatingPart`: a bolt and the hole it sits in whose sizes both fit one thread are
+    `Strong`.
+
   - `ThreadSpec.named("Tr20x4", left_handed=True, starts=2)`, `.with_class("6g")`,
     `.with_allowance(0.2)` for printed parts, `.pitch()`, `.lead()`,
     `.major_diameter(ThreadSide.External)`, `.hand()` (`ThreadHand.Right` or `Left`),
@@ -317,11 +392,12 @@ rounded_faces = rounding.treatment_faces()
     `ThreadSpec.metric_coarse(8)`, `ThreadSpec.unified(0.25, 20)`, `ThreadSpec.trapezoidal(20, 4)`,
     and `ThreadSpec.iso_form(7, 0.9)` for an ISO profile at a size no standard lists; each also
     takes `left_handed` and `starts`. `.with_starts(2)` sets the starts of any thread.
-    `ThreadSpec.custom(part, chain, pitch)` cuts a groove of your own: a `Chain` from x = 0 to x =
-    0, x the depth into the material and y along the axis. `.with_taper(angle)` puts a custom groove
-    on a cone `angle` degrees from the axis.
+    `ThreadSpec.custom(part, chain, pitch)` makes a groove of your own for `cut_thread`: a `Chain`
+    from x = 0 to x = 0, x the depth into the material and y along the axis. `.with_taper(angle)`
+    puts a custom groove on a cone `angle` degrees from the axis.
+
   - Taper threads (`R`, `Rc`, NPT) raise `UnsupportedError`. A groove that cuts through a wall is
-    refused and the part is unchanged.
+    refused when it is cut, and the part is unchanged.
 
 - `part.move_by(location)` and `part.align(x, y, z)` edit the part. Use `Align.Min`, `Align.Centre`
   or `Align.Max` for alignment. `placed_at(locations)` gives a new part at each location.
@@ -672,24 +748,30 @@ axis origin), `depth()` and `diameter()` in millimetres, `kind()` (`Through`, `B
 `min_radius()`, `max_radius()` and `depth()` in millimetres, and optional `half_angle()` and
 `tip_angle()` in radians. `start()` gives a step's distance from the entry along the axis;
 `length()` gives its axial extent, including cone tips and countersinks. A `Hole` also has
-`entry_occluded()` and `exit_occluded()`. A `ThinWall` has `faces()` (two faces of its part),
-`thickness()` in millimetres and `nearest_points()` (the matching two points).
+`entry_occluded()` and `exit_occluded()`, `thread()`: the cosmetic `Thread` that taps it, or `None`,
+and `possible_thread()`: the `PossibleThread` on its faces, with the guesses at its thread, or
+`None`. `part.thread(hole, "M6")` threads its narrowest cylinder step. A `ThinWall` has `faces()`
+(two faces of its part), `thickness()` in millimetres and `nearest_points()` (the matching two
+points).
 
-A `Thread` gives `axis()`, `major_diameter()`, `minor_diameter()`, `major_faces()`, `minor_faces()`,
-`flanks()` and `faces()`, with `side()` (`"External"` or `"Internal"`), `taper()` (diameter growth
-per millimetre along the axis) and `length()`. A thread golf made with `sweep_helical` also gives
-`hand()` (`"Right"` or `"Left"`), `pitch()`, `starts()`, `flank_angle()` in radians,
-`pitch_diameter()` and `designation()`, the standard thread it matches, such as `"M6"` or
-`"1/2-14 NPT"`, or `None`. These are `None` for an imported thread with NURBS flanks. Its axis
-starts at the end of the flanks where the diameters are least. A `Pocket` gives `region()`,
-`floors()`, `up()` and `faces()`. A `SharpCorner` gives `vertices()`, `edges()` and `faces()`. An
-occluded `FeatureFaces` result has `faces()`. These geometry accessors now return typed handles in
-Python and JavaScript. Code that passed the old string IDs to another API must use the handle
-methods or obtain a record ID for the required revision. A pocket's `region()` is a number local to
-a report. `FeatureDiagnostic` gives `stage()`, `entity()` and `message()`. Diagnostic entity IDs
-refer to the analyzed revision. `stage_failures()` gives `FeatureStageFailure` entries for failures
-without a single entity. Each entry gives `stage()` and `message()`. `FeatureStage` identifies the
-operation, for example `Product`, `VisibilityMesh` or `Approaches`.
+A `Thread` gives `kind()` (`ThreadKind.Modelled` in the faces, or `ThreadKind.Cosmetic`, a thread
+the part records), `axis()`, `major_diameter()`, `minor_diameter()`, `major_faces()`,
+`minor_faces()`, `flanks()` and `faces()`, with `side()` (`ThreadSide.External` or `Internal`),
+`taper()` (diameter growth per millimetre along the axis), `length()` and `cosmetic()`: the part's
+`CosmeticThread` record, or `None` for a modelled thread. A thread golf made with `sweep_helical`
+also gives `hand()` (`ThreadHand.Right` or `Left`), `pitch()`, `starts()`, `flank_angle()` in
+radians, `pitch_diameter()` and `designation()`, the standard thread it matches, such as `"M6"` or
+`"1/2-14 NPT"`, or `None`. An imported thread gives them too where its NURBS flanks are helicoids
+within their tolerance; otherwise they are `None`. Its axis starts at the end of the flanks where
+the diameters are least. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A
+`SharpCorner` gives `vertices()`, `edges()` and `faces()`. An occluded `FeatureFaces` result has
+`faces()`. These geometry accessors now return typed handles in Python and JavaScript. Code that
+passed the old string IDs to another API must use the handle methods or obtain a record ID for the
+required revision. A pocket's `region()` is a number local to a report. `FeatureDiagnostic` gives
+`stage()`, `entity()` and `message()`. Diagnostic entity IDs refer to the analyzed revision.
+`stage_failures()` gives `FeatureStageFailure` entries for failures without a single entity. Each
+entry gives `stage()` and `message()`. `FeatureStage` identifies the operation, for example
+`Product`, `VisibilityMesh` or `Approaches`.
 
 ### Saved feature reports
 
@@ -919,6 +1001,12 @@ gives each file's parts, warnings by kind and those counts, and `step_imports.js
 folder lists every warning with the STEP instance (`#n`) it names. A repaired part can still be
 valid: its validation report says.
 
+A part read from a STEP file keeps what the file said about it. `part.source()` gives a
+`PartSource`: its `name()` (the product or solid name) and `program()` (the program the file's
+header names), and `face.notes(part)` gives each `FaceNote` (`kind()`, `FaceNoteKind.Callout` or
+`Name`, and `text()`) for callouts that point at the face and were not read as a thread, and the
+face's name. Edits keep the notes of the faces they keep. `part.possible_threads()` reads them.
+
 A STEP file with absurd sizes reads in seconds rather than hours: a length, radius or coordinate
 over 10 km is left out with a warning naming its instance, and a solid whose search for a nearest
 point on a surface examines more than 100,000 parts of it is left out with a warning. Pass
@@ -959,7 +1047,9 @@ regardless of `preserve_ids`.
 
 `export_step(value)` returns STEP bytes. `export_step_file(value, path)` writes them to disk. Both
 accept an assembly, a part or a sequence of parts. For a part or sequence of parts,
-`step_text(parts)` returns STEP text. Use `golf export step` for a saved build.
+`step_text(parts)` returns STEP text. Each writes cosmetic threads as notes on plain cylinders,
+which `import_step` reads back as threads (`threads=ThreadOutput.Cosmetic`, the default);
+`threads=ThreadOutput.Modelled` writes them cut. Use `golf export step` for a saved build.
 
 `record_operations()` starts recording each call that makes a part or sketch or edits a part.
 `take_operations()` stops it and gives the calls as JSON: for each, its `owner` class (or "" for a
@@ -1130,6 +1220,17 @@ Totals support the explanation. They do not replace the revision report and its 
   part's box diagonal, from 0.001 to 0.05. A mesh region's `sources()` gives the face of either part
   each of its faces lies on. Parts whose faces only lie on each other enclose nothing: no regions
   and a volume of 0.
+
+- A recorded thread's cylinder is plain: a shaft's at the major diameter, a hole's at the minor. A
+  bolt in its tapped hole is not a clash. `thread_fits()` lists each `ThreadFit` in place of
+  regions: `threads()` (the first part's `CosmeticThread` and the second's), `regions()` and
+  `volume()`. Threads fit where one is on a shaft and one in a hole, of one form, size, pitch,
+  starts and hand (classes may differ), on one axis within 1e-7 mm over the length both run. What
+  the cylinders enclose past either thread's ends stays a clash region. An M6 rod in an M8 hole,
+  M6x0.75 in M6, a left-hand rod in a right-hand hole, or a rod off the axis clashes. For the mesh
+  method a region is a thread fit only where all of it is within that length. `show(clash, name)`
+  shows only the clash's regions, as `name[0]` and so on; the run's reply lists the clash under
+  `clashes` with `thread_fits`, each its `threads` (record keys such as `Thread(1v1)`) and `volume`.
 
 - `uncertainty()` is how far the volume may be from what the faces enclose: none for the exact
   method; for the mesh method, each triangle's area times its face's mesh deviation, none for flat
