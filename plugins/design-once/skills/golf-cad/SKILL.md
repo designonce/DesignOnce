@@ -198,10 +198,15 @@ params = { radius = 6 }
 
 - Bind `plate` and `small-boss` to one analysis. Resolve the saved top face on each input's own
   part. This follows the edit even when it splits the face. Skip alignment and geometric matching.
-- For independent STEP imports, use `before.compare_entities(after)` to find corresponding faces,
+- For two assemblies, use
+  [compare_parts](../golf-review/reference/compare.md#assembly-identity-and-movement). Supply known
+  assignments up front. Compare individual placements in detail only as needed.
+- For independent STEP parts, use `before.compare_entities(after)` to find corresponding faces,
   edges or vertices. If both builders already name the feature you need, measure it directly.
-- Follow the
-  [two comparison recipes](../golf-review/reference/compare.md#choose-how-to-find-a-feature).
+- To edit, keep the part and capture the Boolean result. Use `edit.tool_faces()` and
+  `edit.intersection_edges()` to identify the cut or join. To measure material use `diff` on aligned
+  inputs. See
+  [select and show a change](../golf-review/reference/compare.md#select-and-show-a-change).
 
 ## Build an assembly
 

@@ -104,6 +104,7 @@ ASSET = Path(__file__).resolve().parents[2] / "assets" / "bracket.step"
 class ImportedStep:
     assembly: g.Assembly
     report: g.FeatureReport
+    evidence: g.ImportEvidence
 
 
 def build(
@@ -111,11 +112,12 @@ def build(
     whitelist: list[str] | None = None,
     blacklist: list[str] | None = None,
 ) -> ImportedStep:
-    assembly = read_step_asset(ASSET).assembly
+    imported = read_step_asset(ASSET)
+    assembly = imported.assembly
     report = g.FeatureReport()
     for _, part in feature_definitions(assembly, whitelist, blacklist):
         report.add(part.features(occlusion=occlusion))
-    return ImportedStep(assembly, report)
+    return ImportedStep(assembly, report, imported.evidence())
 ```
 
 The generated target sets `params = { occlusion = false }` in `pyproject.toml`. Change that

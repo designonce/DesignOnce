@@ -1,5 +1,6 @@
 # Feed and page components
 
+- [Assembly comparisons](#assembly-comparisons)
 - [Viewer and revisions](#viewer-and-revisions)
 - [System recordings](#system-recordings)
 - [Selection sharing](#selection-sharing)
@@ -125,6 +126,21 @@ handle **before** the viewer.
   not “Current”. Site push needs a running process; posts made offline arrive on its next start.
   Signed-out visitors see saved state (dated if available), not a model or live updates. A new
   `generation` invalidates selections from the previous session.
+
+## Assembly comparisons
+
+`openProjectViewer` loads a current `assembly_comparison` from
+[`matches.report`](../../golf-review/reference/compare.md#assembly-identity-and-movement). Keep both
+source models, the report and its overlay in the catalog. If either source changes, rerun the
+analysis. Pass `{ comparisons: false }` to suppress this control on a custom page.
+
+Start in **Overview**. Select a row to locate its occurrences. Purple outlines indicate proposed
+groups. In **Details**, the viewer replaces only the requested occurrences with the prepared
+regions. Switch between the original and revised assembly to inspect the change in place. The
+buttons use assembly names, or **Before** and **After** when those names coincide. A hidden source
+hides its detail. **Off** releases the view to the revision slider or model tree. Let the viewer
+apply the placement transforms once. For custom picks use [Cinema selections](cinema-api.md) and
+keep the occurrence separate from the face handle.
 
 ## Viewer and revisions
 

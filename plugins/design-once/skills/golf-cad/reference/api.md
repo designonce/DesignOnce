@@ -100,7 +100,7 @@ For example, select edges a fuse introduced at the height of a joint.
 
 ```python
 join = part.fuse(boss)
-seam = [edge for edge in join.changes().created().edges()
+seam = [edge for edge in join.intersection_edges()
         if all(abs(point[2] - joint_z) <= tolerance_mm for point in edge.ends(part))]
 rounding = part.fillet(seam, radius)
 rounded_faces = rounding.treatment_faces()
@@ -1184,6 +1184,72 @@ For low-level rendering, `rendered = run.render(request, renderer)` returns a `R
 `views()` method gives a `RenderedView` for each view. Use `label()` and `png()` on each view. Use
 `rendered.sheet_png()` to tile those views into one PNG.
 
+## Assembly comparison
+
+Use [the assembly recipe](../../golf-review/reference/compare.md#assembly-identity-and-movement) for
+independent assembly builds. A modifier that retains handles can follow them directly.
+
+`before.compare_parts(after, assignments=None, *, automatic=True, frame=None, anchor=None, anchor_local=None, before_import=None, after_import=None, options=None)`
+returns `PartMatches`. Pass the two `Assembly` values and each STEP import's `evidence()`. Bare
+assemblies describe only the supplied geometry. A definition uses the placement's selected bodies or
+the part's product. Placements that share it reuse the fit. By default world coordinates agree. Pass
+either an after-world to before-world `Location` or an anchor pair of occurrence references. For a
+non-unique anchor fit supply `anchor_local` from after-local to before-local coordinates.
+
+Use `PartAssignments()` to reserve known pairs before search. `match_parts(old, new, local=...)`
+covers definitions. `match_placements(old_ref, new_ref, local=...)` covers only those uses. Omit
+`local` to fit the pair. Supply it to skip the fit. Use `split_parts(old, news)`,
+`merge_parts(olds, new)`, `added_part(new)` or `removed_part(old)` for known relationships. For
+repeated groups confirm the exact uses with `split_placement(old_ref, new_refs)` or
+`merge_placements(old_refs, new_ref)`. Their optional `transform` replaces the comparison frame for
+that group. A group hypothesis alone never authorises a material difference.
+
+- Check `matches.complete`, `matches.issues`, `matches.work` and `matches.unmatched()`.
+  `matches.parts()` gives definition relationships. `matches.placements()` gives occurrence groups
+  with `before`, `after`, `statuses`, `translation` in mm and `angle` in radians. Respect
+  `orientation_uncertain` on symmetric parts.
+- For a placement match, `pair.compare_entities(before, after)` gives member comparisons with
+  handles on the input parts. `pair.diff(before, after)` returns a material difference. Both
+  `pair.diff` and `matches.report` accept `method="auto"`, `"exact"` or `"mesh"`, plus `chord` in mm
+  and `angle` in degrees as keyword arguments. These control the material comparison. Movement
+  thresholds use radians. A failed detail leaves the overview available. `delta.removed`,
+  `delta.common` and `delta.added` are body selections on `delta.part`. A pair uses before-local
+  coordinates. A group uses before-world coordinates and counts overlapping material on either side
+  once. Check `delta.method`, `deviation`, `fallback`, `ignored`, `unmaterialised` and `balance`
+  alongside the volumes in mm³.
+- A saved match holds evidence without geometry. Pass both original assemblies for details.
+  Recompute after editing a part, changing a selection or moving a placement. Pure reordering
+  preserves occurrence references. In an analysis, return
+  `matches.report(before, after, details=selected)` for two saved display roots. If the analysis
+  arguments have other names, specify `inputs=("old", "new")`. Omit details for the overview alone.
+
+### Reading comparison results
+
+- `ImportEvidence` keeps import warnings, completeness and skipped faces. Its `repairs` count
+  identifies warnings for validated repairs that kept all geometry. Set
+  `PartMatchOptions(position_tolerance=..., angle_tolerance=..., max_fits=...)` to change the
+  movement thresholds (mm and radians) or limit the number of pose fits. Read `matches.frame.source`
+  on the `ComparisonFrame` to see whether a transform came from an anchor, an explicit frame or
+  identity.
+- Each `PartMatch` describes one relationship. Check `shape` for a pair, split or merge, `geometry`
+  for sparse evidence of change, and `reasons` for limits or competing candidates. An
+  `underconstrained` fit leaves some motion unknown. Matching edges and vertices cannot prove
+  identical material.
+- A `PlacementMatch` gives the chosen local fit and world `movement`. Check `assigned` for a manual
+  choice and `confirmed` before requesting group detail. For a split or merge, `group_transform` can
+  override the frame. `member_fits()` gives the resulting local fit for each member pair. Use
+  `added_placement(ref)` or `removed_placement(ref)` to reserve a single use.
+- `matches.hypotheses()` returns each proposed `GroupHypothesis` with its members and reasons. Check
+  each `Unmatched` record's kind and `reason` before claiming an addition or removal. A result's
+  `row` indexes its own list within this comparison only.
+- On a `MaterialDiff`, `delta.volumes` contains the before and after union volumes. Each
+  `MaterialRegion` gives its `role`, optional body, packing error and count of `unattributed` faces.
+  Inspect `region.unattributed_reasons` if a source could not be identified. The solid remains
+  visible. For each `MaterialFace`, follow its sources to the original face. On a `SourceFace`,
+  `source.occurrence_ref` identifies the exact use on `source.side`. Resolve it on that assembly and
+  use `source.face` on the resulting part. `source.member` indexes the references on that side of
+  the group. See [worked examples](../../golf-review/reference/compare.md#select-and-show-a-change).
+
 ## Entity correspondence
 
 For an original and its modifier, follow saved handles with `resolve(part)`. For
@@ -1453,7 +1519,7 @@ Components with arguments for these cases:
   network counts the work of the reaction that `b` does not carry as external work. In
   `element(..., terms=[(node, ratio, False)])` the same applies to any force element.
 
-## Assembly comparison
+## Compare STEP bytes
 
 Python-only
 `golf_py.compare_assemblies_json(old: bytes, new: bytes, corrections: str | None = None, options: str | None = None) -> str`
