@@ -2658,3 +2658,90 @@ def a_placement_assignment_covers_only_the_placements_it_names():
 
 
 a_placement_assignment_covers_only_the_placements_it_names()
+
+
+def cadir_imports():
+    import json
+    import os
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "cube.CADIR.JSON"
+        path.write_bytes(b"**ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        for operation, value in [
+            ("import_cad_file", str(path)),
+            ("import_cadir_file", str(path)),
+            ("import_cadir", path.read_bytes()),
+        ]:
+            try:
+                getattr(golf_py, operation)(value)
+            except golf_py.GolfError as error:
+                assert error.operation == operation and "CADIR" in str(error)
+            else:
+                raise AssertionError(operation)
+
+        # Only the Linux Buck target supplies the full fixture.
+        if "CADIR_CUBE" not in os.environ:
+            return
+        data = Path(os.environ["CADIR_CUBE"]).read_bytes()
+        path.write_bytes(data)
+        other = path.with_name("arbitrary.json")
+        other.write_bytes(data)
+        try:
+            golf_py.import_cad_file(str(other))
+        except golf_py.GolfError as error:
+            assert "unsupported format" in str(error)
+        else:
+            raise AssertionError("dispatched arbitrary JSON")
+        first = golf_py.import_cad_file(str(path))
+        (path.parent / "cube.cadir.fidelity.json").write_text("invalid report")
+        for result in [
+            first,
+            golf_py.import_cad_file(str(path)),
+            golf_py.import_cadir(data),
+            golf_py.import_cadir_file(str(other)),
+        ]:
+            assert result.is_complete() and not result.warnings()
+            assert result.num_faces() == 6 and result.num_edges() == 12
+            (part,) = result.assembly.iter_unique_parts()
+            assert abs(part.volume() - 1) < 4e-8
+
+        doc = json.loads(data)
+        model = doc["model"]
+        leaf = model["product_definitions"][0]["id"]
+        parent = dict(id="root", bodies=[], occurrences=["a", "b"], instance_bodies=[])
+        model["product_definitions"].extend(
+            [parent, dict(id="sub", bodies=[], occurrences=["child"], instance_bodies=[])]
+        )
+        model["occurrences"] = [dict(id=k, prototype="sub", overrides=[]) for k in ("a", "b")]
+        model["occurrences"].append(dict(id="child", prototype=leaf, overrides=[]))
+        model["occurrences"][1]["transform"] = [[1, 0, 0, 10], [0, 1, 0, 0], [0, 0, 1, 0]]
+
+        def read():
+            return golf_py.import_cadir(json.dumps(doc).encode())
+
+        pair = read()
+        assert pair.is_complete() and len(list(pair.assembly.iter_placed_parts())) == 2
+        assert len(list(pair.assembly.iter_unique_parts())) == 1
+        for order in (["a", "b"], ["b", "a"]):
+            parent["occurrences"] = order
+            model["occurrences"][1]["overrides"] = [
+                {
+                    "path": [{"occurrence": {"kind": "occurrence", "value": "child"}}],
+                    "transform": [[1, 0, 0, 25], [0, 1, 0, 0], [0, 0, 1, 0]],
+                }
+            ]
+            result = read()
+            assert not result.is_complete() and len(list(result.assembly.iter_placed_parts())) == 1
+            (placed,) = result.assembly.iter_placed_parts()
+            assert placed.location.point((0, 0, 0)) == (0, 0, 0)
+            assert any("b:" in w for w in result.warnings())
+        model["occurrences"][1]["overrides"] = []
+        parent["instance_bodies"] = [
+            {"occurrence": [{"occurrence": {"kind": "occurrence", "value": "a"}}], "bodies": []}
+        ]
+        assert not read().is_complete()
+
+
+cadir_imports()

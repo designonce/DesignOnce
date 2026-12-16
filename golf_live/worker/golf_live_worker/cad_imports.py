@@ -72,7 +72,13 @@ def feature_definitions(assembly, whitelist=None, blacklist=None):
     return selected
 
 
+def _cadir(path):
+    return path.name.lower().endswith(".cadir.json")
+
+
 def _known_single_file(path):
+    if _cadir(path):
+        return True
     # The generic reader can find a SolidWorks component tree even in a file
     # with a different extension. Treat containers as potentially multi-file.
     if path.suffix.lower() not in _XT_SUFFIXES:
@@ -133,11 +139,19 @@ def replaced(owner, functions):
 
 @contextlib.contextmanager
 def recording_step_imports(imports, observed=None, root=None):
-    """Observe the bytes consumed by STEP, STL and the path-based CAD reader."""
+    """Observe the bytes consumed by STEP, STL, CADIR and the path-based CAD reader."""
     root = root or Path.cwd()
     originals = {
         name: getattr(golf_py, name)
-        for name in ("import_step", "import_step_file", "import_cad_file", "import_stl", "import_stl_file")
+        for name in (
+            "import_step",
+            "import_step_file",
+            "import_cadir",
+            "import_cadir_file",
+            "import_cad_file",
+            "import_stl",
+            "import_stl_file",
+        )
     }
 
     def recorded(name):
@@ -150,7 +164,8 @@ def recording_step_imports(imports, observed=None, root=None):
             key = "path" if is_file else "data"
             value = args[0] if args else kwargs.pop(key)
             path = Path(value).absolute() if is_file else None
-            if name == "import_cad_file":
+            cadir_file = name == "import_cadir_file" or (name == "import_cad_file" and _cadir(path))
+            if name == "import_cad_file" and not cadir_file:
                 # Native container readers resolve components beside this path.
                 content_hash = file_hash(path)
                 imported = originals[name](str(path), *args[1:], **kwargs)
@@ -164,9 +179,14 @@ def recording_step_imports(imports, observed=None, root=None):
                         "capture a snapshot or convert to STEP to reuse this revision",
                     )
             else:
-                data = path.read_bytes() if is_file else value
+                if cadir_file:
+                    # Match golf_cadir_io::MAX_BYTES and let the reader diagnose overflow.
+                    with path.open("rb") as stream:
+                        data = stream.read(256 * 1024 * 1024 + 1)
+                else:
+                    data = path.read_bytes() if is_file else value
                 content_hash = hashlib.sha256(data).hexdigest()
-                binary_import = name.removesuffix("_file")
+                binary_import = "import_cadir" if cadir_file else name.removesuffix("_file")
                 try:
                     imported = originals[binary_import](data, *args[1:], **kwargs)
                 except golf_py.GolfError as error:

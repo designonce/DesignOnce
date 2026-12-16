@@ -42,6 +42,11 @@ parts (`.prt`) with golf's native reader (`golf::modelling_api::import_parasolid
 warnings report omitted geometry or components and configuration fallback. STEP and STL have
 separate imports.
 
+`import_cad_file(path)` also accepts self-contained CADIR v11 files ending in `.cadir.json`. Use
+`import_cadir_file(path)` for any filename or `import_cadir(data)` for bytes (up to 256 MiB). All
+three return a `StepImport`. Check `warnings()` and `is_complete()` for omissions from the supplied
+model. Check for losses during conversion separately. Golf reads no neighbouring files for CADIR.
+
 | Target or command                 | What                                                                                         |
 | --------------------------------- | -------------------------------------------------------------------------------------------- |
 | `:golf_bind_py`, `:golf_bind_js`  | The crate for `golf_py` and for `golf_js`                                                    |

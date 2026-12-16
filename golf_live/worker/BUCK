@@ -4,6 +4,7 @@
 # Project artifacts and the worker pipe protocol against the built golf_py.
 sh_test(
     name = "test-worker",
+    env = {"CADIR_CUBE": "$(location oss//golf/crates/golf_cadir_io:cube)"},
     test = "check.sh",
     args = [
         "python3",

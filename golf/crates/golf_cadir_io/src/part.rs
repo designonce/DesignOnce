@@ -1,31 +1,13 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! A cadmpeg body as a golf part: each face on its surface, bounded by loops of edges cut from
+//! A CADIR body as a golf part: each face on its surface, bounded by loops of edges cut from
 //! their curves at their vertices. golf fits the pcurves as it makes each face's domain.
 
 use core::f64::consts::TAU;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cadmpeg_ir::CadIr;
-use cadmpeg_ir::geometry::Curve as IrCurve;
-use cadmpeg_ir::geometry::CurveGeometry;
-use cadmpeg_ir::geometry::SolvedCurveGeometry;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
-use cadmpeg_ir::geometry::Surface as IrSurface;
-use cadmpeg_ir::geometry::SurfaceGeometry;
-use cadmpeg_ir::topology::Body as IrBody;
-use cadmpeg_ir::topology::Coedge as IrCoedge;
-use cadmpeg_ir::topology::Edge as IrEdge;
-use cadmpeg_ir::topology::EdgeCarrier;
-use cadmpeg_ir::topology::Face as IrFace;
-use cadmpeg_ir::topology::Loop as IrLoop;
-use cadmpeg_ir::topology::LoopBoundary;
-use cadmpeg_ir::topology::Region;
-use cadmpeg_ir::topology::Sense;
-use cadmpeg_ir::topology::Vertex as IrVertex;
-use cadmpeg_ir::transform::Transform;
 use golf_core::geometry::Circle;
 use golf_core::geometry::Colour;
 use golf_core::geometry::Cone;
@@ -54,10 +36,13 @@ use golf_core::part::Entity;
 use golf_core::part::FaceKey;
 use golf_core::part::Operation;
 use golf_core::part::Part;
+use golf_spaces::Coords;
 use golf_spaces::Error;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::real;
+
+use crate::wire::*;
 
 /// The tolerance records are made at where nothing of their own raises it, as golf's STEP reader
 /// makes them.
@@ -66,8 +51,8 @@ const PRECISE_TOLERANCE: f64 = 1e-6;
 const MAX_TOLERANCE: f64 = 1e-3;
 
 /// How far a placement's columns may be from unit length and from right angles to each other and
-/// still be rigid: the rounding of the few products and sums that made them.
-const RIGID_ROUNDING: f64 = 16.0 * f64::EPSILON;
+/// still be rigid after the exporter rounds matrix entries to decimal values.
+const RIGID_ROUNDING: f64 = 1e-9;
 
 type VertexRef = BatchRef<golf_core::geometry::Vertex>;
 type EdgeRef = BatchRef<golf_core::geometry::Edge>;
@@ -100,7 +85,9 @@ impl core::fmt::Display for LeftOut {
 
 /// A document's records by their ids, from which its bodies are built as parts.
 pub struct Records<'ir> {
-    ir: &'ir CadIr,
+    regions: HashMap<&'ir str, Vec<&'ir Region>>,
+    shells: HashMap<&'ir str, &'ir Shell>,
+    shell_faces: HashMap<&'ir str, Vec<&'ir IrFace>>,
     surfaces: HashMap<&'ir str, &'ir IrSurface>,
     curves: HashMap<&'ir str, &'ir IrCurve>,
     edges: HashMap<&'ir str, &'ir IrEdge>,
@@ -117,9 +104,19 @@ pub struct Records<'ir> {
 impl<'ir> Records<'ir> {
     pub fn new(ir: &'ir CadIr) -> Self {
         let g = &ir.geometry;
-        let tolerance = ir.tolerances.linear.get().min(MAX_TOLERANCE);
+        let tolerance = ir.tolerances.linear.min(MAX_TOLERANCE);
+        let mut regions = HashMap::<_, Vec<_>>::new();
+        let mut shell_faces = HashMap::<_, Vec<_>>::new();
+        for r in &g.regions {
+            regions.entry(r.body.as_str()).or_default().push(r);
+        }
+        for f in &g.faces {
+            shell_faces.entry(f.shell.as_str()).or_default().push(f);
+        }
         Self {
-            ir,
+            regions,
+            shell_faces,
+            shells: g.shells.iter().map(|s| (s.id.as_str(), s)).collect(),
             surfaces: g.surfaces.iter().map(|s| (s.id.as_str(), s)).collect(),
             curves: g.curves.iter().map(|c| (c.id.as_str(), c)).collect(),
             edges: g.edges.iter().map(|e| (e.id.as_str(), e)).collect(),
@@ -127,7 +124,7 @@ impl<'ir> Records<'ir> {
             points: g
                 .points
                 .iter()
-                .map(|p| (p.id.as_str(), point(p.position())))
+                .map(|p| (p.id.as_str(), point(p.position)))
                 .collect(),
             loops: g.loops.iter().map(|l| (l.id.as_str(), l)).collect(),
             coedges: g.coedges.iter().map(|c| (c.id.as_str(), c)).collect(),
@@ -142,18 +139,24 @@ impl<'ir> Records<'ir> {
         self.tolerance
     }
 
-    /// `body` as a part in its own coordinates, one solid for each shell, with the file's colours.
-    /// A face that cannot be made is left out.
+    pub fn face_count(&self, body: &IrBody) -> usize {
+        self.regions
+            .get(body.id.as_str())
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r.known_shells())
+            .filter_map(|id| self.shell_faces.get(id.as_str()))
+            .map(Vec::len)
+            .sum()
+    }
+
+    /// Each solid region owns its exterior and all its cavities. Build it atomically.
     pub fn body(&self, body: &'ir IrBody) -> BodyPart<'ir> {
-        let ir = self.ir;
-        let shells: Vec<Vec<&IrFace>> = ir
-            .geometry
-            .stated_body_regions(&body.id)
-            .flat_map(Region::stated_shells)
-            .map(|shell| ir.geometry.stated_shell_faces(shell).collect())
-            .collect();
         let mut left_out = Vec::new();
         let built = (|| {
+            if body.kind != "solid" || body.unstated.is_some() {
+                return Err("expected a fully stated solid".into());
+            }
             let mut operation = Operation::construction().map_err(|e| e.to_string())?;
             let (result, faces) = Builder {
                 index: self,
@@ -163,7 +166,7 @@ impl<'ir> Records<'ir> {
                 points: HashMap::new(),
                 faces: Vec::new(),
             }
-            .shells(&shells, &mut left_out)?;
+            .shells(body)?;
             let faces = faces
                 .into_iter()
                 .filter_map(
@@ -174,28 +177,13 @@ impl<'ir> Records<'ir> {
                 )
                 .collect::<HashMap<_, _>>();
             operation.remove_unused().map_err(|e| e.to_string())?;
-            let shells = operation
-                .part()
-                .map_err(|e| e.to_string())?
-                .shells()
-                .map(|(k, _)| k)
-                .collect::<Vec<_>>();
-            let frames = operation.shell_frames().map_err(|e| e.to_string())?;
-            let mut batch = operation.batch().map_err(|e| e.to_string())?;
-            for shell in shells {
-                let outer = batch.shell(shell).map_err(|e| e.to_string())?;
-                let made = batch
-                    .add_body(outer, Vec::new(), body.color.map(colour))
-                    .map_err(|e| e.to_string())?;
-                if let Some(&frame) = frames.get(&shell) {
-                    batch.bind_frame(frame, made).map_err(|e| e.to_string())?;
-                }
-            }
-            if let Some(name) = &body.name {
-                batch.set_name(name.clone()).map_err(|e| e.to_string())?;
-            }
-            batch.materialize().map_err(|e| e.to_string())?;
             let part = operation.commit().map_err(|e| e.to_string())?.0;
+            if let Some(issue) = part.validate_structure().first() {
+                return Err(format!("invalid topology {issue:?}"));
+            }
+            if let Some(issue) = part.validate_closure().first() {
+                return Err(format!("open or non-manifold boundary {issue:?}"));
+            }
             Ok::<_, String>((part, faces))
         })();
         match built {
@@ -227,18 +215,18 @@ impl<'ir> Records<'ir> {
             .points
             .get(v.point.as_str())
             .ok_or_else(|| format!("no point {}", v.point.as_str()))?;
-        let own = v.tolerance.map_or(0.0, |t| t.get());
+        let own = v.tolerance.unwrap_or_default();
         Ok((*p, self.made.max(own)))
     }
 }
 
 /// A file's colour as golf's.
-pub(crate) fn colour(c: cadmpeg_ir::topology::Color) -> Colour {
+pub(crate) fn colour(c: Color) -> Colour {
     Colour {
-        red: c.r() as f32,
-        green: c.g() as f32,
-        blue: c.b() as f32,
-        alpha: None,
+        red: c.r as f32,
+        green: c.g as f32,
+        blue: c.b as f32,
+        alpha: Some(c.a as f32),
     }
 }
 
@@ -265,28 +253,66 @@ struct Made {
 
 impl<'ir> Builder<'_, 'ir, '_> {
     /// Adds each shell's faces, leaving out those that fail, and installs them.
-    fn shells(
-        mut self,
-        shells: &[Vec<&'ir IrFace>],
-        left_out: &mut Vec<LeftOut>,
-    ) -> Result<Installed<'ir>, String> {
-        for faces in shells {
-            self.batch
+    fn shells(mut self, body: &IrBody) -> Result<Installed<'ir>, String> {
+        let mut count = 0;
+        for region in self
+            .index
+            .regions
+            .get(body.id.as_str())
+            .into_iter()
+            .flatten()
+        {
+            if region.unstated.is_some() || region.shells.is_empty() {
+                return Err(format!("incomplete region {}", region.id));
+            }
+            let frame = self
+                .batch
                 .reserve_body(golf_spaces::typed::Isometry::identity())
                 .map_err(|e| e.to_string())?;
-            let mut added = Vec::new();
-            for face in faces {
-                match self.face(face) {
-                    Ok(made) => added.push(made),
-                    Err(why) => left_out.push(LeftOut {
-                        id: face.id.as_str().to_owned(),
-                        why,
-                    }),
+            let mut shells = Vec::new();
+            for id in &region.shells {
+                let shell = self
+                    .index
+                    .shells
+                    .get(id.as_str())
+                    .ok_or_else(|| format!("no shell {id}"))?;
+                if shell.region != region.id
+                    || shell.unstated.is_some()
+                    || !shell.members.is_empty()
+                {
+                    return Err(format!("incomplete or unsupported shell {id}"));
                 }
+                let faces = self
+                    .index
+                    .shell_faces
+                    .get(id.as_str())
+                    .ok_or_else(|| format!("empty shell {id}"))?;
+                let mut added = Vec::new();
+                for face in faces {
+                    added.push(
+                        self.face(face)
+                            .map_err(|why| format!("{}: {why}", face.id))?,
+                    );
+                }
+                shells.push(self.batch.add_shell(added).map_err(|e| e.to_string())?);
             }
-            if !added.is_empty() {
-                self.batch.add_shell(added).map_err(|e| e.to_string())?;
-            }
+            let outer = shells.remove(0);
+            let owner = self
+                .batch
+                .add_body(outer, shells, body.color.map(colour))
+                .map_err(|e| e.to_string())?;
+            self.batch
+                .bind_frame(frame, owner)
+                .map_err(|e| e.to_string())?;
+            count += 1;
+        }
+        if count == 0 {
+            return Err("no solid regions".into());
+        }
+        if let Some(name) = &body.name {
+            self.batch
+                .set_name(name.clone())
+                .map_err(|e| e.to_string())?;
         }
         let result = self.batch.materialize().map_err(|e| e.to_string())?;
         Ok((result, self.faces))
@@ -323,11 +349,8 @@ impl<'ir> Builder<'_, 'ir, '_> {
             .ends
             .as_ref()
             .ok_or_else(|| format!("edge {id} has no vertices"))?;
-        let (curve, interval) = match &edge.carrier {
-            EdgeCarrier::Bounded(curve, interval) => (Some(curve), Some(interval.endpoints())),
-            EdgeCarrier::Curve(curve) => (Some(curve), None),
-            EdgeCarrier::Free | EdgeCarrier::Endpoints(_) => (None, None),
-        };
+        let curve = edge.carrier.curve.as_ref();
+        let interval = edge.carrier.param_range;
         let record = curve
             .map(|curve| {
                 index
@@ -339,7 +362,7 @@ impl<'ir> Builder<'_, 'ir, '_> {
         let degenerate = record.is_none_or(|r| {
             matches!(
                 solved_curve(&r.geometry),
-                Ok(SolvedCurveGeometry::Degenerate(_))
+                Ok(SolvedCurveGeometry::Degenerate)
             )
         });
         let (Some(record), false) = (record, degenerate) else {
@@ -349,12 +372,18 @@ impl<'ir> Builder<'_, 'ir, '_> {
                 false => Err(format!("edge {id} has no curve")),
             };
         };
-        let interval = interval.or_else(|| record.parameter_range.as_ref().map(|r| r.endpoints()));
+        let interval = interval.or(record.parameter_range);
+        if interval.is_some_and(|[a, b]| a == b) && ends.start == ends.end {
+            return Ok(None);
+        }
+        if interval.is_some_and(|[a, b]| a > b) {
+            return Err(format!("invalid interval on {id}"));
+        }
         let carrier = Carrier::of(&record.geometry)?;
         let start = self.vertex(ends.start.as_str())?;
         let end = self.vertex(ends.end.as_str())?;
         let (p, q) = (self.points[&start], self.points[&end]);
-        let own = edge.tolerance.map_or(0.0, |t| t.get());
+        let own = edge.tolerance.unwrap_or_default();
         let tolerance = index.made.max(own);
         let Some((whole, isometry, apart)) = carrier.trimmed(
             &p,
@@ -410,23 +439,31 @@ impl<'ir> Builder<'_, 'ir, '_> {
         let sheet = Sheet::of(&surface.geometry)?;
         let built = sheet.surface(index.tolerance)?;
         let mut loops = Vec::new();
-        for id in face.loops.stated() {
-            let ring = match &index
+        for id in face.loops.stated()? {
+            let wire = index
                 .loops
                 .get(id.as_str())
-                .ok_or_else(|| format!("no loop {}", id.as_str()))?
-                .boundary
-            {
-                LoopBoundary::Ring(ring) => ring,
-                // A loop that is one vertex, as at the pole of a sphere, bounds nothing golf needs.
-                LoopBoundary::Vertex { .. } => continue,
+                .ok_or_else(|| format!("no loop {id}"))?;
+            if wire.face != face.id {
+                return Err(format!("wrong owner of loop {id}"));
+            }
+            let ring = match &wire.boundary {
+                LoopBoundary::Ring { coedges } if !coedges.is_empty() => coedges,
+                LoopBoundary::Ring { .. } => return Err(format!("empty loop {id}")),
+                LoopBoundary::Vertex { vertex } => {
+                    index.point(vertex)?;
+                    continue;
+                }
             };
             let mut coedges = Vec::new();
-            for coedge in ring.coedges() {
+            for coedge in ring {
                 let coedge = index
                     .coedges
                     .get(coedge.as_str())
                     .ok_or_else(|| format!("no coedge {}", coedge.as_str()))?;
+                if coedge.owner_loop != *id {
+                    return Err(format!("wrong owner of coedge {}", coedge.id));
+                }
                 if let Some(made) = self.edge(coedge.edge.as_str())? {
                     coedges.push((made, coedge.sense == Sense::Reversed));
                 }
@@ -454,7 +491,7 @@ impl<'ir> Builder<'_, 'ir, '_> {
                     .collect()
             })
             .collect();
-        let own = face.tolerance.map_or(0.0, |t| t.get());
+        let own = face.tolerance.unwrap_or_default();
         let tolerance = index.made.max(own) + built.apart.bound() + built.snapped;
         let placed = Placed::new(built.surface, built.isometry);
         golf_core::part::check_input_frame(tolerance, placed.isometry)
@@ -486,7 +523,7 @@ fn solved_curve(geometry: &CurveGeometry) -> Result<&SolvedCurveGeometry, String
             cache: Some(solved),
             ..
         } => Ok(solved),
-        CurveGeometry::Procedural { cache: None, .. } => {
+        CurveGeometry::Unsupported | CurveGeometry::Procedural { cache: None, .. } => {
             Err("procedural curve without a solved cache".to_owned())
         }
     }
@@ -499,32 +536,47 @@ fn solved_surface(geometry: &SurfaceGeometry) -> Result<&SolvedSurfaceGeometry, 
             cache: Some(solved),
             ..
         } => Ok(solved),
-        SurfaceGeometry::Procedural { cache: None, .. } => {
+        SurfaceGeometry::Unsupported | SurfaceGeometry::Procedural { cache: None, .. } => {
             Err("procedural surface without a solved cache".to_owned())
         }
     }
 }
 
-fn point(p: cadmpeg_ir::features::geometry::FinitePoint3) -> Point3 {
-    let p = p.get();
+pub fn point(p: Xyz) -> Point3 {
     Point3::new(p.x, p.y, p.z)
 }
-
-fn unit(v: &cadmpeg_ir::units::UnitVector3) -> Vector3 {
-    let v = v.as_raw();
-    Vector3::new(v.x, v.y, v.z)
+pub fn unit(v: Xyz) -> Result<Vector3, String> {
+    let v = Vector3::new(v.x, v.y, v.z);
+    if !v.length().is_finite() {
+        return Err("invalid direction".into());
+    }
+    v.try_normalize_over(golf_spaces::rounding::of(v.length()))
+        .ok_or_else(|| "invalid direction".to_owned())
+}
+fn frame(z: Xyz, x: Xyz) -> Result<(Vector3, Vector3), String> {
+    let (z, x) = (unit(z)?, unit(x)?);
+    const AXIS_ROUNDING: f64 = 1e-8;
+    if z.dot(x).abs() > AXIS_ROUNDING {
+        return Err("non-orthogonal axes".into());
+    }
+    Ok((z, x))
+}
+fn radius(r: f64) -> Result<f64, String> {
+    if r > 0. {
+        Ok(r)
+    } else {
+        Err("non-positive radius".into())
+    }
 }
 
 /// An affine map of a placement, and whether it keeps lengths and angles.
 pub(crate) struct Affine {
-    rows: [[f64; 4]; 4],
+    rows: Transform,
 }
 
 impl Affine {
     pub(crate) fn new(transform: &Transform) -> Self {
-        Self {
-            rows: transform.rows(),
-        }
+        Self { rows: *transform }
     }
 
     fn point(&self, p: Point3) -> Point3 {
@@ -554,7 +606,7 @@ impl Affine {
             .all(|c| (c.length() - 1.0).abs() <= RIGID_ROUNDING);
         let square =
             (0..3).all(|i| (i + 1..3).all(|j| columns[i].dot(columns[j]).abs() <= RIGID_ROUNDING));
-        unit && square
+        unit && square && columns[0].cross(columns[1]).dot(columns[2]) > 0.
     }
 
     fn nurbs_curve(&self, n: &Spline<Vector3>) -> Result<Spline<Vector3>, String> {
@@ -596,44 +648,65 @@ impl Carrier {
 
     fn solved(solved: &SolvedCurveGeometry) -> Result<Self, String> {
         Ok(match solved {
-            SolvedCurveGeometry::Line(l) => Self::Line {
-                origin: point(l.origin()),
-                direction: unit(&l.direction()),
+            SolvedCurveGeometry::Line { origin, direction } => Self::Line {
+                origin: point(*origin),
+                direction: unit(*direction)?,
             },
-            SolvedCurveGeometry::Circle(c) => Self::Conic {
-                origin: point(c.center()),
-                z: unit(c.frame().axis()),
-                x: unit(c.frame().reference()),
-                radii: (c.radius().get(), c.radius().get()),
-            },
-            SolvedCurveGeometry::Ellipse(e) => Self::Conic {
-                origin: point(e.center()),
-                z: unit(e.frame().axis()),
-                x: unit(e.frame().reference()),
-                radii: (e.major_radius().get(), e.minor_radius().get()),
-            },
-            SolvedCurveGeometry::Nurbs(n) => {
-                let points = n
-                    .control_points()
-                    .into_iter()
-                    .map(point)
-                    .collect::<Vec<_>>();
-                let weights = n
-                    .weights()
-                    .map(|w| w.into_iter().map(|w| w.get()).collect::<Vec<_>>());
-                let degree = n.degree() as usize;
-                let knots = KnotVector::unclamped(n.knots().as_slice().to_vec(), degree)
-                    .map_err(|e| e.to_string())?;
+            SolvedCurveGeometry::Circle {
+                center,
+                axis,
+                ref_direction,
+                radius: r,
+            } => {
+                let (z, x) = frame(*axis, *ref_direction)?;
+                Self::Conic {
+                    origin: point(*center),
+                    z,
+                    x,
+                    radii: (radius(*r)?, *r),
+                }
+            }
+            SolvedCurveGeometry::Ellipse {
+                center,
+                axis,
+                major_direction,
+                major_radius,
+                minor_radius,
+            } => {
+                let (z, x) = frame(*axis, *major_direction)?;
+                Self::Conic {
+                    origin: point(*center),
+                    z,
+                    x,
+                    radii: (radius(*major_radius)?, radius(*minor_radius)?),
+                }
+            }
+            SolvedCurveGeometry::Nurbs {
+                degree,
+                knots,
+                poles,
+            } => {
+                let (knots, n) = spline_axis(knots, *degree)?;
+                let points = match poles {
+                    Poles::Polynomial { points } if points.len() == n => points
+                        .iter()
+                        .map(|p| Homogeneous::new(point(*p), 1.))
+                        .collect(),
+                    Poles::Rational { points } if points.len() == n => {
+                        points.iter().map(weighted).collect::<Result<_, _>>()?
+                    }
+                    _ => return Err("wrong number of NURBS poles".into()),
+                };
                 Self::Nurbs(
-                    Spline::from_homogeneous(knots, homogeneous(points, weights))
+                    Spline::from_homogeneous(knots, points)
                         .and_then(|c| c.clamped())
                         .map_err(|e| e.to_string())?,
                 )
             }
-            SolvedCurveGeometry::Transformed(placed) => {
-                Self::solved(placed.basis())?.moved(&Affine::new(placed.transform()))?
+            SolvedCurveGeometry::Transformed { basis, transform } => {
+                Self::solved(basis)?.moved(&Affine::new(transform))?
             }
-            other => return Err(format!("curve {} is not read", kind(other))),
+            _ => return Err("unsupported curve".into()),
         })
     }
 
@@ -845,71 +918,120 @@ impl Sheet {
 
     fn solved(solved: &SolvedSurfaceGeometry) -> Result<Self, String> {
         Ok(match solved {
-            SolvedSurfaceGeometry::Plane(s) => Self::Plane {
-                origin: point(s.origin()),
-                z: unit(s.frame().axis()),
-                x: unit(s.frame().reference()),
-            },
-            SolvedSurfaceGeometry::Cylinder(s) => Self::Cylinder {
-                origin: point(s.origin()),
-                z: unit(s.frame().axis()),
-                x: unit(s.frame().reference()),
-                radius: s.radius().get(),
-            },
-            SolvedSurfaceGeometry::Cone(s) if s.ratio().get() == 1.0 => Self::Cone {
-                origin: point(s.origin()),
-                z: unit(s.frame().axis()),
-                x: unit(s.frame().reference()),
-                radius: s.radius().get(),
-                half_angle: s.half_angle().get(),
-            },
-            SolvedSurfaceGeometry::Cone(_) => {
-                return Err("elliptical cone is not read".to_owned());
+            SolvedSurfaceGeometry::Plane {
+                origin,
+                normal,
+                u_axis,
+            } => {
+                let (z, x) = frame(*normal, *u_axis)?;
+                Self::Plane {
+                    origin: point(*origin),
+                    z,
+                    x,
+                }
             }
-            SolvedSurfaceGeometry::Sphere(s) => Self::Sphere {
-                origin: point(s.center()),
-                z: unit(s.frame().axis()),
-                x: unit(s.frame().reference()),
-                radius: s.radius().get(),
-            },
-            SolvedSurfaceGeometry::Torus(s) => Self::Torus {
-                origin: point(s.center()),
-                z: unit(s.frame().axis()),
-                x: unit(s.frame().reference()),
-                major: s.major_radius().get(),
-                minor: s.minor_radius().get(),
-            },
-            SolvedSurfaceGeometry::Nurbs(n) => {
-                let rows = n.control_grid();
-                let weights = n.weights();
-                let points = rows
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(i, row)| {
-                        let weights = &weights;
-                        row.iter().enumerate().map(move |(j, &p)| {
-                            let w = weights.as_ref().map_or(1.0, |w| w[i][j].get());
-                            Homogeneous::new(point(p), w)
-                        })
-                    })
-                    .collect();
-                let knots = |k: &cadmpeg_ir::geometry::nurbs::KnotVector, degree: u32| {
-                    KnotVector::unclamped(k.as_slice().to_vec(), degree as usize)
-                        .map_err(|e| e.to_string())
+            SolvedSurfaceGeometry::Cylinder {
+                origin,
+                axis,
+                ref_direction,
+                radius: r,
+            } => {
+                let (z, x) = frame(*axis, *ref_direction)?;
+                Self::Cylinder {
+                    origin: point(*origin),
+                    z,
+                    x,
+                    radius: radius(*r)?,
+                }
+            }
+            SolvedSurfaceGeometry::Cone {
+                origin,
+                axis,
+                ref_direction,
+                radius: r,
+                half_angle,
+                ratio,
+            } if *ratio == 1. => {
+                let (z, x) = frame(*axis, *ref_direction)?;
+                Self::Cone {
+                    origin: point(*origin),
+                    z,
+                    x,
+                    radius: *r,
+                    half_angle: *half_angle,
+                }
+            }
+            SolvedSurfaceGeometry::Sphere {
+                center,
+                axis,
+                ref_direction,
+                radius: r,
+            } => {
+                let (z, x) = frame(*axis, *ref_direction)?;
+                Self::Sphere {
+                    origin: point(*center),
+                    z,
+                    x,
+                    radius: radius(*r)?,
+                }
+            }
+            SolvedSurfaceGeometry::Torus {
+                center,
+                axis,
+                ref_direction,
+                major_radius,
+                minor_radius,
+            } => {
+                let (z, x) = frame(*axis, *ref_direction)?;
+                Self::Torus {
+                    origin: point(*center),
+                    z,
+                    x,
+                    major: radius(*major_radius)?,
+                    minor: radius(*minor_radius)?,
+                }
+            }
+            SolvedSurfaceGeometry::Nurbs {
+                u_degree,
+                v_degree,
+                u_knots,
+                v_knots,
+                poles,
+                normal_reversed,
+            } => {
+                let (u, n) = spline_axis(u_knots, *u_degree)?;
+                let (v, m) = spline_axis(v_knots, *v_degree)?;
+                if n.checked_mul(m).is_none_or(|count| count > 250_000) {
+                    return Err("NURBS grid too large".into());
+                }
+                let points = match poles {
+                    Grid::Polynomial { rows }
+                        if rows.len() == n && rows.iter().all(|row| row.0.len() == m) =>
+                    {
+                        rows.iter()
+                            .flat_map(|row| &row.0)
+                            .map(|p| Homogeneous::new(point(*p), 1.))
+                            .collect()
+                    }
+                    Grid::Rational { rows }
+                        if rows.len() == n && rows.iter().all(|row| row.0.len() == m) =>
+                    {
+                        rows.iter()
+                            .flat_map(|row| &row.0)
+                            .map(weighted)
+                            .collect::<Result<_, _>>()?
+                    }
+                    _ => return Err("invalid NURBS grid".into()),
                 };
-                let surface = SplineSurface::from_homogeneous(
-                    knots(n.u_knots(), n.u_degree())?,
-                    knots(n.v_knots(), n.v_degree())?,
-                    points,
-                )
-                .and_then(|s| s.clamped())
-                .map_err(|e| e.to_string())?;
-                Self::Nurbs(surface, n.normal_reversed())
+                let surface = SplineSurface::from_homogeneous(u, v, points)
+                    .and_then(|s| s.clamped())
+                    .map_err(|e| e.to_string())?;
+                Self::Nurbs(surface, *normal_reversed)
             }
-            SolvedSurfaceGeometry::Transformed(placed) => {
-                Self::solved(placed.basis())?.moved(&Affine::new(placed.transform()))?
+            SolvedSurfaceGeometry::Transformed { basis, transform } => {
+                Self::solved(basis)?.moved(&Affine::new(transform))?
             }
-            other => return Err(format!("surface {} is not read", kind(other))),
+            _ => return Err("unsupported surface".into()),
         })
     }
 
@@ -1063,27 +1185,20 @@ fn nurbs_surface(surface: SplineSurface, tolerance: f64) -> Result<FaceSurface, 
     })
 }
 
-fn homogeneous(points: Vec<Point3>, weights: Option<Vec<f64>>) -> Vec<Homogeneous<Vector3>> {
-    match weights {
-        Some(weights) => points
-            .into_iter()
-            .zip(weights)
-            .map(|(p, w)| Homogeneous::new(p, w))
-            .collect(),
-        None => points
-            .into_iter()
-            .map(|p| Homogeneous::new(p, 1.))
-            .collect(),
+fn weighted(p: &Weighted) -> Result<Homogeneous<Vector3>, String> {
+    if p.weight <= 0. {
+        return Err("non-positive NURBS weight".into());
     }
+    Ok(Homogeneous::new(point(p.point), p.weight))
 }
-
-/// The name of a carrier's kind, from its debug form.
-fn kind(value: &impl std::fmt::Debug) -> String {
-    let text = format!("{value:?}");
-    text.split(['(', ' ', '{'])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+fn spline_axis(knots: &[f64], degree: usize) -> Result<(KnotVector, usize), String> {
+    if !(1..=32).contains(&degree) || knots.len() < 2 * (degree + 1) {
+        return Err("invalid NURBS degree or knot count".into());
+    }
+    Ok((
+        KnotVector::unclamped(knots.to_vec(), degree).map_err(|e| e.to_string())?,
+        knots.len() - degree - 1,
+    ))
 }
 
 #[cfg(test)]

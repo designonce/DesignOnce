@@ -413,6 +413,21 @@ class ProjectCadImports(unittest.TestCase):
             (warning,) = record["warnings"]
             self.assertIn(warning, run.stderr)
 
+    def test_cadir_warning_is_in_the_build_and_provenance(self):
+        doc = json.loads(Path(os.environ["CADIR_CUBE"]).read_bytes())
+        doc["design"]["features"] = [
+            {"id": "missing-note", "definition": {"operation": {"kind": "unresolved", "value": {"family": "thread"}}}}
+        ]
+        (self.root / "cube.cadir.json").write_text(json.dumps(doc))
+        run = self.build(
+            "import golf_py as g\ndef build():\n    return g.import_cad_file('cube.cadir.json').assembly\n"
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        (record,) = json.loads(self.manifest.read_bytes())["provenance"]["cad_imports"]
+        self.assertTrue(record["complete"])
+        self.assertIn("missing-note", record["warnings"][0])
+        self.assertIn(record["warnings"][0], run.stderr)
+
     def test_omitted_parasolid_geometry_preserves_the_previous_build(self):
         baseline = self.build("import golf_py as g\ndef build():\n    return g.Part.cuboid(1, 2, 3)\n")
         self.assertEqual(baseline.returncode, 0, baseline.stderr)

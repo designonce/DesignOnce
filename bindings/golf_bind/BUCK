@@ -23,6 +23,7 @@ _DEPS = _STUB_DEPS + [
 ]
 
 _PY_DEPS = [
+    "oss//golf/crates/golf_cadir_io:golf_cadir_io",
     "third_party//rust:bitcode",
     "third_party//rust:serde",
     "oss//golf_simulation:golf_simulation",
@@ -32,9 +33,7 @@ _PY_DEPS = [
     "oss//golf_live/crates/golf_pickle:golf_pickle",
 ]
 
-_CADMPEG = read_root_config("golf", "cadmpeg", "false") == "true"
-_PY_FEATURES = ["python"] + (["cadmpeg"] if _CADMPEG else [])
-_PY_OPTIONAL_DEPS = ["oss//golf/crates/golf_cadmpeg_io:golf_cadmpeg_io"] if _CADMPEG else []
+_PY_FEATURES = ["python"]
 
 _JS_DEPS = [
     "third_party//rust:js-sys",
@@ -56,7 +55,7 @@ rust_library(
     edition = "2024",
     features = _PY_FEATURES,
     rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
-    deps = _DEPS + _PY_DEPS + _PY_OPTIONAL_DEPS,
+    deps = _DEPS + _PY_DEPS,
     visibility = ["oss//bindings/..."],
 )
 
@@ -73,18 +72,6 @@ rust_library(
     visibility = ["oss//bindings/..."],
 )
 
-# Always check the optional Python reader's build, regardless of the default configuration.
-rust_library(
-    name = "golf_bind_py_cadmpeg_check",
-    crate = "golf_bind",
-    srcs = _SRCS,
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    features = ["python", "cadmpeg"],
-    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
-    deps = _DEPS + _PY_DEPS + ["oss//golf/crates/golf_cadmpeg_io:golf_cadmpeg_io"],
-)
-
 # Both features at once, natively, as `cargo build --workspace` builds it: checks the Python and
 # JavaScript wrappers compile side by side.
 rust_library(
@@ -95,7 +82,7 @@ rust_library(
     edition = "2024",
     features = ["js"] + _PY_FEATURES,
     rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
-    deps = _DEPS + _PY_DEPS + _PY_OPTIONAL_DEPS + _JS_DEPS,
+    deps = _DEPS + _PY_DEPS + _JS_DEPS,
     env = _ENV,
 )
 

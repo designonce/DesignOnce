@@ -39,6 +39,11 @@ the rules for how values are passed; the API's
   with golf's reader. NX `.prt` files are identified by their header. Assemblies read component
   files from their folder. Import warnings report omitted faces or components and configuration
   fallback. Use the separate STEP and STL imports for those formats.
+- `import_cad_file(path)` also accepts self-contained CADIR v11 files ending in `.cadir.json`. Use
+  `import_cadir_file(path)` for any filename or `import_cadir(data)` for bytes (up to 256 MiB). All
+  three return a `StepImport`. Check `warnings()` and `is_complete()` for omissions from the
+  supplied model. Check for losses during conversion separately. Golf reads no neighbouring files
+  for CADIR.
 - Colours are tuples of red, green, blue and opacity, each from 0 to 1, the opacity `None` where
   none was given; a colour is given as 3 or 4 numbers, or such a tuple.
 - An argument with a default takes it only where it is left out: `None` is not the default.

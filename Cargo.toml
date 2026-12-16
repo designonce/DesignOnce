@@ -51,7 +51,7 @@ golf_bind_macro = { path = "bindings/golf_bind_macro" }
 # boolmesh release has them. The same source; the library is named golf_boolmesh.
 golf_boolmesh = "0.3.0"
 golf_bvh = { path = "golf/crates/golf_bvh", version = "0.2.0" }
-golf_cadmpeg_io = { path = "golf/crates/golf_cadmpeg_io" }
+golf_cadir_io = { path = "golf/crates/golf_cadir_io" }
 golf_clearance = { path = "golf/crates/golf_clearance", version = "0.2.0" }
 golf_core = { path = "golf/crates/golf_core", version = "0.2.0" }
 golf_facets = { path = "golf/crates/golf_facets", version = "0.2.0" }
@@ -97,10 +97,6 @@ bitcode = { version = "0.6.9", default-features = false, features = [
   "serde",
 ] }
 blake3 = "1.8.6"
-cadmpeg-container = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
-cadmpeg-core = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
-cadmpeg-ir = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
-cadmpeg-registry = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
 clap = { version = "4.6.7", features = ["derive"] }
 document-features = "0.2.12"
 getrandom = "0.4.3"
@@ -138,6 +134,7 @@ sysinfo = { version = "0.40.4", default-features = false, features = [
 tempfile = "3.23.0"
 thiserror = "2.0.20"
 toml = { version = "1.1.8", default-features = false, features = [
+  "display",
   "parse",
   "serde",
   "std",
@@ -148,14 +145,8 @@ wasm-bindgen-cli = { version = "=0.2.129", default-features = false }
 wasm-bindgen-cli-support = "=0.2.129"
 zstd = { version = "0.14.5", default-features = false }
 
-# The third-party crates above that are built for native targets only: cadmpeg and zstd.
+# The third-party crates above that are built for native targets only: zstd.
 # third_party/rust/toplevel/Cargo.toml and the private repo's third-party manifest list them in their
 # `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` table.
 [workspace.metadata]
-native_only = [
-  "cadmpeg-container",
-  "cadmpeg-core",
-  "cadmpeg-ir",
-  "cadmpeg-registry",
-  "zstd",
-]
+native_only = ["zstd"]

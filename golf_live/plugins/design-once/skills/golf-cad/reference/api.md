@@ -1036,6 +1036,11 @@ component files from their folder. Faces that could not be built and components 
 read are left out and named in `warnings()`. Use `import_step_file` for STEP and `import_stl_file`
 for STL.
 
+`import_cad_file(path)` also accepts self-contained CADIR v11 files ending in `.cadir.json`. Use
+`import_cadir_file(path)` for any filename or `import_cadir(data)` for bytes (up to 256 MiB). All
+three return a `StepImport`. Check `warnings()` and `is_complete()` for omissions from the supplied
+model. Check for losses during conversion separately. Golf reads no neighbouring files for CADIR.
+
 Reading a STEP file can repair it: a face narrower than the file's tolerance is collapsed to an
 edge, or kept at a tighter tolerance where collapsing it would not join its neighbours; an edge
 shorter than the tolerance is kept at a tighter tolerance, or left out where it is too short for

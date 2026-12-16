@@ -20,6 +20,8 @@ PYTHON_ONLY_FUNCTIONS = {
     "compare_assemblies_json",
     "import_step_file",
     "import_cad_file",
+    "import_cadir",
+    "import_cadir_file",
     "export_step_file",
     "import_stl_file",
     "render",

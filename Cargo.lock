@@ -219,7 +219,7 @@ dependencies = [
  "arrayvec",
  "cc",
  "cfg-if",
- "constant_time_eq 0.4.2",
+ "constant_time_eq",
  "cpufeatures 0.3.1",
 ]
 
@@ -230,15 +230,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
-dependencies = [
- "hybrid-array",
 ]
 
 [[package]]
@@ -298,400 +289,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
-name = "cadmpeg-asm"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "serde",
-]
-
-[[package]]
-name = "cadmpeg-codec-alibre"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-asm",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
-]
-
-[[package]]
-name = "cadmpeg-codec-catia"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "memchr",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cadmpeg-codec-creo"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-ir",
- "regex",
- "serde",
-]
-
-[[package]]
-name = "cadmpeg-codec-edrawings"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
-]
-
-[[package]]
-name = "cadmpeg-codec-f3d"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-asm",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "cadmpeg-protein",
- "lzma-rs",
- "memchr",
- "roxmltree",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "zip",
-]
-
-[[package]]
-name = "cadmpeg-codec-freecad"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "roxmltree",
- "serde",
- "serde_json",
- "zip",
-]
-
-[[package]]
-name = "cadmpeg-codec-iges"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-ir",
- "memchr",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "cadmpeg-codec-inventor"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-asm",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "cadmpeg-protein",
- "encoding_rs",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cadmpeg-codec-ironcad"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-asm",
- "cadmpeg-codec-sldprt",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-parasolid",
-]
-
-[[package]]
-name = "cadmpeg-codec-nx"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "cadmpeg-parasolid",
- "flate2",
- "memchr",
- "roxmltree",
- "serde",
- "serde_json",
- "sha2 0.11.2",
-]
-
-[[package]]
-name = "cadmpeg-codec-onshape"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "base64 0.23.1",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "flate2",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cadmpeg-codec-pvz"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "crc32fast",
- "roxmltree",
-]
-
-[[package]]
-name = "cadmpeg-codec-rhino"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "crc32fast",
- "flate2",
- "roxmltree",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.11.2",
-]
-
-[[package]]
-name = "cadmpeg-codec-sat"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-asm",
- "cadmpeg-core",
- "cadmpeg-ir",
-]
-
-[[package]]
-name = "cadmpeg-codec-sldprt"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "cadmpeg-parasolid",
- "crc32fast",
- "flate2",
- "memchr",
- "rmp",
- "roxmltree",
- "serde",
- "serde_json",
- "sha2 0.11.2",
-]
-
-[[package]]
-name = "cadmpeg-codec-solidedge"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-parasolid",
-]
-
-[[package]]
-name = "cadmpeg-codec-step"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "base64 0.23.1",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "encoding_rs",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cadmpeg-codec-usd"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-tessellate",
- "crc32fast",
- "unicode-ident",
-]
-
-[[package]]
-name = "cadmpeg-container"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "crc32fast",
- "flate2",
- "zip",
-]
-
-[[package]]
-name = "cadmpeg-core"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-derive",
- "flate2",
- "memchr",
- "roxmltree",
- "ruzstd",
- "self_cell",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "thiserror 2.0.21",
- "xmlparser",
-]
-
-[[package]]
-name = "cadmpeg-derive"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-
-[[package]]
-name = "cadmpeg-ir"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "base64 0.23.1",
- "cadmpeg-core",
- "cadmpeg-derive",
- "libm",
- "memchr",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cadmpeg-measure"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-ir",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cadmpeg-parasolid"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "serde",
-]
-
-[[package]]
-name = "cadmpeg-protein"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-derive",
- "cadmpeg-ir",
- "flate2",
- "roxmltree",
- "serde",
- "zip",
-]
-
-[[package]]
-name = "cadmpeg-registry"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-codec-alibre",
- "cadmpeg-codec-catia",
- "cadmpeg-codec-creo",
- "cadmpeg-codec-edrawings",
- "cadmpeg-codec-f3d",
- "cadmpeg-codec-freecad",
- "cadmpeg-codec-iges",
- "cadmpeg-codec-inventor",
- "cadmpeg-codec-ironcad",
- "cadmpeg-codec-nx",
- "cadmpeg-codec-onshape",
- "cadmpeg-codec-pvz",
- "cadmpeg-codec-rhino",
- "cadmpeg-codec-sat",
- "cadmpeg-codec-sldprt",
- "cadmpeg-codec-solidedge",
- "cadmpeg-codec-step",
- "cadmpeg-codec-usd",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-measure",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "cadmpeg-tessellate"
-version = "0.6.12"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=47e96208289bb0ef42d7f1a12f6adc7c61c5c818#47e96208289bb0ef42d7f1a12f6adc7c61c5c818"
-dependencies = [
- "cadmpeg-core",
- "cadmpeg-ir",
-]
-
-[[package]]
 name = "cc"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -708,12 +305,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "cfg_aliases"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chrono"
@@ -779,37 +370,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
-name = "const-oid"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
-
-[[package]]
 name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
-name = "constant_time_eq"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
-
-[[package]]
-name = "core_detect"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpufeatures"
@@ -828,21 +398,6 @@ checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "crc"
-version = "3.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
-dependencies = [
- "crc-catalog",
-]
-
-[[package]]
-name = "crc-catalog"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc32fast"
@@ -889,15 +444,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crypto-common"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "defmt"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,19 +486,8 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer 0.10.4",
- "crypto-common 0.1.7",
-]
-
-[[package]]
-name = "digest"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
-dependencies = [
- "block-buffer 0.12.1",
- "const-oid",
- "crypto-common 0.2.2",
+ "block-buffer",
+ "crypto-common",
 ]
 
 [[package]]
@@ -1003,20 +538,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eabffdaee24bd1bf95c5ef7cec31260444317e72ea56c4c91750e8b7ee58d5f1"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "encoding_rs"
-version = "0.8.44"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
-dependencies = [
- "cfg-if",
- "core_detect",
- "multiversion_no_op",
- "rustversion",
- "scopeguard",
- "simdutf8",
 ]
 
 [[package]]
@@ -1217,10 +738,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 6.0.0",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1290,7 +809,7 @@ dependencies = [
  "bitcode",
  "golf",
  "golf_bind_macro",
- "golf_cadmpeg_io",
+ "golf_cadir_io",
  "golf_live_protocol",
  "golf_matching",
  "golf_matching_step",
@@ -1331,19 +850,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "golf_cadmpeg_io"
+name = "golf_cadir_io"
 version = "0.2.0"
 dependencies = [
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-registry",
  "golf_core",
- "golf_modelling_api",
  "golf_spaces",
  "golf_step_io",
- "golf_test_data",
  "golf_threads",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -1508,7 +1023,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
@@ -1547,7 +1062,7 @@ dependencies = [
  "golf_ops",
  "golf_step_io",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1600,7 +1115,7 @@ dependencies = [
 name = "golf_pickle"
 version = "0.2.0"
 dependencies = [
- "sha2 0.10.9",
+ "sha2",
  "zstd",
 ]
 
@@ -1930,15 +1445,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "hybrid-array"
-version = "0.4.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
-dependencies = [
- "typenum",
-]
-
-[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2256,16 +1762,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "lzma-rs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
-dependencies = [
- "byteorder",
- "crc",
-]
-
-[[package]]
 name = "matrixmultiply"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2336,12 +1832,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "multiversion_no_op"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
 name = "nalgebra"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2370,18 +1860,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -2556,10 +2034,6 @@ dependencies = [
  "base64 0.22.1",
  "bitcode",
  "blake3",
- "cadmpeg-container",
- "cadmpeg-core",
- "cadmpeg-ir",
- "cadmpeg-registry",
  "clap",
  "document-features",
  "getrandom 0.4.3",
@@ -2587,7 +2061,7 @@ dependencies = [
  "serde",
  "serde_jcs",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "syn 3.0.9",
  "sysinfo",
  "tempfile",
@@ -3035,15 +2509,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "roxmltree"
-version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "rstar"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3092,15 +2557,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "ryu-js"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3126,12 +2582,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "self_cell"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "semver"
@@ -3203,17 +2653,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
-]
-
-[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3227,18 +2666,7 @@ checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
-version = "0.11.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
+ "digest",
 ]
 
 [[package]]
@@ -3271,12 +2699,6 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
-name = "simdutf8"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "slab"
@@ -3544,18 +2966,6 @@ checksum = "59b11b2b5241ba34be09c3cc85a36e56e48f9888862e19cedf23336d35316ed1"
 dependencies = [
  "memchr",
 ]
-
-[[package]]
-name = "twox-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
-
-[[package]]
-name = "typed-path"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -3994,12 +3404,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "xmlparser"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
-
-[[package]]
 name = "yoke"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4064,26 +3468,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeroize"
-version = "1.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "zerotrie"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4114,25 +3498,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "zip"
-version = "9.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
-dependencies = [
- "constant_time_eq 0.6.2",
- "crc32fast",
- "flate2",
- "getrandom 0.4.3",
- "indexmap",
- "libc",
- "memchr",
- "nix",
- "typed-path",
- "windows-sys",
- "zeroize",
 ]
 
 [[package]]

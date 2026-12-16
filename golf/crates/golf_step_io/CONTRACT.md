@@ -134,7 +134,7 @@
   diameter to the major diameter on a shaft, from the minor diameter to the major diameter in a
   hole. Its callout stays on the faces as a face note. Tested with an M8x1 callout on a 6.8 mm hole
   (golf_modelling_api's thread tests), `CHC.SLDPRT` (golf_xt_io's contract tests), golf_xt_step's
-  and golf_cadmpeg_io's thread tests.
+  and golf_cadir_io's thread tests.
 - What else the file says about a part is kept on it. Each `equivalent unicode string` validation
   text on an annotated definition or its draughting callouts becomes a `FaceNoteKind::Callout` face
   note on the faces read of its shape aspect (a size's aspect, or the definition itself, with the

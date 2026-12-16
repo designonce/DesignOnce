@@ -20,9 +20,6 @@ crate-type = ["cdylib", "rlib"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 
-[features]
-cadmpeg = ["golf_bind/cadmpeg"]
-
 [dependencies]
 golf_bind = { workspace = true, features = ["python"] }
 pyo3 = { workspace = true }

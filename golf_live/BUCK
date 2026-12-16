@@ -149,7 +149,7 @@ binary_wheels(
     version = pep440_version(VERSION),
     requires_python = ">=3.11",
     glibc = "2_34",
-    publish_refusal = "Published builds must use golf.cadmpeg=false." if read_root_config("golf", "cadmpeg", "false") == "true" else select({
+    publish_refusal = select({
         "oss//build/ainc/mode:release": None,
         "DEFAULT": "Only release builds may be published; use -m release.",
     }),

@@ -1084,6 +1084,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<StepImport>()?;
     m.add_class::<TransferImport>()?;
     m.add_function(pyo3::wrap_pyfunction!(import_transfer, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(import_cadir, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(import_cadir_file, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(import_cad_file, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(import_step, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(import_step_file, m)?)?;
@@ -1598,36 +1600,54 @@ fn import_cad_file(py: Python<'_>, path: std::path::PathBuf) -> PyResult<StepImp
 
 fn read_cad(path: &std::path::Path) -> api::Result<api::AssemblyImport> {
     const OPERATION: &str = "import_cad_file";
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .last_chunk::<11>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".cadir.json"))
+    {
+        return cadir(golf_cadir_io::read_path(path), OPERATION);
+    }
     if golf::xt_io::opens(path) {
         return api::AssemblyImport::from_parasolid_file(path).map_err(|e| api::ModelError {
             operation: OPERATION,
             ..e
         });
     }
-    #[cfg(feature = "cadmpeg")]
-    {
-        let read = golf_cadmpeg_io::read_path(path)
-            .map_err(|e| api::ModelError::new(api::ErrorKind::Io, OPERATION, e.to_string()))?;
-        let mut imported =
-            api::AssemblyImport::from_read(read.step).map_err(|e| api::ModelError {
-                operation: OPERATION,
-                ..e
-            })?;
-        imported.complete &= read.left_out.is_empty();
-        imported.warnings.extend(read.warnings);
-        imported
-            .warnings
-            .extend(read.left_out.iter().map(|left| format!("left out {left}")));
-        Ok(imported)
-    }
-    #[cfg(not(feature = "cadmpeg"))]
-    {
-        Err(api::ModelError::new(
-            api::ErrorKind::Unsupported,
-            OPERATION,
-            "unsupported format; supported formats: .x_t, .x_b, .xmt_txt, .xmt_bin, .sldprt, .par, .psm, NX .prt, .sldasm",
-        ))
-    }
+    Err(api::ModelError::new(
+        api::ErrorKind::Unsupported,
+        OPERATION,
+        "unsupported format; supported formats: .cadir.json, .x_t, .x_b, .xmt_txt, .xmt_bin, .sldprt, .par, .psm, NX .prt, .sldasm",
+    ))
+}
+
+fn cadir(
+    result: Result<golf_cadir_io::CadRead, golf_cadir_io::ReadError>,
+    operation: &'static str,
+) -> api::Result<api::AssemblyImport> {
+    let read =
+        result.map_err(|e| api::ModelError::new(api::ErrorKind::Io, operation, e.to_string()))?;
+    let mut imported = api::AssemblyImport::from_read(read.step)
+        .map_err(|e| api::ModelError { operation, ..e })?;
+    imported.complete &= !read.incomplete;
+    imported.warnings.extend(read.warnings);
+    Ok(imported)
+}
+
+#[pyfunction]
+fn import_cadir(py: Python<'_>, data: &[u8]) -> PyResult<StepImport> {
+    step_result(
+        py,
+        cadir(golf_cadir_io::read(data), "import_cadir").map_err(error)?,
+    )
+}
+
+#[pyfunction]
+fn import_cadir_file(py: Python<'_>, path: std::path::PathBuf) -> PyResult<StepImport> {
+    step_result(
+        py,
+        cadir(golf_cadir_io::read_path(&path), "import_cadir_file").map_err(error)?,
+    )
 }
 
 fn sole_assembly(layout: &AssemblyLayout) -> Option<usize> {

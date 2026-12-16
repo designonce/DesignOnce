@@ -91,8 +91,5 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-# Crates only from crates.io, and cadmpeg from its repository.
 unknown-git = "deny"
 unknown-registry = "deny"
-# cadmpeg's crates on crates.io are older than the reader golf_cadmpeg_io is written for.
-allow-git = ["https://github.com/cadmpeg/cadmpeg"]

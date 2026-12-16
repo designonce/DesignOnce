@@ -35,13 +35,6 @@ _wbgcli_crate = "wasm-bindgen-cli-{}.crate".format(_wbgcli_version)
     ]
 ]
 
-git_fetch(
-    name = "cadmpeg-285d207163798027.git",
-    repo = "https://github.com/cadmpeg/cadmpeg",
-    rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818",
-    visibility = [],
-)
-
 http_archive(
     name = "adler2-2.0.1.crate",
     sha256 = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
@@ -524,8 +517,6 @@ cargo.rust_library(
     edition = "2021",
     features = [
         "alloc",
-        "default",
-        "simd-unsafe",
         "std",
     ],
     visibility = [],
@@ -750,25 +741,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "block-buffer-0.12.1.crate",
-    sha256 = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
-    size_bytes = 15902,
-    strip_prefix = "block-buffer-0.12.1",
-    urls = ["https://static.crates.io/crates/block-buffer/0.12.1/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "block-buffer-0.12",
-    srcs = [":block-buffer-0.12.1.crate"],
-    crate = "block_buffer",
-    crate_root = "block-buffer-0.12.1.crate/src/lib.rs",
-    edition = "2024",
-    visibility = [],
-    deps = [":hybrid-array-0.4"],
-)
-
-http_archive(
     name = "borrow-or-share-0.2.4.crate",
     sha256 = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c",
     size_bytes = 5243,
@@ -914,10 +886,6 @@ cargo.rust_library(
     crate = "byteorder",
     crate_root = "byteorder-1.5.0.crate/src/lib.rs",
     edition = "2021",
-    features = [
-        "default",
-        "std",
-    ],
     visibility = [],
 )
 
@@ -941,558 +909,6 @@ cargo.rust_library(
         "std",
     ],
     visibility = [],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-asm-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_asm",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-asm/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":serde-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-alibre-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_alibre",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-alibre/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-asm-0.6",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-catia-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_catia",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-catia/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":memchr-2",
-        ":serde-1",
-        ":serde_json-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-creo-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_creo",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-creo/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":regex-1",
-        ":serde-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-edrawings-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_edrawings",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-edrawings/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-f3d-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_f3d",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-f3d/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-asm-0.6",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-protein-0.6",
-        ":lzma-rs-0.3",
-        ":memchr-2",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha2-0.11",
-        ":zip-9",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-freecad-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_freecad",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-freecad/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":serde_json-1",
-        ":zip-9",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-iges-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_iges",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-iges/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":memchr-2",
-        ":serde-1",
-        ":serde_json-1",
-        ":thiserror-2",
-        ":toml-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-inventor-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_inventor",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-inventor/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-asm-0.6",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-protein-0.6",
-        ":encoding_rs-0.8",
-        ":serde-1",
-        ":serde_json-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-ironcad-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_ironcad",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-ironcad/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-asm-0.6",
-        ":cadmpeg-codec-sldprt-0.6",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-parasolid-0.6",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-nx-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_nx",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-nx/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-parasolid-0.6",
-        ":flate2-1",
-        ":memchr-2",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha2-0.11",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-onshape-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_onshape",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-onshape/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":base64-0.23",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":flate2-1",
-        ":serde-1",
-        ":serde_json-1",
-        ":thiserror-2",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-pvz-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_pvz",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-pvz/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":crc32fast-1",
-        ":roxmltree-0.21",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-rhino-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_rhino",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-rhino/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":crc32fast-1",
-        ":flate2-1",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha1-0.11",
-        ":sha2-0.11",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-sat-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_sat",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-sat/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-asm-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-sldprt-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_sldprt",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-sldprt/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-parasolid-0.6",
-        ":crc32fast-1",
-        ":flate2-1",
-        ":memchr-2",
-        ":rmp-0.8",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha2-0.11",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-solidedge-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_solidedge",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-solidedge/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-parasolid-0.6",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-step-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_step",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-step/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":base64-0.23",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":encoding_rs-0.8",
-        ":serde-1",
-        ":serde_json-1",
-        ":thiserror-2",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-codec-usd-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_codec_usd",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-codec-usd/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-tessellate-0.6",
-        ":crc32fast-1",
-        ":unicode-ident-1",
-    ],
-)
-
-alias(
-    name = "cadmpeg-container",
-    actual = ":cadmpeg-container-0.6",
-    visibility = ["PUBLIC"],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-container-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_container",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-container/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":crc32fast-1",
-        ":flate2-1",
-        ":zip-9",
-    ],
-)
-
-alias(
-    name = "cadmpeg-core",
-    actual = ":cadmpeg-core-0.6",
-    visibility = ["PUBLIC"],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-core-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_core",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-core/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-derive-0.6",
-        ":flate2-1",
-        ":memchr-2",
-        ":roxmltree-0.21",
-        ":ruzstd-0.9",
-        ":self_cell-1",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha2-0.11",
-        ":thiserror-2",
-        ":xmlparser-0.13",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-derive-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_derive",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-derive/src/lib.rs",
-    edition = "2021",
-    proc_macro = True,
-    visibility = [],
-)
-
-alias(
-    name = "cadmpeg-ir",
-    actual = ":cadmpeg-ir-0.6",
-    visibility = ["PUBLIC"],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-ir-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_ir",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-ir/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":base64-0.23",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":libm-0.2",
-        ":memchr-2",
-        ":serde-1",
-        ":serde_json-1",
-        ":sha2-0.11",
-        ":thiserror-2",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-measure-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_measure",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-measure/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":serde-1",
-        ":thiserror-2",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-parasolid-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_parasolid",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-parasolid/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":serde-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-protein-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_protein",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-protein/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-derive-0.6",
-        ":cadmpeg-ir-0.6",
-        ":flate2-1",
-        ":roxmltree-0.21",
-        ":serde-1",
-        ":zip-9",
-    ],
-)
-
-alias(
-    name = "cadmpeg-registry",
-    actual = ":cadmpeg-registry-0.6",
-    visibility = ["PUBLIC"],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-registry-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_registry",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-registry/src/lib.rs",
-    edition = "2021",
-    features = [
-        "alibre",
-        "catia",
-        "creo",
-        "default",
-        "edrawings",
-        "f3d",
-        "fcstd",
-        "iges",
-        "inventor",
-        "ironcad",
-        "nx",
-        "onshape",
-        "pvz",
-        "rhino",
-        "sat",
-        "sldprt",
-        "solidedge",
-        "step",
-        "usd",
-    ],
-    visibility = [],
-    deps = [
-        ":cadmpeg-codec-alibre-0.6",
-        ":cadmpeg-codec-catia-0.6",
-        ":cadmpeg-codec-creo-0.6",
-        ":cadmpeg-codec-edrawings-0.6",
-        ":cadmpeg-codec-f3d-0.6",
-        ":cadmpeg-codec-freecad-0.6",
-        ":cadmpeg-codec-iges-0.6",
-        ":cadmpeg-codec-inventor-0.6",
-        ":cadmpeg-codec-ironcad-0.6",
-        ":cadmpeg-codec-nx-0.6",
-        ":cadmpeg-codec-onshape-0.6",
-        ":cadmpeg-codec-pvz-0.6",
-        ":cadmpeg-codec-rhino-0.6",
-        ":cadmpeg-codec-sat-0.6",
-        ":cadmpeg-codec-sldprt-0.6",
-        ":cadmpeg-codec-solidedge-0.6",
-        ":cadmpeg-codec-step-0.6",
-        ":cadmpeg-codec-usd-0.6",
-        ":cadmpeg-container-0.6",
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-        ":cadmpeg-measure-0.6",
-        ":serde-1",
-        ":serde_json-1",
-        ":thiserror-2",
-        ":toml-1",
-    ],
-)
-
-cargo.rust_library(
-    name = "cadmpeg-tessellate-0.6",
-    srcs = [":cadmpeg-285d207163798027.git"],
-    crate = "cadmpeg_tessellate",
-    crate_root = "cadmpeg-285d207163798027/crates/cadmpeg-tessellate/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [
-        ":cadmpeg-core-0.6",
-        ":cadmpeg-ir-0.6",
-    ],
 )
 
 http_archive(
@@ -1547,24 +963,6 @@ cargo.rust_library(
     srcs = [":cfg-if-1.0.5.crate"],
     crate = "cfg_if",
     crate_root = "cfg-if-1.0.5.crate/src/lib.rs",
-    edition = "2018",
-    visibility = [],
-)
-
-http_archive(
-    name = "cfg_aliases-0.2.2.crate",
-    sha256 = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527",
-    size_bytes = 6527,
-    strip_prefix = "cfg_aliases-0.2.2",
-    urls = ["https://static.crates.io/crates/cfg_aliases/0.2.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "cfg_aliases-0.2",
-    srcs = [":cfg_aliases-0.2.2.crate"],
-    crate = "cfg_aliases",
-    crate_root = "cfg_aliases-0.2.2.crate/src/lib.rs",
     edition = "2018",
     visibility = [],
 )
@@ -1768,24 +1166,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "const-oid-0.10.3.crate",
-    sha256 = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a",
-    size_bytes = 61984,
-    strip_prefix = "const-oid-0.10.3",
-    urls = ["https://static.crates.io/crates/const-oid/0.10.3/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "const-oid-0.10",
-    srcs = [":const-oid-0.10.3.crate"],
-    crate = "const_oid",
-    crate_root = "const-oid-0.10.3.crate/src/lib.rs",
-    edition = "2024",
-    visibility = [],
-)
-
-http_archive(
     name = "constant_time_eq-0.4.2.crate",
     sha256 = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b",
     size_bytes = 25831,
@@ -1801,29 +1181,6 @@ cargo.rust_library(
     crate_root = "constant_time_eq-0.4.2.crate/src/lib.rs",
     edition = "2024",
     features = ["std"],
-    visibility = [],
-)
-
-http_archive(
-    name = "constant_time_eq-0.6.2.crate",
-    sha256 = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7",
-    size_bytes = 26315,
-    strip_prefix = "constant_time_eq-0.6.2",
-    urls = ["https://static.crates.io/crates/constant_time_eq/0.6.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "constant_time_eq-0.6",
-    srcs = [":constant_time_eq-0.6.2.crate"],
-    crate = "constant_time_eq",
-    crate_root = "constant_time_eq-0.6.2.crate/src/lib.rs",
-    edition = "2021",
-    features = [
-        "default",
-        "std",
-    ],
-    rustc_flags = ["--cfg=inline_asm_is_stable"],
     visibility = [],
 )
 
@@ -1846,25 +1203,6 @@ cargo.rust_library(
         "default",
         "link",
     ],
-    visibility = [],
-)
-
-http_archive(
-    name = "core_detect-1.0.0.crate",
-    sha256 = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48",
-    size_bytes = 17758,
-    strip_prefix = "core_detect-1.0.0",
-    urls = ["https://static.crates.io/crates/core_detect/1.0.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "core_detect-1",
-    srcs = [":core_detect-1.0.0.crate"],
-    crate = "core_detect",
-    crate_root = "core_detect-1.0.0.crate/src/lib.rs",
-    edition = "2018",
-    features = ["default"],
     visibility = [],
 )
 
@@ -1909,51 +1247,6 @@ cargo.rust_library(
     crate = "cpufeatures",
     crate_root = "cpufeatures-0.3.1.crate/src/lib.rs",
     edition = "2024",
-    platform = {
-        "linux-arm64": dict(
-            deps = [":libc-0.2"],
-        ),
-        "macos-arm64": dict(
-            deps = [":libc-0.2"],
-        ),
-    },
-    visibility = [],
-)
-
-http_archive(
-    name = "crc-3.4.0.crate",
-    sha256 = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d",
-    size_bytes = 13941,
-    strip_prefix = "crc-3.4.0",
-    urls = ["https://static.crates.io/crates/crc/3.4.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "crc-3",
-    srcs = [":crc-3.4.0.crate"],
-    crate = "crc",
-    crate_root = "crc-3.4.0.crate/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-    deps = [":crc-catalog-2"],
-)
-
-http_archive(
-    name = "crc-catalog-2.5.0.crate",
-    sha256 = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853",
-    size_bytes = 18057,
-    strip_prefix = "crc-catalog-2.5.0",
-    urls = ["https://static.crates.io/crates/crc-catalog/2.5.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "crc-catalog-2",
-    srcs = [":crc-catalog-2.5.0.crate"],
-    crate = "crc_catalog",
-    crate_root = "crc-catalog-2.5.0.crate/src/lib.rs",
-    edition = "2018",
     visibility = [],
 )
 
@@ -2137,25 +1430,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "crypto-common-0.2.2.crate",
-    sha256 = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453",
-    size_bytes = 15449,
-    strip_prefix = "crypto-common-0.2.2",
-    urls = ["https://static.crates.io/crates/crypto-common/0.2.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "crypto-common-0.2",
-    srcs = [":crypto-common-0.2.2.crate"],
-    crate = "crypto_common",
-    crate_root = "crypto-common-0.2.2.crate/src/lib.rs",
-    edition = "2024",
-    visibility = [],
-    deps = [":hybrid-array-0.4"],
-)
-
-http_archive(
     name = "deranged-0.5.9.crate",
     sha256 = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e",
     size_bytes = 27842,
@@ -2200,37 +1474,6 @@ cargo.rust_library(
     deps = [
         ":block-buffer-0.10",
         ":crypto-common-0.1",
-    ],
-)
-
-http_archive(
-    name = "digest-0.11.3.crate",
-    sha256 = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2",
-    size_bytes = 28955,
-    strip_prefix = "digest-0.11.3",
-    urls = ["https://static.crates.io/crates/digest/0.11.3/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "digest-0.11",
-    srcs = [":digest-0.11.3.crate"],
-    crate = "digest",
-    crate_root = "digest-0.11.3.crate/src/lib.rs",
-    edition = "2024",
-    features = [
-        "alloc",
-        "block-api",
-        "default",
-        "oid",
-    ],
-    named_deps = {
-        "common": ":crypto-common-0.2",
-    },
-    visibility = [],
-    deps = [
-        ":block-buffer-0.12",
-        ":const-oid-0.10",
     ],
 )
 
@@ -2367,94 +1610,6 @@ cargo.rust_library(
     edition = "2015",
     visibility = [],
     deps = [":log-0.4"],
-)
-
-http_archive(
-    name = "encoding_rs-0.8.44.crate",
-    sha256 = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5",
-    size_bytes = 554960,
-    strip_prefix = "encoding_rs-0.8.44",
-    urls = ["https://static.crates.io/crates/encoding_rs/0.8.44/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "encoding_rs-0.8",
-    srcs = [":encoding_rs-0.8.44.crate"],
-    crate = "encoding_rs",
-    crate_root = "encoding_rs-0.8.44.crate/src/lib.rs",
-    edition = "2024",
-    env = {
-        "OUT_DIR": "$(location :encoding_rs-0.8-build-script-run[out_dir])",
-    },
-    features = [
-        "alloc",
-        "default",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [":simdutf8-0.1"],
-        ),
-        "linux-x86_64": dict(
-            deps = [
-                ":core_detect-1",
-                ":simdutf8-0.1",
-            ],
-        ),
-        "macos-arm64": dict(
-            deps = [":simdutf8-0.1"],
-        ),
-        "macos-x86_64": dict(
-            deps = [
-                ":core_detect-1",
-                ":simdutf8-0.1",
-            ],
-        ),
-        "windows-gnu": dict(
-            deps = [
-                ":core_detect-1",
-                ":simdutf8-0.1",
-            ],
-        ),
-        "windows-msvc": dict(
-            deps = [
-                ":core_detect-1",
-                ":simdutf8-0.1",
-            ],
-        ),
-    },
-    rustc_flags = ["@$(location :encoding_rs-0.8-build-script-run[rustc_flags])"],
-    visibility = [],
-    deps = [
-        ":cfg-if-1",
-        ":multiversion_no_op-1",
-        ":scopeguard-1",
-    ],
-)
-
-cargo.rust_binary(
-    name = "encoding_rs-0.8-build-script-build",
-    srcs = [":encoding_rs-0.8.44.crate"],
-    crate = "build_script_build",
-    crate_root = "encoding_rs-0.8.44.crate/build.rs",
-    edition = "2024",
-    features = [
-        "alloc",
-        "default",
-    ],
-    visibility = [],
-    deps = [":rustversion-1"],
-)
-
-buildscript_run(
-    name = "encoding_rs-0.8-build-script-run",
-    package_name = "encoding_rs",
-    buildscript_rule = ":encoding_rs-0.8-build-script-build",
-    features = [
-        "alloc",
-        "default",
-    ],
-    version = "0.8.44",
 )
 
 http_archive(
@@ -3182,7 +2337,6 @@ cargo.rust_library(
             deps = [
                 ":js-sys",
                 ":wasm-bindgen",
-                ":wasm-bindgen-0.2",
             ],
         ),
         "windows-gnu": dict(
@@ -3647,25 +2801,6 @@ cargo.rust_library(
     crate_root = "httpdate-1.0.3.crate/src/lib.rs",
     edition = "2021",
     visibility = [],
-)
-
-http_archive(
-    name = "hybrid-array-0.4.15.crate",
-    sha256 = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17",
-    size_bytes = 36801,
-    strip_prefix = "hybrid-array-0.4.15",
-    urls = ["https://static.crates.io/crates/hybrid-array/0.4.15/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "hybrid-array-0.4",
-    srcs = [":hybrid-array-0.4.15.crate"],
-    crate = "hybrid_array",
-    crate_root = "hybrid-array-0.4.15.crate/src/lib.rs",
-    edition = "2024",
-    visibility = [],
-    deps = [":typenum-1"],
 )
 
 http_archive(
@@ -4332,14 +3467,6 @@ cargo.rust_library(
         "default",
         "std",
     ],
-    platform = {
-        "macos-arm64": dict(
-            features = ["extra_traits"],
-        ),
-        "macos-x86_64": dict(
-            features = ["extra_traits"],
-        ),
-    },
     rustc_flags = ["@$(location :libc-0.2-build-script-run[rustc_flags])"],
     visibility = [],
 )
@@ -4354,14 +3481,6 @@ cargo.rust_binary(
         "default",
         "std",
     ],
-    platform = {
-        "macos-arm64": dict(
-            features = ["extra_traits"],
-        ),
-        "macos-x86_64": dict(
-            features = ["extra_traits"],
-        ),
-    },
     visibility = [],
 )
 
@@ -4373,14 +3492,6 @@ buildscript_run(
         "default",
         "std",
     ],
-    platform = {
-        "macos-arm64": dict(
-            features = ["extra_traits"],
-        ),
-        "macos-x86_64": dict(
-            features = ["extra_traits"],
-        ),
-    },
     version = "0.2.191",
 )
 
@@ -4528,28 +3639,6 @@ cargo.rust_library(
         "std",
     ],
     visibility = [],
-)
-
-http_archive(
-    name = "lzma-rs-0.3.0.crate",
-    sha256 = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e",
-    size_bytes = 29080,
-    strip_prefix = "lzma-rs-0.3.0",
-    urls = ["https://static.crates.io/crates/lzma-rs/0.3.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "lzma-rs-0.3",
-    srcs = [":lzma-rs-0.3.0.crate"],
-    crate = "lzma_rs",
-    crate_root = "lzma-rs-0.3.0.crate/src/lib.rs",
-    edition = "2018",
-    visibility = [],
-    deps = [
-        ":byteorder-1",
-        ":crc-3",
-    ],
 )
 
 http_archive(
@@ -4773,25 +3862,6 @@ cargo.rust_library(
     ],
 )
 
-http_archive(
-    name = "multiversion_no_op-1.0.0.crate",
-    sha256 = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d",
-    size_bytes = 6077,
-    strip_prefix = "multiversion_no_op-1.0.0",
-    urls = ["https://static.crates.io/crates/multiversion_no_op/1.0.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "multiversion_no_op-1",
-    srcs = [":multiversion_no_op-1.0.0.crate"],
-    crate = "multiversion_no_op",
-    crate_root = "multiversion_no_op-1.0.0.crate/src/lib.rs",
-    edition = "2021",
-    proc_macro = True,
-    visibility = [],
-)
-
 alias(
     name = "nalgebra",
     actual = ":nalgebra-0.35",
@@ -4862,53 +3932,6 @@ cargo.rust_library(
         ":quote-1",
         ":syn-2",
     ],
-)
-
-http_archive(
-    name = "nix-0.31.3.crate",
-    sha256 = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d",
-    size_bytes = 347476,
-    strip_prefix = "nix-0.31.3",
-    urls = ["https://static.crates.io/crates/nix/0.31.3/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "nix-0.31",
-    srcs = [":nix-0.31.3.crate"],
-    crate = "nix",
-    crate_root = "nix-0.31.3.crate/src/lib.rs",
-    edition = "2021",
-    env = {
-        "OUT_DIR": "$(location :nix-0.31-build-script-run[out_dir])",
-    },
-    features = ["fs"],
-    rustc_flags = ["@$(location :nix-0.31-build-script-run[rustc_flags])"],
-    visibility = [],
-    deps = [
-        ":bitflags-2",
-        ":cfg-if-1",
-        ":libc-0.2",
-    ],
-)
-
-cargo.rust_binary(
-    name = "nix-0.31-build-script-build",
-    srcs = [":nix-0.31.3.crate"],
-    crate = "build_script_build",
-    crate_root = "nix-0.31.3.crate/build.rs",
-    edition = "2021",
-    features = ["fs"],
-    visibility = [],
-    deps = [":cfg_aliases-0.2"],
-)
-
-buildscript_run(
-    name = "nix-0.31-build-script-run",
-    package_name = "nix",
-    buildscript_rule = ":nix-0.31-build-script-build",
-    features = ["fs"],
-    version = "0.31.3",
 )
 
 http_archive(
@@ -6822,30 +5845,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "roxmltree-0.21.2.crate",
-    sha256 = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907",
-    size_bytes = 57280,
-    strip_prefix = "roxmltree-0.21.2",
-    urls = ["https://static.crates.io/crates/roxmltree/0.21.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "roxmltree-0.21",
-    srcs = [":roxmltree-0.21.2.crate"],
-    crate = "roxmltree",
-    crate_root = "roxmltree-0.21.2.crate/src/lib.rs",
-    edition = "2021",
-    features = [
-        "default",
-        "positions",
-        "std",
-    ],
-    visibility = [],
-    deps = [":memchr-2"],
-)
-
-http_archive(
     name = "rstar-0.13.1.crate",
     sha256 = "90e7279515baf3838062fa9c495a408bc2f3abbf9cd2ac8c2d4108b90fa29b89",
     size_bytes = 56398,
@@ -7064,29 +6063,6 @@ buildscript_run(
 )
 
 http_archive(
-    name = "ruzstd-0.9.1.crate",
-    sha256 = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5",
-    size_bytes = 106716,
-    strip_prefix = "ruzstd-0.9.1",
-    urls = ["https://static.crates.io/crates/ruzstd/0.9.1/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "ruzstd-0.9",
-    srcs = [":ruzstd-0.9.1.crate"],
-    crate = "ruzstd",
-    crate_root = "ruzstd-0.9.1.crate/src/lib.rs",
-    edition = "2018",
-    features = [
-        "hash",
-        "std",
-    ],
-    visibility = [],
-    deps = [":twox-hash-2"],
-)
-
-http_archive(
     name = "ryu-js-0.2.2.crate",
     sha256 = "6518fc26bced4d53678a22d6e423e9d8716377def84545fe328236e3af070e7f",
     size_bytes = 47497,
@@ -7164,24 +6140,6 @@ cargo.rust_library(
     crate = "scopeguard",
     crate_root = "scopeguard-1.2.0.crate/src/lib.rs",
     edition = "2015",
-    visibility = [],
-)
-
-http_archive(
-    name = "self_cell-1.3.0.crate",
-    sha256 = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
-    size_bytes = 23869,
-    strip_prefix = "self_cell-1.3.0",
-    urls = ["https://static.crates.io/crates/self_cell/1.3.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "self_cell-1",
-    srcs = [":self_cell-1.3.0.crate"],
-    crate = "self_cell",
-    crate_root = "self_cell-1.3.0.crate/src/lib.rs",
-    edition = "2018",
     visibility = [],
 )
 
@@ -7534,7 +6492,6 @@ cargo.rust_library(
         "float_roundtrip",
         "raw_value",
         "std",
-        "unbounded_depth",
     ],
     rustc_flags = ["@$(location :serde_json-1-build-script-run[rustc_flags])"],
     visibility = [],
@@ -7574,7 +6531,6 @@ cargo.rust_binary(
         "float_roundtrip",
         "raw_value",
         "std",
-        "unbounded_depth",
     ],
     visibility = [],
 )
@@ -7600,7 +6556,6 @@ buildscript_run(
         "float_roundtrip",
         "raw_value",
         "std",
-        "unbounded_depth",
     ],
     version = "1.0.157",
 )
@@ -7627,53 +6582,6 @@ cargo.rust_library(
     ],
     visibility = [],
     deps = [":serde_core-1"],
-)
-
-http_archive(
-    name = "sha1-0.11.0.crate",
-    sha256 = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214",
-    size_bytes = 15458,
-    strip_prefix = "sha1-0.11.0",
-    urls = ["https://static.crates.io/crates/sha1/0.11.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "sha1-0.11",
-    srcs = [":sha1-0.11.0.crate"],
-    crate = "sha1",
-    crate_root = "sha1-0.11.0.crate/src/lib.rs",
-    edition = "2024",
-    features = [
-        "alloc",
-        "default",
-        "oid",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "linux-x86_64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "macos-arm64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "macos-x86_64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "windows-gnu": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "windows-msvc": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-    },
-    visibility = [],
-    deps = [
-        ":cfg-if-1",
-        ":digest-0.11",
-    ],
 )
 
 http_archive(
@@ -7743,53 +6651,6 @@ cargo.rust_library(
     deps = [
         ":cfg-if-1",
         ":digest-0.10",
-    ],
-)
-
-http_archive(
-    name = "sha2-0.11.2.crate",
-    sha256 = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27",
-    size_bytes = 33863,
-    strip_prefix = "sha2-0.11.2",
-    urls = ["https://static.crates.io/crates/sha2/0.11.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "sha2-0.11",
-    srcs = [":sha2-0.11.2.crate"],
-    crate = "sha2",
-    crate_root = "sha2-0.11.2.crate/src/lib.rs",
-    edition = "2024",
-    features = [
-        "alloc",
-        "default",
-        "oid",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "linux-x86_64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "macos-arm64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "macos-x86_64": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "windows-gnu": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-        "windows-msvc": dict(
-            deps = [":cpufeatures-0.3"],
-        ),
-    },
-    visibility = [],
-    deps = [
-        ":cfg-if-1",
-        ":digest-0.11",
     ],
 )
 
@@ -7889,28 +6750,6 @@ cargo.rust_library(
         "const-generics",
         "default",
         "std",
-    ],
-    visibility = [],
-)
-
-http_archive(
-    name = "simdutf8-0.1.5.crate",
-    sha256 = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e",
-    size_bytes = 28488,
-    strip_prefix = "simdutf8-0.1.5",
-    urls = ["https://static.crates.io/crates/simdutf8/0.1.5/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "simdutf8-0.1",
-    srcs = [":simdutf8-0.1.5.crate"],
-    crate = "simdutf8",
-    crate_root = "simdutf8-0.1.5.crate/src/lib.rs",
-    edition = "2018",
-    features = [
-        "aarch64_neon",
-        "public_imp",
     ],
     visibility = [],
 )
@@ -8038,7 +6877,6 @@ cargo.rust_library(
         "parsing",
         "printing",
         "proc-macro",
-        "visit",
     ],
     visibility = [],
     deps = [
@@ -8718,7 +7556,6 @@ cargo.rust_library(
     crate_root = "toml-1.1.8+spec-1.1.0.crate/src/lib.rs",
     edition = "2024",
     features = [
-        "default",
         "display",
         "parse",
         "serde",
@@ -8874,43 +7711,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "twox-hash-2.1.5.crate",
-    sha256 = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2",
-    size_bytes = 38461,
-    strip_prefix = "twox-hash-2.1.5",
-    urls = ["https://static.crates.io/crates/twox-hash/2.1.5/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "twox-hash-2",
-    srcs = [":twox-hash-2.1.5.crate"],
-    crate = "twox_hash",
-    crate_root = "twox-hash-2.1.5.crate/src/lib.rs",
-    edition = "2021",
-    features = ["xxhash64"],
-    visibility = [],
-)
-
-http_archive(
-    name = "typed-path-0.13.0.crate",
-    sha256 = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
-    size_bytes = 122136,
-    strip_prefix = "typed-path-0.13.0",
-    urls = ["https://static.crates.io/crates/typed-path/0.13.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "typed-path-0.13",
-    srcs = [":typed-path-0.13.0.crate"],
-    crate = "typed_path",
-    crate_root = "typed-path-0.13.0.crate/src/lib.rs",
-    edition = "2021",
-    visibility = [],
-)
-
-http_archive(
     name = "typenum-1.20.1.crate",
     sha256 = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
     size_bytes = 105479,
@@ -8925,7 +7725,6 @@ cargo.rust_library(
     crate = "typenum",
     crate_root = "typenum-1.20.1.crate/src/lib.rs",
     edition = "2018",
-    features = ["const-generics"],
     visibility = [],
 )
 
@@ -10124,8 +8923,6 @@ cargo.rust_library(
         "Win32_Foundation",
         "Win32_Networking",
         "Win32_Networking_WinSock",
-        "Win32_Security",
-        "Win32_Security_Authorization",
         "Win32_Storage",
         "Win32_Storage_FileSystem",
         "Win32_System",
@@ -10190,28 +8987,6 @@ cargo.rust_library(
     crate = "writeable",
     crate_root = "writeable-0.6.4.crate/src/lib.rs",
     edition = "2021",
-    visibility = [],
-)
-
-http_archive(
-    name = "xmlparser-0.13.6.crate",
-    sha256 = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4",
-    size_bytes = 26718,
-    strip_prefix = "xmlparser-0.13.6",
-    urls = ["https://static.crates.io/crates/xmlparser/0.13.6/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "xmlparser-0.13",
-    srcs = [":xmlparser-0.13.6.crate"],
-    crate = "xmlparser",
-    crate_root = "xmlparser-0.13.6.crate/src/lib.rs",
-    edition = "2018",
-    features = [
-        "default",
-        "std",
-    ],
     visibility = [],
 )
 
@@ -10358,55 +9133,6 @@ cargo.rust_library(
 )
 
 http_archive(
-    name = "zeroize-1.9.2.crate",
-    sha256 = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
-    size_bytes = 30529,
-    strip_prefix = "zeroize-1.9.2",
-    urls = ["https://static.crates.io/crates/zeroize/1.9.2/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "zeroize-1",
-    srcs = [":zeroize-1.9.2.crate"],
-    crate = "zeroize",
-    crate_root = "zeroize-1.9.2.crate/src/lib.rs",
-    edition = "2024",
-    features = [
-        "alloc",
-        "default",
-        "derive",
-        "zeroize_derive",
-    ],
-    visibility = [],
-    deps = [":zeroize_derive-1"],
-)
-
-http_archive(
-    name = "zeroize_derive-1.5.0.crate",
-    sha256 = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328",
-    size_bytes = 12034,
-    strip_prefix = "zeroize_derive-1.5.0",
-    urls = ["https://static.crates.io/crates/zeroize_derive/1.5.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "zeroize_derive-1",
-    srcs = [":zeroize_derive-1.5.0.crate"],
-    crate = "zeroize_derive",
-    crate_root = "zeroize_derive-1.5.0.crate/src/lib.rs",
-    edition = "2024",
-    proc_macro = True,
-    visibility = [],
-    deps = [
-        ":proc-macro2-1",
-        ":quote-1",
-        ":syn-2",
-    ],
-)
-
-http_archive(
     name = "zerotrie-0.2.5.crate",
     sha256 = "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f",
     size_bytes = 84204,
@@ -10481,81 +9207,6 @@ cargo.rust_library(
         ":proc-macro2-1",
         ":quote-1",
         ":syn-3",
-    ],
-)
-
-http_archive(
-    name = "zip-9.9.0.crate",
-    sha256 = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9",
-    size_bytes = 263763,
-    strip_prefix = "zip-9.9.0",
-    urls = ["https://static.crates.io/crates/zip/9.9.0/download"],
-    visibility = [],
-)
-
-cargo.rust_library(
-    name = "zip-9",
-    srcs = [":zip-9.9.0.crate"],
-    crate = "zip",
-    crate_root = "zip-9.9.0.crate/src/lib.rs",
-    edition = "2024",
-    env = {
-        "CARGO_BIN_NAME": "zip",
-        "CARGO_CRATE_NAME": "zip",
-        "CARGO_MANIFEST_DIR": "zip-9.9.0.crate",
-        "CARGO_PKG_AUTHORS": "Mathijs van de Nes <git@mathijs.vd-nes.nl>:Marli Frost <marli@frost.red>:Ryan Levick <ryan.levick@gmail.com>:Chris Hennick <hennickc@amazon.com>",
-        "CARGO_PKG_DESCRIPTION": "Library to support the reading and writing of zip files.",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_NAME": "zip",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/zip-rs/zip2",
-        "CARGO_PKG_RUST_VERSION": "1.89",
-        "CARGO_PKG_VERSION": "9.9.0",
-        "CARGO_PKG_VERSION_MAJOR": "9",
-        "CARGO_PKG_VERSION_MINOR": "9",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = [
-        "_deflate-any",
-        "deflate-flate2",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [":libc-0.2"],
-        ),
-        "linux-x86_64": dict(
-            deps = [":libc-0.2"],
-        ),
-        "macos-arm64": dict(
-            deps = [
-                ":libc-0.2",
-                ":nix-0.31",
-            ],
-        ),
-        "macos-x86_64": dict(
-            deps = [
-                ":libc-0.2",
-                ":nix-0.31",
-            ],
-        ),
-        "windows-gnu": dict(
-            deps = [":windows-sys-0.61"],
-        ),
-        "windows-msvc": dict(
-            deps = [":windows-sys-0.61"],
-        ),
-    },
-    visibility = [],
-    deps = [
-        ":constant_time_eq-0.6",
-        ":crc32fast-1",
-        ":flate2-1",
-        ":getrandom-0.4",
-        ":indexmap-2",
-        ":memchr-2",
-        ":typed-path-0.13",
-        ":zeroize-1",
     ],
 )
 

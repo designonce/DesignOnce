@@ -135,7 +135,6 @@ def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_
     extra = ["--moving-tag", tag, "--commit", sha]
     if branch:
         extra += ["--branch", branch]
-    options += ["-c", "golf.cadmpeg=false"]
     subprocess.run(["buck2", "build", *options, target], check=True)
     subprocess.run(["buck2", "test", *options, "oss//cinema_js:shipping_test"], check=True)
     command = ["buck2", "run", *options, target + "[publish]", "--", *extra]

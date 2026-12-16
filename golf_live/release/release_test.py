@@ -176,8 +176,6 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(build.args[0][:2], ["buck2", "build"])
         self.assertEqual(check.args[0], ["buck2", "test", *build.args[0][2:-1], "oss//cinema_js:shipping_test"])
         self.assertTrue(check.kwargs["check"])
-        for call in run.call_args_list:
-            self.assertIn("golf.cadmpeg=false", call.args[0])
 
     def test_beta_plan_uses_pypi_final_and_refuses_stale_dev(self):
         moment = datetime(2026, 12, 9, tzinfo=timezone.utc)

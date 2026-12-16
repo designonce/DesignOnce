@@ -133,8 +133,8 @@ jobs:
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          nix develop --command buck2 test -m release -c golf.cadmpeg=false -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" oss//cinema_js:shipping_test
-          nix develop --command buck2 build -m release -c golf.cadmpeg=false -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" oss//golf_live/release:npm-dist --out npm-dist
+          nix develop --command buck2 test -m release -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" oss//cinema_js:shipping_test
+          nix develop --command buck2 build -m release -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" oss//golf_live/release:npm-dist --out npm-dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: npm-packages
@@ -169,7 +169,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          nix develop --command buck2 build -m release -c golf.cadmpeg=false -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" 'oss//golf_live:wheels[pypi]' --out dist
+          nix develop --command buck2 build -m release -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" 'oss//golf_live:wheels[pypi]' --out dist
           builds=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel "$CHANNEL")
           echo "build_id=$builds" >> "$GITHUB_OUTPUT"
           sha256sum dist/*.whl

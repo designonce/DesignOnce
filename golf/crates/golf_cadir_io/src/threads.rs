@@ -8,28 +8,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use cadmpeg_ir::CadIr;
-use cadmpeg_ir::features::CosmeticThreadExtent;
-use cadmpeg_ir::features::Feature;
-use cadmpeg_ir::features::FeatureDefinition;
-use cadmpeg_ir::features::FeatureOperation;
-use cadmpeg_ir::features::holes::HoleConstruction;
-use cadmpeg_ir::features::holes::HolePlacement;
-use cadmpeg_ir::features::holes::HoleSpecification;
-use cadmpeg_ir::features::holes::HoleThreadDepth;
-use cadmpeg_ir::features::holes::ThreadHand;
-use cadmpeg_ir::features::selections::FaceSelection;
-use cadmpeg_ir::topology::Face as IrFace;
-use cadmpeg_ir::transform::Transform;
 use golf_core::part::FaceKey;
 use golf_core::part::FaceNote;
 use golf_core::part::FaceNoteKind;
 use golf_core::part::OperationError;
 use golf_core::part::Part;
-use golf_spaces::Coords;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
-use golf_spaces::rounding;
 use golf_step_io::FoundThread;
 use golf_step_io::Problem;
 use golf_step_io::SIZE_ROUNDING;
@@ -37,6 +22,14 @@ use golf_threads::Designation;
 use golf_threads::Series;
 use golf_threads::Side;
 use golf_threads::Spec;
+use serde::Deserialize;
+
+use crate::wire::CadIr;
+use crate::wire::IrBody;
+use crate::wire::IrFace;
+use crate::wire::Transform;
+use crate::wire::Xyz;
+use crate::wire::rows;
 
 /// The series whose threads a major diameter and a pitch name: those with one major diameter
 /// along their length.
@@ -66,7 +59,10 @@ enum At {
     Faces(HashSet<String>),
     /// In the narrowest bores on these axes, each a point and a unit direction in model
     /// coordinates.
-    Holes(Vec<(Point3, Vector3)>),
+    Holes {
+        axes: Vec<(Point3, Vector3)>,
+        bodies: HashSet<String>,
+    },
     /// Nowhere golf can find, for this reason.
     Unfound(String),
 }
@@ -93,11 +89,11 @@ impl<'ir> Threads<'ir> {
     /// The threads the unsuppressed features of `ir` give, those with a spec first; `tolerance` is
     /// the file's, in millimetres. A thread modelled in the geometry gives none.
     pub(crate) fn new(ir: &'ir CadIr, tolerance: f64) -> Self {
-        let features = &ir.model.features;
+        let features = &ir.design.features;
         let mut sources = features
             .iter()
-            .filter(|f| f.suppressed != Some(true))
-            .filter_map(|f| cosmetic(f, features).or_else(|| hole(f)))
+            .filter(|_| ir.scope.design)
+            .filter_map(|f| source(f, ir))
             .collect::<Vec<_>>();
         // A source with a spec goes first, so that a note does not stand for a thread recorded on
         // the same faces.
@@ -116,7 +112,7 @@ impl<'ir> Threads<'ir> {
         &mut self,
         part: &mut Part,
         faces: &HashMap<FaceKey, &IrFace>,
-        transform: Option<&Transform>,
+        body: &IrBody,
     ) -> Vec<String> {
         let mut warnings = Vec::new();
         for (source, outcome) in self.sources.iter().zip(&mut self.outcomes) {
@@ -130,8 +126,9 @@ impl<'ir> Threads<'ir> {
                     keys.sort();
                     Ok(keys)
                 }
-                At::Holes(axes) => axes.iter().try_fold(Vec::new(), |mut keys, &axis| {
-                    let (start, z) = local(axis, transform);
+                At::Holes { bodies, .. } if !bodies.contains(&body.id) => continue,
+                At::Holes { axes, .. } => axes.iter().try_fold(Vec::new(), |mut keys, &axis| {
+                    let (start, z) = local(axis, body.transform.as_ref());
                     for key in narrowest(
                         golf_step_io::holes_on_axis(part, start, z, self.tolerance)?,
                         self.tolerance,
@@ -178,7 +175,7 @@ impl<'ir> Threads<'ir> {
             .filter(|(_, outcome)| **outcome == Outcome::Unplaced)
             .map(|(source, _)| match &source.at {
                 At::Unfound(why) => {
-                    format!("{}: {why}, so the thread is left out", name(source.feature))
+                    format!("{}: {why}", name(source.feature))
                 }
                 _ => format!(
                     "{}: no face of a part read lies under the thread, so it is left out",
@@ -252,218 +249,291 @@ fn note(part: &mut Part, text: &str, keys: &[FaceKey]) -> Result<(), OperationEr
     Ok(())
 }
 
-/// The source a cosmetic thread feature gives; `None` for another feature or a thread modelled in
-/// the geometry.
-fn cosmetic<'ir>(feature: &'ir Feature, features: &'ir [Feature]) -> Option<Source<'ir>> {
-    let FeatureDefinition::Operation(FeatureOperation::CosmeticThread {
-        face,
-        standard,
-        designation,
-        diameter,
-        pitch,
-        modeled,
-        extent,
-    }) = feature.evaluation.definition()
-    else {
-        return None;
-    };
-    if *modeled == Some(true) {
-        return None;
+// Native evaluations and model.features are not part of the v11 wire format.
+// Only resolved selections and literal dimensions are sufficient to place a note.
+#[derive(Deserialize)]
+pub struct Feature {
+    pub id: String,
+    name: Option<String>,
+    component: Option<String>,
+    suppressed: Option<Dimension<bool>>,
+    definition: Definition,
+}
+#[derive(Deserialize)]
+struct Definition {
+    operation: Operation,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Operation {
+    Thread {
+        value: Box<Thread>,
+    },
+    Hole {
+        value: Box<Hole>,
+    },
+    Unresolved {
+        value: Family,
+    },
+    #[serde(other)]
+    Other,
+}
+#[derive(Deserialize)]
+struct Family {
+    family: String,
+}
+#[derive(Deserialize)]
+struct Thread {
+    face: Selection,
+    spec: ThreadSpec,
+}
+#[derive(Deserialize)]
+struct Selection {
+    picks: Picks,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Picks {
+    Named {
+        #[serde(deserialize_with = "rows")]
+        value: Vec<Pick>,
+    },
+    Rule {
+        value: Rule,
+    },
+    #[serde(other)]
+    Other,
+}
+#[derive(Deserialize)]
+struct Rule {
+    #[serde(default, deserialize_with = "rows")]
+    resolved: Vec<Pick>,
+}
+#[derive(Deserialize)]
+struct Pick {
+    #[serde(default, deserialize_with = "rows")]
+    resolved: Vec<Entity>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Entity {
+    Body {
+        value: String,
+    },
+    Face {
+        value: String,
+    },
+    #[serde(other)]
+    Other,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Targets {
+    All,
+    Selected { picks: Picks },
+}
+#[derive(Deserialize)]
+struct Hole {
+    targets: Option<Targets>,
+    positions: Positions,
+    direction: Option<Resolved>,
+    thread: Option<ThreadSpec>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Positions {
+    Placed {
+        #[serde(deserialize_with = "rows")]
+        value: Vec<Resolved>,
+    },
+    #[serde(other)]
+    Other,
+}
+#[derive(Deserialize)]
+struct Resolved {
+    resolved: Option<Xyz>,
+}
+#[derive(Deserialize)]
+struct ThreadSpec {
+    standard: Option<Standard>,
+    major_diameter: Option<Dimension<f64>>,
+    pitch: Option<Dimension<f64>>,
+    hand: Option<String>,
+    length: Option<Length>,
+    modeled: Option<Dimension<bool>>,
+}
+#[derive(Deserialize)]
+struct Standard {
+    standard: String,
+    size: Option<Dimension<String>>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Length {
+    Full,
+    Blind {
+        value: Dimension<f64>,
+    },
+    #[serde(other)]
+    Other,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Dimension<T> {
+    Literal {
+        value: T,
+    },
+    #[serde(other)]
+    Other,
+}
+fn literal<T>(d: &Option<Dimension<T>>) -> Option<&T> {
+    match d {
+        Some(Dimension::Literal { value }) => Some(value),
+        _ => None,
     }
-    let standard = standard.as_ref().map(|s| s.as_str());
-    let designation = designation.as_ref().map(|d| d.as_str());
-    let diameter = diameter.map(|d| d.get());
-    let pitch = pitch.map(|p| p.get());
-    let depth = match extent {
-        Some(CosmeticThreadExtent::Blind { length }) => Some(length.get()),
-        Some(CosmeticThreadExtent::Through {}) | None => None,
-    };
-    let mut hole = None;
-    let at = match face {
-        FaceSelection::Faces(ids) | FaceSelection::Resolved { faces: ids, .. } => {
-            At::Faces(ids.iter().map(|id| id.as_str().to_owned()).collect())
-        }
-        FaceSelection::Generated { faces, .. } => {
-            let producer = faces
-                .first()
-                .and_then(|face| features.iter().find(|f| f.id == face.feature))
-                .filter(|producer| faces.iter().all(|face| face.feature == producer.id));
-            match producer {
-                Some(producer) => {
-                    hole = Some(name(producer));
-                    hole_at(producer).unwrap_or_else(|| {
-                        At::Unfound(format!(
-                            "its face is named only as a face {} makes",
-                            name(producer)
-                        ))
-                    })
-                }
-                None => {
-                    At::Unfound("its face is named only as a face other features make".to_owned())
-                }
-            }
-        }
-        FaceSelection::Historical { .. } | FaceSelection::HistoricalPartial { .. } => {
-            At::Unfound("its face is named only in an earlier state of the model".to_owned())
-        }
-        FaceSelection::Unresolved | FaceSelection::Native(_) => {
-            At::Unfound("the file does not say which face it is on".to_owned())
-        }
-    };
-    let mut text = String::from("cosmetic thread");
-    for given in [standard, designation].into_iter().flatten() {
-        text.push_str(&format!(" {given}"));
-    }
-    if let Some(d) = diameter {
-        text.push_str(&format!(" Ø{}", number(d)));
-    }
-    if let Some(p) = pitch {
-        text.push_str(&format!(" pitch {}", number(p)));
-    }
-    match extent {
-        Some(CosmeticThreadExtent::Blind { length }) => {
-            text.push_str(&format!(", length {}", number(length.get())));
-        }
-        Some(CosmeticThreadExtent::Through {}) => text.push_str(", through"),
-        None => {}
-    }
-    if let Some(hole) = hole {
-        text.push_str(&format!(", in {hole}"));
-    }
-    Some(Source {
-        feature,
-        at,
-        spec: named(standard, designation).or_else(|| listed(diameter?, pitch?)),
-        depth,
-        text,
-    })
 }
 
-/// The source a threaded hole feature gives; `None` for another feature, a plain hole or a thread
-/// modelled in the geometry.
-fn hole(feature: &Feature) -> Option<Source<'_>> {
-    let FeatureDefinition::Operation(FeatureOperation::Hole { shape, .. }) =
-        feature.evaluation.definition()
-    else {
+fn selection(picks: &Picks, body: bool) -> Option<HashSet<String>> {
+    let members = match picks {
+        Picks::Named { value } => value,
+        Picks::Rule { value } => &value.resolved,
+        Picks::Other => return None,
+    };
+    let mut ids = HashSet::new();
+    for pick in members {
+        if pick.resolved.is_empty() {
+            return None;
+        }
+        for entity in &pick.resolved {
+            let value = match entity {
+                Entity::Face { value } if !body => value,
+                Entity::Body { value } if body => value,
+                _ => return None,
+            };
+            ids.insert(value.clone());
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+// A bore axis is expressed in its component's coordinates. Two unrelated parts
+// may have identical local coordinates, so resolve ownership before matching axes.
+fn axes(hole: &Hole, feature: &Feature, ir: &CadIr) -> Option<At> {
+    let component = match &feature.component {
+        Some(id) => Some(
+            &ir.model
+                .product_definitions
+                .iter()
+                .find(|d| d.id == *id)?
+                .bodies,
+        ),
+        None => None,
+    };
+    let bodies = match &hole.targets {
+        Some(Targets::Selected { picks }) => {
+            let ids = selection(picks, true)?;
+            if ids.iter().any(|id| {
+                component.is_some_and(|owned| !owned.contains(id))
+                    || !ir.geometry.bodies.iter().any(|b| b.id == *id)
+            }) {
+                return None;
+            }
+            ids
+        }
+        _ => {
+            let id = match component {
+                Some(ids) if ids.len() == 1 => &ids[0],
+                None if ir.geometry.bodies.len() == 1 => &ir.geometry.bodies[0].id,
+                _ => return None,
+            };
+            HashSet::from([id.clone()])
+        }
+    };
+    let Positions::Placed { value } = &hole.positions else {
         return None;
     };
-    let (spec, depth, mut text) = match shape.construction() {
-        HoleConstruction::NativeThread {
-            major_diameter,
-            thread_depth,
-            pitch,
-            ..
-        } => {
-            let major = major_diameter.get();
-            let pitch = pitch.map(|p| p.get());
-            let mut text = format!("tapped hole Ø{}", number(major));
-            if let Some(p) = pitch {
-                text.push_str(&format!(" pitch {}", number(p)));
-            }
-            (
-                pitch.and_then(|p| listed(major, p)),
-                Some(thread_depth.get()),
-                text,
-            )
-        }
-        HoleConstruction::Form {
-            specification: Some(specification),
-            ..
-        } => {
-            let HoleSpecification::Threaded {
-                standard,
-                designation,
-                class,
-                modeled,
-                pitch,
-                major_diameter,
-                hand,
-                depth,
-                ..
-            } = specification.as_ref()
-            else {
-                return None;
-            };
-            if *modeled {
-                return None;
-            }
-            let major = major_diameter.map(|d| d.get());
-            let pitch = pitch.map(|p| p.get());
-            let spec = named(Some(standard.as_str()), designation.as_deref())
-                .or_else(|| listed(major?, pitch?))
-                .map(|spec| {
-                    let spec = class
-                        .as_deref()
-                        .and_then(|class| spec.with_class(class).ok())
-                        .unwrap_or(spec);
-                    match hand {
-                        ThreadHand::Left => spec.left_handed(),
-                        ThreadHand::Right => spec,
-                    }
-                });
-            let mut text = format!("tapped hole {}", standard.as_str());
-            for given in [designation.as_deref(), class.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                text.push_str(&format!(" {given}"));
-            }
-            if let Some(d) = major {
-                text.push_str(&format!(" Ø{}", number(d)));
-            }
-            if let Some(p) = pitch {
-                text.push_str(&format!(" pitch {}", number(p)));
-            }
-            let depth = match depth {
-                HoleThreadDepth::Blind { depth } => Some(depth.get()),
-                HoleThreadDepth::HoleDepth | HoleThreadDepth::TappedStandard => None,
-            };
-            (spec, depth, text)
-        }
-        HoleConstruction::Form {
-            specification: None,
-            ..
-        } => return None,
-    };
-    if let Some(depth) = depth {
-        text.push_str(&format!(", length {}", number(depth)));
+    let z = crate::part::unit(hole.direction.as_ref()?.resolved?).ok()?;
+    let axes = value
+        .iter()
+        .map(|p| Some((crate::part::point(p.resolved?), z)))
+        .collect::<Option<Vec<_>>>()?;
+    (!axes.is_empty()).then_some(At::Holes { axes, bodies })
+}
+
+fn source<'a>(feature: &'a Feature, ir: &CadIr) -> Option<Source<'a>> {
+    if literal(&feature.suppressed) == Some(&true) {
+        return None;
     }
-    let at =
-        hole_at(feature).unwrap_or_else(|| At::Unfound("the hole gives no position".to_owned()));
+    let missing = |why: String| Source {
+        feature,
+        at: At::Unfound(why),
+        spec: None,
+        depth: None,
+        text: String::new(),
+    };
+    let (at, t) = match &feature.definition.operation {
+        Operation::Unresolved { value } if matches!(value.family.as_str(), "thread" | "hole") => {
+            return Some(missing(format!("unresolved {}", value.family)));
+        }
+        Operation::Thread { value } => (
+            selection(&value.face.picks, false).map(At::Faces),
+            &value.spec,
+        ),
+        Operation::Hole { value } => (axes(value, feature, ir), value.thread.as_ref()?),
+        _ => return None,
+    };
+    if literal(&t.modeled) == Some(&true) {
+        return None;
+    }
+    if (feature.suppressed.is_some() && literal(&feature.suppressed).is_none())
+        || (t.modeled.is_some() && literal(&t.modeled).is_none())
+    {
+        return Some(missing("unresolved thread state".into()));
+    }
+    let standard = t.standard.as_ref().map(|s| s.standard.as_str());
+    let size = t
+        .standard
+        .as_ref()
+        .and_then(|s| literal(&s.size))
+        .map(String::as_str);
+    let major = literal(&t.major_diameter).copied();
+    let pitch = literal(&t.pitch).copied();
+    let mut spec = named(standard, size).or_else(|| listed(major?, pitch?));
+    if t.hand.as_deref() == Some("left") {
+        spec = spec.map(|s| s.left_handed())
+    }
+    let depth = match &t.length {
+        None | Some(Length::Full) => None,
+        Some(Length::Blind {
+            value: Dimension::Literal { value },
+        }) if *value > 0. => Some(*value),
+        _ => {
+            spec = None;
+            None
+        }
+    };
+    let mut text = [standard, size]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        text = feature.name.clone().unwrap_or_else(|| "Thread".into())
+    }
+    if let Some(d) = major {
+        text.push_str(&format!(" Ø{} mm", number(d)))
+    }
+    if let Some(p) = pitch {
+        text.push_str(&format!(" pitch {} mm", number(p)))
+    }
     Some(Source {
         feature,
-        at,
+        at: at.unwrap_or_else(|| {
+            At::Unfound("missing resolved faces, hole axis or unambiguous target bodies".into())
+        }),
         spec,
         depth,
         text,
     })
-}
-
-/// The bores of a hole feature: on the axis of each of its placements. `None` for another
-/// feature, or a hole with no placements.
-fn hole_at(feature: &Feature) -> Option<At> {
-    let FeatureDefinition::Operation(FeatureOperation::Hole { placements, .. }) =
-        feature.evaluation.definition()
-    else {
-        return None;
-    };
-    let axes = placements
-        .as_ref()?
-        .iter()
-        .filter_map(|placement| {
-            let (point, direction) = match placement {
-                HolePlacement::Directed {
-                    position,
-                    direction,
-                } => (position.get(), direction.get()),
-                HolePlacement::Axis { origin, axis } => (origin.get(), axis.get()),
-            };
-            let direction = Vector3::new(direction.x, direction.y, direction.z);
-            let unit = direction.try_normalize_over(rounding::of(direction.length()))?;
-            Some((Point3::new(point.x, point.y, point.z), unit))
-        })
-        .collect::<Vec<_>>();
-    (!axes.is_empty()).then_some(At::Holes(axes))
 }
 
 /// The faces among `holes` of the least radius, within `tolerance`: a tapped hole's drilled bore,
@@ -521,7 +591,7 @@ fn local(
     let Some(transform) = transform else {
         return (point, direction);
     };
-    let rows = transform.rows();
+    let rows = *transform;
     let column = |j: usize| Vector3::new(rows[0][j], rows[1][j], rows[2][j]);
     let from = point - Point3::new(rows[0][3], rows[1][3], rows[2][3]);
     // The placement is rigid, so its inverse rotation is its transpose.
@@ -533,8 +603,8 @@ fn local(
 fn name(feature: &Feature) -> String {
     feature
         .name
-        .clone()
-        .unwrap_or_else(|| feature.id.as_str().to_owned())
+        .as_ref()
+        .map_or_else(|| feature.id.clone(), |n| format!("{} ({n})", feature.id))
 }
 
 /// A length as the file gives it, with no trailing zeros.

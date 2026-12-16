@@ -1,0 +1,1397 @@
+{
+  "ir_version": "11",
+  "fragment": false,
+  "scope": {
+    "model": true,
+    "design": true
+  },
+  "source": {
+    "identity": {
+      "kind": "classified",
+      "dialects": {
+        "primary": {
+          "dialect": "step:ap214",
+          "declared": {
+            "file_schema_identifier": "AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }",
+            "implementation_level": "2;1",
+            "long_form_arcs": " 1 0 10303 214 3 1 1 "
+          },
+          "admission": {
+            "kind": "admitted"
+          }
+        },
+        "extra": []
+      }
+    },
+    "attributes": {
+      "file_description.implementation_level": "2;1",
+      "file_name.name": "C:/Users/VM/Desktop/canon_step/cube.step",
+      "file_name.originating_system": "Autodesk Translation Framework v11.7.0.108",
+      "file_name.preprocessor_version": "ST-DEVELOPER v19",
+      "file_name.time_stamp": "2022-07-14T15:44:38+10:00",
+      "file_schema.schema_identifiers.0": "AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }",
+      "schema": "AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }"
+    }
+  },
+  "units": {
+    "length": "millimeter",
+    "angle": "radian",
+    "mass": "kilogram",
+    "time": "second"
+  },
+  "tolerances": {
+    "linear": 0.01,
+    "angular": 1e-10
+  },
+  "geometry": {
+    "bodies": [
+      {
+        "id": "step:data:body#14",
+        "kind": "solid",
+        "name": "Body1",
+        "color": {
+          "r": 0.627450980392157,
+          "g": 0.627450980392157,
+          "b": 0.627450980392157,
+          "a": 1.0
+        }
+      }
+    ],
+    "regions": [
+      {
+        "id": "step:data:region#14",
+        "body": "step:data:body#14",
+        "shells": [
+          "step:data:shell#107"
+        ]
+      }
+    ],
+    "shells": [
+      {
+        "id": "step:data:shell#107",
+        "region": "step:data:region#14",
+        "members": []
+      }
+    ],
+    "faces": [
+      {
+        "id": "step:data:face#101",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#95",
+        "sense": "forward",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#21-face-101",
+          "inner": []
+        }
+      },
+      {
+        "id": "step:data:face#102",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#96",
+        "sense": "forward",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#22-face-102",
+          "inner": []
+        }
+      },
+      {
+        "id": "step:data:face#103",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#97",
+        "sense": "forward",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#23-face-103",
+          "inner": []
+        }
+      },
+      {
+        "id": "step:data:face#104",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#98",
+        "sense": "forward",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#24-face-104",
+          "inner": []
+        }
+      },
+      {
+        "id": "step:data:face#105",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#99",
+        "sense": "forward",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#25-face-105",
+          "inner": []
+        }
+      },
+      {
+        "id": "step:data:face#106",
+        "shell": "step:data:shell#107",
+        "surface": "step:data:surface#100",
+        "sense": "reversed",
+        "loops": {
+          "kind": "classified",
+          "outer": "step:data:loop#26-face-106",
+          "inner": []
+        }
+      }
+    ],
+    "loops": [
+      {
+        "id": "step:data:loop#21-face-101",
+        "face": "step:data:face#101",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#71-face-101",
+            "step:data:coedge#72-face-101",
+            "step:data:coedge#73-face-101",
+            "step:data:coedge#74-face-101"
+          ],
+          "vertex_uses": []
+        }
+      },
+      {
+        "id": "step:data:loop#22-face-102",
+        "face": "step:data:face#102",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#75-face-102",
+            "step:data:coedge#76-face-102",
+            "step:data:coedge#77-face-102",
+            "step:data:coedge#78-face-102"
+          ],
+          "vertex_uses": []
+        }
+      },
+      {
+        "id": "step:data:loop#23-face-103",
+        "face": "step:data:face#103",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#79-face-103",
+            "step:data:coedge#80-face-103",
+            "step:data:coedge#81-face-103",
+            "step:data:coedge#82-face-103"
+          ],
+          "vertex_uses": []
+        }
+      },
+      {
+        "id": "step:data:loop#24-face-104",
+        "face": "step:data:face#104",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#83-face-104",
+            "step:data:coedge#84-face-104",
+            "step:data:coedge#85-face-104",
+            "step:data:coedge#86-face-104"
+          ],
+          "vertex_uses": []
+        }
+      },
+      {
+        "id": "step:data:loop#25-face-105",
+        "face": "step:data:face#105",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#87-face-105",
+            "step:data:coedge#88-face-105",
+            "step:data:coedge#89-face-105",
+            "step:data:coedge#90-face-105"
+          ],
+          "vertex_uses": []
+        }
+      },
+      {
+        "id": "step:data:loop#26-face-106",
+        "face": "step:data:face#106",
+        "boundary": {
+          "kind": "ring",
+          "coedges": [
+            "step:data:coedge#91-face-106",
+            "step:data:coedge#92-face-106",
+            "step:data:coedge#93-face-106",
+            "step:data:coedge#94-face-106"
+          ],
+          "vertex_uses": []
+        }
+      }
+    ],
+    "coedges": [
+      {
+        "id": "step:data:coedge#71-face-101",
+        "owner_loop": "step:data:loop#21-face-101",
+        "edge": "step:data:edge#59",
+        "radial_next": "step:data:coedge#92-face-106",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#72-face-101",
+        "owner_loop": "step:data:loop#21-face-101",
+        "edge": "step:data:edge#60",
+        "radial_next": "step:data:coedge#86-face-104",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#73-face-101",
+        "owner_loop": "step:data:loop#21-face-101",
+        "edge": "step:data:edge#61",
+        "radial_next": "step:data:coedge#90-face-105",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#74-face-101",
+        "owner_loop": "step:data:loop#21-face-101",
+        "edge": "step:data:edge#62",
+        "radial_next": "step:data:coedge#76-face-102",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#75-face-102",
+        "owner_loop": "step:data:loop#22-face-102",
+        "edge": "step:data:edge#63",
+        "radial_next": "step:data:coedge#93-face-106",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#76-face-102",
+        "owner_loop": "step:data:loop#22-face-102",
+        "edge": "step:data:edge#62",
+        "radial_next": "step:data:coedge#74-face-101",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#77-face-102",
+        "owner_loop": "step:data:loop#22-face-102",
+        "edge": "step:data:edge#64",
+        "radial_next": "step:data:coedge#89-face-105",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#78-face-102",
+        "owner_loop": "step:data:loop#22-face-102",
+        "edge": "step:data:edge#65",
+        "radial_next": "step:data:coedge#80-face-103",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#79-face-103",
+        "owner_loop": "step:data:loop#23-face-103",
+        "edge": "step:data:edge#66",
+        "radial_next": "step:data:coedge#94-face-106",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#80-face-103",
+        "owner_loop": "step:data:loop#23-face-103",
+        "edge": "step:data:edge#65",
+        "radial_next": "step:data:coedge#78-face-102",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#81-face-103",
+        "owner_loop": "step:data:loop#23-face-103",
+        "edge": "step:data:edge#67",
+        "radial_next": "step:data:coedge#88-face-105",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#82-face-103",
+        "owner_loop": "step:data:loop#23-face-103",
+        "edge": "step:data:edge#68",
+        "radial_next": "step:data:coedge#84-face-104",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#83-face-104",
+        "owner_loop": "step:data:loop#24-face-104",
+        "edge": "step:data:edge#69",
+        "radial_next": "step:data:coedge#91-face-106",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#84-face-104",
+        "owner_loop": "step:data:loop#24-face-104",
+        "edge": "step:data:edge#68",
+        "radial_next": "step:data:coedge#82-face-103",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#85-face-104",
+        "owner_loop": "step:data:loop#24-face-104",
+        "edge": "step:data:edge#70",
+        "radial_next": "step:data:coedge#87-face-105",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#86-face-104",
+        "owner_loop": "step:data:loop#24-face-104",
+        "edge": "step:data:edge#60",
+        "radial_next": "step:data:coedge#72-face-101",
+        "sense": "reversed",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#87-face-105",
+        "owner_loop": "step:data:loop#25-face-105",
+        "edge": "step:data:edge#70",
+        "radial_next": "step:data:coedge#85-face-104",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#88-face-105",
+        "owner_loop": "step:data:loop#25-face-105",
+        "edge": "step:data:edge#67",
+        "radial_next": "step:data:coedge#81-face-103",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#89-face-105",
+        "owner_loop": "step:data:loop#25-face-105",
+        "edge": "step:data:edge#64",
+        "radial_next": "step:data:coedge#77-face-102",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#90-face-105",
+        "owner_loop": "step:data:loop#25-face-105",
+        "edge": "step:data:edge#61",
+        "radial_next": "step:data:coedge#73-face-101",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#91-face-106",
+        "owner_loop": "step:data:loop#26-face-106",
+        "edge": "step:data:edge#69",
+        "radial_next": "step:data:coedge#83-face-104",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#92-face-106",
+        "owner_loop": "step:data:loop#26-face-106",
+        "edge": "step:data:edge#59",
+        "radial_next": "step:data:coedge#71-face-101",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#93-face-106",
+        "owner_loop": "step:data:loop#26-face-106",
+        "edge": "step:data:edge#63",
+        "radial_next": "step:data:coedge#75-face-102",
+        "sense": "forward",
+        "pcurves": []
+      },
+      {
+        "id": "step:data:coedge#94-face-106",
+        "owner_loop": "step:data:loop#26-face-106",
+        "edge": "step:data:edge#66",
+        "radial_next": "step:data:coedge#79-face-103",
+        "sense": "forward",
+        "pcurves": []
+      }
+    ],
+    "edges": [
+      {
+        "id": "step:data:edge#59",
+        "carrier": {
+          "curve": "step:data:curve#27",
+          "param_range": [
+            0.0,
+            1.0000000149011599
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#51",
+          "end": "step:data:vertex#52"
+        }
+      },
+      {
+        "id": "step:data:edge#60",
+        "carrier": {
+          "curve": "step:data:curve#28",
+          "param_range": [
+            0.0,
+            1.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#51",
+          "end": "step:data:vertex#53"
+        }
+      },
+      {
+        "id": "step:data:edge#61",
+        "carrier": {
+          "curve": "step:data:curve#29",
+          "param_range": [
+            -1.0000000149011599,
+            0.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#54",
+          "end": "step:data:vertex#53"
+        }
+      },
+      {
+        "id": "step:data:edge#62",
+        "carrier": {
+          "curve": "step:data:curve#30",
+          "param_range": [
+            0.0,
+            1.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#52",
+          "end": "step:data:vertex#54"
+        }
+      },
+      {
+        "id": "step:data:edge#63",
+        "carrier": {
+          "curve": "step:data:curve#31",
+          "param_range": [
+            0.0,
+            1.0000000149011603
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#52",
+          "end": "step:data:vertex#55"
+        }
+      },
+      {
+        "id": "step:data:edge#64",
+        "carrier": {
+          "curve": "step:data:curve#32",
+          "param_range": [
+            -1.0000000149011603,
+            0.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#56",
+          "end": "step:data:vertex#54"
+        }
+      },
+      {
+        "id": "step:data:edge#65",
+        "carrier": {
+          "curve": "step:data:curve#33",
+          "param_range": [
+            0.0,
+            1.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#55",
+          "end": "step:data:vertex#56"
+        }
+      },
+      {
+        "id": "step:data:edge#66",
+        "carrier": {
+          "curve": "step:data:curve#34",
+          "param_range": [
+            0.0,
+            1.0000000149011599
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#55",
+          "end": "step:data:vertex#57"
+        }
+      },
+      {
+        "id": "step:data:edge#67",
+        "carrier": {
+          "curve": "step:data:curve#35",
+          "param_range": [
+            -1.0000000149011599,
+            0.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#58",
+          "end": "step:data:vertex#56"
+        }
+      },
+      {
+        "id": "step:data:edge#68",
+        "carrier": {
+          "curve": "step:data:curve#36",
+          "param_range": [
+            0.0,
+            1.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#57",
+          "end": "step:data:vertex#58"
+        }
+      },
+      {
+        "id": "step:data:edge#69",
+        "carrier": {
+          "curve": "step:data:curve#37",
+          "param_range": [
+            0.0,
+            1.0000000149011603
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#57",
+          "end": "step:data:vertex#51"
+        }
+      },
+      {
+        "id": "step:data:edge#70",
+        "carrier": {
+          "curve": "step:data:curve#38",
+          "param_range": [
+            -1.0000000149011603,
+            0.0
+          ]
+        },
+        "ends": {
+          "start": "step:data:vertex#53",
+          "end": "step:data:vertex#58"
+        }
+      }
+    ],
+    "vertices": [
+      {
+        "id": "step:data:vertex#51",
+        "point": "step:data:point#155"
+      },
+      {
+        "id": "step:data:vertex#52",
+        "point": "step:data:point#156"
+      },
+      {
+        "id": "step:data:vertex#53",
+        "point": "step:data:point#158"
+      },
+      {
+        "id": "step:data:vertex#54",
+        "point": "step:data:point#160"
+      },
+      {
+        "id": "step:data:vertex#55",
+        "point": "step:data:point#164"
+      },
+      {
+        "id": "step:data:vertex#56",
+        "point": "step:data:point#166"
+      },
+      {
+        "id": "step:data:vertex#57",
+        "point": "step:data:point#170"
+      },
+      {
+        "id": "step:data:vertex#58",
+        "point": "step:data:point#172"
+      }
+    ],
+    "points": [
+      {
+        "id": "step:data:point#155",
+        "position": {
+          "x": 4.50000006705523,
+          "y": 0.0,
+          "z": 3.00000004470348
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#155",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#156",
+        "position": {
+          "x": 4.50000006705523,
+          "y": 0.0,
+          "z": 2.00000002980232
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#156",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#158",
+        "position": {
+          "x": 4.50000006705523,
+          "y": 1.0,
+          "z": 3.00000004470348
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#158",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#160",
+        "position": {
+          "x": 4.50000006705523,
+          "y": 1.0,
+          "z": 2.00000002980232
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#160",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#164",
+        "position": {
+          "x": 5.50000008195639,
+          "y": 0.0,
+          "z": 2.00000002980232
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#164",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#166",
+        "position": {
+          "x": 5.50000008195639,
+          "y": 1.0,
+          "z": 2.00000002980232
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#166",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#170",
+        "position": {
+          "x": 5.50000008195639,
+          "y": 0.0,
+          "z": 3.00000004470348
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#170",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:point#172",
+        "position": {
+          "x": 5.50000008195639,
+          "y": 1.0,
+          "z": 3.00000004470348
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#172",
+          "instance_path": []
+        }
+      }
+    ],
+    "surfaces": [
+      {
+        "id": "step:data:surface#100",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 5.00000007450581,
+              "y": 0.0,
+              "z": 2.5000000372529
+            },
+            "normal": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            },
+            "u_axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#100",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:surface#95",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "normal": {
+              "x": -1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "u_axis": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#95",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:surface#96",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "normal": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": -1.0
+            },
+            "u_axis": {
+              "x": -1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#96",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:surface#97",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "normal": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "u_axis": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": -1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#97",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:surface#98",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "normal": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            },
+            "u_axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#98",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:surface#99",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "plane",
+            "origin": {
+              "x": 5.00000007450581,
+              "y": 1.0,
+              "z": 2.5000000372529
+            },
+            "normal": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            },
+            "u_axis": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#99",
+          "instance_path": []
+        }
+      }
+    ],
+    "curves": [
+      {
+        "id": "step:data:curve#27",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": -1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#27",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#28",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#28",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#29",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 1.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#29",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#30",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#30",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#31",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#31",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#32",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 4.50000006705523,
+              "y": 1.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": -1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#32",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#33",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#33",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#34",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#34",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#35",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 1.0,
+              "z": 2.00000002980232
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": -1.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#35",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#36",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": 0.0,
+              "y": 1.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#36",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#37",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 0.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": -1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#37",
+          "instance_path": []
+        }
+      },
+      {
+        "id": "step:data:curve#38",
+        "geometry": {
+          "kind": "solved",
+          "value": {
+            "kind": "line",
+            "origin": {
+              "x": 5.50000008195639,
+              "y": 1.0,
+              "z": 3.00000004470348
+            },
+            "direction": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        },
+        "source_object": {
+          "format": "step",
+          "geometry_role": "support",
+          "object_id": "#38",
+          "instance_path": []
+        }
+      }
+    ],
+    "subds": [],
+    "pcurves": [],
+    "procedural_surfaces": [],
+    "procedural_curves": []
+  },
+  "model": {
+    "assets": [],
+    "product_definitions": [
+      {
+        "id": "step:product:product#198",
+        "kind": "part",
+        "source_name": "cube",
+        "label": "cube",
+        "description": "cube",
+        "part_number": "cube",
+        "bom_properties": {},
+        "storage": {
+          "kind": "file",
+          "document": {}
+        },
+        "bodies": [
+          "step:data:body#14"
+        ],
+        "occurrences": [],
+        "instance_bodies": [],
+        "native_ref": "#192"
+      }
+    ],
+    "occurrences": [],
+    "drawings": [],
+    "semantic_annotations": [],
+    "tessellations": [],
+    "appearances": [
+      {
+        "id": "step:presentation:appearance#205",
+        "name": "Steel - Satin",
+        "schema": "step_surface_style",
+        "base_color": {
+          "r": 0.627450980392157,
+          "g": 0.627450980392157,
+          "b": 0.627450980392157,
+          "a": 1.0
+        },
+        "properties": {},
+        "textures": []
+      }
+    ],
+    "appearance_bindings": [
+      {
+        "id": "step:presentation:binding#13:0-0",
+        "target": {
+          "entity": {
+            "kind": "body",
+            "value": "step:data:body#14"
+          }
+        },
+        "appearance": "step:presentation:appearance#205",
+        "source_entity_id": "#14",
+        "channels": {}
+      }
+    ],
+    "attributes": [],
+    "pmi": [],
+    "presentation_layers": [],
+    "physical_materials": [],
+    "mass_properties": [],
+    "rigid_bodies": [],
+    "colliders": [],
+    "articulations": [],
+    "physics_scenes": [],
+    "solver_settings": [],
+    "declared_measures": [],
+    "point_clouds": []
+  },
+  "design": {
+    "scopes": [],
+    "containers": [],
+    "features": [],
+    "sketches": [],
+    "sketch_entities": [],
+    "sketch_constraints": [],
+    "spatial_sketches": [],
+    "spatial_sketch_entities": [],
+    "spatial_sketch_constraints": [],
+    "parameters": [],
+    "spreadsheets": [],
+    "sheet_metal_rules": [],
+    "configurations": [],
+    "arrangements": [],
+    "evaluations": [],
+    "names": []
+  },
+  "native": {
+    "step": {
+      "unknowns": [
+        {
+          "id": "step:data:application_protocol_definition#195",
+          "links": []
+        },
+        {
+          "id": "step:data:derived_unit#111",
+          "links": [
+            "step:data:derived_unit_element#108",
+            "step:data:derived_unit_element#109"
+          ]
+        },
+        {
+          "id": "step:data:derived_unit_element#108",
+          "links": []
+        },
+        {
+          "id": "step:data:derived_unit_element#109",
+          "links": []
+        },
+        {
+          "id": "step:data:descriptive_representation_item#117",
+          "links": []
+        },
+        {
+          "id": "step:data:measure_representation_item#112",
+          "links": [
+            "step:data:derived_unit#111"
+          ]
+        },
+        {
+          "id": "step:data:mechanical_design_geometric_presentation_representation#10",
+          "links": []
+        },
+        {
+          "id": "step:data:product_related_product_category#194",
+          "links": [
+            "step:product:product#198"
+          ]
+        },
+        {
+          "id": "step:data:property_definition#118",
+          "links": []
+        },
+        {
+          "id": "step:data:property_definition#119",
+          "links": []
+        },
+        {
+          "id": "step:data:property_definition_representation#113",
+          "links": [
+            "step:data:representation#115",
+            "step:data:property_definition#118"
+          ]
+        },
+        {
+          "id": "step:data:property_definition_representation#114",
+          "links": [
+            "step:data:representation#116",
+            "step:data:property_definition#119"
+          ]
+        },
+        {
+          "id": "step:data:representation#115",
+          "links": [
+            "step:data:descriptive_representation_item#117"
+          ]
+        },
+        {
+          "id": "step:data:representation#116",
+          "links": [
+            "step:data:measure_representation_item#112"
+          ]
+        }
+      ]
+    }
+  }
+}

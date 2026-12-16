@@ -200,6 +200,28 @@ class Dependencies(unittest.TestCase):
             Project(destination).targets.files("piece"), {"inputs/a.dat": file_hash(destination / "inputs/a.dat")}
         )
 
+    def test_cadir_records_the_exact_single_file_and_reports_changes(self):
+        data = Path(os.environ["CADIR_CUBE"]).read_bytes()
+        path = self.put("part.CADIR.JSON", data)
+        imports = []
+        with recording_step_imports(imports, self.observed, self.root):
+            golf_py.import_cad_file(str(path))
+            golf_py.import_cadir_file(path=str(path))
+            self.assertEqual(self.observed["assets"], {path.name: file_hash(path)})
+            self.assertNotIn("volatile", self.observed)
+            self.assertEqual([r["sha256"] for r in imports], [file_hash(path)] * 2)
+            path.write_bytes(data + b" ")
+            with self.assertRaisesRegex(ValueError, "changed during execution"):
+                golf_py.import_cadir_file(str(path))
+            golf_py.import_cadir(data)
+            self.assertIn("volatile", self.observed)
+            self.assertIsNone(imports[-1]["file"])
+            path.write_bytes(b"bad")
+            for name in ("import_cad_file", "import_cadir_file"):
+                with self.assertRaises(golf_py.GolfError) as error:
+                    getattr(golf_py, name)(str(path))
+                self.assertEqual(error.exception.operation, name)
+
     def test_cad_logical_paths_are_relative_and_follow_current_links(self):
         first = self.put("assets/first/wall.step", STEP_WITH_A_NARROW_WALL.encode())
         second = self.put("assets/second/wall.step", first.read_bytes().replace(b"10.", b"20."))

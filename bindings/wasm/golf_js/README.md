@@ -16,7 +16,8 @@ too.
 - Points and vectors are arrays of numbers; several points are one flat array. Lengths are in
   millimetres and angles in degrees. Files are bytes. Entity selections are handles.
 - golf_js reads STEP (`import_step`) and STL (`import_stl`) bytes. It has no other CAD import:
-  golf_py's `import_cad_file` reads Parasolid, SolidWorks, Solid Edge and NX files from a path.
+  golf_py's `import_cad_file` reads CADIR v11, Parasolid, SolidWorks, Solid Edge and NX files from a
+  path.
 - Topology edits change the receiver and return tracked results. Call `part.fork()` before the edit
   to keep two independently editable parts. A failed edit leaves the part usable.
 - Use `fuse`, `cut` or `intersect` for one tool, and `fuse_all` or `cut_all` for several.

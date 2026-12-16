@@ -28,7 +28,6 @@ third_party_licenses_fix = buck2 run --console=none -v0 oss//tools:third_party_l
 third_party_licenses_check = buck2 run --console=none -v0 oss//tools:third_party_licenses -- --check
 
 [ainc_chores]
-golf_bind_cadmpeg = buck2 build --console=none -v0 oss//bindings/golf_bind:golf_bind_py_cadmpeg_check
 plugin_marketplaces = buck2 run --console=none -v0 oss//golf_live/release:check-marketplaces
 
 [golf_live]

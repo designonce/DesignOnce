@@ -74,7 +74,7 @@ rust_library(
 ### Use a third-party crate with our own changes
 
 Push the changes to a fork, open a pull request upstream, and use the fork at a fixed commit until
-a release has them, as `boolmesh` and `cadmpeg` are used:
+a release has them. Make these changes in the public workspace.
 
 - in `Cargo.toml`'s `[workspace.dependencies]`,
   `<crate> = { version = "<x.y.z>", git = "<fork URL>", rev = "<commit>" }`; reindeer makes a
