@@ -47,39 +47,51 @@ filegroup(
     srcs = {name + "-py3-none-any.whl": ":" + name + "-wheel" for name, _, _digest in _PYTEST_WHEELS},
 )
 
-# Each class owns its SDK and project template. Run the two groups independently
-# so saved-model queries can overlap CLI and project pytest checks.
+# The CLI tests compare builds. Saved projects only need the runtime in the Linux wheel.
+_PROJECT_ENV = {
+    "GOLF_WHEEL_LINUX": "$(location :linux-wheel)",
+    "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+}
+
+sh_test(
+    name = "test-server",
+    test = "check.sh",
+    args = [
+        "$(location oss//golf_live/crates/golf_live:golf-live)",
+        "$(location oss//bindings/python/golf_py:golf_py-linux)",
+        "$(location oss//golf_live/worker:sources)",
+        "test_server.CommandLine",
+        "test_server.ProjectPytest",
+    ],
+    resources = ["test_server.py"],
+    env = _PROJECT_ENV | {
+        "GOLF_DIST": "$(location :release-dist)",
+        "GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)",
+    },
+)
+
+# Each group owns its SDK and project template, so the groups can run concurrently.
 [
     sh_test(
         name = name,
         test = "check.sh",
-        args = [
-            "$(location oss//golf_live/crates/golf_live:golf-live)",
-            "$(location oss//bindings/python/golf_py:golf_py-linux)",
-            "$(location oss//golf_live/worker:sources)",
-        ] + classes,
+        args = ["--wheel", "test_server." + suite],
         resources = ["test_server.py"],
-        env = {
-            "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
-            "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
-            # A distribution whose executable and worker report the same build.
-            "GOLF_DIST": "$(location :release-dist)",
-        } | fixtures,
+        env = _PROJECT_ENV | fixtures,
     )
-    for name, classes, fixtures in [
+    for name, suite, fixtures in [
         (
-            "test-server",
-            ["test_server.CommandLine", "test_server.ProjectPytest"],
-            {"GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)"},
+            "test-saved-comparisons",
+            "SavedComparisons",
+            {"GOLF_SKILL_MARKDOWN": "$(location oss//golf_live:plugin-skill-markdown)"},
         ),
         (
             "test-saved-inputs",
-            ["test_server.SavedInputs"],
-            {
-                "GOLF_SKILL_MARKDOWN": "$(location oss//golf_live:plugin-skill-markdown)",
-                "GOLF_PARASOLID_FIXTURES": "$(location oss//golf/crates/golf_test_data:parasolid-fixtures)",
-            },
+            "SavedInputs",
+            {"GOLF_PARASOLID_FIXTURES": "$(location oss//golf/crates/golf_test_data:parasolid-fixtures)"},
         ),
+        ("test-saved-analyses", "SavedAnalyses", {}),
+        ("test-saved-publications", "SavedPublications", {}),
     ]
 ]
 
@@ -139,6 +151,11 @@ release_alias(
     name = "all-wheels",
     actual = "oss//golf_live:wheels",
     visibility = ["PUBLIC"],
+)
+
+release_alias(
+    name = "linux-wheel",
+    actual = "oss//golf_live:wheels[single-linux-x86_64-gnu]",
 )
 
 release_alias(
@@ -346,10 +363,8 @@ python_library(
     base_module = "",
 )
 
-_LIVE_CALL_ENV = {
+_LIVE_CALL_ENV = _PROJECT_ENV | {
     "GOLF_COMPARE_INPUTS": "$(location :assembly-compare-inputs)",
-    "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
-    "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
     "GOLF_DIST": "$(location :release-dist)",
 }
 

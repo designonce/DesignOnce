@@ -29,7 +29,8 @@ from pathlib import Path
 GOLF_LIVE = os.environ["GOLF_LIVE"]
 # A distribution whose golf-live executable and worker report one build.
 DIST = Path(os.environ["GOLF_DIST"])
-GOLF_LIVE_BUILT = str(DIST / "bin/golf-live")
+GOLF_LIVE_BUILT = os.environ["GOLF_LIVE_BUILT"]
+DIST_PYTHON = os.environ["GOLF_DIST_PYTHON"]
 # Another build of the same executable: only its `build-id` differs.
 OTHER_BUILD = "0" * 32
 # Give ordinary setup its own allowance. Deliberate timeouts use an import sleep or
@@ -59,7 +60,7 @@ class Project:
         # rewrite while tests run. Git and golf init look for a repository only in the test's folder.
         environment["GIT_CEILING_DIRECTORIES"] = str(Path(tempfile.gettempdir()).resolve())
         if golf == GOLF_LIVE_BUILT:
-            environment["PYTHONPATH"] = str(DIST / "python")
+            environment["PYTHONPATH"] = DIST_PYTHON
         environment.update(env or {})
         done = subprocess.run(
             [golf, "--project", str(self.root), *args],
@@ -92,12 +93,12 @@ class Project:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-# Register new test classes in the test-server or test-saved-inputs group in BUCK.
+# Register each class in BUCK under test-server or its own test-saved-* target.
 class InitializedProject(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        wheel = next(Path(os.environ["GOLF_WHEEL_PYPI"]).glob("*manylinux*.whl")).resolve()
+        wheel = Path(os.environ["GOLF_WHEEL_LINUX"]).resolve()
         uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
         cls.sdk = scratch / "sdk"
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", cls.sdk], check=True)
@@ -109,7 +110,7 @@ class InitializedProject(unittest.TestCase):
             "UV_OFFLINE": "true",
             "XDG_CACHE_HOME": str(scratch / "cache"),
             "PATH": os.pathsep.join([str(uv.parent), os.environ["PATH"]]),
-            "PYTHONPATH": str(DIST / "python"),
+            "PYTHONPATH": DIST_PYTHON,
         }
 
         cls.template = scratch / "fixture"
@@ -213,7 +214,7 @@ class CommandLine(InitializedProject):
                 capture_output=True,
                 text=True,
                 timeout=120,
-                env={**os.environ, "PYTHONPATH": str(DIST / "python")},
+                env={**os.environ, "PYTHONPATH": DIST_PYTHON},
             )
             print(f"diff-parts with {exact_seconds} s for exact: {time.monotonic() - began:.2f} s", file=sys.stderr)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -1148,7 +1149,7 @@ print(json.dumps([result["evidence"], result["page"], visual]))
         self.assertIn("there is no section", error)
 
 
-class SavedInputs(InitializedProject):
+class SavedProject(InitializedProject):
     def setUp(self):
         super().setUp()
         self.root = self.project.root
@@ -1170,6 +1171,25 @@ class SavedInputs(InitializedProject):
         self.assertAlmostEqual(result["result"]["volume"], volume, places=5)
         self.assertEqual(result["result"]["tag"], tag)
 
+    def start(self, *args, env=None):
+        process = subprocess.Popen(
+            [GOLF_LIVE_BUILT, "--project", str(self.root), *args],
+            env={**os.environ, "PYTHONPATH": DIST_PYTHON, **(env or {})},
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        def cleanup():
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+
+        self.addCleanup(cleanup)
+        return process
+
+
+class SavedComparisons(SavedProject):
     def test_comparison_recipes_in_the_public_skills(self):
         skills = Path(os.environ["GOLF_SKILL_MARKDOWN"])
         config = self.root / "pyproject.toml"
@@ -1390,6 +1410,8 @@ def analyse(before, after):
             self.assertIn("before", catalog["models"])
             self.assertNotIn("prerequisite", catalog["models"])
 
+
+class SavedInputs(SavedProject):
     def test_build_and_analysis_reject_outputs_inside_authored_pages(self):
         self.command("build")
         for command, entry in (("build", ["measure.py:analyse"]), ("analyse", ["measure.py:analyse"])):
@@ -1570,6 +1592,8 @@ def analyse(before, after):
             rendered = self.command("render", "--model", snapshot["model"], "--cpu-fallback", "--size", "64x64")
             self.assertEqual(rendered["model_fingerprint"], snapshot["fingerprint"])
 
+
+class SavedAnalyses(SavedProject):
     def test_same_size_analysis_and_helper_edits_are_visible_on_the_next_call(self):
         built = self.command("build")
         entry = self.root / "probe.py"
@@ -1589,23 +1613,6 @@ def analyse(before, after):
             result = self.command("analyse", "probe.py:analyse", env=env)
             self.assertEqual(result["inputs"], {"model": built["fingerprint"]})
             self.assertEqual(result["result"], {"value": offset + size})
-
-    def start(self, *args, env=None):
-        process = subprocess.Popen(
-            [GOLF_LIVE_BUILT, "--project", str(self.root), *args],
-            env={**os.environ, "PYTHONPATH": str(DIST / "python"), **(env or {})},
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        def cleanup():
-            if process.poll() is None:
-                process.kill()
-            process.communicate()
-
-        self.addCleanup(cleanup)
-        return process
 
     def test_parallel_analysis_entries_with_the_same_name_have_independent_reports(self):
         built = self.command("build")
@@ -1897,6 +1904,8 @@ def analyse(before, after):
             self.assertNotEqual(process.returncode, 0)
             self.assertIn(message, err)
 
+
+class SavedPublications(SavedProject):
     def test_named_models_can_be_compared_without_rebuilding_either_input(self):
         self.set_height(2)
         short = self.command("build")

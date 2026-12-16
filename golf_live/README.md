@@ -24,15 +24,15 @@ user's choice. When given a model, the agent shows it in the renderer before rev
 | Codex on a remote workspace                      | A Site after user approval, or rendered images in chat     |
 | ChatGPT Chat                                     | Unsupported: it cannot run golf; use Codex or ChatGPT Work |
 
-| Path                         | What                                                                                                                         |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `crates/golf_live_protocol/` | Requests and replies as Rust types, the phases and their time limits, error kinds                                            |
-| `crates/golf_session/`       | Sessions, runs, metrics, validation reports, topology listings, STL and GLB files, the renderer                              |
-| `crates/golf_live/`          | The `golf-live` binary: the command line, the worker's supervision, the project folder                                       |
-| `crates/golf_guidance/`      | The plugin skills and references served by `docs`, and the page assets and `AGENTS.md` section                               |
-| `plugins/design-once/`       | Five plugin skills: `golf` routes tasks and `design-once` manages installation and channels                                  |
-| `worker/golf_live_worker/`   | The worker, in Python: runs scripts with `golf_py` and answers requests with its `Session`                                   |
-| `tests/`                     | The end-to-end tests (`:test-server` and `:test-saved-inputs`) and the scripts they run, including ones that fail on purpose |
+| Path                         | What                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| `crates/golf_live_protocol/` | Requests and replies as Rust types, the phases and their time limits, error kinds               |
+| `crates/golf_session/`       | Sessions, runs, metrics, validation reports, topology listings, STL and GLB files, the renderer |
+| `crates/golf_live/`          | The `golf-live` binary: the command line, the worker's supervision, the project folder          |
+| `crates/golf_guidance/`      | The plugin skills and references served by `docs`, and the page assets and `AGENTS.md` section  |
+| `plugins/design-once/`       | Five plugin skills: `golf` routes tasks and `design-once` manages installation and channels     |
+| `worker/golf_live_worker/`   | The worker, in Python: runs scripts with `golf_py` and answers requests with its `Session`      |
+| `tests/`                     | The CLI and saved-project tests and the scripts they run, including ones that fail on purpose   |
 
 ## Build a project
 
@@ -417,7 +417,10 @@ model with. `golf-live` and `dist` refuse `-m debug`.
 | `bargo lint api_documentation`        | `golf docs api` mentions each class, method and function of `golf_py.pyi` scripts use                 |
 | `worker:test-worker`                  | Model and report publication, and worker requests through pipes                                       |
 | `tests:test-server`                   | The command line, local hosting, publication and project pytest integration                           |
-| `tests:test-saved-inputs`             | Saved-model queries, build and analysis failures, and session recovery                                |
+| `tests:test-saved-comparisons`        | Published assembly comparisons and the comparison recipes in the skills                               |
+| `tests:test-saved-inputs`             | Saved CAD inputs, assembly queries and exports                                                        |
+| `tests:test-saved-analyses`           | Analysis reports, failures, limits and rendering                                                      |
+| `tests:test-saved-publications`       | Saved revisions, project moves, rebuilds and recovery                                                 |
 | `oss//bindings/parity:test-parity`    | The same session through `golf_py` and `golf_js` gives the same replies                               |
 
 ## Example workflows

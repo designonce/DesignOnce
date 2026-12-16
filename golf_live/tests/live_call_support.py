@@ -314,7 +314,7 @@ class LiveCallBase(unittest.TestCase):
     def setUpClass(cls):
         # The native source distribution needs an explicit SDK wheel for project initialization.
         scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        wheel = next(Path(os.environ["GOLF_WHEEL_PYPI"]).glob("*manylinux*.whl")).resolve()
+        wheel = Path(os.environ["GOLF_WHEEL_LINUX"]).resolve()
         uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
         cls.step_files = scratch / "assemblies"
         subprocess.run([os.environ["GOLF_COMPARE_INPUTS"], str(cls.step_files)], check=True)
