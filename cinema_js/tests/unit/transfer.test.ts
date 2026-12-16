@@ -1915,6 +1915,74 @@ test('standalone occurrence replay validates retirements before changing the vie
   }
 });
 
+test('a render request by occurrence draws every body of the placement it names, and no other', async () => {
+  const { applyRender } = await import('../../src/api/render-request.ts');
+  const bytes = new Uint8Array(
+    readFileSync(new URL('../data/occurrences/two-bodies-twice.golf', import.meta.url)),
+  );
+  const { viewer } = await transferViewer(false);
+  try {
+    const model = await viewer.load(bytes);
+    const instances = model.children.map(asInstance);
+    // Two cubes in each whole use, one in the third: an instance for each.
+    assert.equal(instances.length, 5);
+    const placements: Array<{ root: string; path: readonly string[] }> = [];
+    for (const { occurrenceRef } of instances) {
+      assert.ok(occurrenceRef);
+      if (!placements.some((p) => JSON.stringify(p) === JSON.stringify(occurrenceRef)))
+        placements.push(occurrenceRef);
+    }
+    assert.equal(placements.length, 3);
+    const [first, second, far] = placements;
+    const occurrences = { pair: first, pair_2: second, far };
+    // By its own names, `pair_2` is the second cube of the first use.
+    const byName = applyRender(viewer, model, { parts: ['pair_2'] });
+    assert.equal(byName.visible.length, 1);
+    assert.deepEqual(byName.visible[0].occurrenceRef, first);
+    byName.clear();
+    const scene = applyRender(viewer, model, { parts: ['pair_2', 'far'], occurrences });
+    assert.deepEqual(
+      scene.owners.map((owner) => [owner.part, owner.occurrence]),
+      [
+        ['pair_2', second],
+        ['pair_2', second],
+        ['far', far],
+      ],
+    );
+    const hidden = scene.visible.length;
+    scene.clear();
+    assert.equal(hidden, 3);
+    // Faint and highlights follow the placement too.
+    const faint = applyRender(viewer, model, {
+      faint: ['pair'],
+      hidden: ['far'],
+      occurrences,
+    });
+    assert.deepEqual(
+      faint.owners.map((owner) => owner.part),
+      ['pair', 'pair', 'pair_2', 'pair_2'],
+    );
+    for (const instance of instances) {
+      const opacity = (instance.style() as { opacity?: number }).opacity;
+      const isFirst = JSON.stringify(instance.occurrenceRef) === JSON.stringify(first);
+      assert.equal(opacity !== undefined && opacity < 1, isFirst, instance.name);
+    }
+    faint.clear();
+    // An occurrence the model does not have draws nothing.
+    const none = applyRender(viewer, model, {
+      occurrences: { pair: { root: first.root, path: ['missing'] } },
+    });
+    assert.equal(none.visible.length, 0);
+    none.clear();
+    assert.throws(
+      () => applyRender(viewer, model, { occurrences: { pair: { root: 1 } } as never }),
+      /occurrences/,
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
+
 test('two uses of one part show the cube each chose, after one choice changes and one empties', async () => {
   const fixture = (name: string) =>
     new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));

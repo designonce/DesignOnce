@@ -143,6 +143,10 @@ class Worker:
             from golf_live_worker.artifact import read_geometry_frame
 
             frame, fingerprint = read_geometry_frame(Path(params["model"]))
+            if params["render"].get("selection_fingerprint", fingerprint) != fingerprint:
+                return self.error(
+                    "bad_request", "The saved model changed after its selections were read. Run golf render again."
+                )
             session = self.golf._session_from_snapshot(frame, int(fingerprint[:8], 16))
             render = dict(params["render"], version=int(fingerprint[:8], 16))
             reply = session.handle(json.dumps({"method": "render", "params": render}), self.renderer, self.progress)

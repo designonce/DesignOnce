@@ -255,6 +255,28 @@ export async function run(page) {
   check(!capture.error, `the stage draws the render: ${capture.error}`);
   check(capture.activity === 0, 'the capture is for the render');
   check(capture.images.length === 2, `one image a view: ${capture.images.length}`);
+  // golf-live records each image's tile and the camera that drew it, for golf pick.
+  check(
+    capture.capture?.recipe === 1 && capture.capture?.samples === 4,
+    `the capture names its recipe: ${JSON.stringify(capture.capture)}`,
+  );
+  check(
+    capture.capture.tiles.length === 2 &&
+      capture.capture.tiles.every(
+        (tiles) =>
+          tiles.length === 1 &&
+          JSON.stringify(tiles[0].rect) === JSON.stringify([0, 0, 200, 150]) &&
+          tiles[0].camera.view.length === 16 &&
+          tiles[0].camera.projectionMatrix.length === 16 &&
+          tiles[0].camera.near < tiles[0].camera.far,
+      ),
+    `each image has one tile with its camera: ${JSON.stringify(capture.capture.tiles)}`,
+  );
+  check(
+    JSON.stringify(capture.capture.tiles[0][0].camera.view) !==
+      JSON.stringify(capture.capture.tiles[1][0].camera.view),
+    'the top and iso tiles have their own cameras',
+  );
   const pictures = await page.evaluate(async (images) => {
     const measure = async (image) => {
       const bitmap = await createImageBitmap(await (await fetch(image)).blob());

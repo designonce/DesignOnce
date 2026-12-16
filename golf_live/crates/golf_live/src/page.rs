@@ -742,7 +742,20 @@ fn post_file(root: &Path, path: &Path) -> io::Result<Value> {
     let mut hash = sha2::Sha256::new();
     let mut bytes = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
-    let mut source = fs::File::open(path)?;
+    // A post can also reach Site snapshots and Artifact uploads. Hash the shared bytes.
+    let mut file = fs::File::open(path)?;
+    let mut prefix = Vec::new();
+    Read::by_ref(&mut file).take(8).read_to_end(&mut prefix)?;
+    if prefix == crate::pick_png::SIGNATURE {
+        Read::by_ref(&mut file)
+            .take(crate::pick_png::MAX_FILE as u64 + 1)
+            .read_to_end(&mut prefix)?;
+        if prefix.len() > crate::pick_png::MAX_FILE {
+            return Err(io::Error::other("PNG exceeds the publication size limit"));
+        }
+        crate::pick_png::strip(&mut prefix)?;
+    }
+    let mut source = prefix.as_slice().chain(file);
     loop {
         let n = source.read(&mut buffer)?;
         if n == 0 {
@@ -1127,6 +1140,21 @@ mod tests {
 
     use super::*;
     use crate::server::Outcome;
+
+    #[test]
+    fn a_post_hashes_and_stores_only_the_shareable_image() {
+        let dir = project();
+        let path = dir.path().join("renamed.bin");
+        let (public, private) = crate::pick_png::fixture();
+        fs::write(&path, &private).expect("render");
+        let posted = post_file(dir.path(), &path).expect("post");
+        let digest = format!("{:x}", sha2::Sha256::digest(&public));
+        assert_eq!(posted["file"]["sha256"], digest);
+        assert_eq!(posted["file"]["bytes"], public.len());
+        let stored = Project::new(dir.path()).out().join("files").join(digest);
+        assert_eq!(fs::read(stored).expect("posted copy"), public);
+        assert_eq!(fs::read(path).expect("render"), private);
+    }
 
     // Send payload tests use a prepared page; session ownership is tested separately.
     fn send(root: &Path) -> io::Result<Option<Value>> {

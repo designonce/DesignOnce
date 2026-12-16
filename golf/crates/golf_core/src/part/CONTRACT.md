@@ -115,8 +115,15 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   `OperationError::UnknownProductMember`. `Operation::choose_product(owners)` chooses owners by key,
   including owners the operation made, which have identities only from the commit: the commit makes
   them the product, in place of any a batch set, and fails with `OperationError::Access` where the
-  part no longer has one. Forks keep the choice, and `tracking_snapshot` and `restore_tracking`
-  carry it.
+  part no longer has one. Forks keep the choice, and `tracking_snapshot` and `restore_saved` carry
+  it.
+- `restore_saved(snapshot)` gives, from a part with the saved version's records at the same keys,
+  that version itself: its key, identities, forks and product, read-only, with no fork made. A first
+  version is one whose key is version 1 of its history. It refuses identities that do not name
+  exactly the part's records with `ContextError::Inconsistent`. `fork_loaded` gives an editable copy
+  that saved handles and identities still name. `vacant_slots` and `with_slots` keep every tracked
+  table's keys and empty slots, so a rebuilt part can take the keys its records had.
+- `PartKey` and `PartStreamKey` read back from the text their `Display` writes.
 - `tracking_table(kinds)` keeps a version's identities of `kinds` and its forks, without its
   records. Its `resolve` gives what `Part::resolve` gave at that version, after any later edit of
   the part; an identity given out later, or of a kind it does not keep, is

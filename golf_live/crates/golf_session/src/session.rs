@@ -8,6 +8,7 @@ use std::sync::Arc;
 use golf::facets::FacetBody;
 use golf::modelling_api as api;
 use golf::modelling_api::EntityId;
+use golf::modelling_api::EntityKind;
 use golf::transfer;
 use golf_live_protocol as protocol;
 use golf_live_protocol::ErrorKind;
@@ -32,6 +33,8 @@ use crate::mesh_files;
 use crate::report;
 use crate::run::Run;
 use crate::run::Shown;
+use crate::selection::ArtifactContext;
+use crate::selection::SelectionError;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod images;
@@ -135,7 +138,9 @@ fn feature_error_kind(error: &FeatureLookupError) -> ErrorKind {
             ErrorKind::NotFound
         }
         FeatureLookupError::NoVersion => ErrorKind::NoVersion,
-        FeatureLookupError::Mesh(_) | FeatureLookupError::Model(_) => ErrorKind::Golf,
+        FeatureLookupError::Mesh(_)
+        | FeatureLookupError::Model(_)
+        | FeatureLookupError::NotInDefinition { .. } => ErrorKind::Golf,
         _ => ErrorKind::BadRequest,
     }
 }
@@ -170,9 +175,11 @@ pub fn export_threads(
 /// The parts of the committed run, in order, and what is asked about them.
 #[derive(Clone, Debug, Default)]
 pub struct Session {
-    parts: Run,
+    pub(crate) parts: Run,
     feature_version: Option<u32>,
     feature_cache: BTreeMap<String, FeatureAnalysis>,
+    /// The saved model the parts were read from, which selections name.
+    pub(crate) artifact: Option<ArtifactContext>,
 }
 
 /// The decimals a colour is given with: four give back an `f32` as it was written.
@@ -474,6 +481,7 @@ impl Session {
         self.parts = std::mem::take(run);
         self.feature_version = None;
         self.feature_cache.clear();
+        self.artifact = None;
         Ok(())
     }
 
@@ -498,7 +506,7 @@ impl Session {
     /// The reply to a request that needs no renderer; `describe` names none.
     fn answer(&mut self, method: SessionMethod, events: &mut dyn Events) -> Reply {
         match method {
-            SessionMethod::Inspect(p) => self.inspect(&p.part, p.ids.as_deref(), p.summary),
+            SessionMethod::Inspect(p) => self.inspect_request(&p),
             SessionMethod::Features(p) => match self.features(&p.part, p.version) {
                 Ok(analysis) => Reply::ok(json!(analysis), Vec::new()),
                 Err(e) => Reply::error(ErrorReply::new(feature_error_kind(&e), e.to_string())),
@@ -560,7 +568,31 @@ impl Session {
             .iter()
             .find(|s| s.name == part)
             .ok_or_else(|| FeatureLookupError::UnknownPart(part.into()))?;
-        let analysis = FeatureAnalysis::build(shown.world_part()?.as_ref(), part, version)?;
+        let mut analysis = FeatureAnalysis::build(shown.world_part()?.as_ref(), part, version)?;
+        if let Some(source) = &shown.source {
+            // The moved or chosen-bodies part keeps the definition's record keys.
+            let stable = |faces: &[String]| {
+                faces
+                    .iter()
+                    .map(|face| {
+                        face.parse::<EntityId>()
+                            .ok()
+                            .and_then(|id| source.definition.entity_handle(id))
+                            .map(|handle| crate::listing::stable_id(handle).to_string())
+                            .ok_or_else(|| FeatureLookupError::NotInDefinition {
+                                part: part.into(),
+                                face: face.clone(),
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            for hole in &mut analysis.holes {
+                hole.stable_faces = stable(&hole.faces)?;
+            }
+            for wall in &mut analysis.thin_walls {
+                wall.stable_faces = stable(&wall.faces)?;
+            }
+        }
         self.feature_cache.insert(part.into(), analysis.clone());
         Ok(analysis)
     }
@@ -583,6 +615,44 @@ impl Session {
             .resolve(id)
     }
 
+    /// `inspect` of the part with the ids and selections asked for. Each selection must be of the
+    /// part asked about.
+    fn inspect_request(&self, p: &protocol::Inspect) -> Reply {
+        if p.selections.is_empty() {
+            return self.inspect(&p.part, p.ids.as_deref(), p.summary);
+        }
+        let resolved = p
+            .selections
+            .iter()
+            .map(|selection| {
+                let resolved = self.resolve_selection(selection)?;
+                match resolved.part == p.part {
+                    true => Ok(resolved.entity.to_string()),
+                    false => Err(SelectionError::OtherPart {
+                        selected: resolved.part,
+                        asked: p.part.clone(),
+                    }),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>();
+        match resolved {
+            Ok(records) => {
+                let ids = p
+                    .ids
+                    .iter()
+                    .flatten()
+                    .cloned()
+                    .chain(records)
+                    .collect::<Vec<_>>();
+                self.inspect(&p.part, Some(&ids), p.summary)
+            }
+            Err(error) => Reply::error(error.reply()),
+        }
+    }
+
+    /// The part's entities, or those `ids` names by stable id or record, or counts by kind. For a
+    /// part of a saved model, entities are named by their saved definition's stable ids, and each
+    /// entity asked for by id has its selection.
     pub fn inspect(&self, name: &str, ids: Option<&[String]>, summary: bool) -> Reply {
         if self.parts.diffs.iter().any(|d| d.name == name) {
             if ids.is_some() {
@@ -603,15 +673,51 @@ impl Session {
             Ok(s) => s,
             Err(reply) => return reply,
         };
+        let only = match ids
+            .map(|ids| {
+                ids.iter()
+                    .map(|text| shown.entity(text))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+        {
+            Ok(only) => only,
+            Err(error) => return Reply::error(error.reply()),
+        };
         let value = match summary {
             true => Ok(listing::summary(&shown.part)),
-            false => listing::listing(&shown.part, shown.location, ids),
+            false => listing::listing(&shown.part, shown.location, shown.names(), only.as_deref()),
         };
-        match value {
-            Ok(v) => Reply::ok(json!({ "part": name, "entities": v }), Vec::new()),
-            Err(e @ ListingError::Missing(_)) => not_found(e.to_string()),
-            Err(e) => bad_request(e.to_string()),
+        let mut value = match value {
+            Ok(v) => json!({ "part": name, "entities": v }),
+            Err(e @ (ListingError::Missing(_) | ListingError::NoThread(_))) => {
+                return not_found(e.to_string());
+            }
+            Err(e) => return bad_request(e.to_string()),
+        };
+        if let Some(source) = &shown.source {
+            value["definition"] = json!(source.definition.part().key().to_string());
         }
+        if summary || self.artifact.is_none() || shown.source.is_none() {
+            return Reply::ok(value, Vec::new());
+        }
+        // Each entity asked for by id with the selection that finds it again.
+        for (kind, list) in value["entities"].as_object_mut().into_iter().flatten() {
+            if ids.is_none() || kind == "bodies" {
+                continue;
+            }
+            for entity in list.as_array_mut().into_iter().flatten() {
+                let record = entity
+                    .get("debug_record")
+                    .or_else(|| entity.get("id"))
+                    .and_then(Value::as_str)
+                    .and_then(|text| text.parse::<EntityId>().ok());
+                if let Some(selection) = record.and_then(|id| self.selection_for(name, id).ok()) {
+                    entity["selection"] = json!(selection);
+                }
+            }
+        }
+        Reply::ok(value, Vec::new())
     }
 
     pub fn validate(&self, name: &str, chord: Option<f64>, events: &mut dyn Events) -> Reply {
@@ -670,32 +776,26 @@ impl Session {
         if params.parts.is_some() {
             return bad_request("give `parts` or `between`, not both");
         }
-        if a.part == b.part && (a.faces.is_none() || b.faces.is_none()) {
+        let chosen = match (self.side(a), self.side(b)) {
+            (Ok(a), Ok(b)) => [a, b],
+            (Err(reply), _) | (_, Err(reply)) => return reply,
+        };
+        let [(a_part, a_faces), (b_part, b_faces)] = &chosen;
+        if a_part.name == b_part.name && (a_faces.is_none() || b_faces.is_none()) {
             return bad_request(format!(
                 "both sides are the part {:?}; give two parts, or faces of it on each side",
-                a.part
+                a_part.name
             ));
         }
         events.progress(Phase::Mesh);
-        let side = |selection: &protocol::Selection| -> Result<api::MeshedFaces, Reply> {
-            let shown = self.part(&selection.part)?;
-            let ids = selection
-                .faces
-                .as_ref()
-                .map(|f| {
-                    f.iter()
-                        .map(|t| t.parse::<EntityId>())
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()
-                .map_err(|e| bad_request(e.to_string()))?;
+        let meshed = |(shown, faces): &(&Shown, Option<Vec<EntityId>>)| {
             let mesh = shown
                 .mesh()
                 .map_err(|e| Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())))?;
             shown
                 .world_part()
                 .and_then(|part| {
-                    let only = ids
+                    let only = faces
                         .as_ref()
                         .map(|ids| {
                             ids.iter()
@@ -710,18 +810,78 @@ impl Session {
                     _ => Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())),
                 })
         };
-        let sides = match (side(a), side(b)) {
+        let sides = match (meshed(&chosen[0]), meshed(&chosen[1])) {
             (Ok(a), Ok(b)) => [a, b],
             (Err(reply), _) | (_, Err(reply)) => return reply,
         };
         events.progress(Phase::Measure);
         match api::contacts(&sides[0], &sides[1], params.within) {
             Ok(c) => Reply::ok(
-                contacts::pair([a.part.as_str(), b.part.as_str()], &c, None),
+                contacts::pair(
+                    [a_part.name.as_str(), b_part.name.as_str()],
+                    [a_part.names(), b_part.names()],
+                    &c,
+                    None,
+                ),
                 Vec::new(),
             ),
             Err(e) => Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())),
         }
+    }
+
+    /// The drawn part a contacts side names and the faces it measures from, all of them where
+    /// `None`. Selections must all be of one drawn part, and of `part` where it is given.
+    fn side(
+        &self,
+        selection: &protocol::Selection,
+    ) -> Result<(&Shown, Option<Vec<EntityId>>), Reply> {
+        let resolved = selection
+            .selections
+            .iter()
+            .map(|s| self.resolve_selection(s))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| Reply::error(error.reply()))?;
+        let name = match (&selection.part, resolved.first()) {
+            (Some(part), _) => part.clone(),
+            (None, Some(first)) => first.part.clone(),
+            (None, None) => return Err(bad_request("give each side a part or selections")),
+        };
+        if let Some(other) = resolved.iter().find(|r| r.part != name) {
+            return Err(Reply::error(
+                SelectionError::OtherPart {
+                    selected: other.part.clone(),
+                    asked: name,
+                }
+                .reply(),
+            ));
+        }
+        let shown = self.part(&name)?;
+        let named = selection
+            .faces
+            .iter()
+            .flatten()
+            .map(|text| shown.entity(text))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| Reply::error(error.reply()))?;
+        let faces: Option<Vec<EntityId>> = match (selection.faces.is_some(), resolved.is_empty()) {
+            (false, true) => None,
+            _ => Some(
+                named
+                    .into_iter()
+                    .chain(resolved.into_iter().map(|r| r.entity))
+                    .collect(),
+            ),
+        };
+        if let Some(edge) = faces
+            .iter()
+            .flatten()
+            .find(|id| id.kind != EntityKind::Face)
+        {
+            return Err(bad_request(format!(
+                "contacts measures between faces; {edge} is not one"
+            )));
+        }
+        Ok((shown, faces))
     }
 
     pub fn export(&self, params: &Export, events: &mut dyn Events) -> Reply {

@@ -9,12 +9,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 mod cpu;
 pub mod look;
+pub mod pick;
 pub mod section;
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 pub use cpu::Cpu;
+pub use cpu::edge_depth_bias;
 pub use glam::DVec3;
 pub use section::SectionPlane;
 use serde::Serialize;
@@ -247,6 +249,9 @@ pub struct Edge {
     /// Such as golf's `Edge(3v1)`.
     pub name: String,
     pub points: Vec<DVec3>,
+    /// Whether the line is drawn for something the model records and does not model, such as the
+    /// end of a thread, rather than for an edge of its topology. Picks leave it out.
+    pub cosmetic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,6 +459,9 @@ impl OrthoCamera {
 pub struct Image {
     pub png: Vec<u8>,
     pub view: View,
+    /// The camera the image was drawn with, where the renderer says: a pick replays it to find
+    /// what a pixel shows.
+    pub camera: Option<pick::PickCamera>,
 }
 
 /// One class around whichever backend draws.

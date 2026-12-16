@@ -161,6 +161,22 @@ impl PartStream {
         })
     }
 
+    /// The stream of the saved version `key`, committed, whose first version is version 1 of the
+    /// same history. It is only read: the part that holds it is frozen.
+    pub fn saved(key: PartKey) -> Self {
+        let validity = Arc::new(EditValidity::new(Status::Committed));
+        Self {
+            versions: Arc::new(Versions {
+                initial: PartContext {
+                    key: PartKey::new(key.stream(), 1),
+                    validity: validity.clone(),
+                },
+                last: AtomicU64::new(key.version()),
+            }),
+            context: PartContext { key, validity },
+        }
+    }
+
     pub fn initial_context(&self) -> PartContext {
         self.versions.initial.clone()
     }

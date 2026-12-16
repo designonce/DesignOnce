@@ -256,6 +256,24 @@ impl fmt::Display for PartStreamKey {
     }
 }
 
+/// Reads the text [`PartStreamKey`]'s `Display` writes.
+impl std::str::FromStr for PartStreamKey {
+    type Err = BuildError;
+
+    fn from_str(text: &str) -> Result<Self, BuildError> {
+        let (build, part) = text.split_once('.').ok_or(BuildError::Text)?;
+        Ok(Self::new(build.parse()?, hex_field(part)?))
+    }
+}
+
+/// A fixed-width field of 16 lowercase hex digits.
+fn hex_field(text: &str) -> Result<u64, BuildError> {
+    if text.len() != 16 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(BuildError::Text);
+    }
+    u64::from_str_radix(text, 16).map_err(|_| BuildError::Text)
+}
+
 /// One version of a part: its history and its number there, from 1. No two versions made in
 /// different processes have the same key, unless both processes were given the same build.
 #[derive(
@@ -297,6 +315,16 @@ impl PartKey {
 impl fmt::Display for PartKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{:016x}", self.stream, self.version)
+    }
+}
+
+/// Reads the text [`PartKey`]'s `Display` writes.
+impl std::str::FromStr for PartKey {
+    type Err = BuildError;
+
+    fn from_str(text: &str) -> Result<Self, BuildError> {
+        let (stream, version) = text.rsplit_once('.').ok_or(BuildError::Text)?;
+        Ok(Self::new(stream.parse()?, hex_field(version)?))
     }
 }
 
@@ -352,6 +380,25 @@ mod tests {
                 ".1000000000000000",
                 ".ffffffffffffffff"
             )
+        );
+    }
+
+    #[test]
+    fn a_key_and_its_history_read_back_from_their_text() {
+        let stream = PartStreamKey::new(
+            BuildId {
+                epoch: 0x1234,
+                attempt: 5,
+            },
+            9,
+        );
+        let key = PartKey::new(stream, 3);
+        assert_eq!(key.to_string().parse(), Ok(key));
+        assert_eq!(stream.to_string().parse(), Ok(stream));
+        assert_eq!(stream.to_string().parse::<PartKey>(), Err(BuildError::Text));
+        assert_eq!(
+            key.to_string().parse::<PartStreamKey>(),
+            Err(BuildError::Text)
         );
     }
 

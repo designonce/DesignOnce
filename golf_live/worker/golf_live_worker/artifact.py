@@ -360,7 +360,10 @@ def _origins(roots, inputs):
 
 
 class _ModelReader(pickle.Unpickler):
-    def __init__(self, serialized, geometry, file_modules=None, load_file_module=None):
+    """Reads a saved model's value. `read_only` gives the saved part versions and placements that
+    refuse changes, as an analysis reads its inputs; otherwise each load gets editable forks."""
+
+    def __init__(self, serialized, geometry, file_modules=None, load_file_module=None, *, read_only=False):
         stream = io.BytesIO(serialized)
         header = pickle.load(stream)
         if type(header) is not tuple or len(header) != 2:
@@ -368,7 +371,7 @@ class _ModelReader(pickle.Unpickler):
         positions, bindings = header
         if type(bindings) is not dict or any(type(key) is not str for key in bindings):
             raise pickle.UnpicklingError("invalid Golf handle bindings")
-        parts, assemblies, self.display = geometry.restore()
+        parts, assemblies, self.display = geometry.restore(read_only)
         # Parts only assemblies reach are stored after those the pickle numbered.
         if (
             type(positions) is not list
@@ -384,7 +387,7 @@ class _ModelReader(pickle.Unpickler):
         self.geometry["placement"] = [
             target.placements[state[0]]
             if isinstance(target, golf_py.Assembly) and len(state) == 1
-            else golf_py._restore_placement(target, *state)
+            else _detached_placement(target, state, read_only)
             for target, *state in rows
         ]
         super().__init__(stream)
@@ -404,6 +407,13 @@ class _ModelReader(pickle.Unpickler):
             return self.geometry[kind][index]
         except IndexError as error:
             raise pickle.UnpicklingError(f"invalid Golf geometry reference {reference!r}") from error
+
+
+def _detached_placement(target, state, read_only):
+    placement = golf_py._restore_placement(target, *state)
+    if read_only:
+        golf_py._read_only_placement(placement)
+    return placement
 
 
 class _RowReader(pickle.Unpickler):
@@ -704,10 +714,14 @@ class ModelArtifact:
             file_module_name(source): source for source in manifest["provenance"].get("file_modules", [])
         }
 
-    def load(self):
-        return self.load_with_display()[0]
+    def load(self, *, read_only=False):
+        return self.load_with_display(read_only=read_only)[0]
 
-    def load_with_display(self):
-        """Restore the value and its exact catalog root together, preserving object identity."""
-        reader = _ModelReader(self.metadata, self.geometry, self.file_modules, self.load_file_module)
+    def load_with_display(self, *, read_only=False):
+        """Restore the value and its exact catalog root together, preserving object identity.
+        `read_only` gives the saved part versions, whose ids match the saved model's, and
+        assemblies and placements that refuse changes; otherwise each load is an editable fork."""
+        reader = _ModelReader(
+            self.metadata, self.geometry, self.file_modules, self.load_file_module, read_only=read_only
+        )
         return reader.load(), reader.display

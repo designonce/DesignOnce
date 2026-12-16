@@ -114,7 +114,17 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   changes. In Python, resolve historical handles on the current part to find corresponding geometry.
 
 - `golf render --part <name> --view iso` writes PNGs. Use `--out <directory>` to choose their
-  destination.
+  destination. Each PNG carries the fitted cameras, visibility and model fingerprint in a private
+  chunk. Use `--no-pick-metadata` to omit it. Site and Artifact strip it from published page images.
+
+- `golf pick build/renders/bracket/view_1_iso.png --at 642,318` reads native pixels from the top
+  left and writes a separate preview. The command works offline and never rebuilds. A historical
+  result names the matching snapshot. Reuse a hit's JSON selection with `inspect --id`,
+  `render --highlight` or `contacts --between`. See the
+  [pick examples](plugins/design-once/skills/golf-cad/reference/live-commands.md#pick-from-a-render).
+
+- Analysis inputs keep the saved revision. Use `part.fork()` for temporary edits and resolve saved
+  handles on the fork. Builder inputs remain editable.
 
 - `golf export transfer --out build/exports/model.golf-transfer` creates a viewer file on request.
   Viewing or publishing a model also generates its transfer from the saved geometry.
@@ -581,6 +591,10 @@ unreachable because of DNS, a connection failure, or an explicit block. Stop on 
 missing version, incompatible wheel, bad hash, or invalid metadata.
 
 ### npm packages
+
+For local use, Golf downloads both exact package archives from `registry.npmjs.org` over HTTPS. It
+checks the runtime hashes before installing a cache entry. A verified cache works offline. Published
+page imports still use jsDelivr.
 
 Full and beta wheels carry the npm version and SHA-256 hashes in `live/runtime.json`. The release
 build hashes the optimized files before removing them from the wheel. Branch wheels keep those files

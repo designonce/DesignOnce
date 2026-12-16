@@ -50,6 +50,8 @@ pub enum FeatureLookupError {
     NoSuchOrdinal(String),
     #[error("no loaded version; provide a version or run features first")]
     NoVersion,
+    #[error("face {face} of {part:?} is not in the part's saved definition")]
+    NotInDefinition { part: String, face: String },
     #[error(transparent)]
     Mesh(#[from] VisibilityError),
     #[error(transparent)]
@@ -107,6 +109,7 @@ impl FeatureAnalysis {
             .map(|(index, hole)| HoleInfo {
                 id: format!("Hole({}v{version})", index + 1),
                 faces: hole.faces.iter().map(ToString::to_string).collect(),
+                stable_faces: Vec::new(),
                 entry: hole.axis.origin().to_array(),
                 axis: AxisInfo {
                     origin: hole.axis.origin().to_array(),
@@ -135,6 +138,7 @@ impl FeatureAnalysis {
             .map(|(index, wall)| WallInfo {
                 id: format!("Wall({}v{version})", index + 1),
                 faces: wall.faces.map(face_id),
+                stable_faces: Vec::new(),
                 thickness_mm: wall.thickness,
                 nearest_points: wall.points.map(|point| point.to_array()),
             })

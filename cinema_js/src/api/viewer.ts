@@ -110,6 +110,8 @@ import {
 import type { ModelOwnerToken } from './model-owner.ts';
 import { type Navigation, PageNavigation, reducedMotion } from './navigation.ts';
 import type {
+  CapturedCamera,
+  CapturedFrame,
   CubeActions,
   CurveStyle,
   EdgeGroup,
@@ -2106,10 +2108,45 @@ export class Viewer implements ModelHost, SectionHost {
     ) {
       throw invalid('capture.columns', 'needs a whole number above 0');
     }
-    return this.captureWith(options, format);
+    return this.captureWith(options, format, false).then(({ image }) => image);
   }
 
-  private async captureWith(options: CaptureOptions, format: 'png' | 'webp'): Promise<Blob> {
+  /**
+   * A PNG of the view as `capture` makes it, with the place and camera of each of its tiles: one
+   * tile for a single view, one for each of `views` laid out in the grid. A pick replays a tile's
+   * camera to find what a pixel shows. Each camera is the one the tile was drawn with, after its
+   * depth range was fitted.
+   */
+  captureTiles(
+    options: Omit<CaptureOptions, 'format' | 'quality'> = {},
+  ): Promise<{ image: Blob; tiles: CaptureTile[] }> {
+    this.check();
+    if (
+      options.views !== undefined &&
+      (!Array.isArray(options.views) || options.views.length === 0 || options.views.length > 64)
+    ) {
+      throw invalid('capture.views', 'needs 1 to 64 cameras or view names');
+    }
+    if (
+      options.columns !== undefined &&
+      !(Number.isInteger(options.columns) && options.columns >= 1)
+    ) {
+      throw invalid('capture.columns', 'needs a whole number above 0');
+    }
+    if (!this.port.captureFrame) {
+      return Promise.reject(new Error('this viewer cannot say where its captures look'));
+    }
+    return this.captureWith(options, 'png', true).then(({ image, tiles }) => ({
+      image,
+      tiles: tiles ?? [],
+    }));
+  }
+
+  private async captureWith(
+    options: CaptureOptions,
+    format: 'png' | 'webp',
+    detailed: boolean,
+  ): Promise<{ image: Blob; tiles: CaptureTile[] | null }> {
     // Styles for this picture only: afterwards each target the picture styled gets its styles back,
     // unless other code changed them while the picture was drawn.
     const before = options.style ? this.styles.snapshot() : null;
@@ -2129,20 +2166,43 @@ export class Viewer implements ModelHost, SectionHost {
       };
       const rect = this.port.rect();
       const aspect = (options.width ?? rect.width) / Math.max(1, options.height ?? rect.height);
+      const frame = this.port.captureFrame?.bind(this.port);
       if (!options.views && format === 'png') {
-        return await this.port.capture({
-          ...base,
-          camera: options.camera && this.captureCamera(options.camera, aspect),
-        });
+        const camera = options.camera && this.captureCamera(options.camera, aspect);
+        if (!detailed || !frame)
+          return { image: await this.port.capture({ ...base, camera }), tiles: null };
+        const shot = await frame({ ...base, camera });
+        return {
+          image: shot.png,
+          tiles: [{ rect: [0, 0, shot.width, shot.height], camera: shot.camera }],
+        };
       }
       const cameras = (options.views ?? [options.camera ?? this.camera]).map((view) =>
         typeof view === 'string' ? this.viewCamera(view, aspect) : this.captureCamera(view, aspect),
       );
       const shots: Blob[] = [];
+      const drawn: CapturedFrame[] = [];
       for (const camera of cameras) {
-        shots.push(await this.port.capture({ ...base, camera }));
+        if (detailed && frame) {
+          const shot = await frame({ ...base, camera });
+          drawn.push(shot);
+          shots.push(shot.png);
+        } else shots.push(await this.port.capture({ ...base, camera }));
       }
-      return await contactSheet(shots, options.columns, format, options.quality);
+      const image = await contactSheet(shots, options.columns, format, options.quality);
+      if (!detailed) return { image, tiles: null };
+      const across = sheetColumns(drawn.length, options.columns);
+      const tiles = drawn.map((shot, i): CaptureTile => {
+        // The sheet lays each picture out at the first picture's size.
+        const { width, height } = drawn[0];
+        if (shot.width !== width || shot.height !== height)
+          throw new Error('the capture drew pictures of different sizes');
+        return {
+          rect: [(i % across) * width, Math.floor(i / across) * height, width, height],
+          camera: shot.camera,
+        };
+      });
+      return { image, tiles };
     } finally {
       if (before) {
         if (after) this.styles.revert(before, after);
@@ -4395,6 +4455,13 @@ Object.defineProperty(Viewer.prototype, 'shown', {
   },
 });
 
+/** Where one view lies in a picture `viewer.captureTiles` made, and the camera that drew it. */
+export type CaptureTile = {
+  /** `[x, y, width, height]` in the picture's pixels, from its top left. */
+  rect: [number, number, number, number];
+  camera: CapturedCamera;
+};
+
 /** What `viewer.capture` takes. */
 export type CaptureOptions = {
   /** The view; the viewer's own camera by default. */
@@ -4423,6 +4490,11 @@ export type CaptureOptions = {
   }>;
 };
 
+/** The columns of a grid of `count` pictures: `columns`, else about the square root of `count`. */
+function sheetColumns(count: number, columns: number | undefined): number {
+  return Math.min(count, columns ?? Math.ceil(Math.sqrt(count)));
+}
+
 /** Lays pictures of one size out in a grid, left to right, then down, as one image. */
 async function contactSheet(
   shots: Blob[],
@@ -4431,7 +4503,7 @@ async function contactSheet(
   quality: number | undefined,
 ): Promise<Blob> {
   const images = await Promise.all(shots.map((s) => createImageBitmap(s)));
-  const across = Math.min(images.length, columns ?? Math.ceil(Math.sqrt(images.length)));
+  const across = sheetColumns(images.length, columns);
   const down = Math.ceil(images.length / across);
   const { width, height } = images[0];
   const canvas = new OffscreenCanvas(width * across, height * down);

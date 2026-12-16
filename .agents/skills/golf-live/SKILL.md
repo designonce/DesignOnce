@@ -45,6 +45,9 @@ cd ~/.cache/golf-try/stand
 - Use `golf init model.step` for a supplied STEP file. Use `--directory` to select a destination.
 - Read the CLI JSON on stdout. Diagnostics go to stderr. `golf context` lists built models and reports.
 - Build outputs go under `build/`. Edit Python under `src/` and the homepage under `pages/`.
+- Run `golf pick <original.png> --at X,Y` after closing the browser. Use native pixels from the
+  top left. Check the preview and pass the complete hit selection to `inspect --id` or
+  `render --highlight`. Check an exact snapshot and a stale image after rebuilding.
 - Inspect, render, export and analyse open a saved build. Use `--model <directory>` for a variant.
 - Use `golf live open` for the stage, the only live page.
 - Edit plugin guidance under `golf_live/plugins/design-once/skills/` and page components under

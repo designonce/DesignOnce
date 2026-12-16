@@ -37,8 +37,11 @@
   `RecordError::FaceNoteOutsideShells`.
 - A part's sketches and chains are not in a transfer file, which shows bodies. A saved pickle keeps
   them in its private snapshot (`PartGeometrySnapshot::profiles`), each with its key, plane and
-  curves; `to_part_with_slots` restores them with the keys and identities they were saved with, and
-  `IdMap::profiles` maps each saved key to its restored one.
+  curves. `PartGeometrySnapshot::restore` gives the version captured itself, read-only: the same
+  key, every vertex, edge, face, body, sheet, wireframe, mark, profile, thread and note at the key
+  it had, the same empty slots, identities and forks. `Part::to_part_with_keys` rebuilds a part with
+  every record at the key its id names, and refuses one that does not get it with
+  `RecordError::TopologyKey`. `IdMap::profiles` maps each saved key to its restored one.
 - `Model::read_assembly` and `Part::to_part` rebuild parts with the same geometry, topology,
   tolerances, colours, marks and threads, check them with `Part::validate` (and
   `Part::validate_marks` where they have marks), and give an `IdMap` from each file id to all

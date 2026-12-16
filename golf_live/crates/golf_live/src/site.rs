@@ -645,7 +645,9 @@ impl<'a> Install<'a> {
                 {
                     return Err(conflict(path));
                 }
-                self.owned(&root.join(name), fs::read(path)?)?;
+                let mut bytes = fs::read(path)?;
+                crate::pick_png::strip(&mut bytes)?;
+                self.owned(&root.join(name), bytes)?;
                 written.push(name.clone());
             }
         }
@@ -1286,6 +1288,32 @@ mod tests {
             url: None,
             other: serde_json::Map::new(),
         }
+    }
+
+    #[test]
+    fn published_png_omits_pick_metadata_without_touching_the_source() {
+        let temp = tempfile::tempdir().expect("project");
+        let pages = temp.path().join("pages");
+        let checkout = temp.path().join("site");
+        let assets = temp.path().join("assets");
+        crate::runtime::test_assets(&assets);
+        fs::create_dir(&pages).expect("pages");
+        fs::create_dir(&checkout).expect("site");
+        let (png, private) = crate::pick_png::fixture();
+        fs::write(pages.join("index.html"), "home").expect("index");
+        fs::write(pages.join("view.png"), &private).expect("view");
+        let mut install = Install::new(&checkout).expect("installer");
+        install
+            .viewer_with_runtime(
+                Path::new(""),
+                &assets,
+                &pages,
+                &crate::runtime::Runtime::Bundled,
+            )
+            .expect("viewer");
+        install.apply().expect("publish");
+        assert_eq!(fs::read(checkout.join("view.png")).expect("public"), png);
+        assert_eq!(fs::read(pages.join("view.png")).expect("source"), private);
     }
 
     #[test]

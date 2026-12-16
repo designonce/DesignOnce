@@ -50,6 +50,7 @@ ena 0.14.4 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/ena/0
 encase 0.12.1 | MIT-0 | https://crates.io/crates/encase/0.12.1
 fastrand 2.5.0 | Apache-2.0 OR MIT (used under MIT) | https://crates.io/crates/fastrand/2.5.0
 fdeflate 0.3.7 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/fdeflate/0.3.7
+filetime 0.2.29 | MIT/Apache-2.0 (used under MIT) | https://crates.io/crates/filetime/0.2.29
 flate2 1.1.10 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/flate2/1.1.10
 foldhash 0.2.0 | Zlib | https://crates.io/crates/foldhash/0.2.0
 form_urlencoded 1.2.3 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/form_urlencoded/1.2.3
@@ -133,6 +134,7 @@ static_assertions 1.1.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io
 strsim 0.11.1 | MIT | https://crates.io/crates/strsim/0.11.1
 subtle 2.6.1 | BSD-3-Clause | https://crates.io/crates/subtle/2.6.1
 sysinfo 0.40.4 | MIT | https://crates.io/crates/sysinfo/0.40.4
+tar 0.4.47 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/tar/0.4.47
 tempfile 3.27.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/tempfile/3.27.0
 thiserror 2.0.21 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/thiserror/2.0.21
 tinystr 0.8.4 | Unicode-3.0 | https://crates.io/crates/tinystr/0.8.4
@@ -1152,7 +1154,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ---- 14 ----
-Included in: cfg-if 1.0.5 (LICENSE-MIT), js-sys 0.3.106 (LICENSE-MIT), wasm-bindgen 0.2.129 (LICENSE-MIT), wasm-bindgen-shared 0.2.129 (LICENSE-MIT)
+Included in: cfg-if 1.0.5 (LICENSE-MIT), filetime 0.2.29 (LICENSE-MIT), js-sys 0.3.106 (LICENSE-MIT), wasm-bindgen 0.2.129 (LICENSE-MIT), wasm-bindgen-shared 0.2.129 (LICENSE-MIT)
 
 Copyright (c) 2014 Alex Crichton
 
@@ -3548,6 +3550,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---- 70 ----
+Included in: tar 0.4.47 (LICENSE-MIT)
+
+Copyright (c) The tar-rs Project Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---- 71 ----
 Included in: tempfile 3.27.0 (LICENSE-MIT)
 
 Copyright (c) 2015 Steven Allen
@@ -3576,7 +3607,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 71 ----
+---- 72 ----
 Included in: typenum 1.20.1 (LICENSE-MIT)
 
 The MIT License (MIT)
@@ -3601,7 +3632,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 72 ----
+---- 73 ----
 Included in: typewit 1.15.2 (LICENSE-ZLIB.md)
 
 Copyright (c) 2023 Matias Rodriguez.
@@ -3622,7 +3653,7 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 
----- 73 ----
+---- 74 ----
 Included in: unicode-ident 1.0.12 (LICENSE-UNICODE)
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
@@ -3672,7 +3703,7 @@ shall not be used in advertising or otherwise to promote the sale,
 use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 
----- 74 ----
+---- 75 ----
 Included in: utf8_iter 1.0.4 (LICENSE-MIT)
 
 Copyright Mozilla Foundation
@@ -3701,7 +3732,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 75 ----
+---- 76 ----
 Included in: utf8parse 0.2.2 (LICENSE-MIT)
 
 Copyright (c) 2016 Joe Wilm
@@ -3730,7 +3761,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 76 ----
+---- 77 ----
 Included in: wide 1.7.1 (LICENSE-MIT.txt)
 
 MIT License
@@ -3755,7 +3786,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 77 ----
+---- 78 ----
 Included in: winapi 0.3.9 (LICENSE-MIT)
 
 Copyright (c) 2015-2018 The winapi-rs Developers
@@ -3778,7 +3809,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 78 ----
+---- 79 ----
 Included in: windows 0.62.2 (license-mit), windows-collections 0.3.2 (license-mit), windows-core 0.62.2 (license-mit), windows-future 0.3.2 (license-mit), windows-link 0.2.1 (license-mit), windows-numerics 0.3.1 (license-mit), windows-result 0.4.1 (license-mit), windows-strings 0.5.1 (license-mit), windows-sys 0.61.2 (license-mit), windows-threading 0.2.1 (license-mit)
 
     MIT License
@@ -3803,7 +3834,7 @@ Included in: windows 0.62.2 (license-mit), windows-collections 0.3.2 (license-mi
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
----- 79 ----
+---- 80 ----
 Included in: zstd 0.14.5 (LICENSE), zstd-safe 8.4.0 (LICENSE), zstd-sys 2.2.0+zstd.1.6.0 (LICENSE)
 
 BSD 3-Clause License
@@ -3835,7 +3866,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- 80 ----
+---- 81 ----
 Included in: zstd-sys 2.2.0+zstd.1.6.0 (LICENSE.BSD-2-Clause)
 
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
@@ -3868,7 +3899,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- 81 ----
+---- 82 ----
 Included in: zstd-sys 2.2.0+zstd.1.6.0 (LICENSE.BSD-3-Clause)
 
 The auto-generated bindings are under the 3-clause BSD license:

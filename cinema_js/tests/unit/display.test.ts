@@ -6,14 +6,18 @@ import { test } from 'node:test';
 import { Scene, type WebGLRenderer } from 'three';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { type Instance, Model } from '../../src/api/model.ts';
-import type { SectionDraw } from '../../src/api/port.ts';
+import type { CapturedFrame, RenderPort, SectionDraw } from '../../src/api/port.ts';
 import {
   applyDisplay,
   applyModelDisplay,
   applyRender,
+  CAPTURE_SAMPLES,
+  captureRenderTiles,
   cuts,
   type DisplayRecord,
   drawRender,
+  linearToHex,
+  RENDER_RECIPE,
   renderCamera,
 } from '../../src/api/render-request.ts';
 import { Session } from '../../src/api/session.ts';
@@ -805,4 +809,151 @@ test('a capture puts back only the styles it set, and keeps a change made while 
   await picture;
   assert.equal(a.style()?.color, '#123456', 'the capture’s colour goes');
   assert.equal(b.style()?.opacity, 0.5, 'a style set during the capture stays');
+});
+
+/** A renderer that says which camera each capture used: its height, in place of matrices. */
+class FramedRenderer extends FakeRenderer {
+  captureFrame(options: Parameters<RenderPort['capture']>[0]): Promise<CapturedFrame> {
+    const width = Math.round((options.width ?? 1) * (options.dpr ?? 1));
+    const height = Math.round((options.height ?? 1) * (options.dpr ?? 1));
+    const projection = options.camera?.projection ?? 'orthographic';
+    return Promise.resolve({
+      png: new Blob([], { type: 'image/png' }),
+      camera: {
+        projection,
+        view: Array.from({ length: 16 }, () => options.camera?.height ?? 0),
+        projectionMatrix: Array.from({ length: 16 }, (_, i) => i),
+        near: 1,
+        far: 2,
+      },
+      width,
+      height,
+    });
+  }
+}
+
+/** Gives 2D canvases and bitmaps that draw nothing while `run` runs, as a contact sheet needs. */
+async function withCanvases<T>(run: () => Promise<T>): Promise<T> {
+  const global = globalThis as Record<string, unknown>;
+  const saved = { bitmap: global.createImageBitmap, canvas: global.OffscreenCanvas };
+  global.createImageBitmap = async () => ({ width: 200, height: 150, close() {} });
+  global.OffscreenCanvas = class {
+    getContext() {
+      return { drawImage() {} };
+    }
+    convertToBlob() {
+      return Promise.resolve(new Blob([], { type: 'image/png' }));
+    }
+  };
+  try {
+    return await run();
+  } finally {
+    global.createImageBitmap = saved.bitmap;
+    global.OffscreenCanvas = saved.canvas;
+  }
+}
+
+test('captureRenderTiles gives each view its own image, tile and fitted camera', async () => {
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const renderer = new FramedRenderer();
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'page' },
+    { session, port: () => renderer },
+  );
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
+  const request = { views: ['top', 'iso'] as Array<'top' | 'iso'>, size: [200, 150] };
+  const scene = applyRender(viewer, viewer.shown, request);
+  const drawn = await captureRenderTiles(viewer, scene, request);
+  assert.equal(drawn.recipe, RENDER_RECIPE);
+  assert.equal(drawn.samples, CAPTURE_SAMPLES);
+  assert.equal(drawn.images.length, 2);
+  assert.deepEqual(
+    drawn.tiles.map((tiles) => tiles.map((tile) => tile.rect)),
+    [[[0, 0, 200, 150]], [[0, 0, 200, 150]]],
+  );
+  // Each tile has the camera the request frames its view with.
+  assert.deepEqual(
+    drawn.tiles.map(([tile]) => tile.camera.view[0]),
+    ['top', 'iso'].map((view) => scene.camera(view as 'top' | 'iso').height),
+  );
+  scene.clear();
+});
+
+test('captureRenderTiles lays the tiles of a sheet out as its grid, left to right then down', async () => {
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const renderer = new FramedRenderer();
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'page' },
+    { session, port: () => renderer },
+  );
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
+  const request = { sheet: true, size: [200, 150] };
+  const scene = applyRender(viewer, viewer.shown, request);
+  const drawn = await withCanvases(() => captureRenderTiles(viewer, scene, request));
+  assert.equal(drawn.images.length, 1);
+  assert.deepEqual(
+    drawn.tiles[0].map((tile) => tile.rect),
+    [
+      [0, 0, 200, 150],
+      [200, 0, 200, 150],
+      [0, 150, 200, 150],
+      [200, 150, 200, 150],
+    ],
+  );
+  assert.deepEqual(
+    drawn.tiles[0].map((tile) => tile.camera.view[0]),
+    (['top', 'front', 'right', 'iso'] as const).map((view) => scene.camera(view).height),
+  );
+  scene.clear();
+});
+
+test('a viewer whose renderer cannot say where it looks refuses captureTiles', async () => {
+  const { viewer } = make();
+  await assert.rejects(viewer.captureTiles(), /cannot say where its captures look/);
+});
+
+test('highlight_colours draw each face and edge of a part in its own colour', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'other');
+  const box = viewer.shown.find('box') as Instance;
+  const other = viewer.shown.find('other') as Instance;
+  const [edge] = box.edgeIds;
+  const scene = applyRender(viewer, viewer.shown, {
+    highlight: { box: ['Face(2v1)'] },
+    highlight_colours: {
+      box: [
+        { id: 'Face(1v1)', colour: [1, 0, 0] },
+        { id: edge, colour: [0, 0, 1] },
+      ],
+    },
+    opaque: ['box'],
+  });
+  assert.equal(box.faces('Face(1v1)').style()?.color, '#ff0000');
+  assert.equal(box.faces('Face(2v1)').style()?.color, look.highlight);
+  assert.equal(box.edges(edge).style()?.color, '#0000ff');
+  // The colours are the named part's only.
+  assert.notEqual(other.faces('Face(1v1)').style()?.color, '#ff0000');
+  scene.clear();
+  assert.notEqual(box.faces('Face(1v1)').style()?.color, '#ff0000');
+  assert.throws(
+    () =>
+      applyRender(viewer, viewer.shown, {
+        highlight_colours: { box: [{ id: 'Face(1v1)', colour: [2, 0, 0] }] },
+      }),
+    ViewerError,
+  );
+});
+
+test('linearToHex converts linear components to sRGB hex', () => {
+  assert.equal(linearToHex([0, 1, 0.5]), '#00ffbc');
+  assert.equal(linearToHex([0.0031308, 0.214, 0.0]), '#0a7f00');
 });

@@ -48,9 +48,15 @@ attribution. Repeated materialisations have distinct histories.
 - A handle's `stable_entity_id` is its identity in its part's history: the history's key, the kind
   and a number, written as `Face#3@` and the key. An edit that continues the entity, such as a move,
   a mirror or a colour change, keeps it where it may change the `EntityId`; a split or merge gives
-  the pieces new ones. A fork, and each load of a saved part, is a history of its own.
-  `Part::flatten_tracking` shortens the record of what each identity became; every handle resolves
-  as before, and the part's version and ids do not change.
+  the pieces new ones. A fork, and each editable load of a saved part, is a history of its own; a
+  read of a saved group or assembly keeps the saved version's history. The text reads back as a
+  `StableEntityId`. `Part::entity_by_stable_id` gives the entity such an id names where the part's
+  history gave it out or was loaded from one that did, resolving edits since then: `WrongPart` for
+  another history or an independent fork, `NotFound` where an edit removed it, `Ambiguous` where one
+  split it, `Untracked` where an edit could not follow it. `places_entity` says whether a placement
+  of the part, of its product or of chosen bodies, draws the entity. `Part::flatten_tracking`
+  shortens the record of what each identity became; every handle resolves as before, and the part's
+  version and ids do not change.
 - A `ModellingMark` is a handle like a `ModellingFace`'s, with its own key and tracked identity. An
   edit that keeps a mark, or moves it with its face, keeps the handle's mark; an edit that cuts it
   leads the handle to its pieces. Another mark of the face being cut or added does not change what
@@ -226,7 +232,13 @@ attribution. Repeated materialisations have distinct histories.
   box caches. It also saves the retained edge plans and face meshes, and what each entity's identity
   became through the part's edits. An unmeshed part can be saved directly. `pickle.loads(data)`
   restores an independent editable part with a new operation history, as a fork of the version
-  saved. Each load restores its own part. A handle saved with `saved` and read back with
+  saved. Each load restores its own part. `Group::from_pickle_bytes` and
+  `AssemblyModel::from_pickle_bytes` restore each part as the version saved itself: the same key,
+  every record at the key it had, the same identities and forks, read-only. Reads of the same bytes,
+  in one process or several, and the part saved, name the same records by the same keys and ids.
+  `fork_loaded` gives an editable copy of such a read, on which the saved handles and stable ids
+  still name their entities. An edit of such a read fails and says to edit `part.fork()` and resolve
+  saved handles on the copy. A handle saved with `saved` and read back with
   `from_saved_in(bytes, restored)` is the restored part's own handle where it names one entity of
   it: it equals the handle the restored part gives. Otherwise it is the saved handle, bound to the
   restored part. It is used directly only on that part, not on the part it was saved from. On
@@ -465,7 +477,8 @@ attribution. Repeated materialisations have distinct histories.
   leaves the part as it was. An operation on several entities takes each handle's entities, each
   entity once, and refuses the whole edit, naming every handle that resolves to none.
 - A handle is used directly only on its own part's history, or on the restored part it was loaded
-  with: on a fork or another load it is `WrongPart`, and `resolve(fork)` gives the fork's handles.
+  with: on a fork or another editable load it is `WrongPart`, and `resolve(fork)` gives the fork's
+  handles. Read-only reads of one save are the saved version, so its handles are used on each.
 - Selectors that read geometry, including callback filters, take the part first. Set operations, ids
   and reversing use only the handles.
 - `ModellingEdge::uses` counts the coedges of the edge. A closed part uses an edge twice, including

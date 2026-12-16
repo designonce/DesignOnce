@@ -125,7 +125,7 @@ pub enum OperationError {
     /// The part is a read-only [`snapshot`](Part::snapshot); [`fork`](Part::fork) it to edit.
     #[error("fork the read-only snapshot before editing")]
     Frozen,
-    /// The keys and vacant slots given to [`Part::with_topology_slots`] do not make a valid table.
+    /// The keys and vacant slots given to [`Part::with_slots`] do not make a valid table.
     #[error("invalid saved topology slot layout")]
     InvalidSlotLayout,
     /// A [`BatchRef`] from another batch was given to this batch or its result.
@@ -457,6 +457,77 @@ pub struct Part {
     owner_history: Option<Arc<OwnerRevision>>,
 }
 
+/// The versions of the empty slots of each table whose keys a saved copy of a part keeps, each
+/// in index order, as [`SlotMap::vacant_versions`] gives them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VacantSlots {
+    /// The vertex table's.
+    pub vertices: Vec<u32>,
+    /// The edge table's.
+    pub edges: Vec<u32>,
+    /// The face table's.
+    pub faces: Vec<u32>,
+    /// The body table's.
+    pub bodies: Vec<u32>,
+    /// The sheet table's.
+    pub sheets: Vec<u32>,
+    /// The wireframe table's.
+    pub wireframes: Vec<u32>,
+    /// The mark table's.
+    pub marks: Vec<u32>,
+    /// The profile table's.
+    pub profiles: Vec<u32>,
+    /// The thread table's.
+    pub threads: Vec<u32>,
+    /// The face note table's.
+    pub face_notes: Vec<u32>,
+}
+
+/// The keys one table gives its first insertions, in order, and the versions of its other slots in
+/// index order, as [`SlotMap::with_key_order`] takes them.
+#[derive(Clone, Debug)]
+pub struct SlotOrder<T> {
+    /// The keys of the first insertions, in order.
+    pub keys: Vec<Key<T>>,
+    /// The versions of the other slots, in index order.
+    pub vacancies: Vec<u32>,
+}
+
+impl<T> Default for SlotOrder<T> {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            vacancies: Vec::new(),
+        }
+    }
+}
+
+/// The slots each table of a part made by [`Part::with_slots`] starts with. A table left at its
+/// default starts empty.
+#[derive(Clone, Debug, Default)]
+pub struct SlotLayout {
+    /// The vertex table's.
+    pub vertices: SlotOrder<Vertex>,
+    /// The edge table's.
+    pub edges: SlotOrder<Edge>,
+    /// The face table's.
+    pub faces: SlotOrder<Face>,
+    /// The body table's.
+    pub bodies: SlotOrder<Body>,
+    /// The sheet table's.
+    pub sheets: SlotOrder<Sheet>,
+    /// The wireframe table's.
+    pub wireframes: SlotOrder<Wireframe>,
+    /// The mark table's.
+    pub marks: SlotOrder<Mark>,
+    /// The profile table's.
+    pub profiles: SlotOrder<Profile>,
+    /// The thread table's.
+    pub threads: SlotOrder<ThreadNote>,
+    /// The face note table's.
+    pub face_notes: SlotOrder<FaceNote>,
+}
+
 /// Each owner's successors through committed revisions, under their current keys.
 pub type Successors = BTreeMap<Owner, BTreeSet<Owner>>;
 
@@ -579,24 +650,51 @@ impl Part {
         ]
     }
 
-    /// An empty construction part that assigns the original keys to the restored topology.
-    pub fn with_topology_slots(
-        vertices: &[VertexKey],
-        edges: &[EdgeKey],
-        faces: &[FaceKey],
-        vacancies: &[Vec<u32>; 3],
-    ) -> Result<Self, OperationError> {
+    /// Vacant generations in slot-index order for each table whose keys a saved copy keeps.
+    pub fn vacant_slots(&self) -> VacantSlots {
+        VacantSlots {
+            vertices: self.geometry.vertices.vacant_versions(),
+            edges: self.geometry.edges.vacant_versions(),
+            faces: self.geometry.faces.vacant_versions(),
+            bodies: self.owners.bodies.vacant_versions(),
+            sheets: self.owners.sheets.vacant_versions(),
+            wireframes: self.owners.wireframes.vacant_versions(),
+            marks: self.geometry.marks.vacant_versions(),
+            profiles: self.geometry.profiles.vacant_versions(),
+            threads: self.geometry.threads.vacant_versions(),
+            face_notes: self.geometry.face_notes.vacant_versions(),
+        }
+    }
+
+    /// An empty construction part whose first insertions into each table take the keys `layout`
+    /// gives, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::InvalidSlotLayout`] where a table's keys and vacancies do not describe
+    /// a slot map, as [`SlotMap::with_key_order`] checks.
+    pub fn with_slots(layout: &SlotLayout) -> Result<Self, OperationError> {
+        fn table<T, V>(order: &SlotOrder<T>) -> Result<SlotMap<T, V>, OperationError> {
+            SlotMap::with_key_order(&order.keys, &order.vacancies)
+                .ok_or(OperationError::InvalidSlotLayout)
+        }
         let geometry = Geometry {
-            vertices: SlotMap::with_key_order(vertices, &vacancies[0])
-                .ok_or(OperationError::InvalidSlotLayout)?,
-            edges: SlotMap::with_key_order(edges, &vacancies[1])
-                .ok_or(OperationError::InvalidSlotLayout)?,
-            faces: SlotMap::with_key_order(faces, &vacancies[2])
-                .ok_or(OperationError::InvalidSlotLayout)?,
+            vertices: table(&layout.vertices)?,
+            edges: table(&layout.edges)?,
+            faces: table(&layout.faces)?,
+            marks: table(&layout.marks)?,
+            profiles: table(&layout.profiles)?,
+            threads: table(&layout.threads)?,
+            face_notes: table(&layout.face_notes)?,
             ..Geometry::default()
         };
         Ok(Self {
             geometry: Arc::new(geometry),
+            owners: owners::OwnerTables {
+                bodies: Arc::new(table(&layout.bodies)?),
+                sheets: Arc::new(table(&layout.sheets)?),
+                wireframes: Arc::new(table(&layout.wireframes)?),
+            },
             ..Self::new()?
         })
     }

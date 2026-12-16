@@ -14,6 +14,7 @@ rust_library(
         "oss//golf_live/crates/golf_live_protocol:golf_live_protocol",
         "third_party//rust:serde",
         "third_party//rust:serde_json",
+        "third_party//rust:sha2",
         "third_party//rust:thiserror",
     ],
     # The images: golf_js builds without them.

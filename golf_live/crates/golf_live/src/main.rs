@@ -14,10 +14,13 @@ mod live;
 mod model_artifacts;
 mod page;
 mod part_builds;
+mod pick;
+mod pick_png;
 mod project;
 mod render;
 mod renderer_stage;
 mod runtime;
+mod selections;
 mod server;
 mod settings;
 mod setup;
@@ -412,7 +415,9 @@ enum Command {
         model: Option<PathBuf>,
         /// The part's name, as shown.
         part: String,
-        /// Only this entity, such as Face(3v1); repeat for several.
+        /// Only this entity: a stable id such as `Face#3@<history>` from inspect, a selection's JSON
+        /// from pick or inspect, or a record such as Face(3v1); repeat for several. A selection
+        /// must be of this part's placement.
         #[arg(long = "id")]
         ids: Vec<String>,
         /// Counts by kind in place of the listing.
@@ -446,8 +451,9 @@ enum Command {
         /// A part to check against the others given; repeat for several. Default: every part.
         #[arg(long = "part")]
         parts: Vec<String>,
-        /// A part, or a part and some of its faces as PART:Face(3v1),Face(4v1), to measure
-        /// between; give it twice, in place of --part.
+        /// A part, a part and some of its faces as PART:Face#3@HISTORY,Face#4@HISTORY, or faces of one part
+        /// as a selection's JSON from pick or inspect, or a JSON list of them, to measure between;
+        /// give it twice, in place of --part.
         #[arg(long, num_args = 1, value_parser = selection)]
         between: Vec<Value>,
         /// Also list parts and faces this many millimetres apart or nearer.
@@ -457,6 +463,8 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Identify geometry in an original render PNG and save a highlighted copy.
+    Pick(pick::Args),
     /// Draws parts with Cinema JS: on a page the user has open and in front, else on the headless
     /// page `golf live open` keeps, else in a one-off headless Chrome, Chromium or Edge that this
     /// command starts and stops. A headless browser uses the GPU where it can and SwiftShader on the
@@ -473,8 +481,10 @@ enum Command {
         /// --sheet.
         #[arg(long = "view", allow_hyphen_values = true)]
         views: Vec<String>,
-        /// A face or edge id to draw in the highlight colour; repeat for several. An id more than
-        /// one drawn part has is refused, so draw one of them with --part.
+        /// A face or edge to draw in the highlight colour: a stable id such as `Face#3@<history>`, a
+        /// record such as Face(3v1), or a selection's JSON from pick or inspect, which names one
+        /// placement; repeat for several. An id more than one drawn part has is refused, so draw
+        /// one of them with --part or give its selection.
         #[arg(long)]
         highlight: Vec<String>,
         /// A part to draw see-through, so that the parts behind it show; repeat for several.
@@ -527,6 +537,9 @@ enum Command {
         /// Without it, a render no browser can draw is an error that says why.
         #[arg(long)]
         cpu_fallback: bool,
+        /// Omit the camera and model fingerprint for a PNG intended for sharing.
+        #[arg(long)]
+        no_pick_metadata: bool,
     },
     /// Writes parts as STEP, STL, GLB or Golf Transfer.
     Export {
@@ -647,10 +660,9 @@ fn given(options: &Options) -> Given {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0:?} names no part")]
+#[error("{0}")]
 struct SelectionError(String);
 
-/// A part, or a part and some of its faces after the last `:` followed by `Face(`.
 #[derive(Debug, thiserror::Error)]
 #[error("give PART:Hole(1v3) or PART:Wall(1v3)")]
 struct FeatureSelectionError;
@@ -672,7 +684,12 @@ fn feature_selection(
 }
 
 fn selection(text: &str) -> Result<Value, SelectionError> {
-    let (part, faces) = match text.rfind(":Face(") {
+    if let Some(read) = selections::read(text) {
+        let read = read.map_err(|error| SelectionError(error.to_string()))?;
+        return Ok(json!({ "selections": read }));
+    }
+    let separator = text.rfind(":Face#").max(text.rfind(":Face("));
+    let (part, faces) = match separator {
         Some(at) => (
             &text[..at],
             Some(text[at + 1..].split(',').map(str::trim).collect::<Vec<_>>()),
@@ -680,7 +697,7 @@ fn selection(text: &str) -> Result<Value, SelectionError> {
         None => (text, None),
     };
     match part.is_empty() {
-        true => Err(SelectionError(text.to_owned())),
+        true => Err(SelectionError(format!("{text:?} names no part"))),
         false => Ok(json!({"part": part, "faces": faces})),
     }
 }
@@ -706,10 +723,18 @@ fn tool(
         Command::CompareAssemblies(args) => ("compare_assemblies", json!(args.request(root)?)),
         Command::Inspect {
             part, ids, summary, ..
-        } => (
-            "inspect",
-            json!({"part": part, "ids": names(ids), "summary": summary}),
-        ),
+        } => {
+            let (ids, selections) = selections::split(ids).map_err(|error| {
+                golf_live_protocol::ErrorReply::new(
+                    golf_live_protocol::ErrorKind::BadRequest,
+                    error.to_string(),
+                )
+            })?;
+            (
+                "inspect",
+                json!({"part": part, "ids": names(ids), "selections": selections, "summary": summary}),
+            )
+        }
         Command::Features { part, .. } => ("features", json!({"part": part})),
         Command::Validate { part, chord, .. } => {
             ("validate", json!({"part": part, "chord": chord}))
@@ -768,7 +793,7 @@ fn tool(
             }
             ("render", args)
         }
-        Command::Export { .. } => unreachable!("handled before"),
+        Command::Pick(_) | Command::Export { .. } => unreachable!("handled before"),
         Command::Bundle {
             out, model, wasm, ..
         } => ("bundle", json!({"out": out, "model": model, "wasm": wasm})),
@@ -933,6 +958,7 @@ fn main() -> ExitCode {
     let read_only = matches!(
         &cli.command,
         Command::Context
+            | Command::Pick(_)
             | Command::Targets { .. }
             | Command::Docs { .. }
             | Command::Inspect { .. }
@@ -947,6 +973,9 @@ fn main() -> ExitCode {
                 ..
             }
     ) || matches!(&cli.command, Command::Site(args) if args.is_read_only());
+    if let Command::Pick(args) = &cli.command {
+        return print_project_result("pick", pick::run(&project.root, args));
+    }
     if let Command::Site(args) = &cli.command {
         return site::run(&project, args);
     }
@@ -1101,7 +1130,7 @@ fn main() -> ExitCode {
             None,
             |_| {
                 let artifact = model_artifacts::SavedModel::read(root, model.as_deref())?;
-                let mut reply = artifact.query(name, arguments.clone())?;
+                let mut reply = artifact.query(root, name, arguments.clone())?;
                 reply["artifact"] = json!(model_artifacts::logical_name(root, &artifact.folder)?);
                 Ok(reply)
             },
@@ -1112,12 +1141,14 @@ fn main() -> ExitCode {
         model,
         out,
         cpu_fallback,
+        no_pick_metadata,
         ..
     } = &cli.command
     {
         let model = model.clone();
         let out = out.clone();
         let cpu_fallback = *cpu_fallback;
+        let pick_metadata = !no_pick_metadata;
         let root = &project.root;
         let (_, arguments) = match tool(cli.command, root) {
             Ok(request) => request,
@@ -1126,7 +1157,14 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let arguments = without_nulls(arguments);
+        let arguments =
+            match selections::place_highlights(root, model.as_deref(), without_nulls(arguments)) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    eprintln!("golf render: {error:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
         let render = model_artifacts::model_folder(root, model.as_deref()).map(|model| {
             let folder = out.map_or_else(
                 || {
@@ -1142,6 +1180,7 @@ fn main() -> ExitCode {
                 folder,
                 arguments: arguments.clone(),
                 cpu_fallback,
+                pick_metadata,
                 browser: std::env::var_os(render::browser::BROWSER_VARIABLE),
             }
         });

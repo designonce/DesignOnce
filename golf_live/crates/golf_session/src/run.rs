@@ -14,6 +14,7 @@ use golf::modelling_api::Group;
 use golf::modelling_api::Member;
 use golf::modelling_api::Mesh;
 use golf::modelling_api::ModelError;
+use golf::modelling_api::OccurrenceRef;
 use golf::modelling_api::Part;
 use golf_live_protocol::Display;
 use golf_live_protocol::ErrorKind;
@@ -197,6 +198,22 @@ pub struct ShownThreadFit {
     pub volume: f64,
 }
 
+/// The saved definition a part of a saved model was drawn from, and where it is placed.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// The saved part definition with every owner, before choosing its product or bodies. The
+    /// drawn part keeps its record keys.
+    pub definition: Arc<Part>,
+    /// The placement from the saved model's display root.
+    pub occurrence: OccurrenceRef,
+    /// The same placement from the root of the assembly the model returned, where the display
+    /// root places one.
+    pub assembly_occurrence: Option<OccurrenceRef>,
+    /// Whether the display root places the definition directly and nothing else places it: a
+    /// selection then names no placement.
+    pub standalone: bool,
+}
+
 /// A part a script showed: an output of its run.
 #[derive(Clone, Debug)]
 pub struct Shown {
@@ -221,9 +238,30 @@ pub struct Shown {
     /// The part's mesh at the run's chord, made once.
     pub(crate) mesh: Arc<OnceLock<Result<Mesh, ModelError>>>,
     pub(crate) bounds: OnceLock<crate::measure::WorldBounds>,
+    /// Where the part is a placement of a saved model, its definition and placement.
+    pub source: Option<Source>,
 }
 
 impl Shown {
+    /// An opaque key for the drawn part, without its name: 32 hex digits of a SHA-256 of the
+    /// placement's occurrence ids for a part of a saved model, else of the drawn revision's key.
+    pub fn drawn_key(&self) -> String {
+        use sha2::Digest;
+        let text = match &self.source {
+            Some(source) => std::iter::once(source.occurrence.root)
+                .chain(source.occurrence.path.iter().copied())
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join("/"),
+            None => self.part.part().key().to_string(),
+        };
+        let digest = sha2::Sha256::digest(text.as_bytes());
+        digest[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     pub fn file_name(&self) -> String {
         file_name(&self.name)
     }
@@ -238,6 +276,16 @@ impl Shown {
             .or_else(|| self.part.colour())
             .or(self.ancestor_colour)
     }
+}
+
+/// A placement met walking a saved layout.
+struct Placed {
+    /// Display-root index followed by child indices.
+    path: Vec<usize>,
+    /// The occurrence ids from the display root's placement down.
+    ids: Vec<golf::transfer::OccurrenceId>,
+    /// The returned assembly's root id and how many of `ids` lead to it.
+    returned: Option<(golf::transfer::OccurrenceId, usize)>,
 }
 
 /// `base`, else `base_2` and so on: the first that `free` accepts.
@@ -293,6 +341,18 @@ impl Run {
             saved_occurrences: true,
             ..Self::default()
         };
+        // How many placements in the layout place each part.
+        let placements = model
+            .layout
+            .roots
+            .iter()
+            .chain(model.layout.assemblies.iter().flat_map(|a| &a.children))
+            .fold(vec![0_usize; model.parts.len()], |mut counts, row| {
+                if let Definition::Part(index) = row.target {
+                    counts[index] += 1;
+                }
+                counts
+            });
         // One copy for each part and choice of bodies, shared by the placements that make it.
         let mut chosen = std::collections::HashMap::new();
         let mut stack: Vec<_> = model
@@ -301,9 +361,16 @@ impl Run {
             .iter()
             .enumerate()
             .rev()
-            .map(|(i, row)| (row, vec![i], Vec::<String>::new(), Location::IDENTITY, None))
+            .map(|(i, row)| {
+                let placed = Placed {
+                    path: vec![i],
+                    ids: vec![row.occurrence_id],
+                    returned: None,
+                };
+                (row, placed, Vec::<String>::new(), Location::IDENTITY, None)
+            })
             .collect();
-        while let Some((row, path, groups, parent, inherited)) = stack.pop() {
+        while let Some((row, placed, groups, parent, inherited)) = stack.pop() {
             let local = Location::from_pose(*row.location.to_kernel().map_err(bad)?.raw())
                 .map_err(|e| ShowError::BadDisplay(e.to_string()))?;
             let location = (parent * local).map_err(|e| ShowError::BadDisplay(e.to_string()))?;
@@ -313,12 +380,23 @@ impl Run {
                     let node = &model.layout.assemblies[index];
                     let mut groups = groups;
                     groups.push(row.name.as_ref().unwrap_or(&node.name).clone());
+                    // A display root's placement of an assembly places the assembly the model
+                    // returned; its own placements start below it.
+                    let returned = placed
+                        .returned
+                        .or((placed.ids.len() == 1).then_some((node.occurrence_id, 1)));
                     stack.extend(node.children.iter().enumerate().rev().map(|(i, child)| {
-                        let mut child_path = path.clone();
+                        let mut child_path = placed.path.clone();
                         child_path.push(i);
+                        let mut ids = placed.ids.clone();
+                        ids.push(child.occurrence_id);
                         (
                             child,
-                            child_path,
+                            Placed {
+                                path: child_path,
+                                ids,
+                                returned,
+                            },
                             groups.clone(),
                             location,
                             colour.or(inherited),
@@ -326,6 +404,23 @@ impl Run {
                     }));
                 }
                 Definition::Part(index) => {
+                    let Placed {
+                        path,
+                        ids,
+                        returned,
+                    } = placed;
+                    let source = Source {
+                        definition: Arc::clone(&model.parts[index]),
+                        occurrence: OccurrenceRef {
+                            root: model.layout.occurrence_id,
+                            path: ids.clone(),
+                        },
+                        assembly_occurrence: returned.map(|(root, skip)| OccurrenceRef {
+                            root,
+                            path: ids[skip..].to_vec(),
+                        }),
+                        standalone: ids.len() == 1 && placements[index] == 1,
+                    };
                     let part = match &row.bodies {
                         None => model.parts[index].clone(),
                         Some(bodies) => match chosen.get(&(index, bodies)) {
@@ -362,6 +457,7 @@ impl Run {
                         shown.location = location;
                         shown.ancestor_colour = inherited;
                         shown.occurrence_path = Some(path);
+                        shown.source = Some(source);
                     }
                 }
             }
@@ -540,6 +636,7 @@ impl Run {
             style,
             mesh: Arc::default(),
             bounds: OnceLock::new(),
+            source: None,
         });
         Ok(())
     }

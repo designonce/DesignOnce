@@ -838,6 +838,30 @@ pub struct Activity {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub headless_capture: bool,
+    /// The whole resolved request of a render a page is to draw, placements included, which
+    /// the page reads from `render-models/<id>.request.json`. It stays in memory: neither the
+    /// session's record nor a published state holds it.
+    #[serde(skip)]
+    pub draw_request: Option<Value>,
+}
+
+/// What the session records and pages show of a command's result: all but the fields only
+/// `golf render` and the page drawing it read, the cameras of a page's capture, the drawn parts'
+/// keys and the placements and instance counts of a render's parts.
+fn public_result(value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Some(result) = value.as_object_mut() {
+        result.remove("capture");
+        result.remove("scene_parts");
+    }
+    if let Some(request) = value
+        .get_mut("resolved_render")
+        .and_then(Value::as_object_mut)
+    {
+        request.remove("occurrences");
+        request.remove("owner_counts");
+    }
+    value
 }
 
 /// What `live.jsonl` keeps: the commands, oldest first, the posts, and the latest `part_change`
@@ -916,6 +940,9 @@ struct Drawn {
     headless: bool,
     /// `hardware` or `swiftshader`, where a headless page said which WebGL drew them.
     gpu: Option<String>,
+    /// Where the images' tiles are and the cameras that drew them, where the page's Cinema JS
+    /// says, as it sent it (`render::pick_meta::Drawn`).
+    capture: Option<Value>,
 }
 
 /// golf's own headless browser, which draws the renders no page the user sees draws.
@@ -1847,7 +1874,8 @@ impl Live {
             finish_targets(&mut item.targets, &outcome.value, item.error, finished);
         }
         item.presentation = automatic(&item.tool, &item.arguments, &outcome.value);
-        item.result = Some(outcome.value.clone());
+        item.result = Some(public_result(&outcome.value));
+        item.draw_request = outcome.value.get("resolved_render").cloned();
         let problems = models::run_problems(item);
         if !problems.is_empty() {
             for (target, problem) in problems {
@@ -1913,6 +1941,9 @@ impl Live {
             renderer["skipped"] = json!(skipped);
         }
         state.activities[entry].awaits_capture = capture;
+        if !capture {
+            state.activities[entry].draw_request = None;
+        }
         let item = &state.activities[entry];
         let mut events = vec![progress::activity("activity_finished", item)];
         // A comparison's result is the source report unchanged: nothing more is recorded of it.
@@ -1961,6 +1992,9 @@ impl Live {
                         renderer["skipped"] = json!(skipped);
                     }
                     outcome.value["renderer"] = renderer;
+                    if let Some(capture) = page.capture {
+                        outcome.value["capture"] = capture;
+                    }
                     // The worker's warnings are about the meshes it drew from, not the page's.
                     if let Some(value) = outcome.value.as_object_mut() {
                         value.remove("warnings");
@@ -1983,7 +2017,8 @@ impl Live {
             let previous = state.clone();
             let item = &mut state.activities[entry];
             item.error = outcome.error;
-            item.result = Some(outcome.value.clone());
+            item.result = Some(public_result(&outcome.value));
+            item.draw_request = None;
             item.awaits_capture = false;
             item.headless_capture = false;
             if let Err(e) = self.save_events(
@@ -2202,6 +2237,25 @@ impl Live {
 
     /// The transfer file of the saved model that render `name` (`<activity>`) drew, while that
     /// render waits for the page's capture.
+    /// The whole resolved request of render `name`, `<activity>.request.json`, while a page is
+    /// to draw it.
+    fn render_request(&self, name: &str) -> io::Result<Vec<u8>> {
+        let unknown =
+            || io::Error::new(io::ErrorKind::NotFound, "no render waits for this request");
+        let key: usize = name
+            .strip_suffix(".request.json")
+            .and_then(|activity| activity.parse().ok())
+            .ok_or_else(unknown)?;
+        let state = self.state();
+        let request = state
+            .awaited
+            .contains(&key)
+            .then(|| state.activities.get(key)?.draw_request.as_ref())
+            .flatten()
+            .ok_or_else(unknown)?;
+        Ok(serde_json::to_vec(request)?)
+    }
+
     fn render_model(&self, name: &str) -> io::Result<Vec<u8>> {
         let unknown = || io::Error::new(io::ErrorKind::NotFound, "no render waits for this model");
         let key: usize = name
@@ -2342,6 +2396,12 @@ impl Live {
                         }
                     })
                     .collect::<io::Result<Vec<_>>>()?;
+                // `golf render` reads it: a layout it cannot read sends the render to a one-off
+                // browser, whose Cinema JS is this golf's own.
+                let layout = value
+                    .get("capture")
+                    .filter(|layout| !layout.is_null())
+                    .cloned();
                 let folder = self.project.out().join("live-captures");
                 if !data.is_empty() {
                     fs::create_dir_all(&folder)?;
@@ -2371,6 +2431,7 @@ impl Live {
                             images,
                             headless,
                             gpu,
+                            capture: layout,
                         })
                     }
                 }
@@ -2519,12 +2580,14 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|v| v["id"].as_str())
+            .filter_map(|v| v.get("debug_record").unwrap_or(&v["id"]).as_str())
             .map(str::to_owned)
             .collect();
+        // A saved model's entities are named by stable id; pages draw them by record.
         for edge in result["entities"]["edges"].as_array().into_iter().flatten() {
             p.faces.extend(
-                edge["faces"]
+                edge.get("debug_face_records")
+                    .unwrap_or(&edge["faces"])
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -2574,11 +2637,19 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
     if tool == "contacts"
         && let Some(between) = args["between"].as_array()
     {
-        p.parts = between
-            .iter()
-            .filter_map(|v| v["part"].as_str())
-            .map(str::to_owned)
-            .collect();
+        // A side given as selections names its part only in the result.
+        p.parts = match result["parts"].as_array() {
+            Some(parts) => parts
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            None => between
+                .iter()
+                .filter_map(|v| v["part"].as_str())
+                .map(str::to_owned)
+                .collect(),
+        };
     }
     let mut seen = std::collections::HashSet::new();
     p.faces.retain(|face| seen.insert(face.clone()));
@@ -3325,6 +3396,37 @@ mod tests {
     }
 
     #[test]
+    fn a_render_s_record_leaves_out_what_only_golf_render_and_its_page_read() {
+        let f = Fixture::new();
+        f.live
+            .browser(json!({"action":"ready","hidden":true}))
+            .expect("hidden viewer");
+        let entry = f.live.before("render", &json!({}), None).expect("render");
+        let mut outcome = Outcome::ok(
+            json!({"artifact":"plate","model_fingerprint":"b".repeat(64),
+            "scene_parts":[{"name":"plate","key":"0".repeat(32),"style":"normal"}],
+            "capture":{"recipe":1,"samples":4,"tiles":[]},
+            "resolved_render":{"parts":["plate"],"views":["iso"],
+                "occurrences":{"plate":{"root":"r","path":["a"]}},"owner_counts":{"plate":1}}}),
+        );
+        f.live.after(entry, &mut outcome, &AtomicBool::new(false));
+        // `golf render` still reads them from the outcome.
+        assert!(outcome.value.get("scene_parts").is_some());
+        let snapshot = f.live.snapshot();
+        let result = &snapshot["activities"][0]["result"];
+        assert_eq!(result.get("scene_parts"), None);
+        assert_eq!(result.get("capture"), None);
+        assert_eq!(
+            result["resolved_render"],
+            json!({"parts":["plate"],"views":["iso"]})
+        );
+        // No page waits to draw it, so its whole request is not kept either.
+        assert!(f.live.state().activities[0].draw_request.is_none());
+        assert!(f.live.render_request("0.request.json").is_err());
+        assert_eq!(public_result(&json!({"ok": true})), json!({"ok": true}));
+    }
+
+    #[test]
     fn renders_styled_by_the_script_take_the_page_capture() {
         let f = Fixture::new();
         f.live
@@ -3348,6 +3450,7 @@ mod tests {
                     images: vec!["page_straight.png".into(), "page_angled.png".into()],
                     headless: false,
                     gpu: None,
+                    capture: None,
                 }),
                 ..Capture::default()
             },
@@ -3970,6 +4073,24 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn automatic_presentations_of_saved_selections_draw_records_and_name_the_parts() {
+        let inspected = json!({"entities": {
+            "faces": [{"id": "Face#3@h", "debug_record": "Face(3v1)"}, {"id": "Face(9v1)"}],
+            "edges": [{"id": "Edge#1@h", "debug_record": "Edge(1v1)", "faces": ["Face#4@h"],
+                "debug_face_records": ["Face(4v1)"]}],
+        }});
+        let p = automatic("inspect", &json!({"part": "spacer"}), &inspected);
+        assert_eq!(p.faces, ["Face(3v1)", "Face(9v1)", "Face(4v1)"]);
+        let between = json!({"between": [{"selections": [{}]}, {"part": "base"}]});
+        let p = automatic(
+            "contacts",
+            &between,
+            &json!({"parts": ["spacer_2", "base"]}),
+        );
+        assert_eq!(p.parts, ["spacer_2", "base"]);
     }
 
     #[test]

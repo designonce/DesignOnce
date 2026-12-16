@@ -233,7 +233,13 @@ impl ModelError {
             true => inputs.to_vec(),
             false => named,
         };
-        let mut refused = Self::new(kind, operation, error.to_string()).with_entities(entities);
+        let message = match frozen(&error) {
+            true => "this part is a saved version and is read-only: edit a copy, \
+                     trial = part.fork(), and find saved handles on it with handle.resolve(trial)"
+                .to_owned(),
+            false => error.to_string(),
+        };
+        let mut refused = Self::new(kind, operation, message).with_entities(entities);
         let operand = match &error {
             OpError::OpenRegion(index, _) => Some(*index),
             OpError::InvalidResult(_) => None,
@@ -297,6 +303,14 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         | OpError::Surfacing(_)
         | OpError::Domain(_)
         | OpError::Project(_) => (ErrorKind::Failed, Vec::new()),
+    }
+}
+
+fn frozen(error: &OpError) -> bool {
+    match error {
+        OpError::Operation(golf_core::part::OperationError::Frozen) => true,
+        OpError::Context { source, .. } => frozen(source),
+        _ => false,
     }
 }
 
@@ -402,6 +416,27 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
+    const ALL: [Self; 14] = [
+        Self::Vertex,
+        Self::Edge,
+        Self::Face,
+        Self::Body,
+        Self::Shell,
+        Self::Curve,
+        Self::Surface,
+        Self::Sheet,
+        Self::Wireframe,
+        Self::Mark,
+        Self::Sketch,
+        Self::Chain,
+        Self::Thread,
+        Self::FaceNote,
+    ];
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
     fn name(self) -> &'static str {
         match self {
             EntityKind::Vertex => "Vertex",
@@ -550,6 +585,31 @@ impl fmt::Display for StableEntityId {
     }
 }
 
+/// The text that [`StableEntityId`]'s [`FromStr`] could not read, such as
+/// `Face#3@` and a history's key.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a stable id such as Face#3@ and a history's key")]
+pub struct ParseStableEntityIdError(String);
+
+/// Reads the text [`StableEntityId`]'s `Display` writes.
+impl FromStr for StableEntityId {
+    type Err = ParseStableEntityIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let error = || ParseStableEntityIdError(s.to_owned());
+        let (name, rest) = s.split_once('#').ok_or_else(error)?;
+        let (number, history) = rest.split_once('@').ok_or_else(error)?;
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(error());
+        }
+        Ok(Self {
+            history: history.parse().map_err(|_| error())?,
+            kind: EntityKind::from_name(name).ok_or_else(error)?,
+            number: number.parse().map_err(|_| error())?,
+        })
+    }
+}
+
 /// The text that [`EntityId`]'s [`FromStr`] could not read as an id, such as `Face(3v1)`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0:?} is not an entity id such as Face(3v1)")]
@@ -565,25 +625,7 @@ impl FromStr for EntityId {
             .strip_suffix(')')
             .and_then(|key| key.split_once('v'))
             .ok_or_else(error)?;
-        let kind = [
-            EntityKind::Vertex,
-            EntityKind::Edge,
-            EntityKind::Face,
-            EntityKind::Body,
-            EntityKind::Shell,
-            EntityKind::Curve,
-            EntityKind::Surface,
-            EntityKind::Sheet,
-            EntityKind::Wireframe,
-            EntityKind::Mark,
-            EntityKind::Sketch,
-            EntityKind::Chain,
-            EntityKind::Thread,
-            EntityKind::FaceNote,
-        ]
-        .into_iter()
-        .find(|k| k.name() == name)
-        .ok_or_else(error)?;
+        let kind = EntityKind::from_name(name).ok_or_else(error)?;
         Ok(Self {
             kind,
             index: index.parse().map_err(|_| error())?,
@@ -617,6 +659,35 @@ mod tests {
             even.key::<golf_core::geometry::Face>(EntityKind::Face),
             None
         );
+    }
+
+    #[test]
+    fn a_stable_id_reads_back_from_its_text() {
+        let history = golf_core::part::PartStreamKey::new(
+            golf_core::part::BuildId {
+                epoch: 0xabc,
+                attempt: 1,
+            },
+            4,
+        );
+        let id = StableEntityId {
+            history,
+            kind: EntityKind::FaceNote,
+            number: 12,
+        };
+        assert_eq!(id.to_string().parse::<StableEntityId>(), Ok(id));
+        for bad in [
+            format!("Face#@{history}"),
+            format!("Face#+1@{history}"),
+            format!("Face#1{history}"),
+            format!("Volume#1@{history}"),
+            "Face#1@0.1".to_owned(),
+        ] {
+            assert_eq!(
+                bad.parse::<StableEntityId>(),
+                Err(ParseStableEntityIdError(bad.clone()))
+            );
+        }
     }
 
     #[test]

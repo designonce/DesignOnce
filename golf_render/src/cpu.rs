@@ -42,6 +42,7 @@ impl RenderBackend for Cpu {
                 Ok(Image {
                     png: encode_png(view.size.0, view.size.1, &pixels)?,
                     view,
+                    camera: Some(crate::pick::PickCamera::cpu(scene, view)),
                 })
             })
             .collect()
@@ -53,10 +54,10 @@ impl RenderBackend for Cpu {
 const DEPTH_BIAS: f64 = 1e-3;
 const SMALLEST_DEPTH_BIAS: f64 = 1e-6;
 /// A triangle covering fewer square pixels than this is not drawn.
-const SMALLEST_AREA: f64 = 1e-12;
+pub(crate) const SMALLEST_AREA: f64 = 1e-12;
 /// A section plane whose normal is this close to square to the view, as their dot product, is seen
 /// edge on and gets no cap.
-const EDGE_ON: f64 = 1e-9;
+pub(crate) const EDGE_ON: f64 = 1e-9;
 
 /// The faces of `shown`, the scene's bodies as its section view draws them, and the caps of the
 /// section view: each pixel's colour and the depth of the nearest solid face there. Highlighted
@@ -315,7 +316,7 @@ fn edges(
     // Lines lie on the surfaces they bound, so they are drawn where they are no further than a
     // little behind what the depth buffer holds. Those further behind are drawn dashed first, when
     // asked for, so that a visible line over a hidden one is drawn whole.
-    let bias = depth_bias(camera, scene);
+    let bias = edge_depth_bias(scene, camera);
     // Highlighted edges are drawn last, so that no edge at the same pixels hides them.
     let mut edges = shown
         .iter()
@@ -346,8 +347,9 @@ fn edges(
     }
 }
 
-/// `DEPTH_BIAS` of the depth of the scene.
-fn depth_bias(camera: &OrthoCamera, scene: &Scene) -> f64 {
+/// How far behind the faces drawn at a pixel an edge is still drawn there, in millimetres:
+/// `DEPTH_BIAS` of the depth of the scene's bodies along the camera, hidden ones too.
+pub fn edge_depth_bias(scene: &Scene, camera: &OrthoCamera) -> f64 {
     let depths = scene
         .bodies
         .iter()
@@ -367,27 +369,16 @@ fn fill(
     [a, b, c]: [[f64; 3]; 3],
     mut paint: impl FnMut(usize, f64, [f64; 3]),
 ) {
-    let area = turn(a, b, c);
-    if area.abs() < SMALLEST_AREA {
+    if turn(a, b, c).abs() < SMALLEST_AREA {
         return;
     }
     let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.) as usize;
     let x1 = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(w);
     let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.) as usize;
     let y1 = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(h);
-    // Each edge, and the corner across from it.
-    let edges = [(b, c, a), (c, a, b), (a, b, c)];
     for y in y0..y1 {
         for x in x0..x1 {
-            let p = [x as f64 + 0.5, y as f64 + 0.5, 0.];
-            let weights = edges.map(|(u, v, _)| turn(p, u, v) / area);
-            let covered = weights
-                .iter()
-                .zip(&edges)
-                .all(|(&weight, &(u, v, across))| {
-                    weight > 0. || (weight == 0. && owns(u, v, across))
-                });
-            if covered {
+            if let Some(weights) = cover([x as f64 + 0.5, y as f64 + 0.5], [a, b, c]) {
                 let d = weights[0] * a[2] + weights[1] * b[2] + weights[2] * c[2];
                 paint(y * w + x, d, weights);
             }
@@ -395,9 +386,28 @@ fn fill(
     }
 }
 
+/// The weights of the triangle's corners, given in pixels, at the point `p` in pixels, when the
+/// triangle covers it as [`fill`] covers pixel centres: of two triangles sharing an edge through
+/// `p`, only one covers it. `None` for a triangle of less than [`SMALLEST_AREA`].
+pub(crate) fn cover(p: [f64; 2], [a, b, c]: [[f64; 3]; 3]) -> Option<[f64; 3]> {
+    let area = turn(a, b, c);
+    if area.abs() < SMALLEST_AREA {
+        return None;
+    }
+    let p = [p[0], p[1], 0.];
+    // Each edge, and the corner across from it.
+    let edges = [(b, c, a), (c, a, b), (a, b, c)];
+    let weights = edges.map(|(u, v, _)| turn(p, u, v) / area);
+    let covered = weights
+        .iter()
+        .zip(&edges)
+        .all(|(&weight, &(u, v, across))| weight > 0. || (weight == 0. && owns(u, v, across)));
+    covered.then_some(weights)
+}
+
 /// Twice the signed area of the triangle `a`, `b`, `c` in the image's x and y. Swapping `b` and `c`
 /// negates it exactly.
-fn turn(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+pub(crate) fn turn(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 

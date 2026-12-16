@@ -45,12 +45,31 @@ pub struct Rendered {
     pub highlights_by_part: BTreeMap<String, Vec<String>>,
     /// The parts drawn that the section view cuts.
     pub cut: Vec<String>,
+    /// The scene's parts in its order, which a pick's body indices follow.
+    pub scene_parts: Vec<ScenePart>,
+    /// Each drawn placement of a saved model by name, so a page draws it by its occurrence and
+    /// not by a name its owners may share.
+    pub occurrences: BTreeMap<String, golf_live_protocol::OccurrenceRef>,
+    /// How many bodies, sheets and wireframes each placement in `occurrences` draws: a page
+    /// draws one instance for each.
+    pub owner_counts: BTreeMap<String, usize>,
 }
 
 #[derive(Clone)]
 pub struct RenderedView {
     pub label: String,
     pub png: Vec<u8>,
+    /// The camera the renderer drew the view with, where it says.
+    pub camera: Option<golf_render::pick::PickCamera>,
+}
+
+/// A part of a render's scene: its name, the opaque key of its placement ([`Shown::drawn_key`])
+/// and how it was drawn.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ScenePart {
+    pub name: String,
+    pub key: String,
+    pub style: &'static str,
 }
 
 /// Request views replace the display view when `Some`; section and frame replace it when non-empty,
@@ -363,6 +382,7 @@ pub fn render_parts_with_features(
             size: (params.size[0], params.size[1]),
         })
         .collect::<Vec<_>>();
+    let scene_parts = scene_parts(&scene, &shown);
     events.progress(golf_live_protocol::Phase::Render);
     let images = renderer
         .render(&crate::render::Scene { frame, ..scene }, &views)
@@ -378,6 +398,7 @@ pub fn render_parts_with_features(
         .map(|image| RenderedView {
             label: image.view.direction.label(),
             png: image.png,
+            camera: image.camera,
         })
         .collect();
 
@@ -407,7 +428,48 @@ pub fn render_parts_with_features(
         resolved: merged,
         highlights_by_part,
         cut,
+        scene_parts,
+        occurrences: shown
+            .iter()
+            .filter_map(|part| {
+                let source = part.source.as_ref()?;
+                Some((
+                    part.name.clone(),
+                    crate::selection::reference(&source.occurrence),
+                ))
+            })
+            .collect(),
+        owner_counts: shown
+            .iter()
+            .filter(|part| part.source.is_some())
+            .map(|part| {
+                let owners =
+                    part.part.bodies().len() + part.part.num_sheets() + part.part.num_wireframes();
+                (part.name.clone(), owners)
+            })
+            .collect(),
     })
+}
+
+/// Each part of `scene`, in its order, with the key of the part of `shown` it draws.
+fn scene_parts(scene: &crate::render::Scene, shown: &[Shown]) -> Vec<ScenePart> {
+    scene
+        .parts
+        .iter()
+        .map(|part| ScenePart {
+            name: part.name.clone(),
+            key: shown
+                .iter()
+                .find(|shown| shown.name == part.name)
+                .map(Shown::drawn_key)
+                .unwrap_or_default(),
+            style: match part.style {
+                Style::Normal => "normal",
+                Style::Faint => "faint",
+                Style::Hidden => "hidden",
+            },
+        })
+        .collect()
 }
 
 impl Rendered {
@@ -428,7 +490,43 @@ impl Rendered {
             "show_hidden_edges": self.resolved.show_hidden_edges,
             "size": self.resolved.size,
             "sheet": self.resolved.sheet,
+            "occurrences": self.occurrences,
+            "owner_counts": self.owner_counts,
         })
+    }
+
+    /// Where each image's views are and the cameras that drew them, as golf-live records them
+    /// for `golf pick`: `{recipe, samples, tiles}`, with one list of tiles for each image the
+    /// reply names (the sheet, else each view). `None` where the renderer gave no cameras.
+    pub fn capture(&self) -> Option<Value> {
+        let cameras = self
+            .views
+            .iter()
+            .map(|view| view.camera)
+            .collect::<Option<Vec<_>>>()?;
+        let [width, height] = self.resolved.size;
+        let tiles = cameras
+            .iter()
+            .enumerate()
+            .map(|(index, camera)| {
+                let (x, y) = match self.sheet.is_some() {
+                    true => {
+                        let across = columns(cameras.len());
+                        (
+                            (index % across) as u32 * width,
+                            (index / across) as u32 * height,
+                        )
+                    }
+                    false => (0, 0),
+                };
+                serde_json::json!({"rect": [x, y, width, height], "camera": tile_camera(camera)})
+            })
+            .collect::<Vec<_>>();
+        let tiles = match self.sheet.is_some() {
+            true => vec![tiles],
+            false => tiles.into_iter().map(|tile| vec![tile]).collect(),
+        };
+        Some(serde_json::json!({"recipe": PICK_RECIPE, "samples": 1, "tiles": tiles}))
     }
 
     pub fn sheet_png(&self) -> Result<Vec<u8>, golf_render::RenderError> {
@@ -511,6 +609,25 @@ fn drawn(names: &[String], shown: &[Shown]) -> Result<Vec<String>, ErrorReply> {
         ));
     }
     Ok(names.into_iter().flat_map(|(_, found)| found).collect())
+}
+
+/// The renderer recipe golf_render's images are drawn with, as golf-live's `render::pick_meta`
+/// records it: the same number as Cinema JS's `RENDER_RECIPE`.
+const PICK_RECIPE: u32 = 1;
+
+/// A golf_render camera as a pick record's camera: orthographic, with the depth range its
+/// projection keeps.
+fn tile_camera(camera: &golf_render::pick::PickCamera) -> Value {
+    // An OpenGL orthographic projection has -2 / (far - near) and -(far + near) / (far - near) in
+    // its third row.
+    let (scale, offset) = (camera.projection[10], camera.projection[14]);
+    serde_json::json!({
+        "projection": "orthographic",
+        "view": camera.view,
+        "projection_matrix": camera.projection,
+        "near": (offset + 1.) / scale,
+        "far": (offset - 1.) / scale,
+    })
 }
 
 fn columns(number: usize) -> usize {

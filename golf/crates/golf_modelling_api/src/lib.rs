@@ -147,6 +147,7 @@ pub use error::EntityKind;
 pub use error::ErrorKind;
 pub use error::ModelError;
 pub use error::ParseEntityIdError;
+pub use error::ParseStableEntityIdError;
 pub use error::Result;
 pub use error::StableEntityId;
 pub use features::FeatureDetails;

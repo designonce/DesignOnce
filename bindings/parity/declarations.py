@@ -104,6 +104,9 @@ PYTHON_ONLY_MEMBERS = {
         "fork",
         "iter_unique_parts",
         "compare_parts",
+        # Saved model selections and read-only analysis inputs are Python's until Cinema reads them.
+        "read_only",
+        "resolve_selection",
     },
     "PlacedPart": {"path", "placed"},
     "Run": {"render", "render_with_features"},

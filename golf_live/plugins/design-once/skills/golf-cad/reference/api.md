@@ -1001,7 +1001,7 @@ importers read geometry and import diagnostics. Read an STL as a mesh part with
 `import_stl_file(path)` or `import_stl(data)`.
 
 For an `Assembly` named `frame`, the tuple `frame.placements` contains its direct children in order.
-Each `Placement` holds an editable part or assembly. Use `frame.remove(index)` to detach one. Use
+Each `Placement` holds a part or assembly. Use `frame.remove(index)` to detach one. Use
 `frame.reorder(index, new_index)` to move a placement within the tuple. Editing a shared part
 updates every placement. Moving one placement changes its local transform. Assign
 `placement.target = placement.target.fork()` before editing just that instance. An assembly fork
@@ -1127,7 +1127,18 @@ dataclass, as in `Plate(part, PlateFeatures(top))` in the
 [plate example](../SKILL.md#build-and-inspect). Handles store identity alone. Sketches, chains,
 extrusion results, offsets, imprints and face, edge and vertex selections can also be saved.
 
-Each Golf build load gives an editable copy. A handle saved with its own part binds to that copy.
+Builder inputs are editable copies. Analysis inputs keep the saved revision and are read-only. Check
+`assembly.read_only` or `placement.read_only` before editing a placement. A handle saved with its
+own part binds to that part. For a temporary change, fork the part. An assembly fork copies its
+immediate placements and shares their targets. Fork and reassign each target along the edited path
+before changing it.
+
+To use a face from a [render pick](live-commands.md#pick-from-a-render), call
+`part.face_by_id(selection["id"])` on the saved definition. Use `edge_by_id` or `vertex_by_id` for
+the other kinds. For a placement, use `placed, handle = assembly.resolve_selection(selection)`. Keep
+the full selection for CLI calls. Use the returned handle on the explicit part in Python. Resolve
+that handle on a fork to follow an edit.
+
 Using it directly on another load or a fork raises `WrongPartError`. Call `handle.resolve(part)` on
 each individual handle, including those inside result objects. An inherited selection saved with a
 fork carries no parent geometry. Resolve each handle in the selection, for example

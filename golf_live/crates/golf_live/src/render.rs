@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! browser can and `--cpu-fallback` is given.
 
 pub(crate) mod browser;
+pub(crate) mod pick_meta;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::model_artifacts;
+use crate::pick_png;
+use crate::render::pick_meta::RendererName;
 use crate::server::Outcome;
 use crate::settings::RendererChoice;
 use crate::settings::Settings;
@@ -40,6 +43,13 @@ pub(crate) enum RenderError {
     Unnamed,
     #[error("{sent} images came for a render of {expected}")]
     Count { sent: usize, expected: usize },
+    #[error("the page said where its images look in a form this golf does not read: {0}")]
+    BadLayout(String),
+    #[error(
+        "this page's Cinema JS does not say where its images look, so golf pick could not read \
+         them: reload the page, or pass --no-pick-metadata"
+    )]
+    NoLayout,
 }
 
 /// What golf_render's images lack, beside Cinema JS's.
@@ -86,23 +96,31 @@ pub(crate) struct Render<'a> {
     pub cpu_fallback: bool,
     /// [`browser::BROWSER_VARIABLE`]'s value.
     pub browser: Option<std::ffi::OsString>,
+    /// Whether each image records what `golf pick` needs to find what a pixel shows: off with
+    /// `--no-pick-metadata`.
+    pub pick_metadata: bool,
 }
 
 impl Render<'_> {
     /// The worker's reply to this render with no renderer: the images' names and the resolved
     /// request, with no image drawn.
     pub(crate) fn plan(&self) -> anyhow::Result<Value> {
-        self.worker(RendererChoice::None)
+        let plan = self.worker(RendererChoice::None, &self.folder)?;
+        if self.pick_metadata {
+            pick_meta::check_size(&plan["resolved_render"])?;
+        }
+        Ok(plan)
     }
 
-    fn worker(&self, renderer: RendererChoice) -> anyhow::Result<Value> {
+    /// The worker's reply to this render, with `renderer`, writing any images into `folder`.
+    fn worker(&self, renderer: RendererChoice, folder: &Path) -> anyhow::Result<Value> {
         let mut settings = self.settings.clone();
         settings.renderer.value = renderer;
         model_artifacts::render(
             self.root,
             &settings,
             self.model.clone(),
-            &self.folder,
+            folder,
             &self.arguments,
         )
     }
@@ -122,13 +140,36 @@ impl Render<'_> {
             .ok_or(RenderError::Unnamed)?;
         let page = &outcome.value["renderer"];
         let mut skipped = page["skipped"].as_array().cloned().unwrap_or_default();
+        // A page that drew the images but could not say where they look, as an older Cinema JS
+        // does, leaves them to a one-off browser, which serves this golf's own Cinema JS.
+        let mut incompatible = false;
         if page["name"] == "cinema-js" {
-            match from_page(outcome, &targets) {
-                Ok(()) => {
+            let picked = from_page(outcome, &targets).and_then(|pngs| {
+                self.picked(
+                    result,
+                    RendererName::CinemaJs,
+                    outcome.value.get("capture"),
+                    pngs,
+                )
+            });
+            match picked.and_then(|(pngs, pick)| write_all(&pngs, &targets).map(|()| pick)) {
+                Ok(pick) => {
                     drawn(result, page.clone(), &targets);
+                    result["pick"] = pick;
                     return Ok(());
                 }
                 Err(error) => {
+                    incompatible = error.downcast_ref::<RenderError>().is_some_and(|error| {
+                        matches!(error, RenderError::NoLayout | RenderError::BadLayout(_))
+                    }) || error
+                        .downcast_ref::<pick_meta::MetadataError>()
+                        .is_some_and(|error| {
+                            matches!(
+                                error,
+                                pick_meta::MetadataError::Recipe(_)
+                                    | pick_meta::MetadataError::NoOwners
+                            )
+                        });
                     let source = page["source"].as_str().unwrap_or("live page");
                     skipped.push(json!({"renderer": source, "reason": format!("{error:#}")}));
                 }
@@ -139,19 +180,32 @@ impl Render<'_> {
             skipped.push(json!({"renderer": "live page", "reason": reason}));
         }
         // Where golf live open's headless page could not draw it, a one-off browser cannot either.
-        if !skipped
-            .iter()
-            .any(|skip| skip["renderer"] == "headless live page")
+        if incompatible
+            || !skipped
+                .iter()
+                .any(|skip| skip["renderer"] == "headless live page")
         {
-            match self.in_browser(result, targets.len()) {
-                Ok((browser, drawn_by)) => {
-                    write_all(&drawn_by.pngs, &targets)?;
+            let picked = self
+                .in_browser(result, targets.len())
+                .and_then(|(browser, drawn_by)| {
+                    let (pngs, pick) = self.picked(
+                        result,
+                        RendererName::CinemaJs,
+                        drawn_by.capture.as_ref(),
+                        drawn_by.pngs,
+                    )?;
+                    Ok((browser, drawn_by.gpu, pngs, pick))
+                });
+            match picked {
+                Ok((browser, gpu, pngs, pick)) => {
+                    write_all(&pngs, &targets)?;
                     let mut renderer = json!({"name": "cinema-js", "source": "headless browser",
                         "browser": browser, "skipped": skipped});
-                    if let Some(gpu) = drawn_by.gpu {
+                    if let Some(gpu) = gpu {
                         renderer["gpu"] = json!(gpu);
                     }
                     drawn(result, renderer, &targets);
+                    result["pick"] = pick;
                     return Ok(());
                 }
                 Err(error) => skipped
@@ -178,11 +232,100 @@ impl Render<'_> {
             ))
             .into());
         }
-        let mut cpu = self.worker(RendererChoice::Cpu)?;
+        // The worker writes into a folder of this render's own, so another render into the same
+        // folder cannot change the images before they get their records, and the images in the
+        // folder change only once every one is complete.
+        std::fs::create_dir_all(&self.folder)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".golf-render-")
+            .tempdir_in(&self.folder)?;
+        let mut cpu = self.worker(RendererChoice::Cpu, staging.path())?;
+        let files = cpu["images"]
+            .as_array()
+            .ok_or(RenderError::Unnamed)?
+            .iter()
+            .map(|image| image["file"].as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(RenderError::Unnamed)?;
+        let pngs = files
+            .iter()
+            .map(|file| {
+                let path = staging.path().join(file);
+                std::fs::read(&path)
+                    .with_context(|| format!("reading golf_render's image {}", path.display()))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let capture = cpu.get("capture").cloned();
+        let (pngs, pick) = self.picked(&cpu, RendererName::GolfRender, capture.as_ref(), pngs)?;
+        let targets = files
+            .iter()
+            .map(|file| self.folder.join(file))
+            .collect::<Vec<_>>();
+        write_all(&pngs, &targets)?;
+        staging.close()?;
+        cpu["paths"] = Value::Object(
+            files
+                .iter()
+                .zip(&targets)
+                .map(|(file, target)| (file.clone(), json!(target)))
+                .collect(),
+        );
+        if let Some(cpu) = cpu.as_object_mut() {
+            cpu.remove("capture");
+            cpu.remove("scene_parts");
+        }
         cpu["renderer"]["skipped"] = json!(skipped);
         cpu["renderer"]["note"] = json!(lacks(&result["resolved_render"]));
+        cpu["pick"] = pick;
         *result = cpu;
         Ok(())
+    }
+
+    /// `pngs`, the images of the render `result` plans as `renderer` drew them, each with the
+    /// record `golf pick` reads, made from `capture`, what the renderer said of its tiles; and what
+    /// the reply says of them. Without `--no-pick-metadata`, a renderer that did not say where its
+    /// images look fails, so another can draw them. A model outside the project's catalog gets no
+    /// record: `golf pick` could not find it again.
+    fn picked(
+        &self,
+        result: &Value,
+        renderer: RendererName,
+        capture: Option<&Value>,
+        pngs: Vec<Vec<u8>>,
+    ) -> anyhow::Result<(Vec<Vec<u8>>, Value)> {
+        if !self.pick_metadata {
+            return Ok((
+                pngs,
+                json!({"embedded": false, "reason": "--no-pick-metadata was given"}),
+            ));
+        }
+        let Some(name) = model_artifacts::pick::registered_name(self.root, &self.model)? else {
+            return Ok((
+                pngs,
+                json!({"embedded": false, "reason": "the model is not registered in this project"}),
+            ));
+        };
+        let capture = capture
+            .filter(|capture| !capture.is_null())
+            .ok_or(RenderError::NoLayout)?;
+        let drawn: pick_meta::Drawn = serde_json::from_value(capture.clone())
+            .map_err(|error| RenderError::BadLayout(error.to_string()))?;
+        let records = pick_meta::records(
+            result,
+            &pick_png::model_hash(&name),
+            renderer,
+            &drawn,
+            &pngs,
+        )?;
+        let pngs = pngs
+            .iter()
+            .zip(&records)
+            .map(|(png, record)| pick_png::embed(png, &serde_json::to_value(record)?))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok((
+            pngs,
+            json!({"embedded": true, "schema": pick_meta::SCHEMA, "version": pick_meta::VERSION}),
+        ))
     }
 
     /// The images of the render `result` plans, drawn by Cinema JS in a one-off headless browser,
@@ -208,8 +351,8 @@ impl Render<'_> {
     }
 }
 
-/// Writes the live page's images, in `outcome`, to `targets`.
-fn from_page(outcome: &Outcome, targets: &[PathBuf]) -> anyhow::Result<()> {
+/// The live page's images, in `outcome`, for `targets`.
+fn from_page(outcome: &Outcome, targets: &[PathBuf]) -> anyhow::Result<Vec<Vec<u8>>> {
     let pngs = outcome
         .images
         .iter()
@@ -218,7 +361,14 @@ fn from_page(outcome: &Outcome, targets: &[PathBuf]) -> anyhow::Result<()> {
                 .with_context(|| format!("reading the live page's image {}", image.display()))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    write_all(&pngs, targets)
+    if pngs.len() != targets.len() {
+        return Err(RenderError::Count {
+            sent: pngs.len(),
+            expected: targets.len(),
+        }
+        .into());
+    }
+    Ok(pngs)
 }
 
 /// Gives `result` the `renderer` that drew its images, now at `targets`. The worker's warnings
@@ -235,6 +385,7 @@ fn drawn(result: &mut Value, renderer: Value, targets: &[PathBuf]) {
     result["renderer"] = renderer;
     if let Some(result) = result.as_object_mut() {
         result.remove("warnings");
+        result.remove("scene_parts");
     }
 }
 
@@ -292,6 +443,7 @@ mod tests {
                 arguments: json!({}),
                 cpu_fallback,
                 browser: Some("none".into()),
+                pick_metadata: false,
             }
         }
     }
@@ -373,6 +525,51 @@ mod tests {
             assert_eq!(result["paths"], json!({"view_1_iso.png": target}));
             assert_eq!(result.get("warnings"), None);
         }
+    }
+
+    #[test]
+    fn a_kept_page_that_cannot_say_where_its_images_look_leaves_them_to_a_one_off_browser() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.folder.path().join("build/absent")).expect("the model folder");
+        let registry = f.folder.path().join(".golf/outputs/build");
+        std::fs::create_dir_all(&registry).expect("registry");
+        std::fs::write(registry.join("model.json"), r#""build/absent""#).expect("registered model");
+        let capture = f.folder.path().join("capture.png");
+        std::fs::write(&capture, b"\x89PNG\r\n\x1a\npage").expect("the page's image");
+        // An older Cinema JS sends its images with no capture layout.
+        let outcome = Outcome {
+            value: json!({"renderer": {"name": "cinema-js", "source": "headless live page",
+                "skipped": [{"renderer": "live page", "reason": NO_PAGE}]}}),
+            images: vec![capture],
+            error: false,
+        };
+        let mut render = f.render(false);
+        render.pick_metadata = true;
+        let error = render
+            .finish(&mut plan(), &outcome)
+            .expect_err("no browser can run");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "no browser could draw this render with Cinema JS: live page: {NO_PAGE}; \
+                 headless live page: {}; headless browser: {variable} is none. Install Google \
+                 Chrome or Chromium, or set {variable} to a Chrome, Chromium or Edge executable, \
+                 then render again. Only where no browser can run, pass --cpu-fallback to draw \
+                 with golf_render on the CPU: {LACKS}.",
+                RenderError::NoLayout,
+                variable = browser::BROWSER_VARIABLE
+            )
+        );
+        assert!(!f.folder.path().join("build/renders").exists());
+        // With --no-pick-metadata the page's images are used as they are.
+        let mut result = plan();
+        f.render(false)
+            .finish(&mut result, &outcome)
+            .expect("the page drew it");
+        assert_eq!(
+            result["pick"],
+            json!({"embedded": false, "reason": "--no-pick-metadata was given"})
+        );
     }
 
     #[test]

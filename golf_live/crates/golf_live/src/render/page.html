@@ -25,8 +25,8 @@ exits even where golf could not end it. -->
       );
     </script>
     <script type="module">
-      import { createViewer, drawRender } from './cinema.js';
-      import { dataUrl, gpu } from './render-capture.js';
+      import * as cinema from './cinema.js';
+      import { capture, dataUrl, gpu } from './render-capture.js';
 
       const post = (body) =>
         fetch('./result', {
@@ -40,12 +40,23 @@ exits even where golf could not end it. -->
         const stage = document.createElement('div');
         stage.style.cssText = `width:${width}px;height:${height}px`;
         document.body.append(stage);
-        const viewer = createViewer(stage, { kernel: 'worker', preloadKernel: false });
+        const viewer = cinema.createViewer(stage, { kernel: 'worker', preloadKernel: false });
         const response = await fetch('./model.golf-transfer');
         if (!response.ok) throw new Error(`the saved model returned HTTP ${response.status}`);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const images = await drawRender(viewer, bytes, args, { theme: 'light' });
-        await post({ images: await Promise.all(images.map(dataUrl)), gpu: gpu() });
+        // A Cinema JS that predates drawRenderTiles cannot say where its images look: golf then
+        // records nothing for golf pick, or asks for a renderer that can.
+        if (cinema.drawRenderTiles) {
+          const drawn = await cinema.drawRenderTiles(viewer, bytes, args, { theme: 'light' });
+          await post({
+            images: await Promise.all(drawn.images.map(dataUrl)),
+            gpu: gpu(),
+            capture: capture(drawn),
+          });
+        } else {
+          const images = await cinema.drawRender(viewer, bytes, args, { theme: 'light' });
+          await post({ images: await Promise.all(images.map(dataUrl)), gpu: gpu() });
+        }
       } catch (error) {
         await post({ error: String(error?.message ?? error) }).catch(() => {});
       } finally {

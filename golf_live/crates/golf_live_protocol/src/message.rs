@@ -146,9 +146,12 @@ pub struct Test {
 #[serde(deny_unknown_fields)]
 pub struct Inspect {
     pub part: String,
-    /// Only these entities, such as `Face(3v1)`.
+    /// Only these entities: stable ids such as `Face#3@<history>`, or records such as `Face(3v1)`.
     #[serde(default)]
     pub ids: Option<Vec<String>>,
+    /// Only these entities of the part, as `pick` and `inspect` give them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<crate::EntitySelection>,
     /// Counts grouped by surface and curve kind in place of the listing.
     #[serde(default)]
     pub summary: bool,
@@ -185,6 +188,9 @@ pub struct AxisInfo {
 pub struct HoleInfo {
     pub id: String,
     pub faces: Vec<String>,
+    /// The stable ids of `faces`, in order, for a part of a saved model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stable_faces: Vec<String>,
     pub entry: [f64; 3],
     pub axis: AxisInfo,
     pub depth_mm: f64,
@@ -221,6 +227,9 @@ pub struct HoleStep {
 pub struct WallInfo {
     pub id: String,
     pub faces: [String; 2],
+    /// The stable ids of `faces`, in order, for a part of a saved model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stable_faces: Vec<String>,
     pub thickness_mm: f64,
     pub nearest_points: [[f64; 3]; 2],
 }
@@ -254,14 +263,31 @@ pub struct Contacts {
     pub all: bool,
 }
 
-/// A part, or some of its faces.
+/// A part, some of its faces, or faces of one drawn part given as selections.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    pub part: String,
-    /// Face ids such as `Face(3v1)`; every face of the part when left out.
+    /// The part's name; left out with `selections`, which name it.
+    #[serde(default)]
+    pub part: Option<String>,
+    /// Face ids, stable such as `Face#3@<history>` or records such as `Face(3v1)`; every face of
+    /// the part when left out.
     #[serde(default)]
     pub faces: Option<Vec<String>>,
+    /// Faces of one drawn part, as `pick` and `inspect` give them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<crate::EntitySelection>,
+}
+
+/// A face, edge or thread highlighted on one drawn placement, resolved from a selection before the request
+/// is sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacedHighlight {
+    /// The drawn part's opaque key, `golf_session::Shown::drawn_key`.
+    pub part: String,
+    /// The entity's record in the drawn part, such as `Face(3v1)`.
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -300,11 +326,18 @@ pub struct Render {
     /// out, `iso`, or the four `SHEET_VIEWS` for a sheet.
     #[serde(default)]
     pub views: Option<Vec<View>>,
-    /// Faces and edges drawn in the highlight colour, by id. A part with highlighted faces is drawn
-    /// faint, with those faces solid on both sides, unless it is in `opaque` or a section view
-    /// clips it.
+    /// Faces and edges drawn in the highlight colour, by stable id or record. A part with
+    /// highlighted faces is drawn faint, with those faces solid on both sides, unless it is in
+    /// `opaque` or a section view clips it.
     #[serde(default)]
     pub highlight: Vec<String>,
+    /// Faces, edges and threads highlighted on individual placements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_highlights: Vec<PlacedHighlight>,
+    /// The saved model build `placed_highlights` were resolved on. The worker refuses to draw
+    /// another build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_fingerprint: Option<String>,
     /// Parts drawn pale, by name.
     #[serde(default)]
     pub faint: Vec<String>,
@@ -354,6 +387,8 @@ impl Default for Render {
             parts: None,
             views: None,
             highlight: Vec::new(),
+            placed_highlights: Vec::new(),
+            selection_fingerprint: None,
             faint: Vec::new(),
             hidden: Vec::new(),
             opaque: Vec::new(),

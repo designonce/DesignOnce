@@ -8,6 +8,7 @@ mod compare_assemblies;
 mod error;
 mod message;
 mod phase;
+mod selection;
 
 /// The version of the requests and replies between golf-live, its worker and the live process.
 /// Raise it when they change.
@@ -44,6 +45,7 @@ pub use message::MAX_VIEWS;
 pub use message::Method;
 pub use message::NamedView;
 pub use message::On;
+pub use message::PlacedHighlight;
 pub use message::Recover;
 pub use message::Render;
 pub use message::Request;
@@ -59,3 +61,6 @@ pub use message::Validate;
 pub use message::View;
 pub use message::WallInfo;
 pub use phase::Phase;
+pub use selection::EntitySelection;
+pub use selection::OccurrenceRef;
+pub use selection::SelectionSchema;

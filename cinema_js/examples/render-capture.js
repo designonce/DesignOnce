@@ -5,7 +5,9 @@
 // golf-live as PNGs. The live page and the stage both draw them; the page's own viewer, its models
 // and its camera do not change.
 
-import { createViewer, drawRender, renderCamera as framedCamera, look } from './cinema.js';
+import * as cinema from './cinema.js';
+
+const { createViewer, renderCamera: framedCamera, look } = cinema;
 
 /**
  * How long a page draws a saved model for. golf-live waits 25 seconds from when the render
@@ -78,6 +80,25 @@ export function renderStyles(model, { parts, hidden, faint } = {}) {
       return [{ target: instance, style: { opacity: look.faintOpacity } }];
     return [];
   });
+}
+
+/**
+ * What golf-live records of a render's images for `golf pick`, from `drawRenderTiles`: the recipe
+ * Cinema JS drew with, its samples per pixel, each image's tiles with the camera that drew them,
+ * and each instance drawn with its part name and placement.
+ */
+export const capture = ({ recipe, samples, tiles, owners }) => ({ recipe, samples, tiles, owners });
+
+/**
+ * Draws a render as `drawRender` does, and gives its images with what `capture` takes, or `null`
+ * where this Cinema JS predates `drawRenderTiles`.
+ */
+async function drawImages(viewer, bytes, args, options) {
+  if (cinema.drawRenderTiles) {
+    const drawn = await cinema.drawRenderTiles(viewer, bytes, args, options);
+    return { images: drawn.images, capture: capture(drawn) };
+  }
+  return { images: await cinema.drawRender(viewer, bytes, args, options), capture: null };
 }
 
 /** A PNG `Blob` as a data URL, as golf-live takes captures. */
@@ -161,8 +182,17 @@ export function createRenderCapture({
           );
         const bytes = new Uint8Array(await response.arrayBuffer());
         signal.throwIfAborted();
-        const images = await drawRender(used.viewer, bytes, args, { theme: theme(), signal });
-        return await Promise.all(images.map(dataUrl));
+        // The whole request, with the placements of its parts, which the session's record leaves
+        // out; a golf-live without it gives the request the record holds.
+        const request = await fetch(`./render-models/${activity.id}.request.json`, { signal })
+          .then((answer) => (answer.ok ? answer.json() : null))
+          .catch(() => null);
+        signal.throwIfAborted();
+        const drawn = await drawImages(used.viewer, bytes, request ?? args, {
+          theme: theme(),
+          signal,
+        });
+        return { images: await Promise.all(drawn.images.map(dataUrl)), capture: drawn.capture };
       })();
       // A drawing that runs out of time still uses its viewer: the next render makes another,
       // and this one is released after the drawing ends and its model leaves the kernel.
@@ -171,13 +201,14 @@ export function createRenderCapture({
         .then(() => {
           if (signal.aborted) close(used);
         });
-      const images = await Promise.race([drawing, limit]);
+      const { images, capture: layout } = await Promise.race([drawing, limit]);
       clock.clearTimeout(timer);
       await event({
         action: 'capture',
         page: name,
         activity: activity.id,
         images,
+        ...(layout ? { capture: layout } : {}),
         headless: automated,
         ...(automated && gpu() ? { gpu: gpu() } : {}),
       });

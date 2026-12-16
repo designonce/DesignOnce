@@ -394,7 +394,7 @@ pub(crate) struct Closedness {
     pub(crate) odd: usize,
 }
 
-const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x04";
+const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x05";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PickledPart {
@@ -436,13 +436,13 @@ impl Part {
     /// or cannot be read.
     pub fn from_pickle_bytes(bytes: &[u8]) -> Result<Self> {
         let snapshot: PickledPart = crate::pickle::decode(PART_PICKLE_HEADER, bytes)?;
-        Self::with_pickle_reads(
-            snapshot
-                .geometry
-                .restore()
-                .map_err(crate::pickle::decode_error)?,
-            snapshot.reads,
-        )
+        let (part, _) = snapshot
+            .geometry
+            .restore()
+            .map_err(crate::pickle::decode_error)?
+            .fork_loaded()
+            .map_err(crate::pickle::decode_error)?;
+        Self::with_pickle_reads(part, snapshot.reads)
     }
 
     pub(crate) fn pickle_identity(&self) -> (golf_core::part::PartKey, *const ()) {
@@ -3169,14 +3169,14 @@ mod measurement_tests {
     }
 
     #[test]
-    fn a_part_pickle_of_version_three_is_refused() -> Result<()> {
-        const VERSION_THREE: &[u8] = b"GOLFPART\x03";
+    fn a_part_pickle_of_version_four_is_refused() -> Result<()> {
+        const VERSION_FOUR: &[u8] = b"GOLFPART\x04";
         let bytes = Part::cuboid(2., 3., 4., None)?.pickle_bytes()?;
         let body = bytes
             .strip_prefix(PART_PICKLE_HEADER)
             .expect("a pickle starts with its header");
-        let old = [VERSION_THREE, body].concat();
-        let error = Part::from_pickle_bytes(&old).expect_err("a version 3 part pickle");
+        let old = [VERSION_FOUR, body].concat();
+        let error = Part::from_pickle_bytes(&old).expect_err("a version 4 part pickle");
         assert_eq!(error.kind, crate::ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

@@ -1080,6 +1080,7 @@ impl Live {
             targets: Vec::new(),
             awaits_capture: false,
             headless_capture: false,
+            draw_request: None,
         });
         let event = super::progress::activity("activity_started", &state.activities[activity]);
         if let Err(error) = self.save_events(&previous, &state, vec![event]) {

@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Read the public geometry of a configured model without loading project Python.
 
 pub(crate) mod export;
+pub(crate) mod pick;
 mod reports;
 mod snapshots;
 pub(crate) mod targets;
@@ -92,8 +93,8 @@ fn snapshot_build() -> Option<&'static str> {
     #[cfg(not(test))]
     crate::build_id::own()
 }
-const TRANSFER_CHORD: f64 = 0.1;
-const TRANSFER_ANGLE: f64 = 15.;
+pub(crate) const TRANSFER_CHORD: f64 = 0.1;
+pub(crate) const TRANSFER_ANGLE: f64 = 15.;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -620,7 +621,7 @@ pub(crate) fn logical_name(root: &Path, folder: &Path) -> anyhow::Result<Option<
     {
         return Ok(Some(name));
     }
-    Ok(folder.strip_prefix(root).ok().map(|path| {
+    Ok(folder.strip_prefix(root.canonicalize()?).ok().map(|path| {
         path.components()
             .map(|component| component.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
@@ -714,14 +715,26 @@ impl SavedModel {
         })
     }
 
+    /// A session of the saved model's placed parts, whose selections name it as `golf` does.
+    pub(crate) fn session(&self, root: &Path) -> anyhow::Result<golf_session::Session> {
+        let artifact =
+            logical_name(root, &self.folder)?.map(|model| golf_session::ArtifactContext {
+                model,
+                fingerprint: self.fingerprint.clone(),
+            });
+        Ok(golf_session::Session::from_saved_model(
+            &self.group,
+            artifact,
+        )?)
+    }
+
     pub(crate) fn query(
         &self,
+        root: &Path,
         name: &str,
         arguments: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let mut run = golf_session::Run::from_saved_model(&self.group)?;
-        let mut session = golf_session::Session::new();
-        session.commit(&mut run)?;
+        let mut session = self.session(root)?;
         // The feature API qualifies IDs with a u32. Carry the full model identity in the reply.
         session.set_feature_version(u32::from_str_radix(&self.fingerprint[..8], 16)?);
         let request = serde_json::json!({"method":name,"params":arguments});
@@ -1533,7 +1546,16 @@ output='output/future'"
             snapshot(root, "list", None, None, false).expect("list snapshots"),
             json!({"snapshots": ["_accepted-1"]}),
         );
+        let hash = crate::pick_png::model_hash("stand");
+        assert_eq!(
+            pick::find(root, &hash, &old).expect("prefer live").0,
+            "stand"
+        );
         let replacement = fixture::save(&working, &fixture::box_group("new"), b"new state");
+        assert_eq!(
+            pick::find(root, &hash, &old).expect("historical").0,
+            "snapshot:_accepted-1"
+        );
         let selected = Some(Path::new("snapshot:_accepted-1"));
         assert_eq!(
             SavedModel::read(root, selected)
@@ -1543,6 +1565,7 @@ output='output/future'"
         );
         snapshot(root, "stand", None, Some("_accepted-1"), true)
             .expect("explicit snapshot replacement");
+        assert!(pick::find(root, &hash, &old).is_err());
         assert_eq!(
             SavedModel::read(root, selected)
                 .expect("read replacement")

@@ -1273,6 +1273,12 @@ fn request(
         return Ok(Answer::Events(cursor, permit));
     }
     if let Some(name) = path.strip_prefix("render-models/") {
+        if name.ends_with(".request.json") {
+            return Ok(Answer::Whole(
+                "application/json",
+                live.render_request(name)?,
+            ));
+        }
         return Ok(Answer::Whole(
             "application/octet-stream",
             live.render_model(name)?,

@@ -194,6 +194,19 @@ pub(crate) fn get<T>(items: &[T], index: u32, table: Table) -> Result<&T, Error>
 }
 
 /// The table index a reference in a whole model names; ids are only for changes.
+/// The keys `ids` name, in order, with a table's `vacancies`.
+fn order<T>(ids: impl Iterator<Item = Id>, vacancies: &[u32]) -> Result<b::SlotOrder<T>, Error> {
+    Ok(b::SlotOrder {
+        keys: ids
+            .map(|id| {
+                g::Key::from_parts(id.index, id.version)
+                    .ok_or(Error::Records(RecordError::TopologyKey))
+            })
+            .collect::<Result<_, _>>()?,
+        vacancies: vacancies.to_vec(),
+    })
+}
+
 pub(crate) fn at(reference: Reference) -> Result<u32, Error> {
     match reference {
         Reference::Index(i) => Ok(i),
@@ -214,20 +227,102 @@ impl Part {
         vacancies: &[Vec<u32>; 3],
         profiles: &[g::Profile],
     ) -> Result<(b::Part, IdMap), Error> {
-        fn keys<T>(ids: impl Iterator<Item = Id>) -> Result<Vec<g::Key<T>>, Error> {
-            ids.map(|id| {
-                g::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Records(RecordError::TopologyKey))
-            })
-            .collect()
+        let layout = b::SlotLayout {
+            vertices: order(self.vertices.iter().map(|v| v.id), &vacancies[0])?,
+            edges: order(self.edges.iter().map(|e| e.id), &vacancies[1])?,
+            faces: order(self.faces.iter().map(|f| f.id), &vacancies[2])?,
+            ..b::SlotLayout::default()
+        };
+        self.restore(b::Operation::new(b::Part::with_slots(&layout)?)?, profiles)
+    }
+
+    /// The part with every record at the key its id names, the rest of each table's slots
+    /// empty with the versions `vacancies` gives, and `profiles` added with the keys their ids
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`to_part`](Self::to_part), and [`RecordError::TopologyKey`] where an id is not a
+    /// key or a record does not get the key its id names.
+    pub fn to_part_with_keys(
+        &self,
+        vacancies: &b::VacantSlots,
+        profiles: &[(Id, g::Profile)],
+    ) -> Result<(b::Part, IdMap), Error> {
+        let owners = |kind| {
+            self.ownership
+                .sheets_and_wireframes
+                .iter()
+                .filter(move |row| row.kind == kind)
+                .map(|row| row.id)
+        };
+        let mut marked = self
+            .marks
+            .iter()
+            .map(|row| Ok((at(row.face)?, row)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        // A batch installs marks in the order of their faces.
+        marked.sort_by_key(|(face, _)| *face);
+        let layout = b::SlotLayout {
+            vertices: order(self.vertices.iter().map(|v| v.id), &vacancies.vertices)?,
+            edges: order(self.edges.iter().map(|e| e.id), &vacancies.edges)?,
+            faces: order(self.faces.iter().map(|f| f.id), &vacancies.faces)?,
+            bodies: order(
+                self.ownership.bodies.iter().map(|body| body.id),
+                &vacancies.bodies,
+            )?,
+            sheets: order(owners(crate::ShellOwner::Sheet), &vacancies.sheets)?,
+            wireframes: order(owners(crate::ShellOwner::Wireframe), &vacancies.wireframes)?,
+            marks: order(
+                marked
+                    .iter()
+                    .flat_map(|(_, row)| row.marks.iter().map(|mark| mark.id)),
+                &vacancies.marks,
+            )?,
+            profiles: order(profiles.iter().map(|(id, _)| *id), &vacancies.profiles)?,
+            threads: order(self.threads.iter().map(|t| t.id), &vacancies.threads)?,
+            face_notes: order(self.face_notes.iter().map(|n| n.id), &vacancies.face_notes)?,
+        };
+        let profiles = profiles
+            .iter()
+            .map(|(_, profile)| profile.clone())
+            .collect::<Vec<_>>();
+        let (part, map) =
+            self.restore(b::Operation::new(b::Part::with_slots(&layout)?)?, &profiles)?;
+        let kept = |id: Id, key: g::Key<()>| key.index() == id.index && key.version() == id.version;
+        let same = map.owners.iter().all(|(owner, key)| {
+            let id = match owner {
+                OwnerId::Body(id) | OwnerId::Other(_, id) => *id,
+            };
+            let key = match *key {
+                b::Owner::Body(key) => key.cast(),
+                b::Owner::Sheet(key) => key.cast(),
+                b::Owner::Wireframe(key) => key.cast(),
+            };
+            kept(id, key)
+        }) && map
+            .vertices
+            .iter()
+            .all(|(&id, keys)| matches!(keys.as_slice(), &[key] if kept(id, key.cast())))
+            && map
+                .edges
+                .iter()
+                .all(|(&id, keys)| matches!(keys.as_slice(), &[key] if kept(id, key.cast())))
+            && map
+                .faces
+                .iter()
+                .all(|(&id, keys)| matches!(keys.as_slice(), &[key] if kept(id, key.cast())))
+            && map
+                .marks
+                .iter()
+                .all(|(&id, keys)| matches!(keys.as_slice(), &[key] if kept(id, key.cast())))
+            && map.threads.iter().all(|(&id, key)| kept(id, key.cast()))
+            && map.face_notes.iter().all(|(&id, key)| kept(id, key.cast()))
+            && layout.profiles.keys.iter().eq(map.profiles.iter());
+        if !same {
+            return Err(Error::Records(RecordError::TopologyKey));
         }
-        let part = b::Part::with_topology_slots(
-            &keys(self.vertices.iter().map(|v| v.id))?,
-            &keys(self.edges.iter().map(|e| e.id))?,
-            &keys(self.faces.iter().map(|f| f.id))?,
-            vacancies,
-        )?;
-        self.restore(b::Operation::new(part)?, profiles)
+        Ok((part, map))
     }
 
     fn restore(

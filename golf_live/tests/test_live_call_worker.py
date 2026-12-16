@@ -182,12 +182,16 @@ class LiveCallWorker(LiveCallBase):
         self.assertNotEqual(missing.returncode, 0)
         renders = [a for a in self.state()["activities"] if a["tool"] == "render"]
         self.assertEqual([a["error"] for a in renders], [False, True])
+        public_render = rendered["resolved_render"].copy()
+        for field in ("occurrences", "owner_counts"):
+            self.assertNotIn(field, renders[0]["result"]["resolved_render"])
+            del public_render[field]
         self.assertEqual(
             renders[0]["result"],
             {
                 "artifact": original["artifact"],
                 "model_fingerprint": original["fingerprint"],
-                "resolved_render": rendered["resolved_render"],
+                "resolved_render": public_render,
             },
         )
         self.assertNotIn("model_fingerprint", renders[1]["result"])

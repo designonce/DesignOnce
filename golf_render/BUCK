@@ -16,7 +16,7 @@ rust_library(
         "third_party//rust:serde_json",
         "third_party//rust:thiserror",
     ],
-    tests = ["cpu"],
+    tests = ["cpu", "pick"],
     visibility = ["PUBLIC"],
 )
 

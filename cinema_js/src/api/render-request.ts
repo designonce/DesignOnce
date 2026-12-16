@@ -14,13 +14,14 @@
 import type { Camera } from '../core/camera.ts';
 import { invalid } from '../core/errors.ts';
 import { look } from '../core/look.ts';
+import type { OccurrenceRef } from '../core/occurrence.ts';
 import type { ViewerOptions } from '../core/options.ts';
 import type { StyleOptions } from '../core/style.ts';
 import type { Box, ViewName } from '../core/views.ts';
 import type { DisplayRecord } from '../transfer/read.ts';
 import { Instance, type Model } from './model.ts';
 import type { Section } from './section.ts';
-import type { Viewer } from './viewer.ts';
+import type { CaptureTile, Viewer } from './viewer.ts';
 
 export type { DisplayRecord } from '../transfer/read.ts';
 
@@ -39,6 +40,12 @@ export type RenderRequest = {
    * every part, or by part name.
    */
   highlight?: string[] | Record<string, string[]>;
+  /**
+   * Colours for highlighted faces and edges, by part name: each id drawn in its own colour, linear
+   * RGB from 0 to 1, in place of the highlight colour. The ids are highlighted even when
+   * `highlight` leaves them out.
+   */
+  highlight_colours?: Record<string, Array<{ id: string; colour: number[] }>>;
   /** Parts with highlighted faces to draw solid, not faint. */
   opaque?: string[];
   /** Parts to frame the views on. */
@@ -67,7 +74,16 @@ export type RenderRequest = {
   views?: Array<ViewName | number[]>;
   /** Whether `captureRender` tiles its views on one image. */
   sheet?: boolean;
+  /**
+   * The placement each part name draws, by its occurrence. With it, every instance of that
+   * placement, one for each of its bodies, sheets and wireframes, takes the name, whatever its own;
+   * an instance of no placement named is not drawn.
+   */
+  occurrences?: Record<string, OccurrenceRef>;
 };
+
+/** A drawn instance: the request's part name for it and its placement. */
+export type RenderOwner = { part: string; occurrence: OccurrenceRef | null };
 
 /** The most planes a section view has, as golf-live's `render` takes. */
 export const MAX_SECTION_PLANES = 3;
@@ -75,6 +91,8 @@ export const MAX_SECTION_PLANES = 3;
 export type RenderScene = {
   /** The instances drawn. */
   visible: Instance[];
+  /** Each instance drawn, in `visible`'s order, with its part name and placement. */
+  owners: RenderOwner[];
   /** The instances drawn that the section view cuts. */
   clipped: Instance[];
   /** A camera on `view`, a named view or the direction to look along, framed as the request asks. */
@@ -164,16 +182,46 @@ export function applyDisplay(viewer: Viewer, model: Model, display: DisplayRecor
   return scene;
 }
 
-/** A model's top-level instances, and those `request` draws (its `parts`, less its `hidden`). */
+/** The text of an occurrence, unique to it. */
+function occurrenceKey(reference: OccurrenceRef): string {
+  return JSON.stringify([reference.root, reference.path]);
+}
+
+/**
+ * A model's top-level instances, those `request` draws (its `parts`, less its `hidden`), and the
+ * request's name for each instance: its placement's name with `occurrences`, else its own name.
+ */
 function renderParts(
   model: Model,
   request: RenderRequest,
-): { all: Instance[]; visible: Instance[] } {
+): { all: Instance[]; visible: Instance[]; nameOf: (instance: Instance) => string | undefined } {
   const all = model.children.filter((n): n is Instance => n instanceof Instance);
-  const visible = all.filter(
-    (i) => (!request.parts || request.parts.includes(i.name)) && !request.hidden?.includes(i.name),
+  const byOccurrence = request.occurrences
+    ? new Map(
+        Object.entries(request.occurrences).map(([name, reference]) => {
+          if (typeof reference?.root !== 'string' || !Array.isArray(reference.path))
+            throw invalid('occurrences', 'needs a root and a path for each part');
+          return [occurrenceKey(reference), name];
+        }),
+      )
+    : undefined;
+  const names = new Map(
+    all.map((i) => {
+      if (!byOccurrence) return [i, i.name];
+      const reference = i.occurrenceRef;
+      return [i, reference && byOccurrence.get(occurrenceKey(reference))];
+    }),
   );
-  return { all, visible };
+  const nameOf = (instance: Instance) => names.get(instance);
+  const visible = all.filter((i) => {
+    const name = nameOf(i);
+    return (
+      name !== undefined &&
+      (!request.parts || request.parts.includes(name)) &&
+      !request.hidden?.includes(name)
+    );
+  });
+  return { all, visible, nameOf };
 }
 
 /** The cameras of a request, framed on its `frame_box`, its `frame` parts, else what it draws. */
@@ -182,8 +230,12 @@ function framing(
   all: Instance[],
   visible: Instance[],
   request: RenderRequest,
+  nameOf: (instance: Instance) => string | undefined,
 ): (view: ViewName | readonly number[]) => Camera {
-  const framed = all.filter((i) => request.frame?.includes(i.name));
+  const framed = all.filter((i) => {
+    const name = nameOf(i);
+    return name !== undefined && request.frame?.includes(name);
+  });
   const box = request.frame_box;
   const target: BoxTarget = box
     ? {
@@ -227,8 +279,8 @@ export function renderCamera(
   request: RenderRequest,
   view: ViewName | readonly number[] = 'iso',
 ): Camera {
-  const { all, visible } = renderParts(model, request);
-  return framing(viewer, all, visible, request)(view);
+  const { all, visible, nameOf } = renderParts(model, request);
+  return framing(viewer, all, visible, request, nameOf)(view);
 }
 
 /** Applies `request` to `model`'s instances in `viewer`. */
@@ -238,11 +290,13 @@ export function applyRender(
   request: RenderRequest,
   partHighlights: Array<{ name: string; highlight: string[] }> = [],
 ): RenderScene {
-  const { all, visible } = renderParts(model, request);
+  const { all, visible, nameOf } = renderParts(model, request);
+  // Every visible instance has a name.
+  const name = (instance: Instance) => nameOf(instance) as string;
   const planes = sectionPlanes(request.section);
   const clipped = visible.filter(
     (i) =>
-      planes.length > 0 && (request.cut ? request.cut.includes(i.name) : cuts(planes, i.bounds())),
+      planes.length > 0 && (request.cut ? request.cut.includes(name(i)) : cuts(planes, i.bounds())),
   );
   const styled: Array<{ path: string; entity?: string; options: Record<string, unknown> | null }> =
     [];
@@ -251,7 +305,7 @@ export function applyRender(
   };
   for (const instance of all) {
     if (!visible.includes(instance)) style(instance.path, { visible: false });
-    else if (request.faint?.includes(instance.name))
+    else if (request.faint?.includes(name(instance)))
       style(instance.path, {
         opacity: look.faintOpacity,
         ...(clipped.includes(instance) ? { side: 'double' } : {}),
@@ -268,22 +322,28 @@ export function applyRender(
           highlight,
         })),
       ];
+  const colours = highlightColours(request.highlight_colours);
   for (const owner of visible) {
+    const own = colours.get(name(owner)) ?? new Map<string, string>();
     const ids = [
-      ...everyPart,
-      ...byPart.filter((part) => part.name === owner.name).flatMap((part) => part.highlight),
+      ...new Set([
+        ...everyPart,
+        ...byPart.filter((part) => part.name === name(owner)).flatMap((part) => part.highlight),
+        ...own.keys(),
+      ]),
     ];
+    const colour = (id: string) => own.get(id) ?? look.highlight;
     const faces = ids.filter((id) => id.startsWith('Face(') && owner.faceIds.includes(id));
     // A part a section view cuts already shows its inside, and faint would hide its cap.
-    if (faces.length && !request.opaque?.includes(owner.name) && !clipped.includes(owner)) {
+    if (faces.length && !request.opaque?.includes(name(owner)) && !clipped.includes(owner)) {
       style(owner.path, { opacity: look.faintOpacity });
-      for (const id of faces) style(owner.path, FOCUSED_FACE, id);
+      for (const id of faces) style(owner.path, { ...FOCUSED_FACE, color: colour(id) }, id);
     } else {
       for (const id of faces)
         style(
           owner.path,
           {
-            color: look.highlight,
+            color: colour(id),
             opacity: 1,
             ...(clipped.includes(owner) ? { side: 'double' } : {}),
           },
@@ -293,7 +353,7 @@ export function applyRender(
     const others = ids.filter((id) => !id.startsWith('Face('));
     const edges = others.length ? owner.edgeIds : [];
     for (const id of others.filter((id) => edges.includes(id))) {
-      style(owner.path, { color: look.highlight, strokeWidth: look.highlightWidth }, id);
+      style(owner.path, { color: colour(id), strokeWidth: look.highlightWidth }, id);
     }
   }
   // Each styled target once, with the options the request set on it and what it had before.
@@ -336,8 +396,12 @@ export function applyRender(
   );
   return {
     visible,
+    // Read when a capture asks: an instance's placement is read from its model.
+    get owners() {
+      return visible.map((i) => ({ part: name(i), occurrence: i.occurrenceRef ?? null }));
+    },
     clipped,
-    camera: framing(viewer, all, visible, request),
+    camera: framing(viewer, all, visible, request, nameOf),
     clear() {
       for (const section of sections) section.remove();
       viewer.setHiddenEdges(hiddenEdges);
@@ -362,6 +426,33 @@ export function applyRender(
 }
 
 /**
+ * The way Cinema JS draws a render's pixels, as a pick replays it: the meshes, culling, depth and
+ * edge rules. A change to what a pixel of a render shows gives a new number, and golf then refuses
+ * to replay older images.
+ */
+export const RENDER_RECIPE = 1;
+/** Coverage samples per pixel in a capture: its render target's multisampling. */
+export const CAPTURE_SAMPLES = 4;
+
+/** Renders' PNGs, with where each of their tiles is and the camera that drew it. */
+export type RenderCapture = {
+  images: Blob[];
+  /** For each image, its tiles: one for a single view, one for each view of a sheet. */
+  tiles: CaptureTile[][];
+  /** {@link RENDER_RECIPE}. */
+  recipe: number;
+  /** {@link CAPTURE_SAMPLES}. */
+  samples: number;
+  /** Each instance drawn, with the request's part name for it and its placement. */
+  owners: RenderOwner[];
+};
+
+/** The views a request captures: its own, else `iso`, or for a sheet `top`, `front`, `right` and `iso`. */
+function requestViews(request: RenderRequest): Array<ViewName | number[]> {
+  return request.views ?? (request.sheet ? ['top', 'front', 'right', 'iso'] : ['iso']);
+}
+
+/**
  * PNGs of `request`'s views of `scene`: one for each view, or with `sheet` one of all of them tiled.
  * The views are the request's, else `iso`, or for a sheet `top`, `front`, `right` and `iso`.
  */
@@ -372,7 +463,7 @@ export async function captureRender(
   signal?: AbortSignal,
 ): Promise<Blob[]> {
   const [width, height] = request.size ?? [800, 600];
-  const views = request.views ?? (request.sheet ? ['top', 'front', 'right', 'iso'] : ['iso']);
+  const views = requestViews(request);
   if (request.sheet) {
     return [
       await viewer.capture({ views: views.map((view) => scene.camera(view)), width, height }),
@@ -387,22 +478,80 @@ export async function captureRender(
 }
 
 /**
+ * The PNGs `captureRender` makes, with each tile's place and camera, as `golf render` records them
+ * so that `golf pick` finds what a pixel shows.
+ */
+export async function captureRenderTiles(
+  viewer: Viewer,
+  scene: RenderScene,
+  request: RenderRequest,
+  signal?: AbortSignal,
+): Promise<RenderCapture> {
+  const [width, height] = request.size ?? [800, 600];
+  const views = requestViews(request);
+  const shots = request.sheet
+    ? [await viewer.captureTiles({ views: views.map((view) => scene.camera(view)), width, height })]
+    : [];
+  if (!request.sheet) {
+    for (const view of views) {
+      shots.push(await viewer.captureTiles({ camera: scene.camera(view), width, height }));
+      signal?.throwIfAborted();
+    }
+  }
+  return {
+    images: shots.map((shot) => shot.image),
+    tiles: shots.map((shot) => shot.tiles),
+    recipe: RENDER_RECIPE,
+    samples: CAPTURE_SAMPLES,
+    owners: scene.owners,
+  };
+}
+
+/**
  * Loads a model into `viewer`, captures `request` of it as `captureRender` does, then removes the
  * model and the request's styles again. `theme` is set on the viewer first when given.
  */
-export async function drawRender(
+export function drawRender(
   viewer: Viewer,
   source: Parameters<Viewer['load']>[0],
   request: RenderRequest,
-  { theme, signal }: { theme?: ViewerOptions['theme']; signal?: AbortSignal } = {},
+  options: { theme?: ViewerOptions['theme']; signal?: AbortSignal } = {},
 ): Promise<Blob[]> {
+  return drawWith(viewer, source, request, options, captureRender);
+}
+
+/**
+ * Draws a model as `drawRender` does, and gives each image's tiles with the camera that drew them,
+ * as `captureRenderTiles` does.
+ */
+export function drawRenderTiles(
+  viewer: Viewer,
+  source: Parameters<Viewer['load']>[0],
+  request: RenderRequest,
+  options: { theme?: ViewerOptions['theme']; signal?: AbortSignal } = {},
+): Promise<RenderCapture> {
+  return drawWith(viewer, source, request, options, captureRenderTiles);
+}
+
+async function drawWith<T>(
+  viewer: Viewer,
+  source: Parameters<Viewer['load']>[0],
+  request: RenderRequest,
+  { theme, signal }: { theme?: ViewerOptions['theme']; signal?: AbortSignal },
+  draw: (
+    viewer: Viewer,
+    scene: RenderScene,
+    request: RenderRequest,
+    signal?: AbortSignal,
+  ) => Promise<T>,
+): Promise<T> {
   if (theme) viewer.set({ theme });
   const model = await viewer.load(source);
   let scene: RenderScene | undefined;
   try {
     signal?.throwIfAborted();
     scene = applyRender(viewer, model, request);
-    return await captureRender(viewer, scene, request, signal);
+    return await draw(viewer, scene, request, signal);
   } finally {
     try {
       scene?.clear();
@@ -411,6 +560,44 @@ export async function drawRender(
       await model.remove().catch(() => {});
     }
   }
+}
+
+/**
+ * A request's `highlight_colours` as sRGB hex by part name and id. Each colour needs three finite
+ * linear components from 0 to 1.
+ */
+function highlightColours(
+  colours: RenderRequest['highlight_colours'],
+): Map<string, Map<string, string>> {
+  const byPart = new Map<string, Map<string, string>>();
+  for (const [part, list] of Object.entries(colours ?? {})) {
+    if (!Array.isArray(list)) throw invalid('highlight_colours', 'needs a list for each part');
+    const own = new Map<string, string>();
+    for (const { id, colour } of list) {
+      if (
+        typeof id !== 'string' ||
+        !Array.isArray(colour) ||
+        colour.length !== 3 ||
+        !colour.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
+      ) {
+        throw invalid('highlight_colours', 'needs an id and a linear colour [r, g, b] from 0 to 1');
+      }
+      own.set(id, linearToHex(colour));
+    }
+    byPart.set(part, own);
+  }
+  return byPart;
+}
+
+/** A linear RGB colour as sRGB hex, `#rrggbb`. */
+export function linearToHex(colour: readonly number[]): string {
+  const channel = (v: number) => {
+    const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, Math.max(0, s)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${colour.map(channel).join('')}`;
 }
 
 /** Checks a request's section planes, and gives them with normals of unit length. */

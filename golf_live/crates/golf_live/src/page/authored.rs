@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -644,6 +645,26 @@ pub(super) fn prepare(
         files.retain(|name, _| !name.starts_with("stills/"));
         json!({"count":0,"bytes":0,"manifest":null,"omitted":[{"id":"stills","reason":error.to_string()}]})
     });
+    // Publish copies without private render data. Keep authored images pickable locally.
+    for source in files.values_mut() {
+        // A local image may have been renamed. Check the signature before reading the rest.
+        let mut file = fs::File::open(&*source)?.take(crate::pick_png::MAX_FILE as u64 + 1);
+        let mut bytes = Vec::new();
+        file.by_ref().take(8).read_to_end(&mut bytes)?;
+        if bytes == crate::pick_png::SIGNATURE {
+            file.read_to_end(&mut bytes)?;
+            if bytes.len() > crate::pick_png::MAX_FILE {
+                return Err(io::Error::other("PNG exceeds the publication size limit"));
+            }
+            if crate::pick_png::strip(&mut bytes)? {
+                let path = out.join(format!("public-{:x}.png", sha2::Sha256::digest(&bytes)));
+                let mut file = tempfile::NamedTempFile::new_in(&out)?;
+                file.write_all(&bytes)?;
+                file.persist(&path)?;
+                *source = path;
+            }
+        }
+    }
     check_hosted_files(&files)?;
     let publish = json!({"schema":2,"root":root,"file_path":entry,"entry":"index.html","files":files,"runtime":runtime,"runtime_hashes":runtime_hashes,
         "capabilities":{"room":{},"user":{},"db":{"rules":[{"path":super::COLLECTION,"read":"view","write":"admin"},{"path":"golf_context","read":"owner","write":"owner"}]},"assets":{}}});

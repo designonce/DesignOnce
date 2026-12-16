@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use golf_core::part::Entity;
 use golf_spaces::RecordEventIndex;
 use golf_spaces::RecordEventTable;
 use serde::Deserialize;
@@ -288,7 +287,8 @@ impl PartSnapshot {
         })
     }
 
-    /// The part, with the same keys and records, and its caches filled.
+    /// The version captured, read-only, as [`PartGeometrySnapshot::restore`] gives it, with its
+    /// caches filled.
     ///
     /// # Errors
     ///
@@ -305,7 +305,7 @@ impl PartSnapshot {
 #[derive(Serialize, Deserialize)]
 pub struct PartGeometrySnapshot {
     records: SnapshotPart,
-    slots: [Vec<u32>; 3],
+    slots: golf_core::part::VacantSlots,
     profiles: Vec<SnapshotProfile>,
     tracking: golf_core::part::TrackingSnapshot,
 }
@@ -411,7 +411,7 @@ impl PartGeometrySnapshot {
         let (records, _) = crate::Part::from_part(part, &Options { meshes: None })?;
         Ok(Self {
             records: records.into_snapshot(),
-            slots: part.vacant_topology_slots(),
+            slots: part.vacant_slots(),
             profiles: part
                 .profiles()
                 .map(|(key, profile)| SnapshotProfile::capture(key, profile))
@@ -420,67 +420,22 @@ impl PartGeometrySnapshot {
         })
     }
 
-    /// The part, with the same keys, records and identities as the part captured, as a fork of
-    /// the version captured.
+    /// The version captured, read-only: the same key, records at the same keys, identities and
+    /// forks. [`Part::fork_loaded`](golf_core::part::Part::fork_loaded) gives an editable copy.
     ///
     /// # Errors
     ///
-    /// Those of [`Part::to_part_with_slots`](crate::Part::to_part_with_slots), and
+    /// Those of [`Part::to_part_with_keys`](crate::Part::to_part_with_keys), and
     /// [`Error::Operation`] where the identities do not fit the records.
     pub fn restore(self) -> Result<golf_core::part::Part, Error> {
         let records = crate::Part::from_snapshot(self.records);
-        let ids = self.profiles.iter().map(|p| p.id).collect::<Vec<_>>();
         let profiles = self
             .profiles
             .into_iter()
-            .map(SnapshotProfile::restore)
+            .map(|profile| Ok((profile.id, profile.restore()?)))
             .collect::<Result<Vec<_>, Error>>()?;
-        let (mut part, map) = records.to_part_with_slots(&self.slots, &profiles)?;
-        let renamed = map
-            .owners
-            .iter()
-            .map(|(&id, &owner)| {
-                let key = |id: crate::schema::Id| {
-                    golf_core::geometry::Key::<()>::from_parts(id.index, id.version)
-                        .ok_or(Error::Records(crate::RecordError::TopologyKey))
-                };
-                let saved = match id {
-                    crate::schema::OwnerId::Body(id) => Entity::Body(key(id)?.cast()),
-                    crate::schema::OwnerId::Other(crate::schema::ShellOwner::Sheet, id) => {
-                        Entity::Sheet(key(id)?.cast())
-                    }
-                    crate::schema::OwnerId::Other(crate::schema::ShellOwner::Wireframe, id) => {
-                        Entity::Wireframe(key(id)?.cast())
-                    }
-                };
-                Ok((saved, Entity::from(owner)))
-            })
-            .chain(ids.iter().zip(&map.profiles).map(|(&id, &key)| {
-                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
-                Ok((Entity::Profile(saved), Entity::Profile(key)))
-            }))
-            .chain(map.marks.iter().map(|(&id, keys)| {
-                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
-                match keys.as_slice() {
-                    &[key] => Ok((Entity::Mark(saved), Entity::Mark(key))),
-                    _ => Err(Error::Records(crate::RecordError::TopologyKey)),
-                }
-            }))
-            .chain(map.threads.iter().map(|(&id, &key)| {
-                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
-                Ok((Entity::Thread(saved), Entity::Thread(key)))
-            }))
-            .chain(map.face_notes.iter().map(|(&id, &key)| {
-                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
-                Ok((Entity::FaceNote(saved), Entity::FaceNote(key)))
-            }))
-            .collect::<Result<_, Error>>()?;
-        part.restore_tracking(self.tracking, &renamed)?;
-        Ok(part)
+        let (part, _) = records.to_part_with_keys(&self.slots, &profiles)?;
+        Ok(part.restore_saved(self.tracking)?)
     }
 }
 

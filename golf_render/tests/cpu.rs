@@ -233,6 +233,7 @@ fn an_edge_behind_a_face_is_dashed_only_when_asked_for() {
     behind.edges = vec![Edge {
         name: "Edge(1v1)".to_owned(),
         points: vec![DVec3::new(0., 1., -1.), DVec3::new(0., 1., 1.)],
+        cosmetic: false,
     }];
     let front = square("front", 0., 0., Style::Normal);
     let column = |show_hidden_edges| {

@@ -75,7 +75,17 @@ Run builders with `golf build NAME` and analyses or checks with `golf analyse NA
 4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Use
    `golf export step --model plate --part plate` for this part.
 
+## Pick geometry from an image
+
+Use the original PNG from `golf render`. Run `golf pick <png> --at 642,318` in the same project.
+Check the highlighted `preview`. Reuse the hit's whole `selection` for a placed part. See
+[pixels, regions and hidden faces](reference/live-commands.md#pick-from-a-render).
+
 ## Analyse a saved model
+
+`golf analyse` gives you read-only parts, assemblies and placements. For a temporary edit, use
+`trial = model.part.fork()` and `model.features.top.resolve(trial)`. Check the number of matches. To
+save a change for later use, write a modifier instead.
 
 In `src/checks.py`, measure the saved top face on the supplied part. The same handle follows the
 face when a hole changes its area. If an edit splits or removes it, use `top.resolve(model.part)` to

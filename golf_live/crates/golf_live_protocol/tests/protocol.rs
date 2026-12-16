@@ -82,6 +82,7 @@ fn each_request_reads_back_what_it_writes() {
         SessionMethod::Inspect(Inspect {
             part: "plate".into(),
             ids: Some(vec!["Face(3v1)".into()]),
+            selections: Vec::new(),
             summary: false,
             version: None,
         }),
@@ -295,7 +296,7 @@ fn an_unknown_argument_is_refused() {
     assert_eq!(
         read,
         Err(
-            "unknown field `colour`, expected one of `part`, `ids`, `summary`, `version`"
+            "unknown field `colour`, expected one of `part`, `ids`, `selections`, `summary`, `version`"
                 .to_owned()
         )
     );
@@ -330,4 +331,69 @@ fn on_is_one_target_or_a_target_for_each_role() {
         )]))))
     );
     assert!(read(json!({"script": "a.py", "label": "x"})).is_err());
+}
+
+fn selection_json() -> serde_json::Value {
+    json!({
+        "schema": "golf.selection.v1",
+        "model": "bracket",
+        "fingerprint": "ab".repeat(32),
+        "definition": "def",
+        "id": "Face#3@history",
+        "occurrence": {"root": "r", "path": ["a", "b"]},
+        "assembly_occurrence": {"root": "s", "path": ["b"]},
+    })
+}
+
+#[test]
+fn a_selection_reads_back_what_it_writes_and_refuses_another_schema_or_field() {
+    let value = selection_json();
+    let selection: golf_live_protocol::EntitySelection =
+        serde_json::from_value(value.clone()).expect("a v1 selection reads");
+    assert_eq!(
+        selection.occurrence,
+        Some(golf_live_protocol::OccurrenceRef {
+            root: "r".into(),
+            path: vec!["a".into(), "b".into()],
+        })
+    );
+    assert_eq!(serde_json::to_value(&selection).expect("writes"), value);
+    let mut other = value.clone();
+    other["schema"] = json!("golf.selection.v2");
+    assert!(serde_json::from_value::<golf_live_protocol::EntitySelection>(other).is_err());
+    let mut extra = value.clone();
+    extra["name"] = json!("bore");
+    assert!(serde_json::from_value::<golf_live_protocol::EntitySelection>(extra).is_err());
+    let mut bare = value;
+    bare.as_object_mut().map(|m| m.remove("occurrence"));
+    bare.as_object_mut()
+        .map(|m| m.remove("assembly_occurrence"));
+    let bare: golf_live_protocol::EntitySelection =
+        serde_json::from_value(bare).expect("a selection may leave its placement out");
+    assert_eq!((bare.occurrence, bare.assembly_occurrence), (None, None));
+}
+
+#[test]
+fn inspect_contacts_and_render_carry_selections_and_placed_highlights() {
+    let inspect: Inspect =
+        serde_json::from_value(json!({"part": "plate", "selections": [selection_json()]}))
+            .expect("inspect reads selections");
+    assert_eq!(inspect.selections[0].id, "Face#3@history");
+    round_trip(inspect);
+    let contacts: golf_live_protocol::Contacts = serde_json::from_value(json!({
+        "between": [{"selections": [selection_json()]}, {"part": "base"}],
+    }))
+    .expect("a contacts side may be selections alone");
+    let [a, b] = contacts.between.clone().expect("two sides");
+    assert_eq!((a.part, b.part.as_deref()), (None, Some("base")));
+    round_trip(contacts);
+    let placed = json!([{"part": "0123", "id": "Face(3v1)"},
+        {"part": "4567", "id": "Edge(2v1)"}]);
+    let render: Render = serde_json::from_value(json!({"placed_highlights": placed}))
+        .expect("render reads placed highlights");
+    assert_eq!(render.placed_highlights.len(), 2);
+    assert_eq!(
+        serde_json::to_value(&render).expect("writes")["placed_highlights"],
+        placed
+    );
 }

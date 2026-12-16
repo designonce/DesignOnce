@@ -44,15 +44,15 @@ use crate::section::MAX_SECTION_PLANES;
 /// Why the parts could not be drawn.
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
-    #[error(transparent)]
-    Id(#[from] api::ParseEntityIdError),
+    #[error("{0:?} is neither a stable id such as Face#3@<history> nor a record such as Face(3v1)")]
+    Id(String),
     #[error("vertices cannot be highlighted; highlight the edges or faces at them instead: {0:?}")]
     Vertices(Vec<String>),
     #[error("no drawn part has {0:?}")]
     Missing(Vec<String>),
     #[error(
-        "{id} is in each of the parts {parts:?}, as ids are only unique within a part; draw one \
-         of them with `parts`"
+        "{id} is in each of the parts {parts:?}; draw one of them with `parts`, or give the \
+         selection with its occurrence, as golf pick and inspect write it"
     )]
     Ambiguous { id: String, parts: Vec<String> },
     #[error(transparent)]
@@ -254,7 +254,10 @@ impl Session {
             Ok(chosen) => chosen,
             Err(error) => return Reply::error(error),
         };
-        let shown = chosen.into_iter().cloned().collect::<Vec<_>>();
+        let mut shown = chosen.into_iter().cloned().collect::<Vec<_>>();
+        if let Err(error) = place_highlights(&mut shown, &params.placed_highlights) {
+            return Reply::error(error);
+        }
         let (mut effective, feature_highlights) = match self.resolve_render(params, &shown) {
             Ok(resolved) => resolved,
             Err(error) => return Reply::error(error),
@@ -295,10 +298,12 @@ impl Session {
                     "renderer": rendered.renderer,
                     "warnings": rendered.warnings,
                     "resolved_render": resolved_render,
+                    "scene_parts": rendered.scene_parts,
                 }),
                 Vec::new(),
             );
         }
+        let capture = rendered.capture();
         match rendered.sheet {
             Some(png) => Reply::ok(
                 json!({
@@ -309,6 +314,8 @@ impl Session {
                     "renderer": rendered.renderer,
                     "warnings": rendered.warnings,
                     "resolved_render": resolved_render,
+                    "scene_parts": rendered.scene_parts,
+                    "capture": capture,
                 }),
                 vec![Output {
                     name: "sheet.png".to_owned(),
@@ -331,6 +338,8 @@ impl Session {
                         "renderer": rendered.renderer,
                         "warnings": rendered.warnings,
                         "resolved_render": resolved_render,
+                        "scene_parts": rendered.scene_parts,
+                        "capture": capture,
                     }),
                     names
                         .into_iter()
@@ -347,39 +356,82 @@ impl Session {
     }
 }
 
+fn can_highlight(shown: &Shown, id: EntityId) -> bool {
+    match id.kind {
+        api::EntityKind::Face => shown.part.face(&id).is_ok(),
+        api::EntityKind::Edge => shown.part.edge(&id).is_ok(),
+        api::EntityKind::Thread => shown
+            .part
+            .part()
+            .threads()
+            .any(|(key, _)| EntityId::from(golf::part::Entity::Thread(key)) == id),
+        _ => false,
+    }
+}
+
+/// Adds each placed highlight to the drawn part whose key it names.
+fn place_highlights(
+    shown: &mut [Shown],
+    placed: &[golf_live_protocol::PlacedHighlight],
+) -> Result<(), ErrorReply> {
+    placed.iter().try_for_each(|highlight| {
+        let part = shown
+            .iter_mut()
+            .find(|part| part.drawn_key() == highlight.part)
+            .ok_or_else(|| {
+                ErrorReply::new(
+                    ErrorKind::BadRequest,
+                    "a placed highlight names a part this render does not draw; include it in parts",
+                )
+            })?;
+        let id = highlight
+            .id
+            .parse::<EntityId>()
+            .map_err(|error| ErrorReply::new(ErrorKind::BadRequest, error.to_string()))?;
+        if !can_highlight(part, id) {
+            return Err(ErrorReply::new(
+                ErrorKind::NotFound,
+                format!("{id} is not a face, edge or thread of {:?}", part.name),
+            ));
+        }
+        if !part.style.highlight.contains(&id) {
+            part.style.highlight.push(id);
+        }
+        Ok(())
+    })
+}
+
+/// Each id of `highlight`, a stable id or a record, with the one drawn part that has it and its
+/// record there.
 pub(crate) fn highlight_owners(
     shown: &[Shown],
     highlight: &[String],
 ) -> Result<Vec<(usize, EntityId)>, SceneError> {
-    let wanted = highlight
+    if let Some(text) = highlight.iter().find(|text| {
+        text.parse::<EntityId>().is_err() && text.parse::<api::StableEntityId>().is_err()
+    }) {
+        return Err(SceneError::Id(text.clone()));
+    }
+    let vertices = highlight
         .iter()
-        .map(|id| id.parse::<EntityId>())
-        .collect::<Result<Vec<_>, _>>()?;
-    let vertices = wanted
-        .iter()
-        .filter(|id| id.kind == api::EntityKind::Vertex)
-        .map(ToString::to_string)
+        .filter(|text| text.starts_with("Vertex"))
+        .cloned()
         .collect::<Vec<_>>();
     if !vertices.is_empty() {
         return Err(SceneError::Vertices(vertices));
     }
-    let owners = wanted
-        .into_iter()
-        .map(|id| {
-            let owners =
-                shown
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, shown)| {
-                        shown.part.face(&id).is_ok()
-                            || shown.part.edges().ids().contains(&id)
-                            || shown.part.part().threads().any(|(key, _)| {
-                                EntityId::from(golf::part::Entity::Thread(key)) == id
-                            })
-                    })
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>();
-            (id, owners)
+    let owners = highlight
+        .iter()
+        .map(|text| {
+            let owners = shown
+                .iter()
+                .enumerate()
+                .filter_map(|(i, shown)| {
+                    let id = shown.entity(text).ok()?;
+                    can_highlight(shown, id).then_some((i, id))
+                })
+                .collect::<Vec<_>>();
+            (text, owners)
         })
         .collect::<Vec<_>>();
     let missing = owners
@@ -393,13 +445,10 @@ pub(crate) fn highlight_owners(
     if let Some((id, owners)) = owners.iter().find(|(_, owners)| owners.len() > 1) {
         return Err(SceneError::Ambiguous {
             id: id.to_string(),
-            parts: owners.iter().map(|i| shown[*i].name.clone()).collect(),
+            parts: owners.iter().map(|(i, _)| shown[*i].name.clone()).collect(),
         });
     }
-    Ok(owners
-        .into_iter()
-        .flat_map(|(id, owners)| owners.into_iter().map(move |i| (i, id)))
-        .collect())
+    Ok(owners.into_iter().flat_map(|(_, owners)| owners).collect())
 }
 
 /// The parts drawn with `styles` and `highlight`'s faces and edges marked, a face with no triangles
@@ -641,6 +690,21 @@ fn edge_points(part: &api::Part, edge: &api::ModellingEdge) -> api::Result<Vec<a
         .collect()
 }
 
+impl Session {
+    /// The immutable occurrences available for replay of a saved render.
+    pub fn replay_parts(&self) -> &[Shown] {
+        self.parts.shown()
+    }
+}
+
+impl Shown {
+    /// Repeats CPU tessellation and edge sampling for one occurrence.
+    pub fn replay_body(&self) -> Result<golf_render::Body, SceneError> {
+        let (scene, _) = scene(std::slice::from_ref(self), &BTreeMap::new(), &[], false)?;
+        Ok(crate::render::to_screenshot(&scene).bodies.remove(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -695,6 +759,7 @@ mod tests {
             style: crate::ShowStyle::default(),
             mesh: Arc::new(OnceLock::from(mesh)),
             bounds: OnceLock::new(),
+            source: None,
         }
     }
 

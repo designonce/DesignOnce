@@ -117,6 +117,59 @@ commands you run.
   error. `golf live open --no-browser` or `GOLF_RENDER_BROWSER=none` turns golf's headless browser
   off; `GOLF_RENDER_BROWSER` can also name the browser to use.
 
+## Pick from a render
+
+```sh
+golf render --model plate --view iso --size 1200x900
+# Use the original PNG path in the reply.
+golf pick "$png" --at 642,318 --at 610,296 > picks.json
+golf pick "$png" --at 642,318 --kind edge --tolerance 6
+golf pick "$png" --at 642,318 --radius 8
+golf pick "$png" --box 600,300,670,345
+golf pick "$png" --at 642,318 --all
+```
+
+- Use zero-based pixels from the top left. If a preview scaled the image, multiply each coordinate
+  by the original dimension divided by the displayed dimension. Round down. Use the full image
+  coordinates on a sheet.
+- Each point gives one group in order. Background or padding gives `hits: []`. Check `preview`
+  against the intended face. One colour identifies one entity in one placement in that result.
+- A point selects the front face. `--kind edge` and `--kind vertex` snap within six pixels.
+  `--tolerance` finds one nearest match. `--radius` and `--box` collect visible matches. The box
+  excludes its right and bottom edges. A request can cover 4,194,304 samples. Cinema can use four
+  per pixel. Split a 1200×900 image into two 600×900 boxes if needed. Cosmetic thread lines are not
+  physical edges.
+- `--all` lists face crossings front to back. Use `through_tiles` to read the `through` image. The
+  list includes hits beyond the preview limit. Treat `point_mm` as an approximate position on the
+  mesh in world coordinates. Use the entity measurements for dimensions.
+- Picking needs the saved model. It works offline after the browser closes. If `historical` is true,
+  the CLI used an exact snapshot. Use the returned model name for later commands. If no saved
+  revision matches or the PNG changed, render again. For sharing, render with `--no-pick-metadata`.
+
+For a named placement, `golf contacts --between "plate:$face_id" --between clamp` accepts the stable
+face ID from inspection. Its `faces` follow the order of the two parts. The `debug_records` array
+gives their volatile record keys in the same order.
+
+Pass the complete selection when a definition appears more than once. The placement path
+distinguishes the copies. An ID alone works where only one part matches. Use `debug_record` only to
+debug that exact revision. Inspect a thread to find its cylinder faces, or a cylinder to find its
+cosmetic threads.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+picked = json.loads(Path("picks.json").read_text())
+hits = picked["groups"][0]["hits"]
+if hits:
+    hit = hits[0]
+    ref = json.dumps(hit["selection"], separators=(",", ":"))
+    model = picked["model"]
+    subprocess.run(["golf", "inspect", hit["part"], "--model", model, "--id", ref], check=True)
+    subprocess.run(["golf", "render", "--model", model, "--highlight", ref], check=True)
+```
+
 ## What the page shows by itself
 
 The stage follows your commands; you do nothing to make them show:

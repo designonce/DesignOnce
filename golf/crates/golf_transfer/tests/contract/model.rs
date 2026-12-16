@@ -2902,3 +2902,106 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     }
     Ok(())
 }
+
+/// A snapshot read back, with every record at the key it had and the identities of `part`.
+fn assert_restores_as_saved(part: &Part) -> Result {
+    let bytes = bitcode::serialize(&golf_transfer::PartSnapshot::capture(part)?)?;
+    let snapshot: golf_transfer::PartSnapshot = bitcode::deserialize(&bytes)?;
+    let restored = snapshot.restore()?;
+    assert!(restored.frozen());
+    assert_eq!(restored.key(), part.key());
+    assert_eq!(restored.ancestry(), part.ancestry());
+    assert_eq!(restored.vacant_slots(), part.vacant_slots());
+    let keys = |part: &Part| {
+        (
+            part.vertices().map(|(key, _)| key).collect::<Vec<_>>(),
+            part.edges().map(|(key, _)| key).collect::<Vec<_>>(),
+            part.faces().map(|(key, _)| key).collect::<Vec<_>>(),
+            part.owners().collect::<Vec<_>>(),
+            part.profiles().map(|(key, _)| key).collect::<Vec<_>>(),
+            part.threads().map(|(key, _)| key).collect::<Vec<_>>(),
+            part.marks()
+                .flat_map(|(_, marks)| marks.to_vec())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(keys(&restored), keys(part));
+    for (face, _) in part.faces() {
+        assert_eq!(restored.stable_id(face)?, part.stable_id(face)?);
+    }
+    for (thread, _) in part.threads() {
+        assert_eq!(restored.stable_id(thread)?, part.stable_id(thread)?);
+    }
+    for (profile, _) in part.profiles() {
+        assert_eq!(restored.stable_id(profile)?, part.stable_id(profile)?);
+    }
+    let (editable, _) = restored.fork_loaded()?;
+    assert_ne!(editable.key().stream(), part.key().stream());
+    assert!(editable.restored_from(part.key()));
+    assert_eq!(keys(&editable), keys(part));
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_restores_the_saved_version_with_sparse_owners_profiles_and_threads() -> Result {
+    let at = |x: f64| api::Location::translation(x, 0., 0.);
+    let mut part = api::Part::union(&[
+        &api::Part::cylinder(2., 20., None)?,
+        &api::Part::cylinder(3., 10., Some(&at(20.)?))?,
+        &api::Part::cuboid(4., 4., 4., Some(&at(40.)?))?,
+    ])?;
+    part.bodies()[0].remove(&mut part)?;
+    let first = part.add_sketch(&api::Sketch::rectangle(2., 2.)?)?;
+    part.add_sketch(&api::Sketch::rectangle(3., 3.)?)?;
+    first.remove(&mut part)?;
+    let cylinders = part
+        .faces()
+        .iter()
+        .filter(|face| {
+            face.kind(&part)
+                .is_ok_and(|kind| kind == api::SurfaceKind::Cylinder)
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    part.thread(&cylinders, "M6")?;
+    let core = part.part();
+    assert!(
+        core.vacant_slots()
+            .bodies
+            .iter()
+            .any(|&version| version != 0)
+    );
+    assert!(!core.vacant_slots().profiles.is_empty());
+    assert_restores_as_saved(core)?;
+    // The source stays readable and editable beside its restored copy.
+    let (mut source, _) = core.fork()?;
+    let before = source.key();
+    let bytes = bitcode::serialize(&golf_transfer::PartSnapshot::capture(&source)?)?;
+    let restored = bitcode::deserialize::<golf_transfer::PartSnapshot>(&bytes)?.restore()?;
+    source.edit(|op| {
+        op.move_by(&golf_spaces::Isometry3::from_translation(
+            golf_spaces::Vector3::X,
+        ))
+    })?;
+    assert_eq!(restored.key(), before);
+    assert_ne!(source.key(), before);
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_restores_marks_whose_slots_a_split_left_sparse() -> Result {
+    let mut sheet = api::Sketch::rectangle(10., 20.)?.face()?;
+    let face = sheet.faces()[0];
+    let line = |from: [f64; 2], to: [f64; 2]| {
+        api::Chain::polyline(&[
+            api::Point2::new(from[0], from[1]),
+            api::Point2::new(to[0], to[1]),
+        ])
+    };
+    sheet.add_mark(&face, &line([-2., -3.], [3., 4.])?)?;
+    // The crossing mark splits the first, which frees its slot.
+    sheet.add_mark(&face, &line([-3., 3.], [3., -3.])?)?;
+    let core = sheet.part();
+    assert!(!core.vacant_slots().marks.is_empty());
+    assert_restores_as_saved(core)
+}

@@ -28,6 +28,12 @@ impl SectionPlane {
     }
 }
 
+/// Whether a section view of `planes` keeps the point `p`: when there are none, or it is on the kept
+/// side of any of them, as faces and edges are kept.
+pub fn keeps(planes: &[SectionPlane], p: DVec3) -> bool {
+    planes.is_empty() || planes.iter().any(|plane| plane.height(p) >= 0.)
+}
+
 /// Positions closer than this, in millimetres, are one when a body is checked for being closed.
 pub const WELD: f64 = 1e-6;
 
@@ -37,35 +43,52 @@ pub struct Shown<'a> {
     /// Whether the faces facing away from the camera are drawn too, as they are on a solid body
     /// in a section view, so its inside shows where it is opened.
     pub both_sides: bool,
+    /// The index of the body in the scene's bodies that this is drawn from.
+    pub source: usize,
+    /// Whether this is the faint material a section view removes, drawn with `section_ghost`.
+    pub ghost: bool,
+    /// For each of `body`'s edges, the index of the edge of the scene's body it is a piece of.
+    pub edge_sources: Vec<u32>,
 }
 
 /// The bodies that are not hidden, as the scene's section view draws them: what the planes keep of
 /// each and, with `section_ghost`, what they remove, faint and with nothing highlighted.
 pub fn shown(scene: &Scene) -> Vec<Shown<'_>> {
-    let visible = scene.bodies.iter().filter(|b| b.style != Style::Hidden);
+    let visible = (0..)
+        .zip(&scene.bodies)
+        .filter(|(_, b)| b.style != Style::Hidden);
     if scene.section.is_empty() {
         return visible
-            .map(|body| Shown {
+            .map(|(source, body)| Shown {
                 body: Cow::Borrowed(body),
                 both_sides: false,
+                source,
+                ghost: false,
+                edge_sources: (0..).take(body.edges.len()).collect(),
             })
             .collect();
     }
     visible
-        .flat_map(|body| {
+        .flat_map(|(source, body)| {
             let (kept, removed) = split(body, &scene.section);
             let ghost = scene.section_ghost.then(|| Shown {
                 body: Cow::Owned(Body {
                     style: Style::Faint,
                     highlighted_faces: Vec::new(),
                     highlighted_edges: Vec::new(),
-                    ..removed
+                    ..removed.body
                 }),
                 both_sides: false,
+                source,
+                ghost: true,
+                edge_sources: removed.edge_sources,
             });
             std::iter::once(Shown {
-                both_sides: kept.style == Style::Normal,
-                body: Cow::Owned(kept),
+                both_sides: kept.body.style == Style::Normal,
+                body: Cow::Owned(kept.body),
+                source,
+                ghost: false,
+                edge_sources: kept.edge_sources,
             })
             .chain(ghost)
         })
@@ -91,9 +114,16 @@ pub fn closed(body: &Body) -> bool {
     !body.triangles.is_empty() && runs.values().all(|&n| n == 0)
 }
 
+/// A piece of a body that a section view cuts, and for each of its edges the index of the body's
+/// edge it is a piece of.
+struct Piece {
+    body: Body,
+    edge_sources: Vec<u32>,
+}
+
 /// What the planes keep of `body` and what they remove, each with the body's faces, colours and
 /// style. Triangles and edges are cut where they cross a plane; faces keep their indices.
-fn split(body: &Body, planes: &[SectionPlane]) -> (Body, Body) {
+fn split(body: &Body, planes: &[SectionPlane]) -> (Piece, Piece) {
     let mut positions = body.positions.clone();
     let mut kept = Triangles::default();
     let mut removed = Triangles::default();
@@ -114,22 +144,25 @@ fn split(body: &Body, planes: &[SectionPlane]) -> (Body, Body) {
     for (i, edge) in (0..).zip(&body.edges) {
         let highlighted = body.highlighted_edges.contains(&i);
         let (keep, remove) = split_edge(&edge.points, planes);
-        kept_edges.add(&edge.name, keep, highlighted);
-        removed_edges.add(&edge.name, remove, highlighted);
+        kept_edges.add(edge, i, keep, highlighted);
+        removed_edges.add(edge, i, remove, highlighted);
     }
-    let (kept_markers, removed_markers) = body.markers.iter().cloned().partition(|marker| {
-        planes
-            .iter()
-            .all(|plane| plane.height(marker.position) >= 0.)
-    });
-    let piece = |triangles: Triangles, edges: Edges, markers| Body {
-        markers,
-        positions: positions.clone(),
-        triangles: triangles.triangles,
-        triangle_faces: triangles.faces,
-        edges: edges.edges,
-        highlighted_edges: edges.highlighted,
-        ..body.clone()
+    let (kept_markers, removed_markers) = body
+        .markers
+        .iter()
+        .cloned()
+        .partition(|marker| keeps(planes, marker.position));
+    let piece = |triangles: Triangles, edges: Edges, markers| Piece {
+        body: Body {
+            markers,
+            positions: positions.clone(),
+            triangles: triangles.triangles,
+            triangle_faces: triangles.faces,
+            edges: edges.edges,
+            highlighted_edges: edges.highlighted,
+            ..body.clone()
+        },
+        edge_sources: edges.sources,
     };
     (
         piece(kept, kept_edges, kept_markers),
@@ -162,18 +195,22 @@ impl Triangles {
 struct Edges {
     edges: Vec<Edge>,
     highlighted: Vec<u32>,
+    sources: Vec<u32>,
 }
 
 impl Edges {
-    fn add(&mut self, name: &str, lines: Vec<Vec<DVec3>>, highlighted: bool) {
+    /// Adds the pieces `lines` of `edge`, the body's edge `source`.
+    fn add(&mut self, edge: &Edge, source: u32, lines: Vec<Vec<DVec3>>, highlighted: bool) {
         for points in lines {
             if highlighted {
                 self.highlighted.push(self.edges.len() as u32);
             }
             self.edges.push(Edge {
-                name: name.to_owned(),
+                name: edge.name.clone(),
                 points,
+                cosmetic: edge.cosmetic,
             });
+            self.sources.push(source);
         }
     }
 }

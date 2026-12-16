@@ -1435,6 +1435,127 @@ class SavedInputs(SavedProject):
             result = self.command("export", "step", "--model", built["model"], "--part", occurrence)
             self.assertIn(b"ISO-10303-21", Path(result["file"]).read_bytes())
 
+    def test_picks_on_two_placements_of_one_part_reach_inspect_render_and_contacts(self):
+        (self.root / "reader.py").write_text(
+            "import golf_py as g\ndef build():\n"
+            "    spacer = g.Part.cuboid(10, 10, 2)\n"
+            "    pair = g.Assembly('pair')\n"
+            "    pair.place(spacer, 'spacer')\n"
+            "    pair.place(spacer, 'spacer', g.Location.translation(20, 0, 0))\n"
+            "    return {'pair': pair}\n"
+        )
+        built = self.build()
+        model = ("--model", built["model"])
+        render = ("render", *model, "--view", "top", "--renderer", "cpu", "--cpu-fallback", "--size", "200x100")
+        image = Path(self.command(*render)["paths"]["view_1_top.png"])
+        picked = self.command(
+            "pick", str(image), "--at", "40,50", "--at", "160,50", env={"GOLF_RENDER_BROWSER": "none"}
+        )
+        (first,), (second,) = (group["hits"] for group in picked["groups"])
+        self.assertEqual({first["part"], second["part"]}, {"spacer", "spacer_2"})
+        one, two = first["selection"], second["selection"]
+        # One definition and stable id; the placements tell the two apart.
+        self.assertEqual((one["definition"], one["id"]), (two["definition"], two["id"]))
+        self.assertNotEqual(one["occurrence"], two["occurrence"])
+        self.assertNotEqual(one["assembly_occurrence"], two["assembly_occurrence"])
+        self.assertEqual(one["fingerprint"], built["fingerprint"])
+        encoded = {hit["part"]: json.dumps(hit["selection"]) for hit in (first, second)}
+        for part, other in (("spacer", "spacer_2"), ("spacer_2", "spacer")):
+            inspected = self.command("inspect", part, *model, "--id", encoded[part])
+            face = inspected["entities"]["faces"][0]
+            self.assertEqual(face["id"], one["id"])
+            self.assertEqual(face["selection"], json.loads(encoded[part]))
+            # A bare stable id is enough where the part is named.
+            self.assertEqual(
+                self.command("inspect", part, *model, "--id", one["id"])["entities"]["faces"][0]["selection"],
+                face["selection"],
+            )
+            wrong = self.start("inspect", other, *model, "--id", encoded[part])
+            _, error = wrong.communicate(timeout=30)
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn(part, error)
+        # A bare stable id is in both placements, so render refuses it; a selection names one.
+        ambiguous = self.start(*render, "--highlight", one["id"], "--out", "build/highlights")
+        _, error = ambiguous.communicate(timeout=60)
+        self.assertNotEqual(ambiguous.returncode, 0)
+        self.assertIn("selection", error)
+        highlighted = self.command(*render, "--highlight", encoded["spacer_2"], "--out", "build/highlights")
+        drawn = highlighted["resolved_render"]["highlight"]
+        self.assertEqual(drawn["spacer"], [])
+        self.assertEqual(len(drawn["spacer_2"]), 1)
+        between = self.command("contacts", *model, "--between", encoded["spacer"], "--between", "spacer_2")
+        self.assertEqual(between["parts"], ["spacer", "spacer_2"])
+        self.assertEqual(between["distance"], 10.0)
+        by_id = self.command("contacts", *model, "--between", f"spacer:{one['id']}", "--between", "spacer_2")
+        self.assertEqual(by_id["faces"], between["faces"])
+        self.assertEqual(by_id["faces"][0], one["id"])
+        self.assertTrue(all(identity.startswith("Face#") for identity in by_id["faces"]))
+        for part, identity, record in zip(by_id["parts"], by_id["faces"], by_id["debug_records"], strict=True):
+            face = self.command("inspect", part, *model, "--id", identity)["entities"]["faces"][0]
+            self.assertEqual(face["debug_record"], record)
+        stale = dict(json.loads(encoded["spacer"]), fingerprint="0" * 64)
+        refused = self.start("inspect", "spacer", *model, "--id", json.dumps(stale))
+        _, error = refused.communicate(timeout=30)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("render and pick again", error)
+
+    def test_inspect_selections_resolve_in_an_analysis_and_ids_in_a_modifier(self):
+        (self.root / "reader.py").write_text(
+            "import golf_py as g\ndef build():\n"
+            "    spacer = g.Part.cuboid(10, 10, 2)\n"
+            "    pair = g.Assembly('pair')\n"
+            "    pair.place(spacer, 'spacer')\n"
+            "    pair.place(spacer, 'spacer', g.Location.translation(20, 0, 0))\n"
+            "    return {'pair': pair}\n"
+        )
+        built = self.build()
+        model = ("--model", built["model"])
+        face = self.command("inspect", "spacer", *model)["entities"]["faces"][0]
+        selections = [
+            self.command("inspect", part, *model, "--id", face["id"])["entities"]["faces"][0]["selection"]
+            for part in ("spacer", "spacer_2")
+        ]
+        (self.root / "resolve.py").write_text(
+            "import golf_py as g\n"
+            "def analyse(model, selections):\n"
+            "    pair = model['pair']\n"
+            "    rows = []\n"
+            "    for selection in selections:\n"
+            "        placed, face = pair.resolve_selection(selection)\n"
+            "        rows.append([list(placed.occurrence_ref.path), placed.part.revision_id(), face.stable_id(),\n"
+            "                     placed.part.face_by_id(face.stable_id()) == face, placed.location.position()])\n"
+            "    try:\n"
+            "        pair.placements[0].location = g.Location.translation(1, 0, 0)\n"
+            "        edited = True\n"
+            "    except ValueError as error:\n"
+            "        edited = str(error)\n"
+            "    return {'rows': rows, 'edited': edited}\n"
+            "def modify(model, id):\n"
+            "    spacer = model['pair'].placements[0].target\n"
+            "    before = spacer.face_by_id(id)\n"
+            "    spacer.cut(g.Part.cylinder(1, 8, g.Location.translation(*spacer.centre())))\n"
+            "    return {'pair': model['pair'], 'kept': spacer.face_by_id(id) == before.resolve(spacer)[0], 'id': id}\n"
+            "def kept(model):\n"
+            "    spacer = model['pair'].placements[1].target\n"
+            "    return [model['kept'], spacer.face_by_id(model['id']) in spacer.faces()]\n"
+        )
+        result = self.command(
+            "analyse", "resolve.py:analyse", *model, "--param", "selections=" + json.dumps(selections)
+        )["result"]
+        self.assertEqual(
+            result["rows"],
+            [
+                [selection["assembly_occurrence"]["path"], selection["definition"], face["id"], True, position]
+                for selection, position in zip(selections, ([0, 0, 0], [20, 0, 0]))
+            ],
+        )
+        self.assertIn("read-only", result["edited"])
+        modified = self.command(
+            "build", "resolve.py:modify", *model, "--param", "id=" + json.dumps(face["id"]), "--out", "build/cut"
+        )
+        kept = self.command("analyse", "resolve.py:kept", "--model", modified["model"])["result"]
+        self.assertEqual(kept, [True, True])
+
     def test_filtered_assembly_exports_keep_only_the_selected_occurrences(self):
         (self.root / "reader.py").write_text(
             "import golf_py as g\ndef build():\n"
@@ -1837,6 +1958,90 @@ class SavedAnalyses(SavedProject):
         self.assertEqual(drawn["renderer"]["name"], "golf_render")
         image = Path(drawn["paths"][drawn["images"][0]["file"]])
         self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
+
+    def test_pick_uses_original_pixels_and_the_exact_saved_revision_offline(self):
+        built = self.command("build")
+        model = tomllib.loads((self.root / "pyproject.toml").read_text())["tool"]["golf"]["default"]
+        render = ("render", "--view", "top", "--renderer", "cpu", "--cpu-fallback", "--size", "100x100")
+        result = self.command(*render)
+        image = Path(result["paths"][result["images"][0]["file"]])
+        original = image.read_bytes()
+        self.assertIn(b"gpIK", original)
+        self.assertNotIn(str(self.root).encode(), original)
+        point = ("pick", str(image), "--at", "50,50")
+        picked = self.command(*point, "--at", "0,0", "--at", "51,51", env={"GOLF_RENDER_BROWSER": "none"})
+        self.assertFalse(picked["historical"])
+        self.assertEqual(picked["fingerprint"], built["fingerprint"])
+        first, miss, last = picked["groups"]
+        self.assertEqual(miss["hits"], [])
+        (hit,) = first["hits"]
+        selection = hit["selection"]
+        self.assertEqual(selection["model"], model)
+        self.assertTrue(selection["id"].startswith("Face#"))
+        self.assertEqual(selection, last["hits"][0]["selection"])
+        self.assertEqual(hit["colour"], last["hits"][0]["colour"])
+        preview = Path(picked["preview"]).read_bytes()
+        self.assertEqual(preview[:24], original[:24])
+        self.assertNotIn(b"gpIK", preview)
+        self.assertEqual(image.read_bytes(), original)
+        for option in [("--radius", "3"), ("--tolerance", "1")]:
+            self.assertEqual(self.command(*point, *option)["groups"][0]["hits"][0]["selection"], selection)
+        self.assertEqual(
+            self.command("pick", str(image), "--box", "20,20,80,80")["groups"][0]["hits"][0]["selection"], selection
+        )
+        through = self.command(*point, "--all")
+        front, back = through["groups"][0]["hits"]
+        self.assertEqual(front["selection"], selection)
+        self.assertNotEqual(front["colour"], back["colour"])
+        self.assertLess(front["depth_mm"], back["depth_mm"])
+        self.assertTrue(Path(through["through"]).is_file())
+        self.assertEqual(len(through["through_tiles"]), 2)
+        for kind in ["edge", "vertex"]:
+            found = self.command("pick", str(image), "--box", "0,0,100,100", "--kind", kind)
+            self.assertTrue(found["groups"][0]["hits"])
+        for bad in [("--all", "--kind", "edge"), ("--radius", "nan"), ("--at", "100,50")]:
+            failed = self.start(*point, *bad)
+            failed.communicate(timeout=10)
+            self.assertNotEqual(failed.returncode, 0)
+        encoded = json.dumps(selection, separators=(",", ":"))
+        self.command("inspect", hit["part"], "--id", encoded)
+        self.command("inspect", hit["part"], "--id", selection["id"])
+        self.command(*render, "--highlight", encoded, "--out", "highlights")
+        (self.root / "use_pick.py").write_text(
+            "def analyse(model):\n"
+            f"    face = model.base.face_by_id({selection['id']!r})\n"
+            "    return dict(area=face.area(model.base), revision=model.base.revision_id(), id=face.stable_id())\n"
+        )
+        report = self.command("analyse", "use_pick.py:analyse", "--model", built["model"])["result"]
+        self.assertEqual(report["id"], selection["id"])
+        self.assertEqual(report["revision"], selection["definition"])
+        self.assertAlmostEqual(report["area"], 100)
+        self.command("snapshot", model, "--as", "old")
+        # Replace the current payload without modifying a hard-linked snapshot.
+        payload = Path(built["model"]) / "payloads" / (built["fingerprint"] + ".pickle")
+        saved = payload.read_bytes()
+        payload.unlink()
+        payload.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+        self.assertEqual(self.command(*point)["model"], "snapshot:old")
+        payload.write_bytes(saved)
+        self.assertEqual(self.command(*point)["model"], model)
+        self.set_height(8)
+        self.command("build")
+        previous = self.command(*point)
+        self.assertTrue(previous["historical"])
+        self.assertEqual(previous["model"], "snapshot:old")
+        self.assertEqual(previous["groups"][0]["hits"][0]["selection"]["id"], selection["id"])
+        self.command("snapshot", "remove", "old")
+        stale = self.start(*point)
+        _, error = stale.communicate(timeout=10)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("golf render", error)
+        self.command(*render, "--no-pick-metadata")
+        self.assertNotIn(b"gpIK", image.read_bytes())
+        stripped = self.start(*point)
+        _, error = stripped.communicate(timeout=10)
+        self.assertNotEqual(stripped.returncode, 0)
+        self.assertIn("metadata", error)
 
     def test_saved_model_render_uses_explicit_renderer_and_stable_output(self):
         built = self.command("build")

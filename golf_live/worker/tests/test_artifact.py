@@ -182,6 +182,56 @@ class ArtifactTest(unittest.TestCase):
                 self.assertIs(mount.target.placements[0], axle)
             self.assertEqual([use.location.position() for use in frame.iter_placed_parts()], [(4, 0, 0)] * 2)
 
+    def test_an_analysis_read_gives_the_saved_versions_and_refuses_changes(self):
+        part = g.Part.cuboid(2, 3, 4)
+        face = part.faces()[0]
+        module = g.Assembly("wheel")
+        axle = module.place(part)
+        frame = g.Assembly("frame")
+        frame.place(module)
+        frame.place(module)
+        spare = frame.place(part, "spare")
+        frame.remove(2)
+        with tempfile.TemporaryDirectory() as folder:
+            save_model(folder, (axle, spare, frame, face, part), {})
+            artifact = ModelArtifact(folder)
+            reads = [artifact.load(read_only=True) for _ in range(2)]
+            editable = artifact.load()
+        for axle_read, spare_read, frame_read, face_read, part_read in reads:
+            self.assertEqual(part_read.revision_id(), part.revision_id())
+            self.assertEqual(face_read.stable_id(), face.stable_id())
+            self.assertEqual(part_read.face_by_id(face.stable_id()), face_read)
+            self.assertIs(frame_read.placements[0].target.placements[0], axle_read)
+            for change in (
+                lambda: setattr(axle_read, "location", g.Location.translation(4, 0, 0)),
+                lambda: setattr(spare_read, "name", "other"),
+                lambda: frame_read.place(part_read),
+                lambda: frame_read.placements[0].target.remove(0),
+            ):
+                with self.assertRaisesRegex(ValueError, "read-only"):
+                    change()
+            with self.assertRaisesRegex(g.GolfError, "fork"):
+                part_read.cut(g.Part.cuboid(1, 1, 1))
+            self.assertEqual(axle_read.location.position(), (0, 0, 0))
+            self.assertEqual(spare_read.name, "spare")
+            # A temporary edit forks the path to it and the part, and leaves the input as it was.
+            copy = frame_read.fork()
+            module_copy = copy.placements[0].target.fork()
+            copy.placements[0].target = module_copy
+            module_copy.placements[0].location = g.Location.translation(4, 0, 0)
+            cut = part_read.fork()
+            cut.cut(g.Part.cuboid(1, 1, 1))
+            module_copy.placements[0].target = cut
+            self.assertEqual([use.location.position() for use in copy.iter_placed_parts()], [(4, 0, 0), (0, 0, 0)])
+            self.assertEqual([use.location.position() for use in frame_read.iter_placed_parts()], [(0, 0, 0)] * 2)
+            self.assertIs(frame_read.placements[1].target.placements[0].target, part_read)
+        axle_edit, spare_edit, frame_edit, face_edit, part_edit = editable
+        self.assertNotEqual(part_edit.part_stream(), part.part_stream())
+        self.assertEqual(part_edit.face_by_id(face.stable_id()), face_edit)
+        axle_edit.location = g.Location.translation(4, 0, 0)
+        part_edit.cut(g.Part.cuboid(1, 1, 1))
+        self.assertEqual(reads[0][4].revision_id(), part.revision_id())
+
     def test_placement_only_targets_are_retained_without_becoming_display_roots(self):
         with tempfile.TemporaryDirectory() as folder:
             part = g.Part.cuboid(2, 3, 4)

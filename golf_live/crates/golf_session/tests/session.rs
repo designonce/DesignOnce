@@ -4211,7 +4211,7 @@ fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
         .as_array()
         .expect("faces")
         .iter()
-        .find(|face| face["id"] == right_face)
+        .find(|face| face["debug_record"] == right_face)
         .expect("the rotated +X face");
     for (field, expected) in [("centre", [20., 5., 0.]), ("normal", [0., 1., 0.])] {
         let actual = face[field].as_array().expect("a 3D coordinate");
@@ -4301,4 +4301,472 @@ fn a_bolt_screwed_into_two_parts_is_a_warning_of_the_run_and_of_contacts() {
     session.commit(&mut run).expect("a run with parts");
     let survey = ok(&contacts(&mut session, json!({})));
     assert_eq!(survey["warnings"], json!([warning]));
+}
+
+/// A box placed twice, as `a` and `b`, in an assembly `pair` that the display root places, and
+/// the session of that saved model.
+fn placed_twice() -> (api::AssemblyModel, Session) {
+    use golf::transfer::AssemblyDefinition;
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+
+    let placement = |name: &str, target, x: f64| PlacementRecord {
+        occurrence_id: Default::default(),
+        name: Some(name.to_owned()),
+        target,
+        colour: None,
+        location: golf::transfer::geometry::Transform::from_kernel(
+            Location::translation(x, 0., 0.).expect("finite").pose(),
+        ),
+        bodies: None,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(cuboid())],
+        layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
+            assemblies: vec![AssemblyDefinition {
+                name: "pair".into(),
+                children: vec![
+                    placement("a", Definition::Part(0), 0.),
+                    placement("b", Definition::Part(0), 100.),
+                ],
+                occurrence_id: Default::default(),
+            }],
+            roots: vec![placement("pair", Definition::Assembly(0), 0.)],
+        },
+    };
+    let session = Session::from_saved_model(
+        &model,
+        golf_session::ArtifactContext {
+            model: "bracket".into(),
+            fingerprint: "f".repeat(64),
+        },
+    )
+    .expect("two placements of one box");
+    (model, session)
+}
+
+#[test]
+fn a_selection_names_the_saved_definition_stable_id_and_each_placement() {
+    let (model, session) = placed_twice();
+    let definition = &model.parts[0];
+    let face = definition.faces()[0];
+    let layout = &model.layout;
+    let ids = |row: &golf::transfer::PlacementRecord| row.occurrence_id.to_string();
+    let [a_row, b_row] = &layout.assemblies[0].children[..] else {
+        panic!("two placements");
+    };
+    let [a, b] = ["a", "b"].map(|part| {
+        session
+            .selection_for(part, face.id())
+            .expect("a face of a saved placement")
+    });
+    assert_eq!(
+        serde_json::to_value(&b).expect("writes"),
+        json!({
+            "schema": "golf.selection.v1",
+            "model": "bracket",
+            "fingerprint": "f".repeat(64),
+            "definition": definition.part().key().to_string(),
+            "id": face.stable_entity_id().to_string(),
+            "occurrence": {
+                "root": layout.occurrence_id.to_string(),
+                "path": [ids(&layout.roots[0]), ids(b_row)],
+            },
+            "assembly_occurrence": {
+                "root": layout.assemblies[0].occurrence_id.to_string(),
+                "path": [ids(b_row)],
+            },
+        })
+    );
+    assert_eq!(a.id, b.id);
+    assert_eq!(
+        a.occurrence.as_ref().map(|o| o.path[1].clone()),
+        Some(ids(a_row))
+    );
+    for (selection, part) in [(&a, "a"), (&b, "b")] {
+        let resolved = session.resolve_selection(selection).expect("found again");
+        assert_eq!((resolved.part.as_str(), resolved.entity), (part, face.id()));
+        // The local reference alone finds the same placement.
+        let local = golf_live_protocol::EntitySelection {
+            occurrence: None,
+            ..selection.clone()
+        };
+        assert_eq!(
+            session
+                .resolve_selection(&local)
+                .expect("found by its local reference")
+                .part,
+            part
+        );
+    }
+    let bare = golf_live_protocol::EntitySelection {
+        occurrence: None,
+        assembly_occurrence: None,
+        ..b.clone()
+    };
+    assert_eq!(
+        session.resolve_selection(&bare),
+        Err(golf_session::SelectionError::Ambiguous {
+            definition: b.definition.clone(),
+            parts: vec!["a".into(), "b".into()],
+        })
+    );
+    let stale = golf_live_protocol::EntitySelection {
+        fingerprint: "e".repeat(64),
+        ..b.clone()
+    };
+    assert!(matches!(
+        session.resolve_selection(&stale),
+        Err(golf_session::SelectionError::Stale { .. })
+    ));
+    let other_model = golf_live_protocol::EntitySelection {
+        model: "lid".into(),
+        ..b.clone()
+    };
+    assert!(matches!(
+        session.resolve_selection(&other_model),
+        Err(golf_session::SelectionError::Model { .. })
+    ));
+    let other_definition = golf_live_protocol::EntitySelection {
+        definition: cuboid().part().key().to_string(),
+        ..b.clone()
+    };
+    assert!(matches!(
+        session.resolve_selection(&other_definition),
+        Err(golf_session::SelectionError::Definition(_))
+    ));
+}
+
+#[test]
+fn a_picked_face_goes_through_inspect_contacts_and_a_placed_highlight() {
+    let (model, mut session) = placed_twice();
+    let face = model.parts[0].faces()[0];
+    let picked = session.pick_result("b", face.id()).expect("a face of b");
+    let stable = face.stable_entity_id().to_string();
+    assert_eq!(picked["part"], "b");
+    assert_eq!(picked["entity"]["id"], stable);
+    assert_eq!(picked["entity"].get("debug_record"), None);
+    let selection = picked["selection"].clone();
+    let inspect = |part: &str, session: &mut Session| {
+        let request = json!({"method": "inspect",
+            "params": {"part": part, "selections": [selection.clone()]}});
+        session.handle_without_render(&request.to_string(), &mut NoEvents)
+    };
+    let inspected = ok(&inspect("b", &mut session));
+    let listed = &inspected["entities"]["faces"][0];
+    assert_eq!(listed["id"], stable);
+    assert_eq!(listed["selection"], selection);
+    assert_eq!(listed["centre"], picked["entity"]["centre"]);
+    // b is placed 100 mm along x from a.
+    let by_id = ok(&session.inspect("a", Some(std::slice::from_ref(&stable)), false));
+    let centre = |value: &Value| value["centre"][0].as_f64().expect("a centre");
+    assert_eq!(
+        centre(listed) - centre(&by_id["entities"]["faces"][0]),
+        100.
+    );
+    assert_eq!(
+        inspect("a", &mut session).value["error"]["kind"],
+        "bad_request"
+    );
+    let between = ok(&contacts(
+        &mut session,
+        json!({"between": [{"selections": [selection.clone()]}, {"part": "a"}]}),
+    ));
+    assert_eq!(between["parts"], json!(["b", "a"]));
+    // Both placements have the stable id, so a bare id is refused; a placed highlight is not.
+    let ambiguous = session.render(
+        &Render {
+            highlight: vec![stable],
+            size: [64, 48],
+            ..Render::default()
+        },
+        &Renderer::cpu(),
+        &mut NoEvents,
+    );
+    assert_eq!(ambiguous.value["error"]["kind"], "bad_request");
+    assert!(
+        ambiguous.value["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(r#"["a", "b"]"#)),
+        "{}",
+        ambiguous.value
+    );
+    let resolved = session
+        .resolve_selection(&serde_json::from_value(selection).expect("a selection"))
+        .expect("b's face");
+    let placed = session.render(
+        &Render {
+            placed_highlights: vec![golf_live_protocol::PlacedHighlight {
+                part: resolved.drawn_key,
+                id: resolved.entity.to_string(),
+            }],
+            size: [64, 48],
+            ..Render::default()
+        },
+        &Renderer::cpu(),
+        &mut NoEvents,
+    );
+    let highlight = &ok(&placed)["resolved_render"]["highlight"];
+    assert_eq!(highlight["a"], json!([]));
+    assert_eq!(highlight["b"], json!([face.id().to_string()]));
+}
+
+#[test]
+fn inspect_lists_a_cosmetic_thread_by_id_and_links_it_with_its_faces() {
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+
+    let rod = Part::threaded_rod("M6", 30., None, None).expect("an M6 rod");
+    let thread = rod.threads()[0];
+    let faces = thread.faces(&rod).expect("its faces");
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(rod)],
+        layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
+            assemblies: Vec::new(),
+            roots: vec![PlacementRecord {
+                occurrence_id: Default::default(),
+                name: Some("rod".into()),
+                target: Definition::Part(0),
+                colour: None,
+                location: Default::default(),
+                bodies: None,
+            }],
+        },
+    };
+    let mut session = Session::from_saved_model(
+        &model,
+        golf_session::ArtifactContext {
+            model: "rod".into(),
+            fingerprint: "f".repeat(64),
+        },
+    )
+    .expect("a placed rod");
+    let stable = |id: api::StableEntityId| id.to_string();
+    let thread_id = stable(thread.stable_entity_id());
+    let face_ids = faces
+        .iter()
+        .map(|f| stable(f.stable_entity_id()))
+        .collect::<Vec<_>>();
+    let listing = ok(&session.inspect("rod", None, false));
+    let threads = listing["entities"]["threads"].as_array().expect("threads");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["id"], thread_id);
+    assert_eq!(threads[0]["spec"], "M6");
+    assert_eq!(threads[0]["side"], "external");
+    assert_eq!(threads[0]["faces"], json!(face_ids));
+    let linked = listing["entities"]["faces"]
+        .as_array()
+        .expect("faces")
+        .iter()
+        .filter(|f| f["threads"] == json!([thread_id]))
+        .map(|f| f["id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        linked,
+        face_ids.iter().map(|id| json!(id)).collect::<Vec<_>>()
+    );
+    let direct = ok(&session.inspect("rod", Some(std::slice::from_ref(&thread_id)), false));
+    assert_eq!(direct["entities"]["threads"][0]["id"], thread_id);
+    assert_eq!(
+        direct["entities"]["threads"][0]["selection"]["id"],
+        thread_id
+    );
+    let selection = serde_json::from_value(direct["entities"]["threads"][0]["selection"].clone())
+        .expect("thread selection");
+    let resolved = session.resolve_selection(&selection).expect("rod thread");
+    let placed = session.render(
+        &Render {
+            placed_highlights: vec![golf_live_protocol::PlacedHighlight {
+                part: resolved.drawn_key,
+                id: resolved.entity.to_string(),
+            }],
+            size: [64, 48],
+            ..Render::default()
+        },
+        &Renderer::cpu(),
+        &mut NoEvents,
+    );
+    assert_eq!(
+        ok(&placed)["resolved_render"]["highlight"]["rod"],
+        json!([resolved.entity.to_string()])
+    );
+    let summary = ok(&session.inspect("rod", None, true));
+    assert_eq!(summary["entities"]["threads"], 1);
+}
+
+#[test]
+fn two_reads_of_a_saved_model_give_the_same_selection() {
+    let (model, _) = placed_twice();
+    let bytes = model.pickle_bytes().expect("the model saves");
+    let selection = || {
+        let read = api::AssemblyModel::from_pickle_bytes(&bytes).expect("the model reads");
+        let face = read.parts[0].faces()[0];
+        Session::from_saved_model(
+            &read,
+            golf_session::ArtifactContext {
+                model: "bracket".into(),
+                fingerprint: "f".repeat(64),
+            },
+        )
+        .expect("a session of the read")
+        .selection_for("b", face.id())
+        .expect("a face of b")
+    };
+    let first = selection();
+    assert_eq!(first.definition, model.parts[0].part().key().to_string());
+    assert_eq!(
+        first.id,
+        model.parts[0].faces()[0].stable_entity_id().to_string()
+    );
+    assert_eq!(selection(), first);
+}
+
+#[test]
+fn features_of_a_saved_part_give_each_feature_face_its_stable_id() {
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+    use golf::transfer::geometry::Transform;
+
+    // Two plates in one part: placed where it was made, moved and turned, and as its second
+    // plate alone.
+    let mut other = plate();
+    other
+        .move_by(&Location::translation(60., 0., 0.).expect("finite location"))
+        .expect("a moved plate");
+    let plates = Part::union(&[&plate(), &other]).expect("two plates");
+    let second = plates.bodies()[1];
+    let moved = Location::translation(5., -7., 3.)
+        .and_then(|shift| shift * Location::rotation(0., 0., 40.)?)
+        .expect("finite location");
+    let root = |name: &str, location: &Location, bodies| PlacementRecord {
+        occurrence_id: Default::default(),
+        name: Some(name.into()),
+        target: Definition::Part(0),
+        colour: None,
+        location: Transform::from_kernel(location.pose()),
+        bodies,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(plates)],
+        layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
+            assemblies: Vec::new(),
+            roots: vec![
+                root("still", &Location::IDENTITY, None),
+                root("moved", &moved, None),
+                root("second", &Location::IDENTITY, Some(vec![second.chosen()])),
+            ],
+        },
+    };
+    let mut session = Session::from_saved_model(
+        &model,
+        golf_session::ArtifactContext {
+            model: "plates".into(),
+            fingerprint: "f".repeat(64),
+        },
+    )
+    .expect("placed plates");
+    let stable = |faces: &[String]| {
+        faces
+            .iter()
+            .map(|face| {
+                let id = face.parse::<api::EntityId>().expect("a record");
+                model.parts[0]
+                    .face(&id)
+                    .expect("a face of the definition")
+                    .stable_entity_id()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut holes = Vec::new();
+    for name in ["still", "moved", "second"] {
+        let analysis = session.features(name, Some(1)).expect("features");
+        for hole in &analysis.holes {
+            assert_eq!(hole.stable_faces, stable(&hole.faces), "{name}");
+        }
+        for wall in &analysis.thin_walls {
+            assert_eq!(wall.stable_faces, stable(&wall.faces), "{name}");
+        }
+        holes.push(
+            analysis
+                .holes
+                .iter()
+                .map(|hole| hole.stable_faces.clone())
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+    }
+    // Moving the plates finds the same holes; the second plate alone has half of them.
+    assert_eq!(holes[0].len(), 8);
+    assert_eq!(holes[1], holes[0]);
+    assert_eq!(holes[2].len(), 4);
+    assert!(holes[2].is_subset(&holes[0]));
+}
+
+#[test]
+fn a_part_the_model_returns_alone_has_no_occurrence_and_duplicate_roots_keep_theirs() {
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+
+    let root = |name: &str, target| PlacementRecord {
+        occurrence_id: Default::default(),
+        name: Some(name.to_owned()),
+        target: Definition::Part(target),
+        colour: None,
+        location: Default::default(),
+        bodies: None,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(cuboid()), std::sync::Arc::new(plate())],
+        layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
+            assemblies: Vec::new(),
+            roots: vec![root("box", 0), root("box", 0), root("plate", 1)],
+        },
+    };
+    let session = Session::from_saved_model(
+        &model,
+        golf_session::ArtifactContext {
+            model: "parts".into(),
+            fingerprint: "f".repeat(64),
+        },
+    )
+    .expect("three root placements");
+    let plate_face = model.parts[1].faces()[0].id();
+    let alone = session
+        .selection_for("plate", plate_face)
+        .expect("a face of the plate");
+    assert_eq!(
+        (&alone.occurrence, &alone.assembly_occurrence),
+        (&None, &None)
+    );
+    assert_eq!(
+        session.resolve_selection(&alone).expect("found again").part,
+        "plate"
+    );
+    let box_face = model.parts[0].faces()[0].id();
+    let [first, second] = ["box", "box_2"].map(|part| {
+        session
+            .selection_for(part, box_face)
+            .expect("a face of a box")
+    });
+    assert_ne!(first.occurrence, None);
+    assert_ne!(first.occurrence, second.occurrence);
+    assert_eq!(
+        session
+            .resolve_selection(&second)
+            .expect("the second box")
+            .part,
+        "box_2"
+    );
 }

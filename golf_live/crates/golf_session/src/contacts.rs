@@ -11,6 +11,7 @@ use golf::modelling_api::State;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::listing::Names;
 use crate::run::Shown;
 
 /// The decimals of lengths, points and volumes in a reply.
@@ -125,7 +126,15 @@ pub fn survey(
             let names = [sa.name.as_str(), sb.name.as_str()];
             match api::contacts_within(a, b, within) {
                 Ok(None) => None,
-                Ok(Some(c)) => Some((rank(c.state), pair(names, &c, (!all).then_some(FACE_PAIRS)))),
+                Ok(Some(c)) => Some((
+                    rank(c.state),
+                    pair(
+                        names,
+                        [sa.names(), sb.names()],
+                        &c,
+                        (!all).then_some(FACE_PAIRS),
+                    ),
+                )),
                 Err(e) => {
                     warnings.push(format!("{} and {}: {e}", names[0], names[1]));
                     None
@@ -152,7 +161,12 @@ pub fn survey(
 /// A pair of parts or sets of faces as a reply gives it. With a `limit`, at most that many pairs
 /// of faces, leaving out those that meet only at an edge and the nearest points of parts that
 /// touch or overlap; without one, everything.
-pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value {
+pub(crate) fn pair(
+    names: [&str; 2],
+    ids: [Names<'_>; 2],
+    c: &api::Contacts,
+    limit: Option<usize>,
+) -> Value {
     let mut value = json!({
         "parts": names,
         "state": state(c.state),
@@ -160,7 +174,7 @@ pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value 
     });
     if limit.is_none() || c.state == State::Gap {
         value["points"] = json!(c.nearest.points.map(point));
-        value["faces"] = json!(c.nearest.faces.map(|f| f.id().to_string()));
+        set_faces(&mut value, ids, c.nearest.faces);
     }
     match &c.overlap {
         Overlap::Volume {
@@ -198,7 +212,7 @@ pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value 
     let shown = limit.unwrap_or(listed.len()).min(listed.len());
     value["contacts"] = listed[..shown]
         .iter()
-        .map(|f| face_pair(f, limit.is_none()))
+        .map(|f| face_pair(f, ids, limit.is_none()))
         .collect();
     if listed.len() > shown {
         value["more_contacts"] = json!(listed.len() - shown);
@@ -212,12 +226,19 @@ pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value 
     value
 }
 
-fn face_pair(f: &api::FaceContact, points: bool) -> Value {
+fn set_faces(value: &mut Value, ids: [Names<'_>; 2], faces: [api::ModellingFace; 2]) {
+    value["faces"] = json!([ids[0].of(faces[0].id()), ids[1].of(faces[1].id())]);
+    if ids.iter().any(|names| names.definition.is_some()) {
+        value["debug_records"] = json!(faces.map(|f| f.id().to_string()));
+    }
+}
+
+fn face_pair(f: &api::FaceContact, ids: [Names<'_>; 2], points: bool) -> Value {
     let mut value = json!({
-        "faces": f.faces.map(|f| f.id().to_string()),
         "kinds": f.kinds.map(|k| format!("{k:?}")),
         "distance": round(f.distance),
     });
+    set_faces(&mut value, ids, f.faces);
     if points {
         value["points"] = json!(f.points.map(point));
     }
@@ -289,7 +310,7 @@ mod tests {
             warnings: Vec::new(),
         };
         assert_eq!(
-            pair(["a", "b"], &contacts, Some(FACE_PAIRS)),
+            pair(["a", "b"], Default::default(), &contacts, Some(FACE_PAIRS)),
             json!({
                 "parts": ["a", "b"],
                 "state": "overlap",

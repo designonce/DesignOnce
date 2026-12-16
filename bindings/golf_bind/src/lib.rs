@@ -248,7 +248,7 @@ pub const PY_STUB_HEADER: &str = r#"# Copyright (C) 2026 Admix Pty. Ltd.
 # Written by `buck2 run oss//bindings/golf_bind:stub`, from the descriptions in
 # oss/bindings/golf_bind/src: edit those, not this file.
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, overload
 
 def measure(selections: Sequence[MeasurementSelection | Face | Edge | Vertex], options: MeasurementOptions | None = None) -> MeasurementReport: ...
@@ -345,6 +345,15 @@ class Assembly:
         evidence. Face handles refer to the definition.
         """
     def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
+    def resolve_selection(self, selection: str | Mapping[str, object]) -> tuple[PlacedPart, Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread]:
+        """The placement and entity a `golf.selection.v1` selection names in this assembly.
+        Its `assembly_occurrence`, or else its `occurrence`, starts at this assembly. The placed
+        part is the selection's definition, a later version or a load of it; the placement draws
+        the entity. Use `part.face_by_id` for a part that is not placed.
+        """
+    @property
+    def read_only(self) -> bool:
+        """A saved input an analysis reads: `fork()` gives an editable copy."""
     def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
     def compare_parts(self, after: Assembly, assignments: PartAssignments | None = None, *, automatic: bool = True, frame: Location | None = None, anchor: tuple[OccurrenceRef, OccurrenceRef] | None = None, anchor_local: Location | None = None, before_import: ImportEvidence | StepImport | object | None = None, after_import: ImportEvidence | StepImport | object | None = None, options: PartMatchOptions | None = None) -> PartMatches:
         """Matches this assembly's parts and placements, the earlier revision, with `after`'s."""
@@ -353,6 +362,9 @@ class Placement:
     target: Part | Assembly
     location: Location
     name: str | None
+    @property
+    def read_only(self) -> bool:
+        """Places a saved input an analysis reads: fork the assembly that holds it to edit."""
     @property
     def colour(self) -> tuple[float, float, float, float | None] | None: ...
     @colour.setter

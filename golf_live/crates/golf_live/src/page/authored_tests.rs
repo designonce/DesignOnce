@@ -12,10 +12,20 @@ fn prepare_publishes_an_empty_stills_manifest_without_built_models() {
     crate::runtime::test_assets(&assets);
     fs::create_dir(dir.path().join("pages")).expect("pages");
     fs::write(dir.path().join("pages/index.html"), "home").expect("home");
+    let (public, private) = crate::pick_png::fixture();
+    let image = dir.path().join("pages/stand.png");
+    fs::write(&image, &private).expect("source image");
+    fs::write(dir.path().join("pages/renamed.jpg"), &private).expect("renamed image");
     let out = dir.path().join("publish");
     for _ in 0..2 {
         let reply = prepare(&project, &out, "index.html", &Runtime::Bundled, &assets)
             .expect("prepare without models");
+        let published = reply["publish"]["files"]["stand.png"]
+            .as_str()
+            .expect("published path");
+        assert_eq!(fs::read(published).expect("published bytes"), public);
+        assert_eq!(fs::read(&image).expect("original PNG"), private);
+        assert_eq!(reply["publish"]["files"]["renamed.jpg"], published);
         assert_eq!(
             reply["stills"],
             json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]})

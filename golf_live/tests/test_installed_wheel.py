@@ -1805,7 +1805,7 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
         "for r, h, z in [(1, 4, 3), (2, 2, 4)]]\n"
         "    part = g.Part.difference(block, cutters)\n"
         "    part.set_name('drilled')\n"
-        "    Path(__file__).with_suffix('.json').write_text(json.dumps([f.debug_record_key().text() for f in part.faces()]))\n"
+        "    Path(__file__).with_suffix('.json').write_text(json.dumps([f.stable_id() for f in part.faces()]))\n"
         "    return part\n"
     )
     saved_drill = project / "saved-drill"
@@ -1814,6 +1814,9 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
     expected_ids = json.loads(counterbore_source.with_suffix(".json").read_text())
     selected = cli("inspect", "drilled", "--model", str(saved_drill), "--id", expected_ids[-1])
     assert [face["id"] for face in selected["entities"]["faces"]] == [expected_ids[-1]]
+    record = selected["entities"]["faces"][0]["debug_record"]
+    debug = cli("inspect", "drilled", "--model", str(saved_drill), "--id", record)
+    assert debug["entities"]["faces"][0]["id"] == expected_ids[-1]
     listing = cli("inspect", "drilled", "--model", str(saved_drill))
     assert {face["id"] for face in listing["entities"]["faces"]} == set(expected_ids)
     (project / "assembly.py").write_text(

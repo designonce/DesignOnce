@@ -479,6 +479,37 @@ fn occurrence_writer_bytes() -> Result {
         "authored-empty",
         bytes(Change::between_authored_models(&final_model, &empty)?)?
     );
+    // One part of two cubes placed whole twice, as `pair` and `pair_2`, then a third use placing
+    // only its second cube. A page draws an instance for each cube of each use.
+    let pair = std::sync::Arc::new(api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+    ])?);
+    let second: api::ModellingBody = pair.bodies()[1];
+    let placed = |name: &str, y: f64, bodies: Option<Vec<golf_transfer::ChosenBody>>| {
+        Ok::<_, Box<dyn std::error::Error>>(golf_transfer::PlacementRecord {
+            occurrence_id: Default::default(),
+            location: golf_transfer::geometry::Transform::from_kernel(
+                api::Location::translation(0., y, 0.)?.pose(),
+            ),
+            bodies,
+            ..placement(name)
+        })
+    };
+    let twice = api::AssemblyModel {
+        parts: vec![pair],
+        layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
+            assemblies: Vec::new(),
+            roots: vec![
+                placed("pair", 0., None)?,
+                placed("pair", 8., None)?,
+                placed("far", 16., Some(vec![second.chosen()]))?,
+            ],
+        },
+    };
+    pin!("two-bodies-twice", models(&twice)?.0);
     Ok(())
 }
 

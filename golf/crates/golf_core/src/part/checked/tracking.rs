@@ -416,7 +416,7 @@ pub(super) struct Tracking {
     ancestry: Arc<[ForkLink]>,
 }
 
-/// A part's identities in a form that can be saved, for [`Part::restore_tracking`].
+/// A part's identities in a form that can be saved, for [`Part::restore_saved`].
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrackingSnapshot {
     /// For each kind in the order of [`TrackedKind::ALL`], what each identity leads to, by number.
@@ -1055,48 +1055,37 @@ impl Part {
         )
     }
 
-    /// Replaces this part's identities with saved ones for the same records, and makes this part
-    /// a fork of the version they were saved from, on a history of its own. `renamed` gives the key of each record
-    /// that has another key here than in the version saved; the rest keep theirs.
+    /// The version `snapshot` was taken of, read-only, from this part, which holds that version's
+    /// records at the same keys: its key, identities and forks are the saved ones, and what a
+    /// script saved with that version names the same records here. Fork it to edit.
     ///
     /// # Errors
     ///
     /// [`ContextError::Inconsistent`] where the saved identities do not name exactly this part's
-    /// records.
-    pub fn restore_tracking(
-        &mut self,
-        snapshot: TrackingSnapshot,
-        renamed: &BTreeMap<Entity, Entity>,
-    ) -> Result<(), OperationError> {
+    /// records, or the product names owners this part lacks.
+    pub fn restore_saved(&self, snapshot: TrackingSnapshot) -> Result<Self, OperationError> {
         let TrackingSnapshot {
             nodes,
             ancestry,
-            revision: source,
-            unedited: source_unedited,
+            revision,
+            unedited,
             product,
         } = snapshot;
+        // A history's first version is its version 1 and no other.
+        if unedited != (revision.version() == 1) {
+            return Err(ContextError::Inconsistent.into());
+        }
         let nodes: [Vec<TrackedNode>; KINDS] = nodes
             .try_into()
             .map_err(|_| OperationError::from(ContextError::Inconsistent))?;
         let mut graphs = Vec::with_capacity(KINDS);
-        for (kind, mut nodes) in TrackedKind::ALL.into_iter().zip(nodes) {
+        for (kind, nodes) in TrackedKind::ALL.into_iter().zip(nodes) {
             let mut live = BTreeMap::new();
             let count = nodes.len();
-            for (id, node) in nodes.iter_mut().enumerate() {
+            for (id, node) in nodes.iter().enumerate() {
                 let valid = match node {
-                    TrackedNode::Live(bits) => {
-                        let saved = Key::from_bits(*bits).ok_or(ContextError::Inconsistent)?;
-                        let key = match renamed
-                            .get(&kind.entity(saved))
-                            .map(|&e| TrackedKind::of(e))
-                        {
-                            None => saved,
-                            Some(Some((found, key))) if found == kind => key,
-                            Some(_) => return Err(ContextError::Inconsistent.into()),
-                        };
-                        *bits = key.to_bits();
-                        live.insert(key, id as u64).is_none()
-                    }
+                    TrackedNode::Live(bits) => Key::from_bits(*bits)
+                        .is_some_and(|key| live.insert(key, id as u64).is_none()),
                     TrackedNode::Next(next) | TrackedNode::Unresolved(next) => {
                         next.iter().all(|&n| (n as usize) < count)
                     }
@@ -1115,26 +1104,22 @@ impl Part {
         let graphs: [Arc<Graph>; KINDS] = graphs
             .try_into()
             .map_err(|_| OperationError::from(ContextError::Inconsistent))?;
-        let bounds = TrackedKind::ALL.map(|kind| graphs[kind as usize].nodes.len() as u64);
-        let link = ForkLink {
-            source,
-            source_unedited,
-            whole: true,
-            restored: true,
-            bounds,
+        self.check_ownership()?;
+        let mut saved = Self {
+            stream: PartStream::saved(revision),
+            frozen: true,
+            tracking: Arc::new(Tracking {
+                graphs,
+                ancestry: ancestry.into(),
+            }),
+            owner_history: None,
+            ..self.shared()
         };
-        let (mut fork, _) = self.forked(PartStream::new()?, true)?;
-        fork.tracking = Arc::new(Tracking {
-            graphs,
-            ancestry: ancestry.into_iter().chain([link]).collect(),
-        });
-        fork.owner_history = None;
-        if !fork.knows_members(&product) {
+        if !saved.knows_members(&product) {
             return Err(ContextError::Inconsistent.into());
         }
-        Arc::make_mut(&mut fork.metadata).product = product;
-        *self = fork;
-        Ok(())
+        Arc::make_mut(&mut saved.metadata).product = product;
+        Ok(saved)
     }
 }
 

@@ -12,6 +12,7 @@ import {
   Color as ThreeColor,
   WebGLRenderTarget,
 } from 'three';
+import type { CapturedCamera, CapturedFrame } from '../api/port.ts';
 import { type Camera, cameraState } from '../core/camera.ts';
 import { invalid } from '../core/errors.ts';
 import { placeCamera, type Scene } from './scene.ts';
@@ -28,6 +29,17 @@ export type CaptureOptions = {
 
 /** Draws the scene once into a PNG of `width`×`height` CSS pixels times `dpr`. */
 export async function capture(scene: Scene, options: CaptureOptions = {}): Promise<Blob> {
+  return (await captureFrame(scene, options)).png;
+}
+
+/**
+ * Draws the scene once into a PNG as `capture` does, and gives the camera it drew with: its pose
+ * and lens at the picture's aspect, with the depth range fitted to what is shown.
+ */
+export async function captureFrame(
+  scene: Scene,
+  options: CaptureOptions = {},
+): Promise<CapturedFrame> {
   const size = scene.size;
   const width = Math.round(options.width ?? size.width);
   const height = Math.round(options.height ?? size.height);
@@ -60,6 +72,7 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
   const clearColor = renderer.getClearColor(new ThreeColor());
   const clearAlpha = renderer.getClearAlpha();
   const restoreLayers = scene.beginCapture();
+  let used: CapturedCamera | undefined;
   try {
     // A `transparent` background makes the picture transparent too.
     const paper = scene.paper;
@@ -80,6 +93,7 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
     const drawn = scene.drawInto(target, camera, w, h, dpr, state);
     renderer.readRenderTargetPixels(drawn.picture, 0, 0, w, h, pixels);
     drawn.dispose();
+    used = drawnCamera(camera);
   } finally {
     restoreLayers();
     scene.setGridPaper(scene.paper);
@@ -94,10 +108,23 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
   // A lost context reads as transparent black, not as an error. Draw again after it returns.
   if (renderer.getContext().isContextLost()) {
     await waitForContext(scene);
-    return capture(scene, options);
+    return captureFrame(scene, options);
   }
+  if (!used) throw new Error('the capture drew nothing');
   // Encoded once the scene is as it was: a frame may draw while the PNG is made.
-  return toPng(pixels, w, h);
+  return { png: await toPng(pixels, w, h), camera: used, width: w, height: h };
+}
+
+/** The camera a picture was drawn with, as plain numbers. */
+function drawnCamera(camera: OrthographicCamera | PerspectiveCamera): CapturedCamera {
+  camera.updateMatrixWorld();
+  return {
+    projection: camera instanceof PerspectiveCamera ? 'perspective' : 'orthographic',
+    view: camera.matrixWorldInverse.toArray(),
+    projectionMatrix: camera.projectionMatrix.toArray(),
+    near: camera.near,
+    far: camera.far,
+  };
 }
 
 async function waitForContext(scene: Scene): Promise<void> {

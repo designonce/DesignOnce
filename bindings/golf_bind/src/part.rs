@@ -704,6 +704,25 @@ impl Part {
         self.vertices()
     }
 
+    /// The face that `id`, a face's `stable_id()`, names in this part: one this part's history
+    /// gave out, or the history it was loaded from. Edits since then resolve as `resolve` does.
+    /// A fork needs `resolve` on a handle instead.
+    fn face_by_id(&self, id: String) -> api::Result<api::Face> {
+        self.face_by_stable_id(&stable_id("face_by_id", &id)?)
+    }
+
+    /// The edge that `id`, an edge's `stable_id()`, names in this part, as `face_by_id` finds a
+    /// face.
+    fn edge_by_id(&self, id: String) -> api::Result<api::Edge> {
+        self.edge_by_stable_id(&stable_id("edge_by_id", &id)?)
+    }
+
+    /// The vertex that `id`, a vertex's `stable_id()`, names in this part, as `face_by_id` finds
+    /// a face.
+    fn vertex_by_id(&self, id: String) -> api::Result<api::Vertex> {
+        self.vertex_by_stable_id(&stable_id("vertex_by_id", &id)?)
+    }
+
     /// The face with this id, such as `"Face(3v1)"`.
     fn debug_face_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Face> {
         self.face(id)
@@ -1573,4 +1592,16 @@ fn section_geometry(
 
 fn ids(sections: &[api::Sketch]) -> Vec<api::EntityId> {
     sections.iter().map(api::Sketch::id).collect()
+}
+
+/// The stable id `text` writes, as `stable_id()` gives it.
+fn stable_id(operation: &'static str, text: &str) -> api::Result<api::StableEntityId> {
+    text.parse()
+        .map_err(|error: api::ParseStableEntityIdError| {
+            api::ModelError::new(
+                api::ErrorKind::InvalidArgument,
+                operation,
+                error.to_string(),
+            )
+        })
 }

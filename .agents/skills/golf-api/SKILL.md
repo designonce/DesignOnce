@@ -96,6 +96,12 @@ unavailable.
 - Use Python for editable assembly definitions. Golf JS can inspect imported assembly occurrences.
   Check generated signatures for arrays versus typed lists. Match placement references by value
   with `golf.same_occurrence(a, b)` in Golf JS and `sameOccurrence(a, b)` in Cinema.
+- Keep saved revisions intact for inspection, rendering, picking and analysis. Give builders
+  independent editable loads. Freeze nested targets and placement aliases in analyses.
+  For temporary edits fork each assembly along the path and then the target part.
+- Use `golf pick` selections for saved geometry. Validate the fingerprint, definition and
+  occurrence before resolving a stable ID. Keep the assembly-local path for Python. A name
+  or volatile record key cannot identify a saved selection.
 - Cinema selections belong to a viewer. Use `viewer.selectionFromHit(hit)` and `viewer.inspect`
   for a current pick. Re-pick after a geometry or tree commit. Keep the occurrence reference
   separate from the definition's entity handle. Never pass a display ID as a tracking ID.

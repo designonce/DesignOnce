@@ -5,6 +5,7 @@
 checks the bindings' own checks of what they are given."""
 
 import copyreg
+import json
 import math
 import pickle
 import warnings
@@ -2745,3 +2746,149 @@ def cadir_imports():
 
 
 cadir_imports()
+
+
+def saved_reads_keep_their_ids_and_editable_loads_fork():
+    near = golf_py.Part.cuboid(4, 4, 2)
+    far = golf_py.Part.cuboid(4, 4, 2, golf_py.Location.translation(20, 0, 0))
+    spacer = golf_py.Part.union([near, far])
+    near_body, _ = sorted(spacer.bodies(), key=lambda body: spacer.with_only_bodies([body]).centre()[0])
+    far_face = spacer.faces().highest(spacer, golf_py.Axis.X)[0]
+    top = spacer.faces().highest(spacer, golf_py.Axis.Z)[0]
+    pair = golf_py.Assembly("pair")
+    pair.place(spacer, "whole")
+    pair.place(spacer, "near", golf_py.Location.translation(0, 10, 0), bodies=[near_body])
+    frame = golf_py._pickle_assembly([(pair, "pair")], [])
+
+    # Two read-only reads give the saved revision, with the saved ids.
+    reads = [golf_py._decode_assembly(frame).restore(True) for _ in range(2)]
+    for parts, assemblies, _ in reads:
+        (saved,) = parts
+        assert saved.revision_id() == spacer.revision_id()
+        assert saved.face_by_id(top.stable_id()).stable_id() == top.stable_id()
+        for edit in (lambda: saved.mirror_by(golf_py.Plane.XY), lambda: saved.set_colour((1, 0, 0))):
+            try:
+                edit()
+                raise AssertionError("a saved read edited")
+            except golf_py.GolfError as error:
+                assert "trial = part.fork()" in str(error) and "handle.resolve(trial)" in str(error), error
+        (read,) = assemblies
+        assert read.read_only and all(p.read_only for p in read.placements)
+        for change in (
+            lambda: read.place(saved, "more"),
+            lambda: read.remove(0),
+            lambda: setattr(read, "name", "other"),
+            lambda: setattr(read.placements[0], "location", golf_py.Location.translation(1, 0, 0)),
+            lambda: setattr(read.placements[0], "name", "other"),
+            lambda: read.__setstate__(("replaced", [])),
+        ):
+            try:
+                change()
+                raise AssertionError("a saved assembly changed")
+            except ValueError as error:
+                assert "read-only" in str(error), error
+        assert read.name == "pair" and len(read.placements) == 2
+        copy = read.fork()
+        assert not copy.read_only and not copy.placements[0].read_only
+        copy.placements[0].location = golf_py.Location.translation(1, 0, 0)
+        assert copy.placements[0].target is saved
+        assert read.placements[0].location.point((0, 0, 0)) == (0, 0, 0)
+
+    # Editable loads fork the saved revision and still take its ids; an independent fork does not.
+    loads = [golf_py._decode_assembly(frame).restore(False)[0][0] for _ in range(2)]
+    assert loads[0].part_stream() != loads[1].part_stream() != spacer.part_stream()
+    for load in loads:
+        assert load.face_by_id(top.stable_id()) in load.faces()
+    loads[0].mirror_by(golf_py.Plane.XY)
+    assert loads[0].face_by_id(top.stable_id()) in loads[0].faces()
+    try:
+        loads[1].fork().face_by_id(top.stable_id())
+        raise AssertionError("an independent fork took a saved id")
+    except golf_py.WrongPartError:
+        pass
+    try:
+        loads[1].face_by_id("Face#1")
+        raise AssertionError("a malformed id was read")
+    except golf_py.InvalidArgumentError:
+        pass
+
+    # A selection names one placement; each placement of one definition resolves separately.
+    (read,) = reads[0][1]
+    placed = list(read.iter_placed_parts())
+    assert len(placed) == 2
+
+    def selection(face, occurrence, root_key="assembly_occurrence"):
+        reference = {"root": occurrence.occurrence_ref.root, "path": list(occurrence.occurrence_ref.path)}
+        return {
+            "schema": "golf.selection.v1",
+            "model": "pair",
+            "fingerprint": "0" * 64,
+            "definition": spacer.revision_id(),
+            "id": face.stable_id(),
+            "occurrence": None,
+            root_key: reference,
+        }
+
+    for occurrence in placed:
+        found, face = read.resolve_selection(selection(top, occurrence))
+        assert found.occurrence_ref == occurrence.occurrence_ref
+        assert face == reads[0][0][0].face_by_id(top.stable_id())
+    found, _ = read.resolve_selection(json.dumps(selection(top, placed[1], "occurrence")))
+    assert found.occurrence_ref == placed[1].occurrence_ref
+    whole, chosen = placed
+    read.resolve_selection(selection(far_face, whole))
+    try:
+        read.resolve_selection(selection(far_face, chosen))
+        raise AssertionError("a face the placement does not draw resolved")
+    except golf_py.NotFoundError:
+        pass
+    try:
+        golf_py.Assembly("other").resolve_selection(selection(top, whole))
+        raise AssertionError("another assembly resolved the selection")
+    except golf_py.WrongPartError:
+        pass
+    # A retarget to an unrelated part keeps the placement ids but not the definition.
+    retargeted = read.fork()
+    retargeted.placements[0].target = golf_py.Part.cuboid(4, 4, 2)
+    try:
+        retargeted.resolve_selection(selection(top, whole))
+        raise AssertionError("an unrelated target resolved the selection")
+    except golf_py.WrongPartError:
+        pass
+    # A display root that places the returned assembly gives both references; the display path
+    # ends with the returned assembly's path, and either root resolves it.
+    display = golf_py.Assembly("display")
+    display.place(read)
+    shown = list(display.iter_placed_parts())
+
+    def both(face, index, displayed_index):
+        reference = shown[displayed_index].occurrence_ref
+        displayed = {"root": reference.root, "path": list(reference.path)}
+        return {**selection(face, placed[index]), "occurrence": displayed}
+
+    for index in range(2):
+        for root in (read, display):
+            found, _ = root.resolve_selection(both(top, index, index))
+            assert found.occurrence_ref.path[-1] == placed[index].occurrence_ref.path[-1]
+    for mismatched in (
+        both(top, 0, 1),
+        {**both(top, 0, 0), "occurrence": selection(top, whole)["assembly_occurrence"]},
+    ):
+        try:
+            read.resolve_selection(mismatched)
+            raise AssertionError("two references to different placements resolved")
+        except golf_py.InvalidArgumentError:
+            pass
+    try:
+        read.resolve_selection({**selection(top, whole), "extra": 1})
+        raise AssertionError("an unknown field was read")
+    except golf_py.InvalidArgumentError:
+        pass
+
+    # Plain pickle loads stay editable.
+    loaded = pickle.loads(pickle.dumps(pair))
+    assert not loaded.read_only
+    loaded.placements[0].name = "renamed"
+
+
+saved_reads_keep_their_ids_and_editable_loads_fork()

@@ -215,6 +215,8 @@ impl Direction {
 pub struct Image {
     pub png: Vec<u8>,
     pub view: View,
+    /// The camera the renderer drew it with, where it says.
+    pub camera: Option<golf_render::pick::PickCamera>,
 }
 
 /// What draws images: the CPU renderer, none, or another `golf_render::RenderBackend`.
@@ -260,6 +262,7 @@ impl Renderer {
             .map(|(image, &view)| Image {
                 png: image.png,
                 view,
+                camera: image.camera,
             })
             .collect())
     }
@@ -285,6 +288,7 @@ impl golf_render::RenderBackend for Plan {
             .map(|&view| golf_render::Image {
                 png: Vec::new(),
                 view,
+                camera: None,
             })
             .collect())
     }
@@ -339,6 +343,8 @@ pub fn to_screenshot(scene: &Scene) -> golf_render::Scene {
                     .map(|(id, points)| golf_render::Edge {
                         name: id.to_string(),
                         points: points.clone(),
+                        // A thread's end lines are drawn for a thread the part records.
+                        cosmetic: id.kind == golf::modelling_api::EntityKind::Thread,
                     })
                     .collect(),
                 colour: [part.colour.red, part.colour.green, part.colour.blue],

@@ -434,7 +434,8 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
             start = time.perf_counter()
             try:
                 snapshot = project.load_model(path)
-                loaded[path] = snapshot, *snapshot.load_with_display()
+                # An analysis reads its inputs as saved; a builder or modifier edits its own copy.
+                loaded[path] = snapshot, *snapshot.load_with_display(read_only=publication is not None)
             except Exception as error:
                 raise ValueError(
                     f"Cannot load {provenance['input_paths'].get(name or 'model', path)}: {error}"

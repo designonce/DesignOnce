@@ -1014,17 +1014,21 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "golf",
  "golf_guidance",
  "golf_live_protocol",
  "golf_pickle",
+ "golf_render",
  "golf_session",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
  "sysinfo",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
@@ -1154,6 +1158,7 @@ dependencies = [
  "golf_render",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2035,7 +2040,9 @@ dependencies = [
  "bitcode",
  "blake3",
  "clap",
+ "crc32fast",
  "document-features",
+ "flate2",
  "getrandom 0.4.3",
  "glam 0.33.12",
  "glamx",
@@ -2064,6 +2071,7 @@ dependencies = [
  "sha2",
  "syn 3.0.9",
  "sysinfo",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
@@ -2787,6 +2795,16 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-io-kit",
  "windows",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

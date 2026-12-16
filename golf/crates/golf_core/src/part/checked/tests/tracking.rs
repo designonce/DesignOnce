@@ -565,19 +565,43 @@ fn saved_identities_restore_onto_a_copy_of_the_same_records() {
     let saved = part.tracked_id(face).expect("face identity");
     let split = split_diagonally(&mut part, face, vertices);
     let snapshot = part.tracking_snapshot();
-    let (mut copy, _) = part.detach().expect("copy");
-    copy.restore_tracking(snapshot.clone(), &BTreeMap::new())
+    let (copy, _) = part.detach().expect("copy");
+    let mut restored = copy
+        .restore_saved(snapshot.clone())
         .expect("the identities fit");
+    assert!(restored.frozen());
+    assert_eq!(restored.key(), part.key());
+    assert_eq!(restored.ancestry(), part.ancestry());
+    assert_eq!(restored.unchanged_origin(), part.unchanged_origin());
     assert_eq!(
-        resolved(&copy, saved),
+        resolved(&restored, saved),
         BTreeSet::from([split.kept, split.made])
             .into_iter()
             .collect::<Vec<_>>()
     );
-    assert_eq!(copy.unchanged_origin(), part.key());
-    let mut wrong = snapshot;
+    assert_eq!(
+        restored.edit(|_| Ok::<_, OperationError>(())).err(),
+        Some(OperationError::Frozen)
+    );
+    let (editable, _) = restored.fork_loaded().expect("an editable copy");
+    assert_ne!(editable.key().stream(), part.key().stream());
+    assert!(editable.restored_from(part.key()));
+    assert_eq!(editable.unchanged_origin(), part.key());
+    assert_eq!(
+        resolved(&editable, saved),
+        BTreeSet::from([split.kept, split.made])
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    let mut wrong = snapshot.clone();
     wrong.nodes[TrackedKind::Face as usize].pop();
-    assert!(copy.restore_tracking(wrong, &BTreeMap::new()).is_err());
+    assert!(copy.restore_saved(wrong).is_err());
+    let mut unedited = snapshot;
+    unedited.unedited = true;
+    assert_eq!(
+        copy.restore_saved(unedited).err(),
+        Some(ContextError::Inconsistent.into())
+    );
 }
 
 fn part_shell(part: &Part, body: BodyKey) -> Result<ShellKey, OperationError> {
@@ -619,9 +643,8 @@ fn a_chosen_product_follows_its_members_through_forks_and_a_saved_copy() {
 
     let snapshot = part.tracking_snapshot();
     assert_eq!(snapshot.product, chosen);
-    let (mut copy, _) = part.detach().expect("copy");
-    copy.restore_tracking(snapshot, &BTreeMap::new())
-        .expect("the identities fit");
+    let (copy, _) = part.detach().expect("copy");
+    let copy = copy.restore_saved(snapshot).expect("the identities fit");
     assert_eq!(copy.product(), &chosen);
     assert_eq!(copy.product_owners(), Ok(vec![Owner::Body(sheet)]));
 }

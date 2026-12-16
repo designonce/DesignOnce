@@ -28,9 +28,11 @@ use crate::py;
 #[pyclass(module = "golf_py", weakref)]
 pub struct Assembly {
     occurrence_id: OccurrenceId,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     name: String,
     children: Vec<Py<Placement>>,
+    /// A saved input an analysis reads: its name and placements do not change.
+    read_only: bool,
 }
 
 #[pyclass(module = "golf_py", weakref)]
@@ -38,11 +40,25 @@ pub struct Placement {
     occurrence_id: OccurrenceId,
     target: Option<Py<PyAny>>,
     location: api::Location,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     name: Option<String>,
     colour: Option<api::Colour>,
     /// The bodies of the target part it places, or `None` for the part's product.
     bodies: Option<Vec<api::Body>>,
+    /// A placement of a saved input an analysis reads: none of its fields change.
+    read_only: bool,
+}
+
+/// Refuses to change a saved input an analysis reads.
+fn writable(read_only: bool, what: &str) -> PyResult<()> {
+    if read_only {
+        return Err(PyValueError::new_err(format!(
+            "this {what} is a saved input and is read-only: fork the assembly that holds it with \
+             assembly.fork(), edit the copy's placements, and fork a target part with \
+             part.fork() before changing its geometry"
+        )));
+    }
+    Ok(())
 }
 
 #[pyclass(module = "golf_py", frozen, eq, hash)]
@@ -306,12 +322,20 @@ impl Placement {
             name: self.name.clone(),
             colour: self.colour,
             bodies: self.bodies.clone(),
+            read_only: false,
         })
     }
 }
 
 #[pymethods]
 impl Placement {
+    /// Whether this places a saved input an analysis reads, whose fields do not change. A fork of
+    /// the assembly that holds it gives an editable copy.
+    #[getter]
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     #[getter]
     fn target(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(self.target_ref()?.clone_ref(py))
@@ -319,6 +343,7 @@ impl Placement {
 
     #[setter]
     fn set_target(slf: &Bound<'_, Self>, target: Bound<'_, PyAny>) -> PyResult<()> {
+        writable(slf.try_borrow()?.read_only, "placement")?;
         Self::validate(&target, slf.as_ptr() as usize)?;
         let bodies = slf.try_borrow()?.bodies.clone();
         let bodies = chosen_bodies(&target, bodies)?;
@@ -342,6 +367,7 @@ impl Placement {
         py: Python<'_>,
         bodies: Option<Vec<PyRef<'_, py::Body>>>,
     ) -> PyResult<()> {
+        writable(self.read_only, "placement")?;
         self.bodies = chosen_bodies(self.target_ref()?.bind(py), api_bodies(bodies))?;
         Ok(())
     }
@@ -352,8 +378,17 @@ impl Placement {
     }
 
     #[setter]
-    fn set_location(&mut self, location: &py::Location) {
+    fn set_location(&mut self, location: &py::Location) -> PyResult<()> {
+        writable(self.read_only, "placement")?;
         self.location = location.0;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_name(&mut self, name: Option<String>) -> PyResult<()> {
+        writable(self.read_only, "placement")?;
+        self.name = name;
+        Ok(())
     }
 
     #[getter]
@@ -363,6 +398,7 @@ impl Placement {
 
     #[setter]
     fn set_colour(&mut self, rgba: Option<Vec<Option<f64>>>) -> PyResult<()> {
+        writable(self.read_only, "placement")?;
         self.colour = rgba
             .map(|values| colour("placement.colour", &values))
             .transpose()?;
@@ -407,6 +443,13 @@ impl Placement {
     }
 }
 
+/// Makes `placement`, read with a saved input an analysis reads, refuse changes.
+#[pyfunction]
+fn _read_only_placement(placement: &Bound<'_, Placement>) -> PyResult<()> {
+    placement.try_borrow_mut()?.read_only = true;
+    Ok(())
+}
+
 #[pyfunction]
 fn _restore_placement(
     target: Bound<'_, PyAny>,
@@ -436,6 +479,7 @@ fn _restore_placement(
         colour: rgba
             .map(|values| colour("placement.colour", &values))
             .transpose()?,
+        read_only: false,
     })
 }
 
@@ -448,7 +492,22 @@ impl Assembly {
             occurrence_id: OccurrenceId::new(),
             name,
             children: Vec::new(),
+            read_only: false,
         }
+    }
+
+    #[setter]
+    fn set_name(&mut self, name: String) -> PyResult<()> {
+        writable(self.read_only, "assembly")?;
+        self.name = name;
+        Ok(())
+    }
+
+    /// Whether this is a saved input an analysis reads, whose placements do not change.
+    /// `fork()` gives an editable copy.
+    #[getter]
+    fn read_only(&self) -> bool {
+        self.read_only
     }
 
     #[getter]
@@ -465,6 +524,7 @@ impl Assembly {
         colour: Option<Vec<Option<f64>>>,
         bodies: Option<Vec<PyRef<'_, py::Body>>>,
     ) -> PyResult<Py<Placement>> {
+        writable(slf.try_borrow()?.read_only, "assembly")?;
         Placement::validate(&target, slf.as_ptr() as usize)?;
         let child = Py::new(
             slf.py(),
@@ -477,6 +537,7 @@ impl Assembly {
                 colour: colour
                     .map(|values| super::colour("place", &values))
                     .transpose()?,
+                read_only: false,
             },
         )?;
         slf.try_borrow_mut()?
@@ -486,6 +547,7 @@ impl Assembly {
     }
 
     fn remove(&mut self, index: usize) -> PyResult<Py<Placement>> {
+        writable(self.read_only, "assembly")?;
         if index >= self.children.len() {
             return Err(PyIndexError::new_err("placement index out of range"));
         }
@@ -493,6 +555,7 @@ impl Assembly {
     }
 
     fn reorder(&mut self, index: usize, new_index: usize) -> PyResult<()> {
+        writable(self.read_only, "assembly")?;
         if index >= self.children.len() || new_index >= self.children.len() {
             return Err(PyIndexError::new_err("placement index out of range"));
         }
@@ -510,6 +573,7 @@ impl Assembly {
                 .iter()
                 .map(|child| Py::new(py, child.bind(py).try_borrow()?.duplicate(py)?))
                 .collect::<PyResult<_>>()?,
+            read_only: false,
         })
     }
 
@@ -576,6 +640,123 @@ impl Assembly {
         pairs: Option<crate::inspection::MeasurementPairs>,
     ) -> PyResult<py::MeasurementReport> {
         super::measurement::measure_assembly(self, py, selections, occurrences, settings, pairs)
+    }
+
+    /// The placement and entity `selection` names in this assembly: a `golf.selection.v1`
+    /// selection as `golf pick` or `golf inspect` gives it, as JSON text or a dict.
+    ///
+    /// The selection's `assembly_occurrence`, or else its `occurrence`, must start at this
+    /// assembly. The placed part must be the selection's saved definition, a later version of
+    /// it, or a load of either; an unrelated part is refused even where the placement ids
+    /// match. The entity must be one the placement draws. Use `part.face_by_id` for a part that
+    /// is not placed.
+    fn resolve_selection(
+        &self,
+        py: Python<'_>,
+        selection: Bound<'_, PyAny>,
+    ) -> PyResult<(PlacedPart, Py<PyAny>)> {
+        const OP: &str = "resolve_selection";
+        let failure = |kind, message: String| error(api::ModelError::new(kind, OP, message));
+        let text = match selection.extract::<String>() {
+            Ok(text) => text,
+            Err(_) => py
+                .import("json")?
+                .call_method1("dumps", (selection,))?
+                .extract::<String>()?,
+        };
+        let selection: golf_live_protocol::EntitySelection =
+            serde_json::from_str(&text).map_err(|e| {
+                failure(
+                    api::ErrorKind::InvalidArgument,
+                    format!("not a selection: {e}"),
+                )
+            })?;
+        let definition: golf::part::PartKey = selection.definition.parse().map_err(|_| {
+            failure(
+                api::ErrorKind::InvalidArgument,
+                format!("{:?} is not a revision id", selection.definition),
+            )
+        })?;
+        let id: api::StableEntityId =
+            selection
+                .id
+                .parse()
+                .map_err(|e: api::ParseStableEntityIdError| {
+                    failure(api::ErrorKind::InvalidArgument, e.to_string())
+                })?;
+        if id.history != definition.stream() {
+            return Err(failure(
+                api::ErrorKind::InvalidArgument,
+                format!("{id} was not given out by the history of {definition}"),
+            ));
+        }
+        // The display root places the returned assembly, so its path ends with the returned
+        // assembly's own path to the same placement.
+        if let (Some(returned), Some(displayed)) =
+            (&selection.assembly_occurrence, &selection.occurrence)
+            && (displayed.path.len() <= returned.path.len()
+                || !displayed.path.ends_with(&returned.path))
+        {
+            return Err(failure(
+                api::ErrorKind::InvalidArgument,
+                "the selection's two placement paths name different placements".to_owned(),
+            ));
+        }
+        let root = self.occurrence_id.to_string();
+        let reference = [&selection.assembly_occurrence, &selection.occurrence]
+            .into_iter()
+            .flatten()
+            .find(|reference| reference.root == root)
+            .ok_or_else(|| {
+                failure(
+                    api::ErrorKind::WrongPart,
+                    match (&selection.assembly_occurrence, &selection.occurrence) {
+                        (None, None) => "the selection names no placement; use \
+                                         part.face_by_id on the part it names"
+                            .to_owned(),
+                        _ => {
+                            "the selection's placement belongs to another assembly root".to_owned()
+                        }
+                    },
+                )
+            })?;
+        let reference = OccurrenceRef(api::OccurrenceRef {
+            root: occurrence_id(&reference.root)?,
+            path: reference
+                .path
+                .iter()
+                .map(|id| occurrence_id(id))
+                .collect::<PyResult<_>>()?,
+        });
+        let placed = self.resolve_occurrence(py, &reference)?;
+        let part = placed.part.bind(py).try_borrow()?;
+        let key = part.0.part().key();
+        if key != definition
+            && key.stream() != definition.stream()
+            && !part.0.part().restored_from_stream(definition.stream())
+        {
+            return Err(failure(
+                api::ErrorKind::WrongPart,
+                format!(
+                    "the placement now places part {key}, which is not {definition} or a load \
+                     or later version of it"
+                ),
+            ));
+        }
+        let entity = part.0.entity_by_stable_id(&id).map_err(error)?;
+        if !part
+            .0
+            .places_entity(entity, placed.bodies.as_deref())
+            .map_err(error)?
+        {
+            return Err(failure(
+                api::ErrorKind::NotFound,
+                format!("{id} is not in the bodies the placement places"),
+            ));
+        }
+        drop(part);
+        let entity = super::entity(py, entity)?;
+        Ok((placed, entity))
     }
 
     /// Resolves a saved part occurrence against this assembly.
@@ -697,6 +878,7 @@ impl Assembly {
 
     fn __setstate__(slf: &Bound<'_, Self>, state: (String, Vec<Py<Placement>>)) -> PyResult<()> {
         let (identity, children) = state;
+        writable(slf.try_borrow()?.read_only, "assembly")?;
         let identity = occurrence_id(&identity)?;
         let mut seen = HashSet::new();
         for child in &children {
@@ -1102,6 +1284,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AssemblySnapshot>()?;
     m.add_function(pyo3::wrap_pyfunction!(_decode_assembly, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_assembly, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(_read_only_placement, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_placement, m)?)
 }
 
@@ -1244,13 +1427,20 @@ fn _pickle_assembly<'py>(
 
 type Restored = (Vec<Py<py::Part>>, Vec<Py<Assembly>>, Py<Assembly>);
 
-fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
-    // The snapshot's parts were restored with their own histories; each load forks them again, so
-    // that two loads of one snapshot give independent parts. Each load adds a fork link.
+/// The snapshot's parts are the saved versions, read-only. An editable load forks each, so that
+/// two loads give independent parts; a read-only load gives the saved versions and placements
+/// that refuse changes.
+fn restore(py: Python<'_>, model: &api::AssemblyModel, read_only: bool) -> PyResult<Restored> {
     let parts = model
         .parts
         .iter()
-        .map(|part| Py::new(py, py::Part(part.fork_loaded().map_err(error)?)))
+        .map(|part| {
+            let part = match read_only {
+                true => part.snapshot(),
+                false => part.fork_loaded().map_err(error)?,
+            };
+            Py::new(py, py::Part(part))
+        })
         .collect::<PyResult<Vec<_>>>()?;
     let assemblies = model
         .layout
@@ -1263,6 +1453,7 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
                     occurrence_id: row.occurrence_id,
                     name: row.name.clone(),
                     children: Vec::new(),
+                    read_only,
                 },
             )
         })
@@ -1312,6 +1503,7 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
                             .transpose()
                             .map_err(|e| PyValueError::new_err(e.to_string()))?,
                         bodies,
+                        read_only,
                     },
                 )
             })
@@ -1326,6 +1518,7 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
             occurrence_id: model.layout.occurrence_id,
             name: model.layout.name.clone(),
             children: children(&model.layout.roots)?,
+            read_only,
         },
     )?;
     Ok((parts, assemblies, root))
@@ -1336,8 +1529,9 @@ struct AssemblySnapshot(api::AssemblyModel);
 
 #[pymethods]
 impl AssemblySnapshot {
-    fn restore(&self, py: Python<'_>) -> PyResult<Restored> {
-        restore(py, &self.0)
+    #[pyo3(signature = (read_only=false))]
+    fn restore(&self, py: Python<'_>, read_only: bool) -> PyResult<Restored> {
+        restore(py, &self.0, read_only)
     }
 }
 
@@ -1351,7 +1545,7 @@ fn _decode_assembly(py: Python<'_>, frame: &[u8]) -> PyResult<AssemblySnapshot> 
 
 #[pyfunction]
 fn _restore_assembly(py: Python<'_>, frame: &[u8]) -> PyResult<Restored> {
-    _decode_assembly(py, frame)?.restore(py)
+    _decode_assembly(py, frame)?.restore(py, false)
 }
 
 #[pyfunction]
@@ -1481,7 +1675,7 @@ fn import_step(
 
 fn imported_root(py: Python<'_>, model: api::AssemblyModel) -> PyResult<Py<Assembly>> {
     let top = sole_assembly(&model.layout);
-    let (_, assemblies, root) = restore(py, &model)?;
+    let (_, assemblies, root) = restore(py, &model, false)?;
     Ok(top.map_or(root, |i| assemblies[i].clone_ref(py)))
 }
 
@@ -1729,7 +1923,7 @@ fn import_transfer(py: Python<'_>, data: &[u8]) -> PyResult<TransferImport> {
         .map(|d| serde_json::to_string(&d))
         .transpose()
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let (parts, _, root) = restore(py, &result.model)?;
+    let (parts, _, root) = restore(py, &result.model, false)?;
     let imported_parts = parts
         .into_iter()
         .zip(result.entities)

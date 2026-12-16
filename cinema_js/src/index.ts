@@ -62,6 +62,7 @@ export type {
   Styled,
 } from './api/model.ts';
 export { ownStyles, restoreOwnStyles } from './api/model.ts';
+export type { CapturedCamera } from './api/port.ts';
 export type {
   AnyReference,
   Reference,
@@ -77,9 +78,14 @@ export {
   applyDisplay,
   applyModelDisplay,
   applyRender,
+  CAPTURE_SAMPLES,
   captureRender,
+  captureRenderTiles,
   type DisplayRecord,
   drawRender,
+  drawRenderTiles,
+  RENDER_RECIPE,
+  type RenderCapture,
   type RenderRequest,
   type RenderScene,
   renderCamera,
@@ -205,6 +211,7 @@ export type { SystemSource, SystemTheme } from './api/system-ui.ts';
 export type { Tour, TourOptions, TourStep } from './api/tour.ts';
 export {
   type CaptureOptions,
+  type CaptureTile,
   createViewer,
   type Selectable,
   type Viewer,

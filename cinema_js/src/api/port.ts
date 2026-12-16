@@ -311,6 +311,11 @@ export interface RenderPort {
     /** A transparent background; a drawing layer that cannot draw one ignores it. */
     alpha?: boolean;
   }): Promise<Blob>;
+  /**
+   * Draws a picture as `capture` does, and gives the camera it was drawn with. A drawing layer
+   * without it cannot say where its pictures look.
+   */
+  captureFrame?(options: Parameters<RenderPort['capture']>[0]): Promise<CapturedFrame>;
   three(): Record<string, unknown>;
   onInput(handler: InputHandler): void;
   /** Probe visible controls at press, then send only the owning pointer to that control. */
@@ -350,3 +355,24 @@ export interface RenderPort {
   redraw(): void;
   dispose(): void;
 }
+
+/** The camera a picture was drawn with: three.js's matrices as 16 numbers, column-major. */
+export type CapturedCamera = {
+  projection: 'orthographic' | 'perspective';
+  /** World millimetres to camera space (`matrixWorldInverse`). */
+  view: number[];
+  /** Camera space to clip space (`projectionMatrix`), with the depth range fitted. */
+  projectionMatrix: number[];
+  /** The depth range, in millimetres from the camera. */
+  near: number;
+  far: number;
+};
+
+/** A picture and the camera it was drawn with. */
+export type CapturedFrame = {
+  png: Blob;
+  camera: CapturedCamera;
+  /** The picture's size in device pixels. */
+  width: number;
+  height: number;
+};

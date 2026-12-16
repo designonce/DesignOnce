@@ -461,6 +461,9 @@ pub(crate) struct Drawn {
     pub pngs: Vec<Vec<u8>>,
     /// `hardware` or `swiftshader`, where the page could tell.
     pub gpu: Option<String>,
+    /// Where each image's tiles are and the cameras that drew them
+    /// (`render::pick_meta::Drawn`), where the page's Cinema JS says.
+    pub capture: Option<Value>,
 }
 
 /// Draws `request`, a render's `resolved_render`, of the model in `transfer` with `browser`.
@@ -549,7 +552,7 @@ fn wait(
     }
 }
 
-/// The PNGs in the page's result, `{"images": [data URL, ...], "gpu": ...}` or
+/// The PNGs in the page's result, `{"images": [data URL, ...], "gpu": ..., "capture": ...}` or
 /// `{"error": message}`.
 fn images(browser: &Path, body: &[u8], expected: usize) -> Result<Drawn, BrowserError> {
     let result: Value = serde_json::from_slice(body).map_err(io::Error::from)?;
@@ -578,7 +581,8 @@ fn images(browser: &Path, body: &[u8], expected: usize) -> Result<Drawn, Browser
         })
         .collect::<Result<_, _>>()?;
     let gpu = gpu(&result["gpu"]);
-    Ok(Drawn { pngs, gpu })
+    let capture = result.get("capture").filter(|c| !c.is_null()).cloned();
+    Ok(Drawn { pngs, gpu, capture })
 }
 
 /// A page's `gpu`, where it is one golf knows.

@@ -24,7 +24,7 @@ import { ControlsHint } from '../ui/controls-hint.ts';
 import { GroupDots } from '../ui/group-dots.ts';
 import { ReferenceBadges } from '../ui/reference-badges.ts';
 import { Ruler } from '../ui/ruler.ts';
-import { capture } from './capture.ts';
+import { capture, captureFrame } from './capture.ts';
 import { SceneCubeHost } from './cube-host.ts';
 import { FaceIdPass } from './face-ids.ts';
 import { OrbitRings } from './orbit-rings.ts';
@@ -1033,6 +1033,7 @@ export function createRenderPort(
       scene.endScan();
     },
     capture: (options) => capture(scene, options),
+    captureFrame: (options) => captureFrame(scene, options),
     three: () => ({ THREE, scene: scene.three, camera: scene.camera, renderer: scene.renderer }),
     onInput(next) {
       handler = next;
