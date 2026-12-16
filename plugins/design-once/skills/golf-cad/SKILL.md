@@ -233,7 +233,8 @@ position. See the [roller carriage example](reference/saved-models.md#mirror-the
   [the STEP workflow](reference/workflow.md#use-features-from-a-step-import).
 
 - For a builder that returns a bare assembly, call `assembly.iter_unique_parts()` directly. For
-  Parasolid inputs, `golf_py.import_cad_file(path).assembly` gives a bare assembly.
+  Parasolid or CADIR v11 (`.cadir.json`) inputs, `golf_py.import_cad_file(path).assembly` gives a
+  bare assembly.
 
 - Keep the import intact. Give a component under active development a cached extraction target and a
   separate modifier. Keep the component's saved `Features` alongside its part. Reuse one extraction

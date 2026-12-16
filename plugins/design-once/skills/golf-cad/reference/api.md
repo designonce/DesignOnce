@@ -293,17 +293,19 @@ rounded_faces = rounding.treatment_faces()
 
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
-  the moved faces still meet in one point and no edge there is rounded. `draft` also turns faces
-  extruded from splines along the plane's normal, and `offset` and `shell` move them. They refuse
-  other edges, loft and sweep faces, and other vertices of more than three faces. The sharp forms
-  round no edges, so they take any vertex of more than three faces where the moved faces still meet
-  in one point, as at a square pyramid's apex. A curved `fillet_law` face along a line alone moves
-  exactly to the fillet of the same balls grown or shrunk by the distance, so `offset` and `shell`
-  work on such parts both ways: moving out, the edge where the fillet meets an end face is rounded
-  by a pipe of the distance about where it was. `thicken` and sheet offsets move such faces too.
-  Shrinking a ball to no radius is refused. A `chamfer_law` face moves exactly with `offset` inward
-  and `shell`; `offset` outward refuses it. Where they refuse, build the offset shape again from its
-  sketch, offset with `sketch.offset(d)`.
+  the moved faces still meet in one point and no edge there is rounded. A moved plane meets a
+  cylinder or cone beside it along their exact ellipse, parabola or hyperbola, so `extrude_tapered`
+  takes lines that meet arcs at corners. `draft` also turns faces extruded from splines along the
+  plane's normal, and `offset` and `shell` move them. They refuse other edges, loft and sweep faces,
+  and other vertices of more than three faces. The sharp forms round no edges, so they take any
+  vertex of more than three faces where the moved faces still meet in one point, as at a square
+  pyramid's apex. A curved `fillet_law` face along a line alone moves exactly to the fillet of the
+  same balls grown or shrunk by the distance, so `offset` and `shell` work on such parts both ways:
+  moving out, the edge where the fillet meets an end face is rounded by a pipe of the distance about
+  where it was. `thicken` and sheet offsets move such faces too. Shrinking a ball to no radius is
+  refused. A `chamfer_law` face moves exactly with `offset` inward and `shell`; `offset` outward
+  refuses it. Where they refuse, build the offset shape again from its sketch, offset with
+  `sketch.offset(d)`.
 
 - `hole(locations, radius, depth=None)`: a hole at each location, going along the location's -z from
   its origin, `depth` deep or through the part when `depth` is `None`. Put the locations on the face
@@ -1033,6 +1035,11 @@ parts (`.par`, `.psm`) and NX parts (`.prt`, recognized by the file header). Ass
 component files from their folder. Faces that could not be built and components that could not be
 read are left out and named in `warnings()`. Use `import_step_file` for STEP and `import_stl_file`
 for STL.
+
+`import_cad_file(path)` also accepts self-contained CADIR v11 files ending in `.cadir.json`. Use
+`import_cadir_file(path)` for any filename or `import_cadir(data)` for bytes (up to 256 MiB). All
+three return a `StepImport`. Check `warnings()` and `is_complete()` for omissions from the supplied
+model. Check for losses during conversion separately. Golf reads no neighbouring files for CADIR.
 
 Reading a STEP file can repair it: a face narrower than the file's tolerance is collapsed to an
 edge, or kept at a tighter tolerance where collapsing it would not join its neighbours; an edge
