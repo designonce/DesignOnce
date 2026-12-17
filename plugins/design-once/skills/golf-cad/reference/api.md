@@ -771,16 +771,20 @@ and diagnostics. Python emits a filterable `IncompleteFeatureWarning`. JavaScrip
 coverage with a console warning. Use `part.features(0.1, 15.0, false)` in JavaScript to skip region
 occlusion.
 
-Generated STEP builders set `occlusion=False` to skip the visibility mesh. Hole entry and exit
-checks still run. If a product face lacks ray geometry, all hole checks on that definition have
-unknown flags because the missing face might block a ray. If only an individual ray is inconclusive,
-only its flag is unknown. Reading an unknown flag raises `FeatureUnavailableError`. In
-`golf features` JSON that flag is `null`. Bore measurements remain available.
+Generated STEP targets use `params = { occlusion = false, whitelist = [] }`, so their initial saved
+report is empty. For named definitions, recognition with `occlusion=False` skips the visibility
+mesh; hole entry and exit checks still run. If a product face lacks ray geometry, all hole checks on
+that definition have unknown flags because the missing face might block a ray. If only an individual
+ray is inconclusive, only its flag is unknown. Reading an unknown flag raises
+`FeatureUnavailableError`. In `golf features` JSON that flag is `null`. Bore measurements remain
+available.
 
-A direct `part.features()` enables region occlusion by default. To enable it for an import, set
-`params = { occlusion = true }` on its model target. For a single definition, call
-`part.features(occlusion=True)` in an analysis. The extra meshing can cost time and memory on large
-assemblies. See [the STEP workflow](workflow.md#use-features-from-a-step-import).
+A direct `part.features()` enables region occlusion by default. To enable it for selected STEP
+definitions, set `params = { occlusion = true, whitelist = ["Bracket"] }` on the model target, using
+exact definition names. Omit `whitelist` only if searching every definition is intended. For a
+single definition, call `part.features(occlusion=True)` in an analysis. The extra meshing can cost
+time and memory on large assemblies. See
+[the STEP workflow](workflow.md#use-features-from-a-step-import).
 
 `features.is_current(part)` and the same method on individual feature results check the definition
 and recognition revision. This method replaces `belongs_to(part)`. After an edit, the old

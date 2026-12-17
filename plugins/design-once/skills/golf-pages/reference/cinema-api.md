@@ -293,10 +293,11 @@ includes readable section lines (name, owner, on/off and plane) and the full for
   for it. Keep the run's measurement visible if browser inspection fails.
 - The reader can measure too: the viewer's measure tool is on by default
   (`viewer.set({ measure: false })` turns it off). When active, it owns canvas clicks before
-  reference placement or selection, even if the click misses a face. Escape closes it first,
-  including when a measurement result has focus. Escape cancels a box or dismisses a reference gizmo
-  before clearing selection. Unclaimed canvas presses keep page text selection and the native
-  context menu.
+  reference placement or selection, even if the click misses a face. It then updates the same shared
+  selection, colours, hover and outlines as select mode: click, Shift-click and box drag select in
+  the active group; an empty click clears that group. Escape closes it first, including when a
+  measurement result has focus. Escape cancels a box or dismisses a reference gizmo before clearing
+  selection. Unclaimed canvas presses keep page text selection and the native context menu.
 
 `createPresenter(viewer, { model: version => url })` is the **offline bundle** presenter. It applies
 a saved `presentation` with `await presenter.present(presentation, version)`; `presenter.model` and

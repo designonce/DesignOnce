@@ -35,22 +35,23 @@ def analyse(assembly):
     ]}
 ```
 
-Read saved feature findings from `model.report.for_part(part)` on the generated import. Check
-coverage before reporting absence, and use fresh findings after an edit. See
-[feature measurements](../golf-cad/reference/api.md#features).
+The generated STEP target saves an empty report by default. Name exact definitions in `whitelist`
+and rebuild before reading `model.report.for_part(part)`; check coverage and currentness before
+reporting absence or tracking handles after an edit. `golf features` searches on demand and does not
+update the saved report. See [feature measurements](../golf-cad/reference/api.md#features).
 
 For a modifier and its input, follow the saved feature handles with `resolve(part)`. Skip geometric
 matching. To find corresponding entities in independent STEP parts, use `compare_entities`. See
 [how to choose and run each comparison](reference/compare.md#choose-how-to-find-a-feature).
 
-After showing both assemblies, use
-[compare_parts](reference/compare.md#assembly-identity-and-movement) on the saved assemblies. Supply
-known pairs and transforms up front. Inspect movement separately from changes in shape. Use
-`matches.report` to show selected details on the stage. For a specific face or edge, follow
-[the edit result or the source occurrence](reference/compare.md#select-and-show-a-change). For a
-series of aligned part revisions use `golf_live_worker.revisions:compare` and show its slider. Order
-changed regions by size. Read import warnings and report incomplete evidence. Then scale to the
-request:
+After showing both assemblies, follow
+[assembly comparison](reference/compare.md#assembly-identity-and-movement) for `compare_parts` and
+`matches.report`, or [file-only comparison](reference/compare.md#file-only-comparison) for CLI
+limits. Raise only the limit named by `truncated_by`; stop on timeout or memory failure and report
+the search as incomplete. For a specific face or edge, follow
+[the edit result or source occurrence](reference/compare.md#select-and-show-a-change). For aligned
+part revisions use `golf_live_worker.revisions:compare` and its slider. Order changed regions by
+size; read import warnings and report incomplete evidence. Then scale to the request:
 
 | Request                                     | Next checks                                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
