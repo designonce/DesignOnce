@@ -238,10 +238,10 @@ async function jsonIfOk(url) {
     return null;
   }
 }
-async function siteAsset(url, expectedDigest) {
+async function siteAsset(url, expectedDigest, signal, progress) {
   let response;
   try {
-    response = await fetch(url);
+    response = await fetch(url, { signal });
   } catch (error) {
     throw new UnavailableSiteAsset(error.message, { cause: error });
   }
@@ -263,11 +263,13 @@ async function siteAsset(url, expectedDigest) {
       .join('');
     if (actual !== expectedDigest) throw new Error('Model asset SHA-256 does not match.');
   }
+  if (signal?.aborted) throw new Error('Geometry load cancelled');
+  progress?.();
   return bytes;
 }
 export class UnavailableSiteAsset extends Error {}
 
-async function artifactAsset(entry, label = 'Model', signal) {
+async function artifactAsset(entry, label = 'Model', signal, progress) {
   if (!entry)
     throw new Error(
       `This ${label.toLowerCase()} is not available: its blob registration is missing.`,
@@ -294,7 +296,10 @@ async function artifactAsset(entry, label = 'Model', signal) {
         piece.bytes < 0
       )
         throw new Error(`${label} piece ${i + 1} has no valid checksum.`);
+      if (signal?.aborted) throw new Error('Geometry load cancelled');
       chunks.push(await artifactPiece(entry.assets[i], piece, `${label} piece ${i + 1}`, signal));
+      if (signal?.aborted) throw new Error('Geometry load cancelled');
+      progress?.();
     }
     const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
     let offset = 0;
@@ -304,7 +309,11 @@ async function artifactAsset(entry, label = 'Model', signal) {
     }
     return checked(bytes, entry, `${label} asset`);
   }
-  return artifactPiece(entry.asset, entry, `${label} asset`, signal);
+  if (signal?.aborted) throw new Error('Geometry load cancelled');
+  const bytes = await artifactPiece(entry.asset, entry, `${label} asset`, signal);
+  if (signal?.aborted) throw new Error('Geometry load cancelled');
+  progress?.();
+  return bytes;
 }
 
 async function artifactPiece(asset, entry, label, signal) {
@@ -459,13 +468,13 @@ class Feed {
       this.fileLoads.delete(controller);
     }
   }
-  async projectGeometry(path) {
+  async projectGeometry(path, signal, progress) {
     if (this.host === 'site') {
       const digest = this.state.project_files?.[path];
       if (!digestPattern.test(digest)) throw new Error('Missing Site geometry registration');
-      return siteAsset(this.url(`api/blobs/${digest}`), digest);
+      return siteAsset(this.url(`api/blobs/${digest}`), digest, signal, progress);
     }
-    return artifactAsset(this.blobs.project.get(path), 'Project geometry');
+    return artifactAsset(this.blobs.project.get(path), 'Project geometry', signal, progress);
   }
   /** The transfer file of a part a running build showed (a `part_shown` record's `blob`). */
   async partBlob(sha256) {

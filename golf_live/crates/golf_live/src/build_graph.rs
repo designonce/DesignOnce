@@ -361,13 +361,18 @@ impl<'a> Request<'a> {
 
     pub(super) fn run(&self, args: &ModelFunction, job: Option<&Path>) -> anyhow::Result<Value> {
         if job.is_none()
+            && !args.scratch
             && let Some(hit) = warm::run(self, args)
         {
             return Ok(hit);
         }
         let mut command = project_python("golf_live_worker.project");
-        let part_build = crate::part_builds::reserve(self.root)
-            .context("Could not reserve a part build for the project's Python process")?;
+        let part_build = if args.scratch {
+            crate::part_builds::transient()
+        } else {
+            crate::part_builds::reserve(self.root)
+        }
+        .context("Could not assign a part build for the project's Python process")?;
         command.env(crate::part_builds::ENV, part_build);
         let build = build_id::own().context(
             "The native executable has no build ID. Use the installed golf or tools/golf-live.",

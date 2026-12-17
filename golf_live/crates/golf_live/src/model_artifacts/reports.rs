@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use anyhow::Context;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -78,6 +79,373 @@ pub(super) struct Overlay {
     pub(super) geometry: String,
     #[serde(skip)]
     pub(super) file: PathBuf,
+}
+
+pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
+    let root = root.canonicalize()?;
+    let config = super::configuration(&root)?.context("Not a Golf project")?;
+    let base = config
+        .reports
+        .as_deref()
+        .unwrap_or(Path::new("build/reports"));
+    let registered = super::explicit_outputs(&root, "analyse")?;
+    let path = config
+        .analyses
+        .get(name)
+        .cloned()
+        .or_else(|| registered.get(name).cloned())
+        .or_else(|| {
+            let relative = Path::new(name);
+            (relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && !name.is_empty())
+            .then(|| base.join(relative))
+        })
+        .context("Unknown report name")?;
+    let folder = root.join(&path);
+    anyhow::ensure!(
+        folder.join("manifest.json").is_file(),
+        "Unknown report name {name:?}"
+    );
+    let folder = folder.canonicalize()?;
+    anyhow::ensure!(
+        folder.starts_with(&root) && folder != root,
+        "Report is outside the project"
+    );
+    let base = super::canonical_output(&root, base, 0)?;
+    anyhow::ensure!(
+        folder.starts_with(&base)
+            || config.analyses.contains_key(name)
+            || registered.contains_key(name),
+        "Report is outside project report outputs"
+    );
+    let model_outputs = super::explicit_outputs(&root, "build")?;
+    for model in config.models.values().chain(model_outputs.values()) {
+        let model = super::canonical_output(&root, model, 0)?;
+        anyhow::ensure!(
+            !model.starts_with(&folder) && !folder.starts_with(&model),
+            "Cannot remove report containing a model output: {}",
+            model.display()
+        );
+    }
+    let lock = fs::File::open(folder.join(".lock"))?;
+    lock.lock()?;
+    anyhow::ensure!(
+        folder.canonicalize()? == folder,
+        "Report path changed while locking"
+    );
+    let manifest: Manifest = serde_json::from_slice(&fs::read(folder.join("manifest.json"))?)?;
+    anyhow::ensure!(
+        manifest.format == "golf-report" && manifest.schema == 1,
+        "Not a Golf report"
+    );
+    if manifest.attempt.status == "running" && manifest.attempt.lease {
+        let lease = folder.join(format!(".attempt-{}", manifest.attempt.id));
+        if lease.is_file() {
+            let file = fs::File::open(lease)?;
+            if file.try_lock().is_err() {
+                anyhow::bail!(
+                    "Report {name:?} is being published; try again after the analysis finishes"
+                );
+            }
+        }
+    }
+    let mut owned = vec![PathBuf::from("manifest.json"), PathBuf::from(".lock")];
+    if folder.join("report.json").exists() {
+        owned.push(PathBuf::from("report.json"));
+    }
+    if !manifest.attempt.id.is_empty() {
+        anyhow::ensure!(
+            manifest.attempt.id.len() == 32
+                && manifest.attempt.id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid report attempt ID"
+        );
+        let lease = PathBuf::from(format!(".attempt-{}", manifest.attempt.id));
+        if folder.join(&lease).exists() {
+            owned.push(lease);
+        }
+    }
+    let mut directories = Vec::new();
+    if let Some(published) = manifest.published {
+        anyhow::ensure!(
+            published.id.len() == 32 && published.id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid report generation ID"
+        );
+        let generation = PathBuf::from("generations").join(&published.id);
+        owned.push(generation.join("report.json"));
+        for overlay in published.overlays.values() {
+            anyhow::ensure!(
+                overlay
+                    .file
+                    .strip_prefix("overlay-")
+                    .and_then(|s| s.strip_suffix(".golf-transfer"))
+                    .is_some_and(
+                        |index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+                    ),
+                "Invalid report overlay filename"
+            );
+            owned.push(generation.join(&overlay.file));
+        }
+        directories.extend([generation, PathBuf::from("generations")]);
+    }
+    // Validate the entire tree before removing anything. A report with other project files is
+    // not a disposable directory, even if its manifest is valid.
+    let mut remaining = vec![PathBuf::new()];
+    while let Some(relative) = remaining.pop() {
+        for entry in fs::read_dir(folder.join(&relative))? {
+            let entry = entry?;
+            let path = relative.join(entry.file_name());
+            let kind = entry.file_type()?;
+            anyhow::ensure!(
+                (kind.is_file() && owned.contains(&path))
+                    || (kind.is_dir() && directories.contains(&path)),
+                "Report contains unrelated file: {}",
+                path.display()
+            );
+            if kind.is_dir() {
+                remaining.push(path);
+            }
+        }
+    }
+    anyhow::ensure!(
+        folder.canonicalize()? == folder,
+        "Report path changed before removal"
+    );
+    for path in owned {
+        if folder.join(&path).exists() {
+            fs::remove_file(folder.join(path))?;
+        }
+    }
+    for path in directories {
+        fs::remove_dir(folder.join(path))?;
+    }
+    drop(lock);
+    fs::remove_dir(&folder)?;
+    if registered.contains_key(name) {
+        let record = root
+            .join(".golf/outputs/analyse")
+            .join(format!("{}.json", sha256_hex(name.as_bytes())));
+        if record.is_file() {
+            fs::remove_file(record)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    #[test]
+    fn removes_named_and_discovered_reports_without_changing_the_declaration() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        let config = "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n[tool.golf.analyses.check]\nentry='check:analyse'\n";
+        fs::write(root.join("pyproject.toml"), config).expect("project configuration");
+        for path in ["build/reports/check", "build/reports/probe/inspect"] {
+            let folder = root.join(path);
+            fs::create_dir_all(&folder).expect("report folder");
+            fs::write(folder.join(".lock"), "").expect("report lock");
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+            )
+            .expect("report manifest");
+        }
+        assert!(remove(root, "unknown").is_err());
+        remove(root, "check").expect("remove configured report");
+        remove(root, "probe/inspect").expect("remove one-off report");
+        assert!(!root.join("build/reports/check").exists());
+        assert!(!root.join("build/reports/probe/inspect").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("pyproject.toml")).expect("configuration kept"),
+            config
+        );
+        let catalog = super::super::Catalog::read(root)
+            .expect("read catalog")
+            .expect("project catalog");
+        let value = serde_json::to_value(catalog).expect("serialize catalog");
+        assert_eq!(value["reports"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn refuses_nested_model_and_unrelated_files() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(root.join("pyproject.toml"), "[tool.golf]\nschema=1\ndefault='arm'\n[tool.golf.models]\narm='build/reports/check/nested/model'\n")
+            .expect("project configuration");
+        let folder = root.join("build/reports/check");
+        fs::create_dir_all(folder.join("nested/model")).expect("model folder");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("report manifest");
+        fs::write(folder.join("nested/model/manifest.json"), "model").expect("model manifest");
+        assert!(
+            remove(root, "check")
+                .expect_err("nested model is protected")
+                .to_string()
+                .contains("model output")
+        );
+        assert!(folder.join("nested/model/manifest.json").exists());
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=1\ndefault='arm'\n[tool.golf.models]\narm='build/arm'\n",
+        )
+        .expect("update project configuration");
+        fs::write(folder.join("notes.txt"), "keep").expect("unrelated content");
+        assert!(
+            remove(root, "check")
+                .expect_err("unrelated file is protected")
+                .to_string()
+                .contains("unrelated file")
+        );
+        assert!(folder.join("notes.txt").exists());
+        assert!(folder.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn a_configured_report_outside_report_outputs_never_removes_other_contents() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(root.join("pyproject.toml"), "[tool.golf]\nschema=1\ndefault='arm'\n[tool.golf.models]\narm='build/arm'\n[tool.golf.analyses]\ncheck='custom/check'\n")
+            .expect("project configuration");
+        let folder = root.join("custom/check");
+        fs::create_dir_all(&folder).expect("report folder");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("report manifest");
+        fs::write(folder.join("keep.txt"), "keep").expect("unrelated content");
+        assert!(
+            remove(root, "check")
+                .expect_err("other contents are protected")
+                .to_string()
+                .contains("unrelated file")
+        );
+        assert!(folder.join("keep.txt").exists());
+        fs::remove_file(folder.join("keep.txt")).expect("remove unrelated content");
+        remove(root, "check").expect("remove only the report");
+        assert!(!folder.exists());
+        assert!(root.join("custom").exists());
+    }
+
+    #[test]
+    fn registered_nested_model_is_not_removed_with_its_parent_report() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=1\ndefault='arm'\n[tool.golf.models]\narm='build/arm'\n",
+        )
+        .expect("project configuration");
+        let folder = root.join("build/reports/probe");
+        fs::create_dir_all(folder.join("child/model")).expect("nested model folder");
+        fs::write(folder.join("child/model/manifest.json"), "model").expect("model manifest");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("report manifest");
+        let records = root.join(".golf/outputs/build");
+        fs::create_dir_all(&records).expect("output registry");
+        fs::write(
+            records.join("model.json"),
+            r#""build/reports/probe/child/model""#,
+        )
+        .expect("model registration");
+        assert!(
+            remove(root, "probe")
+                .expect_err("nested registered model is protected")
+                .to_string()
+                .contains("model output")
+        );
+        assert!(folder.join("child/model/manifest.json").exists());
+    }
+
+    #[test]
+    fn removes_only_manifest_owned_published_files() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=1\ndefault='arm'\n[tool.golf.models]\narm='build/arm'\n",
+        )
+        .expect("project configuration");
+        let folder = root.join("build/reports/probe");
+        let id = "0123456789abcdef0123456789abcdef";
+        let generation = folder.join("generations").join(id);
+        fs::create_dir_all(&generation).expect("generation folder");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(folder.join("report.json"), "{}").expect("public summary");
+        fs::write(generation.join("report.json"), "{}").expect("saved summary");
+        fs::write(generation.join("overlay-0.golf-transfer"), "overlay").expect("saved overlay");
+        fs::write(folder.join("manifest.json"), format!(r#"{{"format":"golf-report","schema":1,"attempt":{{"status":"complete"}},"published":{{"id":"{id}","provenance":{{"inputs":{{}},"input_paths":{{}},"command":""}},"overlays":{{"delta":{{"file":"overlay-0.golf-transfer","model":"arm","fingerprint":"hash"}}}}}}}}"#))
+            .expect("report manifest");
+        remove(root, "probe").expect("owned published files are removed");
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn active_publication_is_not_removed() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n",
+        )
+        .expect("project configuration");
+        let folder = root.join("build/reports/probe");
+        fs::create_dir_all(&folder).expect("report folder");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(folder.join("manifest.json"), r#"{"format":"golf-report","schema":1,"attempt":{"status":"running","lease":true,"id":"0123456789abcdef0123456789abcdef"},"published":null}"#)
+            .expect("report manifest");
+        let lease = fs::File::create(folder.join(".attempt-0123456789abcdef0123456789abcdef"))
+            .expect("active lease");
+        lease.lock().expect("publication holds its lease");
+        assert!(
+            remove(root, "probe")
+                .expect_err("must not remove a running analysis")
+                .to_string()
+                .contains("being published")
+        );
+        assert!(folder.join("manifest.json").is_file());
+        drop(lease);
+        remove(root, "probe").expect("remove after publisher stops");
+    }
+
+    #[test]
+    fn removes_registered_report_and_refuses_a_path_outside_report_outputs() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n",
+        )
+        .expect("project configuration");
+        let folder = root.join("build/custom-report");
+        fs::create_dir_all(&folder).expect("report folder");
+        fs::write(folder.join(".lock"), "").expect("report lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("report manifest");
+        assert!(remove(root, "build/custom-report").is_err());
+        let records = root.join(".golf/outputs/analyse");
+        fs::create_dir_all(&records).expect("output registry");
+        let record = records.join(format!("{}.json", sha256_hex(b"build/custom-report")));
+        fs::write(&record, r#""build/custom-report""#).expect("output registration");
+        remove(root, "build/custom-report").expect("remove registered report");
+        assert!(!folder.exists());
+        assert!(!record.exists());
+    }
 }
 
 pub(super) fn discover(

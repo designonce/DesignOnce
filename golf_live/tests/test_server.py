@@ -1715,6 +1715,26 @@ class SavedInputs(SavedProject):
 
 
 class SavedAnalyses(SavedProject):
+    def test_scratch_success_and_failure_leave_part_builds_unchanged(self):
+        built = self.command("build")
+        allocator = self.root / ".golf/part-builds.json"
+        before = allocator.read_bytes()
+        (self.root / "probe.py").write_text(
+            "def ok(model):\n    return {'ok': True}\ndef fail(model):\n    raise ValueError('scratch failed')\n"
+        )
+        result = self.command("analyse", "--scratch", "probe.py:ok", "--model", built["model"])
+        self.assertEqual(result["summary"], {"ok": True})
+        self.assertEqual(allocator.read_bytes(), before)
+        failed = self.start("analyse", "--scratch", "probe.py:fail", "--model", built["model"])
+        _, error = failed.communicate(timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("scratch failed", error)
+        self.assertEqual(allocator.read_bytes(), before)
+        missing = self.start("analyse", "--scratch", "probe.py:ok", "--model", "build/missing")
+        missing.communicate(timeout=30)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(allocator.read_bytes(), before)
+
     def test_same_size_analysis_and_helper_edits_are_visible_on_the_next_call(self):
         built = self.command("build")
         entry = self.root / "probe.py"

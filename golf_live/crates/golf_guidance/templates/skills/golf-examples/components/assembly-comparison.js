@@ -431,7 +431,21 @@ export function createAssemblyComparison({ viewer, stage, catalog, findModel, fi
         notice(`${label} import: ${evidence.warnings.length - shown.length} more warnings.`);
     }
     if (bound.meta.frame.source !== 'identity') notice(`Assembly frames aligned by ${bound.meta.frame.source === 'anchor' ? 'a stationary reference pair' : 'a supplied transform'}.`, 'info');
-    for (const issue of bound.meta.issues ?? []) notice(issue);
+    if (bound.meta.issues?.length) {
+      const item = document.createElement('li');
+      const details = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = `${bound.meta.issues.length} comparison issue${bound.meta.issues.length === 1 ? '' : 's'}`;
+      const issues = document.createElement('ul');
+      for (const issue of bound.meta.issues) {
+        const row = document.createElement('li');
+        row.textContent = issue;
+        issues.append(row);
+      }
+      details.append(heading, issues);
+      item.append(details);
+      notices.append(item);
+    }
     for (const problem of bound.problems) notice(problem, 'error');
     // Totals add only details that produced values; others are counted, never treated as zero.
     let sum = { removed: 0, added: 0, net: 0 };

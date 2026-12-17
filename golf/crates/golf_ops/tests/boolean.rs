@@ -94,6 +94,51 @@ fn check_within(result: &Part, volume: f64, tolerance: f64, faces: usize, edges:
 }
 
 #[test]
+#[ignore = "near-coincident quarter-cylinders fuse with an open sheet (not an untraced section)"]
+fn quarter_cylinders_with_near_coincident_boundaries_fuse_closed() {
+    // The second cylinder crosses the first's end plane by 1e-5, where both curved sides meet.
+    let left = -1e-5;
+    let first = common::placed(
+        &centred_cylinder(5., 10. - left),
+        &Isometry3::from_parts(
+            golf_spaces::Vector3::new((10. + left) / 2., 0., 0.),
+            golf_spaces::Rotation3::from_rotation_y(FRAC_PI_2),
+        ),
+    );
+    let (first, _) = edit_fork(&first, |target| {
+        boolean(
+            target,
+            &placed_box(10. - left, 5., 5., [left, -5., -5.]),
+            BooleanOp::Common,
+        )
+    })
+    .expect("the first quarter-cylinder is closed");
+    let second = common::placed(
+        &centred_cylinder(1., 4.),
+        &Isometry3::from_parts(
+            golf_spaces::Vector3::new(-1., -2., -4.2),
+            golf_spaces::Rotation3::from_rotation_x(FRAC_PI_2),
+        ),
+    );
+    let (second, _) = edit_fork(&second, |target| {
+        boolean(
+            target,
+            &placed_box(1., 4., 1., [-1., -4., -4.2]),
+            BooleanOp::Common,
+        )
+    })
+    .expect("the second quarter-cylinder is closed");
+    assert_eq!(first.validate(), Vec::<Issue>::new());
+    assert_eq!(second.validate(), Vec::<Issue>::new());
+    let (fused, _) = edit_fork(&first, |target| boolean(target, &second, BooleanOp::Fuse))
+        .expect("the overlapping quarter-cylinders fuse into a closed solid");
+    assert_eq!(fused.validate(), Vec::<Issue>::new());
+    let mesh = common::whole_mesh(&fused, &Tolerance::new(0.05, 0.3))
+        .expect("the fused quarter-cylinders mesh");
+    assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
+}
+
+#[test]
 fn overlapping_boxes_fuse_cut_and_share_their_corner() {
     let a = centred_box(10., 10., 10.);
     let b = moved(centred_box(10., 10., 10.), 5., 5., 5.);

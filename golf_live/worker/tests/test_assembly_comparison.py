@@ -202,7 +202,7 @@ class AssemblyComparisonTests(unittest.TestCase):
                 assembly, ref = (a, left) if item.side == "before" else (b, right)
                 self.assertEqual(item.occurrence_ref, ref)
                 self.assertIn(item.face, assembly.resolve_occurrence(item.occurrence_ref).part.faces())
-            self.assertAlmostEqual(row.diff(a, b).totals.added(), 4)
+            self.assertAlmostEqual(row.diff(a, b).totals().added(), 4)
         path = self.root / "detached"
         save_model(path, matches, {})
         artifact = ModelArtifact(path)

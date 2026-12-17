@@ -19,9 +19,12 @@ unless an attempt stalls or fails; then report the delay or failure and next ste
 the first frame, give the link and one line describing what is shown, and update on long-running
 commands and failed attempts.
 
-Run project scripts only through golf: a build function with `golf build NAME`, an analysis or check
-with `golf analyse NAME` (`golf analyze` also works). Never run them with `python` or `python3`: a
-direct run skips golf's runtime, is not recorded, and the live page does not show it.
+Run project scripts only through golf. Use
+`golf analyse --scratch src/probe.py:analyse --model build/arm` for an inspection returned in the
+command reply, not the user's page. `--scratch` prevents golf from publishing that analysis, but it
+is not a sandbox: the function can still cause side effects. Do not call publication APIs from a
+scratch function. Use `golf analyse NAME` to publish findings; use `golf report remove NAME` to
+retire a published report. Never run project scripts with `python` or `python3`.
 
 ## Show geometry in 3D
 

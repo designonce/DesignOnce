@@ -296,10 +296,17 @@ def execute(project, command, entry, models, params, output, *, job=None):
             stack.enter_context(_observe_project_sources(job["observed"]))
         excluded = project.targets.excluded_source_dirs() if project.targets else ()
         stack.enter_context(_read_project_source(project.root, project.src if job else None, excluded))
-        return _execute(project, command, entry, models, params, output, imports, job)
+        return _execute(project, command, entry, models, params, output, imports, job, scratch=command == "scratch")
 
 
-def _execute(project, command, entry, models, params, output, imports, job):
+def _execute(project, command, entry, models, params, output, imports, job, *, scratch=False):
+    if scratch:
+        if output:
+            raise ValueError("--scratch cannot be used with --out")
+        if not entry or ":" not in entry:
+            raise ValueError("--scratch requires a module:function or file.py:function entry")
+        if not models:
+            raise ValueError("--scratch requires --model with an already built input")
     sys.path[:0] = [str(project.src), str(project.root)]
     os.chdir(project.root)
     if job:
@@ -363,7 +370,7 @@ def _execute(project, command, entry, models, params, output, imports, job):
     )
     if job:
         provenance.update(command=job["command"], input_paths=job["input_paths"])
-    publication = Publication(destination, provenance) if command == "analyse" else None
+    publication = Publication(destination, provenance) if command == "analyse" and not scratch else None
 
     def record_output():
         if not job and output and destination != project.root and destination.is_relative_to(project.root):
@@ -377,9 +384,19 @@ def _execute(project, command, entry, models, params, output, imports, job):
         if publication is not None:
             record_output()
         result = _invoke(
-            project, entry, paths, params, file_modules, destination, provenance, imports, publication, job
+            project,
+            entry,
+            paths,
+            params,
+            file_modules,
+            destination,
+            provenance,
+            imports,
+            publication,
+            job,
+            scratch=scratch,
         )
-        if publication is None:
+        if publication is None and not scratch:
             record_output()
         return result
     except BaseException as error:
@@ -418,7 +435,9 @@ def _catalog_sources(project, paths, provenance):
     return sources
 
 
-def _invoke(project, entry, paths, params, file_modules, destination, provenance, imports, publication, job):
+def _invoke(
+    project, entry, paths, params, file_modules, destination, provenance, imports, publication, job, *, scratch=False
+):
     _progress("prepare")
     function = project.entry(entry)
     values = _bindings(params, values=True)
@@ -471,7 +490,7 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
     with contextlib.ExitStack() as stack:
         from . import stream
 
-        if _send is not None and (files := stream.folder()) is not None:
+        if not scratch and _send is not None and (files := stream.folder()) is not None:
             target = job.get("target") if job else None
             if target is None:
                 target = _artifact_name(project, destination) if publication is None else entry
@@ -512,6 +531,17 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
         job["observed"]["build_seconds"] = time.perf_counter() - start
         if list(sys.path) != job["search_path"]:
             job["observed"]["volatile"] = "project changed the Python import path"
+    if scratch:
+        from .report import Report
+
+        if isinstance(value, Report):
+            if value.overlays or value.private is not None:
+                raise ValueError("Scratch analyses cannot return overlays or private payloads")
+            value = value.summary
+        if not isinstance(value, dict):
+            raise ValueError("Scratch analyses must return a Report summary or a plain dict")
+        json.dumps(value, allow_nan=False)
+        return {"summary": value, "inputs": provenance["inputs"]}
     if publication is None:
         if imports:
             provenance["cad_imports"] = imports
@@ -572,6 +602,8 @@ def dispatch(project, args, exchange):
             raise ValueError("golf cache requires a schema-2 project.")
         return build_store.cache(project, args.entry == "prune")
     entry = args.entry
+    if args.command == "scratch":
+        return execute(project, "scratch", entry, args.model, args.param, args.out)
     if project.targets and ":" in (entry or "") and not (args.model or args.out):
         # Without inputs or an output, a configured target's own entry means that target.
         entry = configured_target(project, args.command, entry) or entry
@@ -613,7 +645,7 @@ def main(argv=None):
     parser.add_argument("--runtime-build", required=True)
     parser.add_argument("--runtime-protocol", required=True)
     parser.add_argument("--source-version")
-    parser.add_argument("command", choices=["build", "analyse", "cache"])
+    parser.add_argument("command", choices=["build", "analyse", "scratch", "cache"])
     parser.add_argument("--job", type=Path)
     parser.add_argument("entry", nargs="?")
     parser.add_argument("--model", action="append", default=[])

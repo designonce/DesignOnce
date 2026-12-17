@@ -88,7 +88,7 @@ for placement in comparison.placements():
                     owner = before if origin.side == "before" else after
                     origin.face.resolve(owner.resolve_occurrence(origin.occurrence_ref).part)
         changed = [body.stable_id() for body in delta.added]
-        new_volume: float = delta.totals.added()
+        new_volume: float = delta.totals().added()
         for old_ref, new_ref, correspondence in placement.compare_entities(before, after):
             old_part = before.resolve_occurrence(old_ref).part
             new_part = after.resolve_occurrence(new_ref).part

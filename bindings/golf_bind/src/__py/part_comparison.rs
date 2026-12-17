@@ -1310,7 +1310,8 @@ comparison_row!(
             location(self.record().local)
         }
 
-        /// How far the placement moved, in before-world coordinates, beyond the comparison frame.
+        /// A Location in before-world coordinates after removing the common frame.
+        /// `translation` (mm) and `angle` (radians) are its scalar magnitudes.
         #[getter]
         fn movement(&self) -> PyResult<Option<py::Location>> {
             location(

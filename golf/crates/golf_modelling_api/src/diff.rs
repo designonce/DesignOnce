@@ -625,8 +625,15 @@ fn closed_facets(
 fn closed(whose: &str, body: FacetBody, deviation: f64) -> Result<(FacetBody, f64)> {
     let size = body.size();
     let deviation = deviation.max(MIN_DEVIATION * size);
-    let inner = inner_walls(&body, deviation);
-    let body = match body.is_closed() && inner.is_empty() {
+    // Crossings within one closed shell do not identify walls of overlapping solids. Removing
+    // whole triangles there opens the shell instead of clipping the crossing curves.
+    let already_closed = body.is_closed();
+    let inner = if already_closed && body.shells().1 == 1 {
+        HashSet::new()
+    } else {
+        inner_walls(&body, deviation)
+    };
+    let body = match already_closed && inner.is_empty() {
         true => body,
         false => repaired(&body, &inner, deviation)?,
     };
@@ -1789,6 +1796,59 @@ mod tests {
                 None => vec![[a, b, c], [a, c, d]],
             })
             .collect()
+    }
+
+    #[test]
+    fn one_exact_fused_curved_solid_keeps_its_closed_mesh() {
+        let left = Part::cylinder(5., 10., None).expect("first cylinder");
+        let at = (Location::translation(2., 0., 0.).expect("offset")
+            * Location::rotation(0., 20., 0.).expect("turn"))
+        .expect("composed location");
+        let right = Part::cylinder(5., 10., Some(&at)).expect("second cylinder");
+        let fused = Part::union(&[&left, &right]).expect("the cylinders fuse");
+        assert_eq!(fused.solids().expect("one solid").len(), 1);
+        for chord in [0.1, 0.25] {
+            let mesh = fused.mesh(chord, 45.).expect("fused solid meshes");
+            let body = FacetBody::new(mesh.points, mesh.triangles).expect("facets");
+            assert!(body.is_closed());
+            assert_eq!(body.shells().1, 1);
+            let (kept, _) = closed("the fused cylinders", body.clone(), chord)
+                .expect("the already closed shell stays closed");
+            assert_eq!(kept.points(), body.points());
+            assert_eq!(kept.triangles(), body.triangles());
+        }
+    }
+
+    #[test]
+    #[ignore = "three separate overlapping closed shells need triangles clipped at their intersections"]
+    fn three_overlapping_cubes_have_a_closed_outer_mesh() {
+        let shifts = [(0., 0., 0.), (0.4, 0.3, 0.2), (0.8, 0.6, 0.4)];
+        let points: Vec<_> = shifts
+            .into_iter()
+            .flat_map(|(x, y, z)| {
+                (0..8).map(move |i| {
+                    Point3::new(
+                        (i / 4) as f64 + x,
+                        (i / 2 % 2) as f64 + y,
+                        (i % 2) as f64 + z,
+                    )
+                })
+            })
+            .collect();
+        let triangles = (0..3)
+            .flat_map(|i| {
+                unit_box(0, None)
+                    .into_iter()
+                    .map(move |t| t.map(|v| v + i * 8))
+            })
+            .collect();
+        let body = FacetBody::new(points, triangles).expect("three individually closed cubes");
+        let (repaired, _) = closed("the cubes", body, 0.1).expect("closed union of cubes");
+        assert_eq!(repaired.open_edges().len(), 0);
+        // Three unit cubes minus two 0.6 * 0.7 * 0.8 pairwise overlaps; the first/third
+        // overlap (0.2 * 0.4 * 0.6) equals the triple overlap and cancels.
+        const UNION_VOLUME: f64 = 3. - 2. * (0.6 * 0.7 * 0.8);
+        assert!((repaired.volume().expect("closed union") - UNION_VOLUME).abs() <= ROUNDING);
     }
 
     #[test]

@@ -130,12 +130,25 @@ struct ModelFunction {
     #[arg(long = "param")]
     params: Vec<String>,
     /// Output artifact or report directory.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "scratch")]
     out: Option<PathBuf>,
+    /// Return an analysis to this command only; do not publish it.
+    #[arg(long)]
+    scratch: bool,
 }
 
 impl ModelFunction {
     fn execute(&self, operation: &str, root: &std::path::Path, settings: &Settings) -> ExitCode {
+        if self.scratch {
+            if operation != "analyse" {
+                eprintln!("golf build: --scratch is only available for analyse");
+                return ExitCode::FAILURE;
+            }
+            return print_project_result(
+                "analyse --scratch",
+                build_graph::Request::new("scratch", root, settings).run(self, None),
+            );
+        }
         let script = build_graph::Script::read(root, self.entry.as_deref());
         // The page names the run by its script's file.
         let mut arguments = json!({});
@@ -171,6 +184,7 @@ fn cache_command(action: &str, root: &std::path::Path, settings: &Settings) -> E
         models: Vec::new(),
         params: Vec::new(),
         out: None,
+        scratch: false,
     };
     print_project_result(
         "cache",
@@ -380,6 +394,12 @@ enum Command {
     /// Call a Python analysis function on previously built model artifacts.
     #[command(visible_alias = "analyze")]
     Analyse(ModelFunction),
+    /// Remove a published analysis report without changing its declaration.
+    Report {
+        #[arg(value_parser = ["remove"])]
+        action: String,
+        name: String,
+    },
     /// Capture the last published model, list snapshots, or remove a snapshot.
     Snapshot {
         /// Model target, list, or remove.
@@ -806,6 +826,7 @@ fn tool(
         Command::Init { .. }
         | Command::Targets { .. }
         | Command::Snapshot { .. }
+        | Command::Report { .. }
         | Command::Cache { .. }
         | Command::Build(_)
         | Command::Analyse(_)
@@ -1210,6 +1231,23 @@ fn main() -> ExitCode {
         );
     }
     match &cli.command {
+        Command::Report { action: _, name } => {
+            return print_project_result(
+                "report remove",
+                model_artifacts::remove_report(&project.root, name).map(|()| {
+                    let mut reply = json!({"removed": name,
+                        "page_notice": "The page still shows the old catalog until you deliver the returned page uploads and documents (or golf page send succeeds) and check acknowledgement."});
+                    match page::send(&project.root) {
+                        Ok(Some(send)) => reply["page"] = send,
+                        Err(error) => reply["page_warning"] = json!(format!(
+                            "{error}. The page still shows the old catalog; fix this, run golf page send, deliver its uploads and documents, and check acknowledgement."
+                        )),
+                        Ok(None) => {}
+                    }
+                    reply
+                }),
+            );
+        }
         Command::Snapshot {
             target,
             name,
@@ -1428,6 +1466,38 @@ mod tests {
         assert!(args.replace_other_session);
         assert!(matches!(args.audience, Some(page::AudienceArg::Org)));
         assert!(Cli::try_parse_from(["golf", "setup", "--confirmed-by-user"]).is_err());
+    }
+
+    #[test]
+    fn scratch_and_report_remove_parse_without_an_output() {
+        let cli = Cli::try_parse_from([
+            "golf",
+            "analyse",
+            "--scratch",
+            "src/probe.py:analyse",
+            "--model",
+            "build/arm",
+        ])
+        .expect("scratch analysis syntax");
+        assert!(matches!(
+            cli.command,
+            Command::Analyse(ModelFunction { scratch: true, .. })
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "golf",
+                "analyse",
+                "--scratch",
+                "src/probe.py:analyse",
+                "--out",
+                "build/probe",
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from(["golf", "report", "remove", "check"])
+            .expect("report removal syntax");
+        assert!(matches!(cli.command, Command::Report { name, .. } if name == "check"));
+        assert!(Cli::try_parse_from(["golf", "report", "delete", "check"]).is_err());
     }
 
     #[test]

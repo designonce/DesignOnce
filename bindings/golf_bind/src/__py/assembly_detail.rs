@@ -383,7 +383,6 @@ impl MaterialDiff {
     }
 
     /// The volume of each kind of region, regions that could not be made included.
-    #[getter]
     fn totals(&self) -> py::DiffTotals {
         py::DiffTotals::from(self.totals)
     }

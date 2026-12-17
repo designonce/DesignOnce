@@ -2,12 +2,14 @@
 
 For supplied models, build and show both on the initial stage, and check the host's acknowledgement
 when available, before `golf compare-assemblies`, `golf analyse`, `golf features` or a Boolean.
-Choose only the checks that support the requested claim; for commands and geometry methods read
-[golf-cad](../../golf-cad/SKILL.md) and its [API](../../golf-cad/reference/api.md). Report
-incomplete evidence and unchecked regions or pairs. As part of the initial import, copy supplied
-STEP files into the project, retaining names and provenance; use those project paths for both import
-and comparison. Use the original STEP files (not flattened or re-exported parts) for assembly
-identity and world movement.
+Choose only the checks that support the requested claim. Before writing or running a comparison
+script, read [golf-cad](../../golf-cad/SKILL.md) and the relevant
+[API](../../golf-cad/reference/api.md) sections (assembly comparison, placement, differences,
+selection ownership). In particular check `pair.movement`, `totals()`, handle resolution after a
+fork and Boolean `Part.union`. Report incomplete evidence and unchecked regions or pairs. As part of
+the initial import, copy supplied STEP files into the project, retaining names and provenance; use
+those project paths for both import and comparison. Use the original STEP files (not flattened or
+re-exported parts) for assembly identity and world movement.
 
 ## Temporary edits in an analysis
 
@@ -25,8 +27,14 @@ plate.target = plate.target.fork()
 
 ## Pick the inputs
 
-- For supplied revisions, keep separate import entries for the original assets. After the initial
-  stage, check identity and coordinate frames before choosing the parts for a Boolean.
+- Keep the supplied STEP assets and their separate raw import targets. If a comparison needs aligned
+  display geometry from *both* revisions, add separately named derived model targets with both raw
+  imports as `inputs`; align in their builder without changing either import. Show the derived
+  catalog targets at revision stops; the slider masks other catalog models while active. When
+  comparison is off, the raw imports remain in the assembly tree: hide those models in the viewer to
+  avoid doubled geometry, but do not delete the import targets. Do not add duplicate overlay
+  geometry for catalog stops. Keep the source names and transforms in the analysis. After the
+  initial stage, check identity and coordinate frames before choosing the parts for a Boolean.
 - For alternatives, bind sibling builder targets or parameter variants to one named analysis.
 - For an accepted revision, capture the last publication with
   `golf snapshot bracket --as accepted-bracket`. Bind it as `before = "snapshot:accepted-bracket"`
@@ -34,6 +42,10 @@ plate.target = plate.target.fork()
   analysis. A snapshot keeps the geometry and serialized state. Python consumers still resolve
   classes from the current environment. If a class rename breaks loading, use the matching source
   and runtime. With a compatible runtime, native inspection can still read the geometry.
+
+A whole-assembly slider across different joint poses is not supported yet. Use a derived aligned
+model target for the display, without changing the raw imports. Parts outside measured regions are
+not shown mid-slide. An assembly comparison report does not drive the revision slider.
 
 For whole assemblies use [assembly comparison](#assembly-identity-and-movement). For a series of
 aligned part revisions, add a named analysis with `entry = "golf_live_worker.revisions:compare"`,
@@ -375,13 +387,20 @@ def analyse(before, after, selected_part=None):
 
 1. Run `golf analyse arm-change`. Inspect the overview and import warnings. Read `matches.complete`,
    `matches.issues`, unmatched entries and `matches.work` before treating an addition or removal as
-   a finding. Read `matches.parts()` for definitions and `matches.placements()` for uses. One motor
-   used six times can move six different ways. A moved part can also change shape. A search limit or
-   incomplete import leaves open questions. The file-only CLI's `truncated_by` and limit flags do
-   not apply to `compare_parts`.
+   a finding. The local comparison panel counts every issue in a list that starts closed; request
+   details only for the parts the user asked about. Read `matches.parts()` for definitions and
+   `matches.placements()` for uses. One motor used six times can move six different ways. A moved
+   part can also change shape. A search limit or incomplete import leaves open questions. The
+   file-only CLI's `truncated_by` and limit flags do not apply to `compare_parts`.
 2. Check the frame. Both assemblies start in the same world coordinates. If the origin changed,
-   supply `frame=` mapping after into before or `anchor=(old_ref, new_ref)` for one stationary pair.
-   Use a known local fit for a symmetric anchor. Joint motion still counts as movement.
+   choose the physical datum the user regards as fixed (for a robot, usually the base). An unchanged
+   shape can move. Check geometry and surrounding parts, not names or raw occurrence origins. The
+   anchor fit composes both placements, so different local definition frames can represent a fixed
+   datum. If more than one datum can be fixed, ask the user. Use `anchor=(old_ref, new_ref)` for the
+   established fixed pair. Check that `matches.frame.source` is `"anchor"`. The anchor pair's
+   movement is zero by construction, so this confirms only that the anchor was used, not that the
+   datum stayed fixed. Otherwise supply an independently established `frame=` mapping after into
+   before. Use a known local fit for a symmetric anchor. Joint motion still counts as movement.
 3. Inspect likely groups with `matches.hypotheses()`. Complementary face coverage supports a split.
    Spatial overlap alone can also indicate a remodel. Confirm the exact members before computing a
    grouped difference. Supply known decisions **before** the search on every rerun.

@@ -35,6 +35,15 @@ send.
 | Write `page.documents[]` in order | Replace `@upload:<n>` with the asset ID in each document's JSON `file`; use `ArtifactData {action:"batch", url, writes:[{op:"set", collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}, ...]}` (at most 50 ops and 1 MiB total body per call). | Replace placeholders in each document's `content`; use `mcp__claude-artifacts__db_write {slug, ops:[{op:"set", path:"<document.collection>/<document.id>", data:<document.content>}, ...]}` (at most 50 per call, one call at a time; pause 2 seconds after a large call).                                                                                           |
 | Acknowledge as owner              | `ArtifactData {action:"get", url, collection:"golf_context", doc_id:"runtime"}` and a second get with `doc_id:"runtime_failure"`.                                                                                                                                             | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}` and a second get with `path:"golf_context/runtime_failure"`.                                                                                                                                                                                                                                     |
 
+### Upload sets
+
+Upload every path in the newest reply's `page.uploads[]` under its returned name, unchanged; split
+pieces end in `.partNNNN.txt`. Do not rename or omit pieces. Each `@upload:n` in `page.documents[]`
+refers to `page.uploads[n]` from that same reply. A newer prepare or send supersedes uncommitted
+sets: use only its uploads and documents, identified by `page.send_id` and `page.upload_set` (check
+`golf page status` for the latest set). Never mix replies. If delivery was partial, use
+`golf page send --full` and deliver its entire returned set.
+
 Deliver prepare's full `page` send (uploads, then ordered documents), **then** run
 `golf page record --url <url> --audience private`. Deliver record's repair send only if returned.
 Verify the acknowledgement before claiming a frame. If the empty stage has not been opened, keep

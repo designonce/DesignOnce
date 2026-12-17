@@ -496,6 +496,11 @@ union, cut, common = (
 )
 assert (alias.revision_id(), tool.revision_id()) == source_keys
 assert [round(p.volume(), 9) for p in (union, cut, common)] == [36, 12, 12]
+group = golf_py.Assembly("separate")
+group.place(alias, "base")
+group.place(tool, "link")
+assert len(group.placements) == 2 and group.placements[0].target is alias
+assert group.placements[1].target is tool and union.volume() < alias.volume() + tool.volume()
 assert {s.part() for s in cut.record().sources()} == set(source_keys)
 for result in (union, cut, common):
     check_body_history(result, [body_inputs(alias)], body_inputs(tool))
@@ -2020,6 +2025,14 @@ def check_tracked_analysis(g):
     else:
         raise AssertionError("implicit ancestor highlight")
     g.Run().show(branch, highlight=branch.resolve([top, edge]))
+    (fork_face,) = top.resolve(branch)
+    assert fork_face.area(branch) == top.area(a)
+    try:
+        top.area(branch)
+    except g.WrongPartError:
+        pass
+    else:
+        raise AssertionError("ancestor face measured on fork without resolution")
     assert faces.resolve(a).stable_ids() == faces.stable_ids()
     assert len(faces - faces.resolve(a)) == 0
     for row in a.match_faces(b):
@@ -2444,6 +2457,17 @@ def compare_parts_matches_unchanged_and_moved_placements():
     (shaft,) = [row for row in moved.placements() if "moved" in row.statuses]
     assert abs(shaft.translation - 5.0) < 1e-9 and abs(shaft.angle) < 1e-12
     assert shaft.movement is not None
+    assert abs(shaft.movement.position()[0] - 5.0) < 1e-9
+    assert abs(shaft.movement.position()[1]) < 1e-9
+    assert abs(shaft.movement.position()[2]) < 1e-9
+    rotated_before, rotated_after = comparison_pair()
+    rotated_after.placements[2].location = golf_py.Location.translation(5, 0, 0) * golf_py.Location.rotation(0, 0, 30)
+    rotated = rotated_before.compare_parts(rotated_after)
+    (turned,) = [row for row in rotated.placements() if "moved" in row.statuses]
+    assert turned.movement is not None
+    assert abs(turned.translation - 5.0) < 1e-9
+    assert abs(turned.angle - math.pi / 6) < 1e-9
+    assert abs(turned.movement.position()[0] - 5.0) < 1e-9
     ((old, new, local),) = shaft.member_fits()
     assert (old, new) == (shaft.before[0], shaft.after[0])
     assert local.position() == shaft.local.position()
@@ -2582,8 +2606,8 @@ def placement_detail_matches_entities_and_material():
         assert found.stable_id() in new_faces
     delta = shaft.diff(before, after, method="exact")
     assert isinstance(delta, golf_py.MaterialDiff)
-    assert abs(delta.totals.added()) < 1e-6 and abs(delta.totals.removed()) < 1e-6
-    assert abs(delta.totals.common() - 270.0) < 1e-6 and delta.method == "exact"
+    assert abs(delta.totals().added()) < 1e-6 and abs(delta.totals().removed()) < 1e-6
+    assert abs(delta.totals().common() - 270.0) < 1e-6 and delta.method == "exact"
     assert len(delta.common) == 1 and delta.removed == [] and delta.unmaterialised == 0
     (region,) = delta.regions
     assert region.role == "common" and region.unattributed == 0
@@ -2597,7 +2621,7 @@ def placement_detail_matches_entities_and_material():
         if source.side == "before"
     )
     again = pickle.loads(pickle.dumps(delta))
-    assert again.totals.common() == delta.totals.common() and len(again.regions) == 1
+    assert again.totals().common() == delta.totals().common() and len(again.regions) == 1
     assert again.regions[0].faces[0].sources[0].side == region.faces[0].sources[0].side
 
     # A split confirmed by assignment: each piece's entities, and no material added or removed.
@@ -2617,8 +2641,8 @@ def placement_detail_matches_entities_and_material():
     assert len(pairs) == 2 and {new for _, new, _ in pairs} == set(new_refs)
     assert all(old == old_ref and found.complete() for old, _, found in pairs)
     delta = group.diff(one, two)
-    assert abs(delta.totals.added()) < 1e-6 and abs(delta.totals.removed()) < 1e-6
-    assert abs(delta.totals.common() - 4000.0) < 1e-6
+    assert abs(delta.totals().added()) < 1e-6 and abs(delta.totals().removed()) < 1e-6
+    assert abs(delta.totals().common() - 4000.0) < 1e-6
     assert delta.overlap == (0.0, 0.0) or max(delta.overlap) < 1e-6
     members = {source.member for face in delta.regions[0].faces for source in face.sources if source.side == "after"}
     assert members == {0, 1}

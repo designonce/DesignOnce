@@ -906,7 +906,8 @@ impl Part {
         self.intersect_sheets(other)
     }
 
-    /// Joins the parts in an independent stream. One part gives a fork.
+    /// Boolean-fuses material into a new independent Part; invalid or open geometry can fail.
+    /// To group parts without fusing, use `Assembly.place` for each part. One part gives a fork.
     fn union(parts: Vec<&api::Part>) -> api::Result<api::Part> {
         api::Part::union(&parts)
     }

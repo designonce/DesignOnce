@@ -57,12 +57,14 @@ use golf_core::part::OperationError;
 use golf_core::part::Part;
 use golf_core::part::ShellInput;
 use golf_spaces::Error;
+use golf_spaces::Isometry2;
 use golf_spaces::Isometry3;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Rigid;
 use golf_spaces::Rotation3;
 use golf_spaces::Toleranced;
+use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 
 const TOLERANCE: Tolerance = Tolerance {
@@ -926,6 +928,111 @@ fn a_ring_too_thin_for_the_points_its_neighbour_adds_takes_them_once_meshed_agai
     let rim = body.edge(0);
     let outer = joined[0].extras().iter().filter(|&&(edge, _)| edge == rim);
     assert_eq!(outer.count(), 51);
+}
+
+fn five_edge_torus(lower_arc: bool) -> Fixture {
+    let big = 3.;
+    let shape = Shape::Torus { big, small: 1. };
+    build(Owner::Sheet, |b| {
+        let surface = Arc::new(shape.surface());
+        let uv = [
+            Point2::new(-3.5, -1.5),
+            Point2::new(-3.5, -2.8),
+            Point2::new(1.3, -2.8),
+            Point2::new(3.5, -1.5),
+            Point2::new(-0.9, -1.5),
+        ];
+        let vertices = uv.map(|p| b.vertex(point_at(surface.borrowed(), p)));
+        let mut edges = Vec::new();
+        for i in [0, 1, 2, 4] {
+            let to = (i + 1) % 5;
+            let (line, placement) = Line::between(&uv[i], &uv[to]).expect("different parameters");
+            let pcurve = Pcurve::new(
+                Curve::Line(line),
+                Rigid::new(placement).expect("rigid placement"),
+            );
+            let curve = SpaceCurve::on_surface(surface.clone(), pcurve.clone())
+                .expect("the line lies on the torus");
+            let edge = b.edge(
+                curve,
+                (0., (uv[to] - uv[i]).length()),
+                [vertices[i], vertices[to]],
+                Planned::Own,
+            )?;
+            edges.push((edge, pcurve));
+        }
+        let centre = uv[3] + (uv[4] - uv[3]) / 2.;
+        let radius = (uv[3].x - uv[4].x) / 2.;
+        let height = 0.98;
+        let scale = (radius + height) / 2.;
+        let ellipse = Ellipse::new(
+            radius,
+            height,
+            if lower_arc { PI * scale } else { 0. },
+            PI * scale,
+        )
+        .expect("half ellipse");
+        let placement = Rigid::new(Isometry2::from_translation(Vector2::new(
+            centre.x, centre.y,
+        )))
+        .expect("finite translation");
+        let pcurve = Pcurve::new(Curve::Ellipse(ellipse), placement);
+        let curve = SpaceCurve::on_surface(surface.clone(), pcurve.clone())
+            .expect("the ellipse lies on the torus");
+        let ends = if lower_arc {
+            [vertices[4], vertices[3]]
+        } else {
+            [vertices[3], vertices[4]]
+        };
+        let curved = b.edge(curve, (0., PI * scale), ends, Planned::Own)?;
+        let mut loop_edges = edges[..3]
+            .iter()
+            .map(|(edge, pcurve)| b.coedge(*edge, false, Some(pcurve.clone())))
+            .collect::<Vec<_>>();
+        loop_edges.push(b.coedge(curved, lower_arc, Some(pcurve)));
+        loop_edges.push(b.coedge(edges[3].0, false, Some(edges[3].1.clone())));
+        b.coedge_face(surface, Some(shape), true, vec![loop_edges])?;
+        Ok(())
+    })
+}
+
+#[test]
+fn five_edges_of_a_torus_crossing_its_zero_parameter_mesh_when_the_trim_is_simple() {
+    let body = five_edge_torus(false);
+    let domain = body
+        .part
+        .face(body.face(0))
+        .expect("face exists")
+        .domain()
+        .expect("domain exists");
+    assert!(
+        domain.parametric().is_some(),
+        "torus face has a parametric domain"
+    );
+    mesh_face(
+        &body.source(),
+        body.face(0),
+        &body.plans(&TOLERANCE),
+        BODY_TOLERANCE,
+        &TOLERANCE,
+    )
+    .expect("the simple torus trim meshes");
+}
+
+#[test]
+fn a_five_edge_torus_with_a_crossing_trim_is_rejected_before_meshing() {
+    let body = five_edge_torus(true);
+    let face = body.face(0);
+    assert!(matches!(
+        mesh_face(
+            &body.source(),
+            face,
+            &body.plans(&TOLERANCE),
+            BODY_TOLERANCE,
+            &TOLERANCE,
+        ),
+        Err(MeshError::SelfIntersectingBoundary { face: rejected }) if rejected == face
+    ));
 }
 
 #[test]

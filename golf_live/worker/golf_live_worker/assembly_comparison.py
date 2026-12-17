@@ -300,7 +300,7 @@ def _material(result, overlay, delta, locations, refs, row):
         deviation=delta.deviation,
         skipped=delta.unmaterialised,
         ignored=delta.ignored,
-        totals={name: getattr(delta.totals, name)() for name in (*_ROLES, "net")},
+        totals={name: getattr(delta.totals(), name)() for name in (*_ROLES, "net")},
         volumes=delta.volumes,
         overlap=delta.overlap,
         balance=delta.balance,

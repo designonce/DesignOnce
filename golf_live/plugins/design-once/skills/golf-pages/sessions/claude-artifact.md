@@ -18,8 +18,12 @@ first, and use its returned version for the publish. For both sets, check the fi
 again after publishing using the
 [first-frame readback calls](../../golf-cad/sessions/claude-artifact.md#first-frame). A publish
 reloads open copies. After a new build or analysis, run `golf page send`. Deliver its uploads and
-documents to update the model and reports. Do not start with an offline review/spin template unless
-a static handoff is requested.
+documents to update the model and reports. Follow the shared
+[upload procedure](../../golf-cad/sessions/claude-artifact.md#upload-sets) for each `page` reply.
+Use the Claude Code or Claude chat tool calls in that procedure. Reports with overlays above 32 MiB
+each or 64 MiB combined cannot be sent. Reuse one Part at multiple placements instead of creating
+separate copies where the geometry really is the same. Do not start with an offline review/spin
+template unless a static handoff is requested.
 
 For the first publication, record and acknowledgement, follow
 [the artifact first-frame order](../../golf-cad/sessions/claude-artifact.md#first-frame): deliver

@@ -360,7 +360,6 @@ class MaterialDiff:
     def common(self) -> list[Body]: ...
     @property
     def regions(self) -> list[MaterialRegion]: ...
-    @property
     def totals(self) -> DiffTotals: ...
     @property
     def volumes(self) -> tuple[float, float]: ...
@@ -1502,7 +1501,9 @@ class Part:
         """
     @staticmethod
     def union(parts: Part | Sequence[Part]) -> Part:
-        """Joins the parts in an independent stream. One part gives a fork."""
+        """Boolean-fuses material into a new independent Part; invalid or open geometry can fail.
+        To group parts without fusing, use `Assembly.place` for each part. One part gives a fork.
+        """
     @staticmethod
     def sew(parts: Part | Sequence[Part], tolerance: float | Tolerance = ...) -> Part:
         """A new part of the sheets that every face of the parts sews into, edges and vertices within

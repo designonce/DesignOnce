@@ -264,6 +264,57 @@ test('site_subfolder_finds_endpoints', async () => {
   }
 });
 
+test('project overlay fetch passes cancellation through every artifact piece', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  const bytes = new Uint8Array([1, 2]);
+  const signal = new AbortController().signal;
+  const seen: AbortSignal[] = [];
+  try {
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({
+          orderBy: () => ({ onSnapshot: () => () => {} }),
+        }),
+      }),
+    };
+    globalThis.fetch = async (_input, init) => {
+      seen.push(init?.signal as AbortSignal);
+      return new Response(
+        Buffer.from(bytes.subarray(seen.length - 1, seen.length)).toString('base64'),
+      );
+    };
+    const feed = await openFeed({ host: 'artifact' });
+    const path = '/golf/geometry/overlay.golf-transfer';
+    (feed as any).register({
+      kind: 'project_geometry',
+      path,
+      sha256: sha(bytes),
+      bytes: 2,
+      assets: ['one', 'two'],
+      pieces: [0, 1].map((i) => ({
+        sha256: sha(bytes.subarray(i, i + 1)),
+        bytes: 1,
+      })),
+    });
+    assert.deepEqual(await feed.projectGeometry(path, signal), bytes);
+    assert.deepEqual(seen, [signal, signal]);
+    const controller = new AbortController();
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      controller.abort();
+      return new Response(Buffer.from(bytes.subarray(0, 1)).toString('base64'));
+    };
+    await assert.rejects(feed.projectGeometry(path, controller.signal), /cancelled/);
+    assert.equal(calls, 1, 'cancellation must prevent the second piece fetch');
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
 test('feed_model_bytes_checked', async () => {
   const oldFetch = globalThis.fetch;
   const oldClaude = (globalThis as any).claude;

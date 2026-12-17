@@ -70,6 +70,9 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
     models: [],
     on(name: string, listener: any) {
       events[name] = listener;
+      return () => {
+        if (events[name] === listener) delete events[name];
+      };
     },
     camera: { fit() {} },
     redraw() {
@@ -91,6 +94,7 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
   const stop = openProjectViewer(stage, feed, {
     viewer,
     revisions: options.revisions ?? false,
+    timing: options.timing,
     selection: () => ({ refresh() {}, dispose() {} }),
     acknowledge: (
       _version: any,
@@ -113,6 +117,30 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
     },
     notify: (change: any) => {
       for (const listener of listeners) listener(feed, change);
+    },
+  };
+}
+
+function fakeClock() {
+  let now = 0;
+  let next = 0;
+  const tasks = new Map<number, { at: number; fn: () => void }>();
+  return {
+    setTimeout(fn: () => void, ms: number) {
+      const id = ++next;
+      tasks.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimeout(id: number) {
+      tasks.delete(id);
+    },
+    advance(ms: number) {
+      now += ms;
+      for (const [id, task] of [...tasks])
+        if (task.at <= now) {
+          tasks.delete(id);
+          task.fn();
+        }
     },
   };
 }
@@ -156,6 +184,175 @@ test('artifact storage errors do not change renderer health or send failure inst
     assert.equal(f.writes.length, before);
     assert.equal(f.stage.dataset.renderer, 'ready');
     assert.equal(f.stage.dataset.rendererMessage, undefined);
+  } finally {
+    f.stop();
+  }
+});
+
+test('stopping a project detaches listeners from an externally owned viewer', async () => {
+  const f = fixture();
+  await tick();
+  assert.equal(Object.keys(f.events).length, 4);
+  f.stop();
+  assert.deepEqual(Object.keys(f.events), []);
+});
+
+test('piece progress permits a load longer than the stall limit', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    {
+      models: {
+        stand: {
+          geometry: 'stand.transfer',
+          fingerprint: 'a'.repeat(64),
+        },
+      },
+      reports: {},
+    },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  const pieces = deferred();
+  let progress!: () => void;
+  f.feed.projectGeometry = async (_path: string, _signal: AbortSignal, onProgress: () => void) => {
+    progress = onProgress;
+    return pieces.promise;
+  };
+  try {
+    await tick();
+    for (let i = 0; i < 4; i++) {
+      clock.advance(15);
+      progress();
+    }
+    pieces.resolve('stand.transfer');
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+    assert.equal(f.viewer.models.length, 1);
+  } finally {
+    f.stop();
+  }
+});
+
+test('a stalled load reports timeout, then a later refresh recovers', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    {
+      models: {
+        stand: {
+          geometry: 'stand.transfer',
+          fingerprint: 'a'.repeat(64),
+        },
+      },
+      reports: {},
+    },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  const pending = deferred();
+  f.feed.projectGeometry = () => pending.promise;
+  try {
+    await tick();
+    clock.advance(21);
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
+    assert.match(f.writes.at(-1)?.renderer.error, /timed out/);
+    assert.doesNotMatch(f.writes.at(-1)?.renderer.error, /superseded/);
+    f.feed.projectGeometry = async () => 'stand.transfer';
+    f.notify({ type: 'snapshot' });
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+  } finally {
+    f.stop();
+  }
+});
+
+test('a draw timeout releases refresh so a new catalog can draw', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    { models: {}, reports: {} },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  f.viewer.redraw = () => {};
+  try {
+    await tick();
+    clock.advance(21);
+    await tick();
+    assert.match(f.writes.at(-1)?.renderer.error, /Final draw timed out/);
+    f.viewer.redraw = () => setImmediate(() => f.events.draw({ error: null }));
+    f.notify({ type: 'snapshot' });
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+  } finally {
+    f.stop();
+  }
+});
+
+test('a late successful viewer load after timeout is removed', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    {
+      models: {
+        stand: {
+          geometry: 'stand.transfer',
+          fingerprint: 'a'.repeat(64),
+        },
+      },
+      reports: {},
+    },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  const pending = deferred();
+  let removed = 0;
+  f.viewer.load = () => pending.promise;
+  try {
+    await tick();
+    clock.advance(21);
+    await tick();
+    pending.resolve({
+      name: 'late',
+      remove: async () => {
+        removed++;
+      },
+    });
+    await tick();
+    assert.equal(removed, 1);
+    assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
+  } finally {
+    f.stop();
+  }
+});
+
+test('generation changes abort a pending piece load without presenting stale geometry', async () => {
+  const f = fixture('artifact', {
+    models: {
+      old: {
+        geometry: 'old.transfer',
+        fingerprint: 'a'.repeat(64),
+      },
+    },
+    reports: {},
+  });
+  const pending = deferred();
+  let signal!: AbortSignal;
+  f.feed.projectGeometry = (_path: string, given: AbortSignal) => {
+    signal = given;
+    return pending.promise;
+  };
+  try {
+    await tick();
+    f.feed.state = { generation: 'g2', catalog_id: 'c2', catalog: { models: {}, reports: {} } };
+    f.notify({ type: 'generation' });
+    assert.equal(signal.aborted, true);
+    pending.resolve('old.transfer');
+    await new Promise((resolve) => setTimeout(resolve, 0)); // The queued refresh uses a zero-delay timer.
+    await tick();
+    assert.equal(f.viewer.models.length, 0);
+    assert.ok(
+      !f.writes.some((entry: any) => entry.catalogId === 'c1' && entry.renderer.status === 'ready'),
+    );
+    assert.equal(f.writes.at(-1)?.catalogId, 'c2');
   } finally {
     f.stop();
   }

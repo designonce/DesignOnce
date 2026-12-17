@@ -25,6 +25,7 @@ use std::sync::PoisonError;
 
 use anyhow::Context;
 use golf::modelling_api as api;
+pub(crate) use reports::remove as remove_report;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -1214,6 +1215,14 @@ impl Catalog {
             models,
             incompatible,
         }))
+    }
+
+    pub(crate) fn overlay_files(&self) -> impl Iterator<Item = (&str, &str, &Path)> {
+        self.reports.iter().flat_map(|(report, value)| {
+            value.overlays.iter().map(move |(name, overlay)| {
+                (report.as_str(), name.as_str(), overlay.file.as_path())
+            })
+        })
     }
 
     pub(crate) fn assets(&self) -> impl Iterator<Item = (&str, Geometry<'_>)> {

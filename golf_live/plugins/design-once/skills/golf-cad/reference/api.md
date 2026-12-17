@@ -276,9 +276,12 @@ walls = reflected.tool_faces()
   that is not a Boolean refuses the part. Make a void clear the outside by more than the tolerance
   where the part must be valid.
 
-- `Part.union(parts)`, `Part.difference(first, tools)` and `Part.intersection(first, second)` give
-  independent parts. A union needs at least one part. A difference with no tools forks the first
-  part.
+- `Part.union(parts)` Boolean-fuses the parts' material into a new independent Part (and can fail on
+  invalid or open geometry). A union needs at least one part. To group without fusing, use
+  `assembly = g.Assembly("arm"); assembly.place(base, "base"); assembly.place(link, "link", transform)`:
+  each part and placement remains distinct. `Part.difference(first, tools)` and
+  `Part.intersection(first, second)` also give independent parts; a difference with no tools forks
+  the first part.
 
 - `fillet(edges, radius)`, `chamfer(edges, distance)` and
   `chamfer_two_distances(edges, a, b, reference)` take one `Edge` or a list or selection of edges.
@@ -1001,6 +1004,14 @@ resolve those handles.
 
 ## Selecting faces, edges and vertices
 
+A handle belongs to its issuing part. After forking, resolve it explicitly before measuring:
+
+```python
+fork = part.fork()
+(fork_face,) = face.resolve(fork)  # zero or multiple successors need separate handling
+area = fork_face.area(fork)
+```
+
 - `part.faces()`, `edges()`, `vertices()` give a `FaceList`, `EdgeList` or `VertexList`, which index
   and slice like lists; `len(selection)` gives how many there are, and `stable_ids()` their tracking
   IDs. (A part's `num_faces()`, `num_edges()` and `num_vertices()` count the whole part.)
@@ -1390,17 +1401,21 @@ that group. A group hypothesis alone never authorises a material difference.
   for sparse evidence of change, and `reasons` for limits or competing candidates. An
   `underconstrained` fit leaves some motion unknown. Matching edges and vertices cannot prove
   identical material.
-- A `PlacementMatch` gives the chosen local fit and world `movement`. Check `assigned` for a manual
-  choice and `confirmed` before requesting group detail. For a split or merge, `group_transform` can
-  override the frame. `member_fits()` gives the resulting local fit for each member pair. Use
-  `added_placement(ref)` or `removed_placement(ref)` to reserve a single use.
+- A `PlacementMatch` gives the chosen local fit and `movement`, a `Location` in before-world
+  coordinates after removing the common frame. For example, `pair.movement.position()` gives its
+  displacement vector when movement is present; `pair.translation` (mm) and `pair.angle` (radians)
+  are the scalar magnitudes. Check `assigned` for a manual choice and `confirmed` before requesting
+  group detail. For a split or merge, `group_transform` can override the frame. `member_fits()`
+  gives the resulting local fit for each member pair. Use `added_placement(ref)` or
+  `removed_placement(ref)` to reserve a single use.
 - `matches.hypotheses()` returns each proposed `GroupHypothesis` with its members and reasons. Check
   each `Unmatched` record's kind and `reason` before claiming an addition or removal. A result's
   `row` indexes its own list within this comparison only.
-- On a `MaterialDiff`, `delta.volumes` contains the before and after union volumes. Each
-  `MaterialRegion` gives its `role`, optional body, packing error and count of `unattributed` faces.
-  Inspect `region.unattributed_reasons` if a source could not be identified. The solid remains
-  visible. For each `MaterialFace`, follow its sources to the original face. On a `SourceFace`,
+- On a `MaterialDiff`, `delta.totals()` gives region volumes just as `d.totals()` does for a `Diff`;
+  `delta.volumes` contains the before and after union volumes. Each `MaterialRegion` gives its
+  `role`, optional body, packing error and count of `unattributed` faces. Inspect
+  `region.unattributed_reasons` if a source could not be identified. The solid remains visible. For
+  each `MaterialFace`, follow its sources to the original face. On a `SourceFace`,
   `source.occurrence_ref` identifies the exact use on `source.side`. Resolve it on that assembly and
   use `source.face` on the resulting part. `source.member` indexes the references on that side of
   the group. See [worked examples](../../golf-review/reference/compare.md#select-and-show-a-change).

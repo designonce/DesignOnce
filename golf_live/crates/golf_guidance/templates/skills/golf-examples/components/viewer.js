@@ -6,6 +6,10 @@ import { boundedRendererReason, rendererFailureMessage, runtimeAcknowledgement, 
 import { createRevisions, revisionReport } from './revisions.js';
 import { assemblyComparisonReport, createAssemblyComparison } from './assembly-comparison.js';
 
+const GEOMETRY_STALL_MS = 15000;
+const DRAW_WAIT_MS = 15000;
+const DEFAULT_CLOCK = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
+
 // The manifest is a page file, not geometry in the feed. A failed image is removed from the list.
 function stillsForCatalog(manifest, catalog) {
   if (manifest?.schema !== 1 || !catalog) return [];
@@ -134,7 +138,7 @@ export async function loadViewer({ stage, message, version, fingerprint, theme =
  * live's stage (`follow.js`), shows running builds and what they change, and says which saved
  * models to show (`follow.shows(entry)`): those of the target tree the agent works on.
  */
-export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true, comparisons = true, follow } = {}) {
+export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true, comparisons = true, follow, timing = {} } = {}) {
   let lastDisplay;
   let pendingDisplay;
   let disposed = false;
@@ -212,8 +216,10 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
       page, catalog_id: identity.catalog_id ?? feed.state.catalog_id ?? null, models: visible, renderer };
     if (renderer.status === 'failed') {
       failed = true;
-      stage.dataset.rendererMessage = rendererFailureMessage(renderer.error, feed.host, phase);
-      if (!viewer) {
+      stage.dataset.rendererMessage = phase === 'overlay_load'
+        ? `The 3D overlay failed to load: ${renderer.error}. Reload the page or tell the agent.`
+        : rendererFailureMessage(renderer.error, feed.host, phase);
+      if (!viewer || phase === 'overlay_load') {
         failurePanel ??= (() => {
           const element = document.createElement('aside');
           element.className = 'golf-renderer-failure';
@@ -224,7 +230,7 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
         })();
         failurePanel.replaceChildren(document.createElement('p'));
         failurePanel.firstChild.textContent = stage.dataset.rendererMessage;
-        if (feed.host === 'artifact') void showStills();
+        if (feed.host === 'artifact' && phase !== 'overlay_load') void showStills();
       }
       console.error('Renderer stage failed', renderer.error);
     } else {
@@ -267,8 +273,14 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
     return response.json();
   };
-  const stop = showProject(stage, read, (path) => fromFeed() ? feed.projectGeometry(path) : new URL(path.replace(/^\//, ''), feed.resourceBase).href, {
-    feed, viewer, selection, visibility, suspension, revisions, comparisons, follow, poll: feed.host === 'local', report,
+  const stop = showProject(stage, read, (path, signal, progress) => fromFeed() ? feed.projectGeometry(path, signal, progress) :
+    fetch(new URL(path.replace(/^\//, ''), feed.resourceBase), { signal }).then(async (response) => {
+      if (!response.ok) throw new Error(`Project geometry: HTTP ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      progress();
+      return bytes;
+    }), {
+    feed, viewer, selection, visibility, suspension, revisions, comparisons, follow, timing, poll: feed.host === 'local', report,
     subscribe: (refresh, failure) => feed.subscribe?.((_, change) => {
       if (change.type === 'error' && change.source === 'catalog' && feed.host === 'artifact') failure(change.error);
       else if (change.type !== 'error' && fromFeed()) refresh(change.type === 'state_changed');
@@ -310,7 +322,10 @@ function keepHidden(previous, next, playback) {
 }
 
 /** Show published project geometry in its authored placement and follow completed builds. */
-function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, comparisons, poll, report, follow }) {
+function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, comparisons, poll, report, follow, timing }) {
+  const clock = timing.clock ?? DEFAULT_CLOCK;
+  const stallMs = timing.stallMs ?? GEOMETRY_STALL_MS;
+  const drawMs = timing.drawMs ?? DRAW_WAIT_MS;
   let viewer;
   let stopped = false;
   let timer;
@@ -324,12 +339,21 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   let contextLost = false;
   let catalogFailure = null;
   let activeIdentity;
+  let overlayFailure = false;
+  let loadController;
+  let loadSerial = 0;
   let generation = feed.state.generation;
   let frameWaiter;
+  let drawTimer;
+  const viewerListeners = [];
   let webgl2 = { available: null, status_message: null };
   const current = (identity) => !stopped && identity.generation === feed.state.generation &&
     identity.catalog_id === (feed.state.catalog_id ?? null);
-  const cancelFrame = () => { frameWaiter?.(new Error('Frame superseded')); frameWaiter = null; };
+  const cancelFrame = () => {
+    clock.clearTimeout(drawTimer);
+    frameWaiter?.(new Error('Frame superseded'));
+    frameWaiter = null;
+  };
   let visible = {};
   let revisionView;
   let comparisonView;
@@ -356,37 +380,38 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   function create() {
     if (viewer) return;
     viewer = existing ?? createViewer(stage, { theme: 'light', selectOnClick: true });
-    viewer.on('draw', (event) => {
+    viewerListeners.push(viewer.on('draw', (event) => {
       if (stopped) return;
       if (event.error) {
         failedByViewer = true;
         viewerErrorDuringRefresh = true;
         health(event.error);
-      } else if (!contextLost && !kernelLost && failedByViewer && !frameWaiter && !catalogFailure) {
+      } else if (!contextLost && !kernelLost && !overlayFailure && !refreshing && failedByViewer && !frameWaiter && !catalogFailure) {
         failedByViewer = false;
         health(null);
       }
+      if (frameWaiter) clock.clearTimeout(drawTimer);
       frameWaiter?.(event.error);
       frameWaiter = null;
-    });
-    viewer.on('kernelchange', (event) => {
+    }));
+    viewerListeners.push(viewer.on('kernelchange', (event) => {
       if (event.recovered) {
         kernelLost = false;
         viewer.redraw();
       }
-    });
-    viewer.on('error', (event) => {
+    }));
+    viewerListeners.push(viewer.on('error', (event) => {
       if (String(event.message ?? '').includes('kernel stopped')) kernelLost = true;
       failedByViewer = true;
       viewerErrorDuringRefresh = true;
       if (!activeIdentity || current(activeIdentity))
         health(event.error ?? event.message ?? 'Renderer error');
-    });
-    viewer.on('contextchange', (event) => {
+    }));
+    viewerListeners.push(viewer.on('contextchange', (event) => {
       contextLost = event.lost;
       if (contextLost) health('WebGL context lost', 'context_lost');
       else { refresh(); }
-    });
+    }));
     presenterIdentity = {
       version: null, model: null, catalogGeneration: null,
       get revisions() { return revisionView?.committedState ?? null; },
@@ -463,6 +488,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   let requested = false;
   const frame = () => new Promise((resolve, reject) => {
     frameWaiter = (error) => error ? reject(error) : resolve();
+    drawTimer = clock.setTimeout(() => {
+      frameWaiter = null;
+      reject(new Error(`Final draw timed out after ${drawMs} ms`));
+    }, drawMs);
     viewer.redraw();
   });
   function failure(error) {
@@ -492,11 +521,16 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     if (catalogFailure && !current(catalogFailure)) catalogFailure = null;
     if (refreshing) {
       requested = true;
+      if (!current(activeIdentity)) {
+        loadSerial++;
+        loadController?.abort(new Error('Geometry load superseded'));
+      }
       return;
     }
     window.clearTimeout(timer);
     refreshing = true;
     activeIdentity = identity;
+    const serial = ++loadSerial;
     viewerErrorDuringRefresh = false;
     const startedGeneration = feed.state.generation;
     try {
@@ -529,6 +563,53 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       }
       const first = loaded.size === 0;
       let loadError = null;
+      let loadPhase = 'other';
+      const live = () => current(identity) && serial === loadSerial;
+      // Each completed piece resets the stall timer; drawing has its own wait below.
+      async function loadModel(path, overlay) {
+        const controller = new AbortController();
+        loadController = controller;
+        let timer;
+        let expired = false;
+        let fail;
+        const stalled = new Promise((_, reject) => { fail = reject; });
+        const progress = () => {
+          clock.clearTimeout(timer);
+          if (controller.signal.aborted || expired) return;
+          timer = clock.setTimeout(() => {
+            expired = true;
+            // Reject before aborting: abort listeners run synchronously.
+            const error = new Error(`Overlay ${overlay} (${path}) timed out after ${stallMs} ms without progress`);
+            fail(error);
+            controller.abort(error);
+          }, stallMs);
+        };
+        const aborted = new Promise((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(controller.signal.reason ?? new Error('Geometry load superseded')),
+            { once: true });
+        });
+        progress();
+        const work = (async () => {
+          const bytes = await loadGeometry(path, controller.signal, progress);
+          if (!live() || expired) return null;
+          progress(); // Fetch/decode finished; wait separately for the renderer's load step.
+          const drawn = await viewer.load(bytes);
+          if (!live() || expired) {
+            await drawn.remove();
+            return null;
+          }
+          progress();
+          return drawn;
+        })();
+        try {
+          return await Promise.race([work, aborted, stalled]);
+        } finally {
+          clock.clearTimeout(timer);
+          if (loadController === controller) loadController = null;
+          // A non-cancellable viewer.load can complete after cancellation; work removes its result.
+          if (expired || controller.signal.aborted) void work.catch((error) => console.warn('Late geometry load failed', error));
+        }
+      }
       const revisionOverlays = new Set(reports.flatMap(([reportName, report]) => {
         if (!Object.hasOwn(report.summary ?? {}, 'revision_slider')) return [];
         return Object.keys(report.overlays ?? {}).map((key) => JSON.stringify([reportName, key]));
@@ -544,10 +625,15 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         if (previous?.geometry === model.geometry && viewer.models?.some((item) => item.tokenValue === previous.drawn.tokenValue)) continue;
         let drawn;
         try {
-          drawn = await viewer.load(await loadGeometry(model.geometry));
+          drawn = await loadModel(model.geometry, name);
         } catch (error) {
           if (current(identity)) {
-            loadError ??= error;
+            if (!loadError) {
+              loadPhase = JSON.parse(name).length > 1 ? 'overlay_load' : 'other';
+              loadError = loadPhase === 'overlay_load'
+                ? new Error(`Overlay ${name} (${model.geometry}) failed: ${error.message ?? error}`)
+                : error;
+            }
             console.error('Project geometry failed to load', model.geometry, error);
           }
         }
@@ -676,11 +762,14 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       });
       stage.dataset.models = String(Object.keys(visible).length);
       stage.dataset.overlays = String(loaded.size - Object.keys(visible).length);
-      if (loadError) health(loadError);
-      else if (!contextLost && !kernelLost && !viewerErrorDuringRefresh) {
+      if (loadError) {
+        overlayFailure = loadPhase === 'overlay_load';
+        health(loadError, loadPhase);
+      } else if (!contextLost && !kernelLost && !viewerErrorDuringRefresh) {
         try {
           await frame();
-          if (current(identity) && !contextLost && !catalogFailure) {
+          if (live() && !contextLost && !catalogFailure) {
+            overlayFailure = false;
             failedByViewer = false;
             health(null);
           }
@@ -736,6 +825,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   return () => {
     unsubscribe?.();
     stopped = true;
+    loadSerial++;
+    loadController?.abort(new Error('Geometry load superseded'));
     cancelFrame();
     window.clearTimeout(timer);
     revisionView?.dispose();
@@ -743,6 +834,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     // A viewer the page owns keeps its models; the loading mask must not stay on them.
     if (existing && loadingShown) try { viewer.setDisplayLayer(LOADING, null); } catch { /* the page disposed it */ }
     sharing?.dispose();
+    for (const off of viewerListeners) off?.();
     if (!existing) viewer?.dispose();
     panel?.remove();
   };

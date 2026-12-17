@@ -3,6 +3,7 @@
 
 import contextlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ import golf_py
 from golf_live_worker.artifact import _locked, save_model
 from golf_live_worker.build_graph import Request
 from golf_live_worker.build_store import cache, generation, manifest, payload, retention
-from golf_live_worker.project import Project, dispatch
+from golf_live_worker.project import Project, dispatch, execute
 
 
 class BuildGraph(unittest.TestCase):
@@ -279,6 +280,38 @@ class EntryArguments(unittest.TestCase):
         ):
             result = dispatch(self.project, args, None)
         return result, named, one_off
+
+    def test_scratch_uses_saved_inputs_without_publishing(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        source = self.root / "src" / "probe.py"
+        source.parent.mkdir()
+        source.write_text(
+            "from golf_live_worker.report import Report, Overlay\n"
+            "def inspect(model, scale=1):\n"
+            "    return Report({'volume': model.volume() * scale})\n"
+            "def private(model):\n"
+            "    return Report({'volume': 1}, private={'secret': 2})\n"
+            "def overlay(model):\n"
+            "    return Report({'volume': 1}, {'part': Overlay(model)})\n"
+            "def broken(model):\n"
+            "    raise ValueError('probe failed')\n"
+        )
+        saved = self.root / "build" / "bracket"
+        state = save_model(saved, golf_py.Part.cuboid(1, 2, 3), {"command": "build", "inputs": {}})
+        result = execute(self.project, "scratch", "src/probe.py:inspect", ["build/bracket"], ["scale=2"], None)
+        self.assertEqual(result, {"summary": {"volume": 12.0}, "inputs": {"model": state["fingerprint"]}})
+        self.assertFalse((self.root / "build/reports").exists())
+        self.assertFalse((self.root / ".golf/outputs/analyse").exists())
+        for name, message in [("private", "private payloads"), ("overlay", "overlays"), ("broken", "probe failed")]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                execute(self.project, "scratch", f"src/probe.py:{name}", ["build/bracket"], [], None)
+        with self.assertRaisesRegex(ValueError, "Cannot load"):
+            execute(self.project, "scratch", "src/probe.py:inspect", ["build/missing"], [], None)
+        with self.assertRaisesRegex(ValueError, "requires --model"):
+            execute(self.project, "scratch", "src/probe.py:inspect", [], [], None)
+        with self.assertRaisesRegex(ValueError, "cannot be used with --out"):
+            execute(self.project, "scratch", "src/probe.py:inspect", ["build/bracket"], [], "build/other")
+        self.assertFalse((self.root / "build/reports").exists())
 
     def test_the_entry_of_one_target_builds_that_target(self):
         result, named, one_off = self.dispatch("build", "bracket:build")

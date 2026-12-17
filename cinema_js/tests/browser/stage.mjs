@@ -3455,6 +3455,121 @@ body { background: #f2f4f6; }
     (await page.locator('textarea, input[type="text"]').count()) === 0,
     'the page has no answer box',
   );
+  // Both a rejected asset and a fetch that never settles must fail the current catalog, without
+  // a draw event from another model writing a false ready acknowledgement.
+  await page.addInitScript(() => {
+    if (!new URL(location.href).searchParams.has('overlayScenario')) return;
+    const fetchOriginal = window.fetch.bind(window);
+    window.fetch = (input, options) => {
+      if (String(input).includes('/_blob/overlay-stall')) return new Promise(() => {});
+      return fetchOriginal(input, options);
+    };
+  });
+  await page.route('**/_blob/overlay-reject', (route) =>
+    route.fulfill({ status: 404, body: 'missing' }),
+  );
+  for (const scenario of ['reject', 'stall']) {
+    const url = new URL(artifactUrl);
+    url.searchParams.set('overlayScenario', scenario);
+    await page.route(url.href, projectPage);
+    await page.goto(url.href);
+    await page.waitForFunction(() => Boolean(window.receiveCatalog));
+    await page.evaluate((kind) => {
+      const path = `/golf/geometry/overlay-${kind}.golf-transfer`;
+      window.receiveCatalog({
+        docs: [
+          {
+            id: 'overlay',
+            data: () => ({
+              generation: `overlay-${kind}`,
+              order: '01',
+              records: [
+                {
+                  id: 'asset',
+                  schema: 1,
+                  type: 'blob_registered',
+                  data: {
+                    kind: 'project_geometry',
+                    path,
+                    asset: `overlay-${kind}`,
+                    bytes: 1,
+                    sha256: 'a'.repeat(64),
+                  },
+                },
+                {
+                  id: 'catalog',
+                  schema: 1,
+                  type: 'state_changed',
+                  data: {
+                    catalog_id: `overlay-${kind}`,
+                    catalog: {
+                      models: {},
+                      reports: {
+                        check: {
+                          status: 'complete',
+                          stale_inputs: [],
+                          summary: {},
+                          overlays: {
+                            region: { geometry: path, fingerprint: 'a'.repeat(64) },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+          },
+        ],
+      });
+    }, scenario);
+    try {
+      await page.waitForFunction(
+        (kind) =>
+          window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.phase ===
+            'overlay_load' &&
+          window.runtimeDocuments['golf_context/runtime_failure'].golf_runtime.catalog_id ===
+            `overlay-${kind}`,
+        scenario,
+        { timeout: 23000 },
+      );
+    } catch (error) {
+      throw new Error(
+        `Overlay ${scenario} acknowledgement: ${JSON.stringify(
+          await page.evaluate(() => ({
+            documents: window.runtimeDocuments,
+            ack: window.catalogAck,
+            renderer: document.querySelector('#stage')?.dataset.renderer,
+          })),
+        )}`,
+        { cause: error },
+      );
+    }
+    check(
+      await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
+      `${scenario} overlay failure is visible`,
+    );
+    const alert = await page.locator('.golf-renderer-failure').textContent();
+    check(alert.includes('region'), `${scenario} alert identifies the overlay`);
+    if (scenario === 'stall') {
+      check(
+        alert.includes('timed out') && !alert.includes('superseded'),
+        'the stalled overlay reports timeout rather than cancellation',
+      );
+    }
+    check(
+      await page.evaluate(
+        (kind) =>
+          !Object.values(window.runtimeDocuments).some(
+            (doc) =>
+              doc?.golf_runtime?.catalog_id === `overlay-${kind}` &&
+              doc.golf_runtime.renderer?.status === 'ready',
+          ),
+        scenario,
+      ),
+      `${scenario} overlay did not acknowledge ready`,
+    );
+  }
   await page.evaluate(() => {
     window.__result = { ok: true };
   });

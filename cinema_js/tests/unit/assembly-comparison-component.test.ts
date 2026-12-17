@@ -309,6 +309,22 @@ function fixture(catalog: any = catalogWith(meta()), loaded = ['so100', 'so101']
 /** A status fill with the outline of a proposed group's member. */
 const proposed = (colour: string) => ({ color: colour, outline: COMPARISON_COLOURS.proposed });
 
+test('comparison issues are counted in a closed list on the local panel', () => {
+  const { panel } = fixture(catalogWith(meta({ issues: ['First issue', 'Second issue'] })));
+  const list = panel
+    .all()
+    .find(
+      (element) =>
+        element.tag === 'details' && element.children[0]?.textContent === '2 comparison issues',
+    );
+  assert.ok(list);
+  assert.equal(list.attributes.open, undefined);
+  assert.deepEqual(
+    list.children[1]?.children.map((item) => item.textContent),
+    ['First issue', 'Second issue'],
+  );
+});
+
 test('the report is presented only when complete, current and well formed', () => {
   const catalog = catalogWith(meta());
   assert.ok(assemblyComparisonReport(catalog.reports.compare, catalog));

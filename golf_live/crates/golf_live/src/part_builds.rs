@@ -72,6 +72,11 @@ pub fn reserve(root: &Path) -> io::Result<String> {
     Ok(format!("{epoch}{attempt:016x}"))
 }
 
+/// Returns a random build ID without changing the project's allocator.
+pub fn transient() -> io::Result<String> {
+    Ok(format!("{}{:016x}", fresh_epoch()?, 0))
+}
+
 fn valid_epoch(epoch: &str) -> bool {
     epoch.len() == 32
         && epoch
@@ -139,6 +144,23 @@ mod tests {
         assert_eq!(first.len(), 48);
         assert_eq!(first[..32], second[..32]);
         assert_eq!((attempt(&first), attempt(&second)), (0, 1));
+    }
+
+    #[test]
+    fn transient_builds_leave_the_allocator_unchanged() {
+        let dir = tempfile::tempdir().expect("a project folder");
+        let first = transient().expect("a scratch build");
+        assert_eq!(first.len(), 48);
+        assert!(!dir.path().join(".golf").exists());
+        let reserved = reserve(dir.path()).expect("a persistent build");
+        let before = fs::read(dir.path().join(FILE)).expect("saved allocator");
+        let second = transient().expect("another scratch build");
+        assert_ne!(first, second);
+        assert_ne!(reserved, second);
+        assert_eq!(
+            fs::read(dir.path().join(FILE)).expect("unchanged allocator"),
+            before
+        );
     }
 
     #[test]

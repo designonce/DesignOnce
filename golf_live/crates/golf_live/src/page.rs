@@ -35,7 +35,11 @@ const DOCUMENT_MARGIN: usize = 400;
 const PIECE_REGISTRATION_BYTES: usize = 1024;
 const UPLOAD_LIMIT: usize = 16_000_000;
 const PIECE_BYTES: usize = 8 * 1024 * 1024;
-const INSTRUCTIONS: &str = "Upload each file in uploads, then replace @upload:<n> with the returned asset id in every document. Write documents in order, at most 50 per call (Claude Code batch body at most 1 MiB): Claude Code tools: ArtifactData {action:'batch', url, writes:[{op:'set', collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}]} (substitute ids in the JSON file first). Claude chat tools: mcp__claude-artifacts__db_write {slug, ops:[{op:'set', path:'<document.collection>/<document.id>', data:<document.content>}]} (substitute ids in content first). For an existing document supply if_version (Code) or ifVersion (chat). Never send unresolved placeholders.";
+/// Maximum raw transfer-file bytes for one published overlay (before base64 piece splitting).
+const MAX_OVERLAY_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum raw transfer-file bytes across all overlays in the published catalog.
+const MAX_TOTAL_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
+const INSTRUCTIONS: &str = "Use only this reply's uploads and documents; a newer prepare or send replaces this upload set. Upload each file in uploads, then replace @upload:<n> with the returned asset id in every document. Write documents in order, at most 50 per call (Claude Code batch body at most 1 MiB): Claude Code tools: ArtifactData {action:'batch', url, writes:[{op:'set', collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}]} (substitute ids in the JSON file first). Claude chat tools: mcp__claude-artifacts__db_write {slug, ops:[{op:'set', path:'<document.collection>/<document.id>', data:<document.content>}]} (substitute ids in content first). For an existing document supply if_version (Code) or ifVersion (chat). Never send unresolved placeholders.";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -434,6 +438,27 @@ fn plan_geometry<'a>(
     state: &State,
     GeometryBudget { upload, mut pieces }: GeometryBudget,
 ) -> io::Result<Vec<GeometryUpload<'a>>> {
+    let mut total_overlay_bytes = 0_u64;
+    for (report, overlay, file) in catalog.overlay_files() {
+        let bytes = fs::metadata(file)?.len();
+        if bytes > MAX_OVERLAY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "Report {report} overlay {overlay} is {bytes} bytes; limit is {MAX_OVERLAY_BYTES} bytes. Reduce or remove this report's overlays and rerun the analysis, or golf report remove {report}; then send again."
+                ),
+            ));
+        }
+        total_overlay_bytes += bytes;
+        if total_overlay_bytes > MAX_TOTAL_OVERLAY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "Report {report} overlay {overlay} brings total overlays to {total_overlay_bytes} bytes; limit is {MAX_TOTAL_OVERLAY_BYTES} bytes. Reduce or remove report overlays and rerun the analyses, or golf report remove NAME for an unneeded report; then send again."
+                ),
+            ));
+        }
+    }
     let mut registered = BTreeSet::new();
     let mut plan = Vec::new();
     for (path, asset) in catalog.assets() {
@@ -575,7 +600,12 @@ fn upload_file(
         total += read as u64;
         hash.update(&bytes);
         let part_name = if split {
-            format!("{name}.part{:04}", pieces.len())
+            format!(
+                "{}.part{:04}.txt",
+                name.strip_suffix(".txt")
+                    .ok_or_else(|| io::Error::other("upload name has no .txt suffix"))?,
+                pieces.len()
+            )
         } else {
             name.clone()
         };
@@ -1121,15 +1151,17 @@ fn send_with_full_locked(
         .collect::<io::Result<Vec<_>>>()?;
     state.printed = read.last;
     state.sends = if checkpoint { 1 } else { state.sends + 1 };
+    let upload_set = format!(".golf/page/uploads/{}-{}", state.generation, state.send_id);
     state.last_send = Some(
         json!({"documents":documents.iter().map(|v| v["id"].clone()).collect::<Vec<_>>(),"made":made,
-            "catalog_id":catalog_id,"models":models,"generation":state.generation}),
+            "catalog_id":catalog_id,"models":models,"generation":state.generation,
+            "send_id":state.send_id,"upload_set":upload_set}),
     );
     write_state(project, state)?;
+    let reply = json!({"send_id":state.send_id,"upload_set":upload_set,"uploads":uploads,
+        "documents":documents,"do":INSTRUCTIONS});
     *recorded = next_state;
-    Ok(Some(
-        json!({"uploads":uploads,"documents":documents,"do":INSTRUCTIONS}),
-    ))
+    Ok(Some(reply))
 }
 
 #[cfg(test)]
@@ -1672,6 +1704,20 @@ mod tests {
             assert_eq!(blob["bytes"], 10);
             assert_eq!(blob["sha256"], live::site_push::sha256_hex(b"abcdefghij"));
             assert_eq!(uploads.len(), 3);
+            let decoded = uploads
+                .iter()
+                .enumerate()
+                .flat_map(|(index, upload)| {
+                    let name = upload["name"].as_str().expect("upload name");
+                    assert!(name.ends_with(&format!(".part{index:04}.txt")));
+                    let path = upload["path"].as_str().expect("upload path");
+                    assert_eq!(Path::new(path).file_name().expect("filename"), name);
+                    base64::engine::general_purpose::STANDARD
+                        .decode(fs::read(dir.path().join(path)).expect("encoded piece"))
+                        .expect("piece base64")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(decoded, b"abcdefghij");
         }
     }
 
@@ -2110,6 +2156,85 @@ mod tests {
     }
 
     #[test]
+    fn oversized_report_overlays_are_rejected_before_upload() {
+        let dir = project();
+        let root = dir.path();
+        let fingerprint = model_fixture(root, "stand", b"model");
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='stand'\n[tool.golf.models]\nstand='build/stand'\n",
+        )
+        .expect("project config");
+        let report = root.join("build/reports/check");
+        let id = "a".repeat(32);
+        let generation = report.join("generations").join(&id);
+        fs::create_dir_all(&generation).expect("generation");
+        fs::write(report.join(".lock"), []).expect("report lock");
+        fs::write(generation.join("report.json"), b"{}").expect("summary");
+        let overlay = generation.join("overlay-0.golf-transfer");
+        fs::File::create(&overlay)
+            .expect("overlay file")
+            .set_len(MAX_OVERLAY_BYTES + 1)
+            .expect("oversize overlay");
+        fs::write(
+            report.join("manifest.json"),
+            json!({
+                "format":"golf-report","schema":1,"attempt":{"status":"ok"},
+                "published":{"id":id,"provenance":{"inputs":{"model":fingerprint},
+                    "input_paths":{"model":"build/stand"},"command":"golf analyse"},
+                    "overlays":{"marker":{"file":"overlay-0.golf-transfer","model":"model",
+                        "fingerprint":fingerprint}}}
+            })
+            .to_string(),
+        )
+        .expect("manifest");
+        let catalog = Catalog::read(root).expect("catalog").expect("models");
+        let state = new_state(&|_| None);
+        let error = plan_geometry(&catalog, &state, GEOMETRY_BUDGET)
+            .err()
+            .expect("oversize overlay rejected");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert!(error.to_string().contains(&format!(
+            "Report check overlay marker is {} bytes; limit is {MAX_OVERLAY_BYTES} bytes",
+            MAX_OVERLAY_BYTES + 1
+        )));
+        assert!(!root.join(".golf/page/uploads").exists());
+
+        fs::File::create(&overlay)
+            .expect("replace overlay")
+            .set_len(MAX_OVERLAY_BYTES)
+            .expect("first overlay");
+        for index in [1, 2] {
+            fs::File::create(generation.join(format!("overlay-{index}.golf-transfer")))
+                .expect("additional overlay")
+                .set_len(if index == 1 { MAX_OVERLAY_BYTES } else { 1 })
+                .expect("additional overlay size");
+        }
+        let manifest_path = report.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest JSON");
+        for (name, index) in [("second", 1), ("third", 2)] {
+            manifest["published"]["overlays"][name] = json!({
+                "file":format!("overlay-{index}.golf-transfer"),
+                "model":"model","fingerprint":fingerprint
+            });
+        }
+        fs::write(&manifest_path, manifest.to_string()).expect("updated manifest");
+        let catalog = Catalog::read(root).expect("catalog").expect("models");
+        let error = plan_geometry(&catalog, &state, GEOMETRY_BUDGET)
+            .err()
+            .expect("total overlays rejected");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert!(error.to_string().contains(&format!(
+            "total overlays to {} bytes; limit is {MAX_TOTAL_OVERLAY_BYTES} bytes",
+            MAX_TOTAL_OVERLAY_BYTES + 1
+        )));
+        assert!(error.to_string().contains("Report check overlay third"));
+        assert!(!root.join(".golf/page/uploads").exists());
+    }
+
+    #[test]
     fn checkpoint_every_tenth_send() {
         let dir = project();
         recorded(dir.path());
@@ -2400,11 +2525,11 @@ mod tests {
         assert_eq!(data["bytes"], 10);
         assert_eq!(uploads.len(), 3);
         for (index, piece) in [b"abcd".as_slice(), b"efgh", b"ij"].iter().enumerate() {
-            let encoded = fs::read_to_string(
-                dir.path()
-                    .join(uploads[index]["path"].as_str().expect("upload path")),
-            )
-            .expect("encoded piece");
+            let name = uploads[index]["name"].as_str().expect("upload name");
+            assert!(name.ends_with(&format!(".part{index:04}.txt")));
+            let path = uploads[index]["path"].as_str().expect("upload path");
+            assert_eq!(Path::new(path).file_name().expect("filename"), name);
+            let encoded = fs::read_to_string(dir.path().join(path)).expect("encoded piece");
             assert_eq!(
                 base64::engine::general_purpose::STANDARD
                     .decode(encoded)
@@ -2440,10 +2565,47 @@ mod tests {
             return;
         }
         homepage(dir.path());
+        run(dir.path(), 1);
         let project = Project::new(dir.path());
+        let mut previous = None;
         for _ in 0..2 {
             let out = dir.path().join("publish");
             let reply = prepare(&project, &out, None, false).expect("prepare");
+            let page = &reply["page"];
+            if let Some((id, set)) = previous.take() {
+                assert_ne!(page["send_id"], id);
+                assert_ne!(page["upload_set"], set);
+            }
+            let set = page["upload_set"].as_str().expect("upload set");
+            assert!(
+                page["uploads"]
+                    .as_array()
+                    .expect("uploads")
+                    .iter()
+                    .all(|upload| {
+                        upload["path"]
+                            .as_str()
+                            .expect("upload path")
+                            .starts_with(set)
+                    })
+            );
+            assert!(
+                page["documents"]
+                    .as_array()
+                    .expect("documents")
+                    .iter()
+                    .any(|doc| {
+                        doc["content"]["records"]
+                            .as_array()
+                            .expect("records")
+                            .iter()
+                            .any(|record| record["data"]["asset"] == "@upload:0")
+                    })
+            );
+            let status = status(&project).expect("status after prepare");
+            assert_eq!(status["last_send"]["send_id"], page["send_id"]);
+            assert_eq!(status["last_send"]["upload_set"], page["upload_set"]);
+            previous = Some((page["send_id"].clone(), page["upload_set"].clone()));
             let manifest = &reply["publish"];
             let entry = Path::new(manifest["file_path"].as_str().expect("entry"));
             assert_eq!(
@@ -2473,6 +2635,14 @@ mod tests {
             assert_eq!(manifest["capabilities"]["db"]["rules"][1]["read"], "owner");
             assert!(out.join("publish.json").is_file());
         }
+        let third = send_full(dir.path()).expect("send").expect("full send");
+        let (id, set) = previous.expect("last prepare");
+        assert_ne!(third["send_id"], id);
+        assert_ne!(third["upload_set"], set);
+        assert_eq!(
+            status(&project).expect("status after send")["last_send"]["upload_set"],
+            third["upload_set"]
+        );
     }
 
     #[test]
