@@ -4609,6 +4609,12 @@ fn a_shallow_dip_has_two_roots_and_one_boundary_seed_within_the_section_toleranc
             golf_core::intersect::section_seeds_near(&path, (0., 1.), &patch, &parts, tolerance);
         assert_eq!(roots.len(), 2, "{roots:?}");
         assert!(roots.iter().all(|m| !m.touching));
+        let full = golf_core::intersect::section_events(&path, (0., 1.), &patch, tolerance);
+        assert_eq!(full.len(), seed_count, "{full:?}");
+        assert!(full.iter().all(|m| {
+            m.as_point()
+                .is_some_and(|p| p.touching == (seed_count == 1))
+        }));
         assert_eq!(seeds.len(), seed_count, "{seeds:?}");
         assert!(seeds.iter().all(|m| m.touching == (seed_count == 1)));
     }

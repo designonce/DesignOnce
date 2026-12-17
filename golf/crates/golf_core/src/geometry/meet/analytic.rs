@@ -646,6 +646,11 @@ pub(super) fn overlaps<V: Coords>(
             let rising = on_b(lo + (hi - lo) / 4.) < middle.u;
             let at_end = |u: f64, end: f64| b.at(u).distance(b.at(end)) <= epsilon;
             if b.at(b0).distance(b.at(b1)) <= epsilon {
+                // A short overhang can project both ends to the same
+                // endpoint of an open track. It does not cover that track.
+                if b.at(rb.0).distance(b.at(rb.1)) > epsilon {
+                    return None;
+                }
                 // Where the stretch of `a` closes, so does that of `b`: all of its range, the way
                 // `a` runs along it.
                 (b0, b1) = match rising {
@@ -677,6 +682,52 @@ pub(super) fn overlaps<V: Coords>(
 #[cfg(test)]
 mod tests {
     use golf_spaces::Vector3;
+
+    #[test]
+    fn an_overhang_does_not_cover_the_other_open_track() {
+        use golf_spaces::Rigid;
+
+        use crate::geometry::Circle;
+        use crate::geometry::Curve;
+        use crate::geometry::Line;
+        use crate::geometry::meet::Meet;
+        use crate::geometry::meet::intersections;
+        use crate::geometry::meet::placed;
+        let (line, pose) = Line::between(&Vector3::ZERO, &(Vector3::X * 3.)).expect("line");
+        let (circle, frame) =
+            Circle::through(&Vector3::X, &Vector3::Y, &-Vector3::X).expect("circle");
+        for (curve, location) in [
+            (Curve::<Vector3>::Line(line), pose),
+            (Curve::Circle(circle), frame),
+        ] {
+            let track = placed(&curve, Rigid::new(location).expect("placement"));
+            for (a, b) in [((0., 2.), (3e-6, 2.000003)), ((3e-6, 2.000003), (0., 2.))] {
+                let hits = intersections(&track, a, &track, b, 2e-6);
+                let spans: Vec<_> = hits
+                    .iter()
+                    .filter_map(|m| match m {
+                        Meet::Overlap { a, b } => Some([*a, *b]),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(spans.len(), 1, "{hits:?}");
+                for (lo, hi) in spans[0] {
+                    assert!(
+                        (lo - 3e-6).abs() < 1e-9 && (hi - 2.).abs() < 1e-9,
+                        "{hits:?}"
+                    );
+                }
+            }
+            if matches!(curve, Curve::Circle(_)) {
+                let full = (0., core::f64::consts::TAU);
+                assert!(
+                    intersections(&track, full, &track, full, 2e-6)
+                        .iter()
+                        .any(|m| matches!(*m,Meet::Overlap{a,b} if a==full && b==full))
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_line_crosses_a_conic_only_with_a_resolved_plane() {

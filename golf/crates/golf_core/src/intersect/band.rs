@@ -81,6 +81,18 @@ pub(in crate::intersect) fn band(
     // The offset of a surface with a closed form is one too, so the other is traced on.
     let swap =
         !closed_form(b.surface.geometry.borrow()) && closed_form(a.surface.geometry.borrow());
+    band_in_order(a, b, bounds, near, known, tolerance, swap)
+}
+
+fn band_in_order(
+    a: &FaceGeometry<'_>,
+    b: &FaceGeometry<'_>,
+    bounds: &Aabb<Vector3>,
+    near: Option<&[Aabb<Vector3>]>,
+    known: &[Known<'_>],
+    tolerance: f64,
+    swap: bool,
+) -> Result<Option<Band>, IntersectError> {
     let [on, base] = if swap { [b, a] } else { [a, b] };
     let level = BAND_SHARE * tolerance;
     // Looked for first only at points where the faces' leaves come within the tolerance of each
@@ -159,11 +171,23 @@ pub(in crate::intersect) fn band(
             continue;
         }
         let side = if k == 0 { level } else { -level };
-        // Where the surface has no offset to trace on, the part is left to the marching.
         let Ok(OffsetFace {
             surface, domain, ..
         }) = offset_face(base, side, &OffsetOptions::default())
         else {
+            // Only one NURBS fit may be smooth enough to offset. Restart both sides
+            // on the other grid so no curve from the first attempt survives.
+            if !swap
+                && matches!(a.surface.as_geometry(), Surface::Nurbs(_))
+                && matches!(b.surface.as_geometry(), Surface::Nurbs(_))
+            {
+                // The first grid already saw the faces separate. A coarser
+                // grid missing that departure must leave it to marching.
+                return match band_in_order(a, b, bounds, near, known, tolerance, true)? {
+                    Some(Band::Whole) => Ok(None),
+                    result => Ok(result),
+                };
+            }
             return Ok(None);
         };
         let moved = FaceGeometry {

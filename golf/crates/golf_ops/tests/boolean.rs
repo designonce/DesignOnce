@@ -211,6 +211,10 @@ const RAISE: f64 = 0.004;
 
 /// A 10 box whose top face lies [`RAISE`] above its edges, every entity loose enough to cover it.
 fn box_with_a_raised_top() -> Part {
+    box_with_offset_top(RAISE)
+}
+
+fn box_with_offset_top(offset: f64) -> Part {
     let part = all_loosened(placed_box(10., 10., 10., [0., 0., 0.]), 0.005);
     let (top, surface, same_sense) = part
         .faces()
@@ -221,7 +225,7 @@ fn box_with_a_raised_top() -> Part {
                 surface.as_geometry().clone(),
                 surface
                     .isometry
-                    .translated(golf_spaces::Vector3::Z * RAISE)
+                    .translated(golf_spaces::Vector3::Z * offset)
                     .expect("finite placement"),
             );
             (p.z == 10.).then(|| (f, raised, rec.same_sense()))
@@ -241,6 +245,25 @@ fn box_with_a_raised_top() -> Part {
     edit.materialize()
         .expect("the batch preserves part structure");
     operation.commit().expect("the edit accepts").0
+}
+
+#[test]
+fn planes_with_identical_trims_keep_the_ordinary_bound() {
+    // The planes are 8 microns apart, above the ordinary 5 and below the sum of 10.
+    let high = box_with_a_raised_top();
+    let low = box_with_offset_top(-RAISE);
+    for (a, b) in [(&high, &low), (&low, &high)] {
+        let mut mapping = Mapping::new();
+        mapping.fill(a, b).expect("the faces can be compared");
+        let top = a
+            .faces()
+            .find_map(|(key, _)| {
+                let (_, p) = a.face(key).ok()?.point_inside_local()?;
+                (p.z > 9.).then_some(key)
+            })
+            .expect("the top");
+        assert!(mapping.face(0, top).expect("classified").is_empty());
+    }
 }
 
 #[test]
@@ -4050,13 +4073,17 @@ fn box_with_a_bump() -> Part {
         .collect();
     let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None)
         .expect("a cubic patch");
+    let part = placed_box(10., 10., 10., [0., 0., 0.]);
+    with_top_patch(part, nurbs)
+}
+
+fn with_top_patch(part: Part, nurbs: golf_core::nurbs::SplineSurface) -> Part {
     let (patch, isometry) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the patch has size");
     let surface = golf_core::geometry::Placed::new(
         golf_core::geometry::Surface::Nurbs(patch),
         golf_spaces::Rigid::new(isometry).expect("finite placement"),
     );
-    let part = placed_box(10., 10., 10., [0., 0., 0.]);
     let (top, same_sense) = part
         .faces()
         .find_map(|(f, rec)| {
@@ -4076,6 +4103,72 @@ fn box_with_a_bump() -> Part {
     })
     .expect("the bumped top replaces the plane")
     .0
+}
+
+/// A measured gap of at most half a micron at the edges. The two fits lie on opposite
+/// sides of the same trims. A raised interior control point models a real shallow feature.
+fn fitted_box(degree: usize, side: f64, bump: f64) -> Part {
+    let part = placed_box(10., 10., 10., [0., 0., 0.]);
+    let edges = part.edges().map(|(e, _)| e).collect::<Vec<_>>();
+    let mut operation = golf_core::part::Operation::new(part).expect("current");
+    let mut batch = operation.batch().expect("editable");
+    for e in edges {
+        let edge = batch.edge(e).expect("present");
+        batch
+            .raise_edge_tolerance(edge, 0.001, golf_core::part::Reason::Gap)
+            .expect("gap");
+    }
+    batch.materialize().expect("valid");
+    let (part, _) = operation.commit().expect("looser edges");
+    let knots = || golf_core::nurbs::KnotVector::bezier(degree).expect("valid degree");
+    let points = (0..=degree)
+        .flat_map(|i| {
+            (0..=degree).map(move |j| {
+                let x = 10. * i as f64 / degree as f64;
+                let y = 10. * j as f64 / degree as f64;
+                let height = side * (0.0005 - 0.00001 * x);
+                let extra = if i == 1 && j == 1 { bump } else { 0. };
+                golf_spaces::Point3::new(x, y, 10. + height + extra)
+            })
+        })
+        .collect();
+    let patch =
+        golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None).expect("patch");
+    with_top_patch(part, patch)
+}
+
+#[test]
+fn independent_fits_with_the_same_boundary_share_only_within_their_measured_gaps() {
+    let low = fitted_box(2, -1., 0.);
+    for (other, shared) in [
+        (fitted_box(3, 1., 0.), true),
+        (fitted_box(3, 1., 0.004), false),
+        (fitted_box(2, 1., 0.), false),
+    ] {
+        for (a, b) in [(&low, &other), (&other, &low)] {
+            let mut mapping = Mapping::new();
+            mapping.fill(a, b).expect("the faces can be compared");
+            let top = |part: &Part| {
+                part.faces()
+                    .find_map(|(key, face)| {
+                        matches!(
+                            face.surface_local().as_geometry(),
+                            golf_core::geometry::Surface::Nurbs(_)
+                        )
+                        .then_some(key)
+                    })
+                    .expect("one patch")
+            };
+            assert_eq!(
+                mapping
+                    .face(0, top(a))
+                    .expect("classified")
+                    .iter()
+                    .any(|m| m.face == top(b)),
+                shared
+            );
+        }
+    }
 }
 
 #[test]
@@ -7302,4 +7395,42 @@ fn a_helical_groove_that_runs_out_past_a_half_rod_is_the_groove_cut_before_halvi
     boolean(&mut half, &left, BooleanOp::Cut).expect("the rod halves");
     boolean(&mut half, &tool, BooleanOp::Cut).expect("the groove cuts the half");
     check(&half, volume, 86, 252);
+}
+
+#[test]
+fn a_shared_edge_ends_before_the_rest_of_its_line_leaves_the_tool() {
+    // The bottom front edges share x=2..4. At x=2 and x=4 a face of
+    // one box cuts through the other. Both ends must survive classification.
+    let a = placed_box(4., 3., 2., [0., 0., 0.]);
+    let b = placed_box(4., 2., 1., [2., 0., 0.]);
+    for (first, second, cut) in [(&a, &b, 20.), (&b, &a, 4.)] {
+        for (op, expected) in [
+            (BooleanOp::Fuse, 28.),
+            (BooleanOp::Common, 4.),
+            (BooleanOp::Cut, cut),
+        ] {
+            let mut counts = None;
+            for supplied in [false, true] {
+                let mut mapping = Mapping::new();
+                if supplied {
+                    mapping
+                        .fill(first, second)
+                        .expect("the partial overlap is mapped");
+                }
+                let (made, _) = edit_fork(first, |target| {
+                    golf_ops::boolean_with(target, second, op, mapping)
+                })
+                .expect("closed result");
+                assert_eq!(made.validate(), Vec::<Issue>::new());
+                assert_eq!(made.bodies().count(), 1);
+                assert!((made.mass_properties().expect("volume").volume - expected).abs() < 1e-8);
+                let actual = (
+                    made.faces().count(),
+                    made.edges().count(),
+                    made.vertices().count(),
+                );
+                assert_eq!(*counts.get_or_insert(actual), actual);
+            }
+        }
+    }
 }

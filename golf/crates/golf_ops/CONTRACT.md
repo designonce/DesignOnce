@@ -1435,20 +1435,42 @@ torus |
   the reach of their tolerances, overlaps; for each vertex, the vertex it is within the merging
   distance of, or the edge or face it is on, or that it is new. An entity with an entry is not
   looked at again; `boolean` passes an empty mapping. `Mapping::fill` fills in the entries a mapping
-  has none for, as a Boolean of the two parts does, reading each part's records in its part frame:
-  two faces are on one surface where they share it (`Arc::ptr_eq`) or
+  has none for, as a Boolean of the two parts does, reading each part's records in its part frame.
+  Except for the refits below, two faces are on one surface where they share it (`Arc::ptr_eq`) or
   `golf_core::intersect::on_one_surface` finds them so, and an edge or vertex is on an edge or
   surface within the reach of their tolerances. `Mapping::fill_within` does the same with each
   tolerance at least the one given.
+- For each interacting component, the Boolean compares original vertices first. Two vertices must be
+  within the larger of their reaches, capped by both maxima. An incident edge can limit this
+  distance but cannot increase it. One pair of original edges gives one set of contacts, crossings
+  and shared ranges in both edges' parameters. The strict distance is the operation's merge
+  distance, overlap uses the smaller reach and a transverse witness uses the sum of the reaches.
+  Both edges' maxima cap each distance, with the operation tolerance as the floor.
+- Each edge is tested against a destination face with their own tolerances. All incident faces read
+  the same answer. Only a whole overlap can stand in for the whole edge. A point contact alone does
+  not split an edge. A cut inside a shared span divides both copies. An edge that cuts a face
+  through several source faces gives one section per interval, with all its sources.
+- A closed intersection inside both faces can start with a new vertex of its own. This is ordinary
+  construction. A trace that needs a missing hit on an original edge instead requests error
+  recovery. Check the full curve against the destination surface at the original reach. Batch the
+  verified additions and rebuild the component once. A contradictory hit or a second recovery
+  request gives `UntracedSection` before any region is committed.
+- Two NURBS faces can be independent fits of the same patch. Their knot layouts must differ, both
+  must have a measured curve-to-surface gap above the face's own tolerance, and samples along every
+  boundary must lie within the combined bound of the other boundary in both directions. A trim may
+  have been split into several edges. Only for this coincidence test, where the two largest measured
+  gaps add up to more than the ordinary tolerance, use their sum, still capped by the edge
+  tolerances on each contribution and by the pair's maxima.
+  `golf_core::intersect::coincident_refits` checks the interiors in both directions.
 - A face's tolerance in a Boolean is the larger of its own and each of its edges' shares, no more
   than its size allows. An edge's share is its tolerance, or how far the edge was measured from this
   face where that is less (`golf_core::geometry`'s
   [precision.md](../golf_core/src/geometry/precision.md)), so an edge on this face and off its other
   face gives this face no more than it is off this one. A face whose tolerance is a maximum takes
-  its own. Every comparison about the face uses this one value, and so does the tolerance its
-  meetings with the other part's faces are traced to. Where tracing a pair of faces to it fails, or
-  leaves a piece that is neither complete nor where the faces touch, the pair is traced again to the
-  tolerance the faces' edges' tolerances alone give; the first trace stands where the second fails.
+  its own. Apart from the refit test, comparisons and tracing use this value. Where tracing a pair
+  of faces to it fails, or leaves a piece that is neither complete nor where the faces touch, the
+  pair is traced again to the tolerance the faces' edges' tolerances alone give. The first trace
+  stands where the second fails.
 - A face on a sphere, with a pole where a surface of the other part touches it, as a cylinder of its
   radius about an axis through its centre does, first takes the same sphere with its poles along
   another axis and off its own edges, whose pcurves are fitted again, so that the curve they share
@@ -1484,30 +1506,37 @@ torus |
   surface plus the most the surface's curvature lets it bow away. That point's tolerance widens to
   cover the move. An end is not moved to a vertex of either part beyond its reach: the vertex is a
   point of its own, and moving the section's end there would move the faces it bounds as far.
+- On a plane, consecutive edges of an input loop that share a vertex meet at the loop's recorded
+  corner, even when their curves end further apart than either edge's reach. This leaves the curves,
+  their parameter ranges and the reach for finding intersections unchanged.
 - Where the parts' tolerances differ, as two files' do, they are held to the looser: a section
   within half the faces' reach of an edge, or one traced short of the tolerance within the tolerance
   of an edge (its distance times the sine between the faces' normals, no further than the section is
   long), beside it and on both faces' surfaces between them, is that edge; an edge at least ten
   times looser than one of a face's boundary that runs beside it, within half its reach and along it
-  to 0.05 (as a sine), only splits the boundary there; a section's end or an edge's part ends on the
-  faces' boundary within the faces' or the edge's reach, at the nearest edge; and ends of curves at
-  different points, at one place on a face or within the furthest a curve was put from them, are one
-  point there and in the result. A section with an end that nothing else on a face reaches separates
-  nothing there and bounds none of its regions; where the faces cross along it and that part of it
-  bounds regions of the other face it cuts, the Boolean is refused as `OpError::Unsupported`. A
-  section, or its pieces where it is split and the edge is not, that lies all along within its ends'
-  reach on the surface of an edge between those ends is that edge, as shown from the chords of both
-  curves' leaves and their sags; where that cannot be shown it is not. A chain that leaves the edge
-  keeps its sections, including those within reach of the edge. Two edges that run from a node to
-  one only they reach and back bound a region by themselves, as a face's sides do towards a point
-  where they meet tangent, as do two edges between the same two nodes, one each way, within the
-  nodes' reach of each other. A section end that nothing else reaches is moved to the nearest node
-  within the reach of either, and their points made one. A piece from a node back to it, no longer
-  than how far apart the points merged there were, is a point. Each edge is split where other edges
-  are that lie on it within its reach. In the result, the operands' edges between the same points
-  within the looser of their reaches are one edge, a region whose loops all have no length is no
-  face, and a face that is only a slit is removed. Edges of faces found on one surface, and edges
-  the mapping puts on the other face, are sections of it within the pair's reach.
+  to 0.05 (as a sine), only splits the boundary there. A corner stays separate where a tighter
+  incident edge crosses the boundary a short distance from it, outside that edge's reach but inside
+  the loose edge's reach. During final cuts, a loose curve meeting the shared corner within the
+  connector's reach keeps the connector distinct. A displaced end still needs reconciliation. A
+  section's end or an edge's part ends on the faces' boundary within the faces' or the edge's reach,
+  at the nearest edge; and ends of curves at different points, at one place on a face or within the
+  furthest a curve was put from them, are one point there and in the result. A section with an end
+  that nothing else on a face reaches separates nothing there and bounds none of its regions; where
+  the faces cross along it and that part of it bounds regions of the other face it cuts, the Boolean
+  is refused as `OpError::Unsupported`. A section, or its pieces where it is split and the edge is
+  not, that lies all along within its ends' reach on the surface of an edge between those ends is
+  that edge, as shown from the chords of both curves' leaves and their sags; where that cannot be
+  shown it is not. A chain that leaves the edge keeps its sections, including those within reach of
+  the edge. Two edges that run from a node to one only they reach and back bound a region by
+  themselves, as a face's sides do towards a point where they meet tangent, as do two edges between
+  the same two nodes, one each way, within the nodes' reach of each other. A section end that
+  nothing else reaches is moved to the nearest node within the reach of either, and their points
+  made one. A piece from a node back to it, no longer than how far apart the points merged there
+  were, is a point. Each edge is split where other edges are that lie on it within its reach. In the
+  result, the operands' edges between the same points within the looser of their reaches are one
+  edge, a region whose loops all have no length is no face, and a face that is only a slit is
+  removed. Edges of faces found on one surface, and edges the mapping puts on the other face, are
+  sections of it within the pair's reach.
 - Where the two parts are two revisions of one shape, apart by more than the tolerance but within
   their reaches: a region beside an imprinted edge of a face of the other part that its own face
   lies on, every point of which is within the looser of the edge's, its face's and the nearer face's
@@ -1522,14 +1551,15 @@ torus |
   operand face it comes from cross, within the reach of the looser of the faces' tolerances: a point
   at such a point or on such a stretch, and a stretch where they run along each other only along
   such a stretch.
-- Each vertex of the second part within the looser of its reach and the nearest vertex of the
-  first's, or their edges', is that vertex, at the first's point; on a face, ends at two such
-  corners are one node within their points' spread and their curves' reach of each other. Each edge
-  is split where another is: at a point within its own reach of it, short of its ends and other
-  stops by more than that reach; or at one further off but within the reach of the edges split
-  there, or of their faces, short of its ends and stops by more than that. In the result, the
-  operands' edges between the same points are one edge where the middle of one is within the looser
-  of their reaches, their faces' and their ends' spread of the other's curve. A region of the second
+- Original corners keep the vertex matches made before clipping. At a junction, the end of an
+  original edge on two destination faces can join their common corner if its projection reaches that
+  corner within the edge and face budget and both size limits. A loose edge alone cannot move a
+  corner. A shallow crossing stays shared if both ends fit the smaller reach. Where the edges
+  separate beyond it, a verified change of side gives a stop on both edges. A split inside a shared
+  interval must transfer to the other copy within both limits or the operation returns
+  `OpError::Invalid`. When the result reuses original edges from different operands, their interior
+  samples must agree within the smaller reach plus the measured difference at the paired ends. The
+  spread of other edges at the same junction cannot increase this distance. A region of the second
   part is made on the surface of the first's face it lies on only where its boundary lies within the
   faces' tolerance of that surface.
 - An edge of one part lying on the surface of a face of the other is a section of that face where it
@@ -1543,16 +1573,27 @@ torus |
   along the other's edges, it is made that section directly, and the two faces' meeting is found
   with the edge as a `golf_core::intersect::Known` stretch, so no piece is traced along it. Of two
   edges along one curve all of their lengths, only the first operand's is a section of the other's
-  face. It is also cut where it crosses one of the face's edges within both their reaches (the
-  edge's at least the pair's), but for such a crossing within that of another cut, and that end of
-  the part splits the edge it crosses. Where the mapping puts the edge on the face's surface all
-  along and it leaves the face so, the stretch past there, longer than both reaches, is a section of
-  the face across that edge too, from there to where it crosses that face's edge (within both
-  reaches, at more than about 3°) into a face the mapping puts the edge on, or to the edge's own end
-  where the mapping puts that end on that face's boundary, or another edge from it on that face's
-  surface all along; not where it leaves the surface or runs along an edge first. So a line beside a
-  cylinder's tangent edge runs on over the cylinder's lower edge onto a fillet's tangent edge, and a
-  fillet's line along a plate runs over the mitre of another part's fillets from one to the next.
+  face. It is also cut where it crosses one of the face's edges within their capped sum of reaches,
+  but for such a crossing within that of another cut, and that end of the part splits the edge it
+  crosses. Where the mapping puts the edge on the face's surface all along and it leaves the face
+  so, the stretch past there, longer than both reaches, is a section of the face across that edge
+  too, from there to where it crosses that face's edge (within both reaches, at more than about 3°)
+  into a face the mapping puts the edge on, or to the edge's own end where the mapping puts that end
+  on that face's boundary, or another edge from it on that face's surface all along; not where it
+  leaves the surface or runs along an edge first. So a line beside a cylinder's tangent edge runs on
+  over the cylinder's lower edge onto a fillet's tangent edge, and a fillet's line along a plate
+  runs over the mitre of another part's fillets from one to the next.
+- An edge lying on a surface can leave its trim in projection while clearing the boundary in space.
+  Where the final interval has its middle inside and its end outside, the projected exit can split
+  the section and the rim at one point. The remaining stretch must lead to a connected end on the
+  neighbouring face. Its departure from that face is checked against the measured gap at the exit
+  plus the edge and neighbour's reach. A further trim crossing or a projected end outside the
+  neighbour beyond the edge's reach rules out the continuation. The exit does not turn onto the rim.
+- At a NURBS surface limit, a fitted non-rational spline in surface parameters can stop advancing
+  while the edge continues. Either or both ends can be repaired when the gap exceeds eight times the
+  operation tolerance. A straight span replaces the stalled end up to a chord of two to four end
+  gaps, checked at 17 points against the end gap plus the operation tolerance. The fit error
+  includes the largest measured departure. The rest of the fit and the space curve stay in place.
 - Where two faces meet along a curve that runs along edges of theirs for part of its length, the
   stretches along an edge are that edge, and the rest are new sections, ending at the edge's vertex
   where they are within twice the reach of it. A stretch within the edge's reach for no more than

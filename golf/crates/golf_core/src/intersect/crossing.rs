@@ -145,8 +145,27 @@ pub fn curve_surface<'a, 's>(
     surface: impl Into<crate::geometry::PlacedOwnerRef<'s, Surface>>,
     tolerance: f64,
 ) -> Vec<CurveSurfaceMeeting> {
-    let surface = surface.into();
-    let curve = curve.into();
+    full(curve.into(), range, surface.into(), tolerance, 0.)
+}
+
+/// All meetings for section tracing when no leaf restriction is available.
+/// As in [`section_events_near`], a dip within the tolerance is one touch.
+pub fn section_events<'a, 's>(
+    curve: impl Into<SpaceCurveRef<'a>>,
+    range: (f64, f64),
+    surface: impl Into<crate::geometry::PlacedOwnerRef<'s, Surface>>,
+    tolerance: f64,
+) -> Vec<CurveSurfaceMeeting> {
+    full(curve.into(), range, surface.into(), tolerance, tolerance)
+}
+
+fn full(
+    curve: SpaceCurveRef<'_>,
+    range: (f64, f64),
+    surface: crate::geometry::PlacedOwnerRef<'_, Surface>,
+    tolerance: f64,
+    depth: f64,
+) -> Vec<CurveSurfaceMeeting> {
     let curve = &curve;
     let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
     if let Some(found) = line_in_closed_form(curve, (lo, hi), surface, tolerance) {
@@ -156,14 +175,14 @@ pub fn curve_surface<'a, 's>(
     let leaves = ranged.leaves();
     if let Some(proven) = ranged.proven_leaves()
         && let Some(certified) =
-            try_certified_leaves(curve, (lo, hi), proven, surface, tolerance, 0., true)
+            try_certified_leaves(curve, (lo, hi), proven, surface, tolerance, depth, true)
     {
         return certified;
     }
-    let mut found = sampled_with(curve, (lo, hi), surface, tolerance, 0., SAMPLES, true);
+    let mut found = sampled_with(curve, (lo, hi), surface, tolerance, depth, SAMPLES, true);
     if !leaves.is_empty() {
         let extra =
-            supplemental_leaf_meetings(curve, (lo, hi), leaves, surface, None, tolerance, 0.);
+            supplemental_leaf_meetings(curve, (lo, hi), leaves, surface, None, tolerance, depth);
         merge_meetings(&mut found, extra, lo, hi, tolerance);
     }
     found
@@ -181,12 +200,20 @@ pub fn curve_surface_near<'a, 's>(
     parts: &FaceLeafParts<'_>,
     tolerance: f64,
 ) -> Vec<CurveMeeting> {
-    near(curve.into(), range, surface.into(), parts, tolerance, 0.)
+    points_only(near(
+        curve.into(),
+        range,
+        surface.into(),
+        parts,
+        tolerance,
+        0.,
+        false,
+    ))
 }
 
 /// Boundary seeds for tracing a face section. A sampled dip no deeper than the caller's
 /// search reach (`tolerance`) supplies one contact. Deeper resolved dips supply both roots.
-/// The Boolean uses its pair reach. [`crate::intersect::face_face`] uses twenty times its face
+/// The Boolean uses the edge and destination face. [`crate::intersect::face_face`] uses twenty times its face
 /// tolerance.
 pub fn section_seeds_near<'a, 's>(
     curve: impl Into<SpaceCurveRef<'a>>,
@@ -195,6 +222,27 @@ pub fn section_seeds_near<'a, 's>(
     parts: &FaceLeafParts<'_>,
     tolerance: f64,
 ) -> Vec<CurveMeeting> {
+    points_only(near(
+        curve.into(),
+        range,
+        surface.into(),
+        parts,
+        tolerance,
+        tolerance,
+        false,
+    ))
+}
+
+/// Boundary events for a section, including stretches within the surface's
+/// tolerance. The caller still clips them to the trimmed face. As for
+/// [`section_seeds_near`], a shallow dip is a contact.
+pub fn section_events_near<'a, 's>(
+    curve: impl Into<SpaceCurveRef<'a>>,
+    range: (f64, f64),
+    surface: impl Into<crate::geometry::PlacedOwnerRef<'s, Surface>>,
+    parts: &FaceLeafParts<'_>,
+    tolerance: f64,
+) -> Vec<CurveSurfaceMeeting> {
     near(
         curve.into(),
         range,
@@ -202,6 +250,7 @@ pub fn section_seeds_near<'a, 's>(
         parts,
         tolerance,
         tolerance,
+        true,
     )
 }
 
@@ -212,11 +261,12 @@ fn near(
     parts: &FaceLeafParts<'_>,
     tolerance: f64,
     crossing_depth: f64,
-) -> Vec<CurveMeeting> {
+    include_stretches: bool,
+) -> Vec<CurveSurfaceMeeting> {
     let curve = &curve;
     let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
     if let Some(found) = line_in_closed_form(curve, (lo, hi), surface, tolerance) {
-        return points_only(found);
+        return found;
     }
     // In the surface's frame, a leaf of the curve is kept apart from a part of a leaf of the
     // surface where their boxes keep more than the tolerance apart, or along the part's plane they
@@ -238,15 +288,15 @@ fn near(
     };
     let same = SAME_SHARE * (hi - lo).abs().max(f64::MIN_POSITIVE);
     let Ok(into) = surface.isometry.inverse() else {
-        return points_only(sampled_with(
+        return sampled_with(
             curve,
             (lo, hi),
             surface,
             tolerance,
             crossing_depth,
             SAMPLES,
-            false,
-        ));
+            include_stretches,
+        );
     };
     let ranged = Ranged::new(curve, (lo, hi));
     let all_leaves = ranged.leaves();
@@ -262,9 +312,9 @@ fn near(
             surface,
             tolerance,
             crossing_depth,
-            false,
+            include_stretches,
         ) {
-            return points_only(certified);
+            return certified;
         }
     }
     // Each stretch is sampled on the steps of a grid over the whole range that it reaches into,
@@ -276,23 +326,24 @@ fn near(
         true => hi,
         false => lo + step * k as f64,
     };
-    let mut found: Vec<CurveMeeting> = grid_runs(stretches, lo, hi)
+    let mut found: Vec<CurveSurfaceMeeting> = grid_runs(stretches, lo, hi)
         .into_iter()
         .flat_map(|(first, last)| {
             let (a, b) = (at(first), at(last));
             let cells = last - first;
             let halved = LEAST_STEPS.div_ceil(cells).next_power_of_two();
-            points_only(sampled_with(
+            sampled_with(
                 curve,
                 (a, b),
                 surface,
                 tolerance,
                 crossing_depth,
                 cells * halved,
-                false,
-            ))
+                include_stretches,
+            )
             .into_iter()
             .filter(move |m| {
+                let Some(m) = m.as_point() else { return true };
                 let inner_end =
                     |end: f64, at: f64| (m.t - end).abs() <= same && (end - at).abs() > same;
                 !(inner_end(a, lo) || inner_end(b, hi)) || m.touching
@@ -309,7 +360,7 @@ fn near(
             tolerance,
             crossing_depth,
         );
-        merge_points(&mut found, extra, lo, hi, tolerance);
+        merge_meetings(&mut found, extra, lo, hi, tolerance);
     }
     found
 }
@@ -1070,23 +1121,6 @@ fn merge_meetings(
             .map(CurveSurfaceMeeting::Point),
     );
     sort_meetings(base, lo, hi, tolerance);
-}
-
-/// [`merge_meetings`] for meetings at points only.
-fn merge_points(
-    base: &mut Vec<CurveMeeting>,
-    extra: Vec<CurveMeeting>,
-    lo: f64,
-    hi: f64,
-    tolerance: f64,
-) {
-    if extra.is_empty() {
-        return;
-    }
-    let same = SAME_SHARE * (hi - lo).abs().max(f64::MIN_POSITIVE);
-    base.extend(extra);
-    base.sort_by(|a, b| a.t.total_cmp(&b.t));
-    base.dedup_by(|a, b| (a.t - b.t).abs() <= same && a.point.distance(b.point) <= tolerance);
 }
 
 /// Sorts meetings by their start's curve parameter, and keeps one of two points at the same
@@ -2273,6 +2307,8 @@ mod tests {
         assert_eq!(near_meetings.len(), 1, "{near_meetings:?}");
         assert!((near_meetings[0].t - 0.5).abs() <= ROOT_ROUNDING);
         let seed_meetings = section_seeds_near(&curve, (0., 1.), &plane, &parts, 1e-6);
+        let events = super::section_events_near(&curve, (0., 1.), &plane, &parts, 1e-6);
+        assert_eq!(super::points_only(events), seed_meetings);
         assert_eq!(seed_meetings.len(), 1, "{seed_meetings:?}");
         assert!((seed_meetings[0].t - 0.5).abs() <= ROOT_ROUNDING);
     }

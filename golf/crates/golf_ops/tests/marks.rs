@@ -560,6 +560,20 @@ fn a_cut_that_stops_just_short_of_an_edge_is_refused() {
 }
 
 #[test]
+fn an_open_cut_wholly_inside_a_face_keeps_both_ends() {
+    let mut part = cube();
+    let top = face_at(&part, 2.);
+    let ends = [p(0.5, 1., 2.), p(1., 1., 2.)];
+    let (curve, range) = line(ends[0], ends[1]);
+    let cut = face_cut(&part, top, &curve, range, TOLERANCE).expect("on the face");
+    let record = split_faces(&mut part, &[cut], TOLERANCE).expect("the cut is a mark");
+    assert!(record.edges.is_empty());
+    assert!(same_ends(&mark_ends(&part, face_at(&part, 2.)), &[ends]));
+    assert_eq!(part.validate(), vec![]);
+    assert_eq!(part.validate_marks(), vec![]);
+}
+
+#[test]
 fn cuts_that_end_just_apart_are_refused() {
     let part = cube();
     let top = face_at(&part, 2.);

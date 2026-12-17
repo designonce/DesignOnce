@@ -3,6 +3,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Where the two parts' faces cross, and where that splits their edges.
 
+mod events;
+
 use core::f64::consts::FRAC_PI_2;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -25,6 +27,7 @@ use golf_core::geometry::meet::Meet;
 use golf_core::geometry::meet::Ranged;
 use golf_core::geometry::meet::intersections;
 use golf_core::geometry::meet::placed;
+use golf_core::intersect::CurveSurfaceMeeting;
 use golf_core::intersect::Meeting;
 use golf_core::part::PartView;
 use golf_core::part::VertexKey;
@@ -51,6 +54,8 @@ use crate::curves::pcurve_over;
 /// The result's points: the operands' vertices, then the ends of the sections, each point once.
 pub(crate) struct Points {
     pub points: Vec<Point3>,
+    /// Original corners and active subdivisions, once all cuts are known.
+    fixed: HashSet<usize>,
     /// How near another point must be to each point to be it: the reach of its own entity's
     /// tolerance.
     reach: Vec<f64>,
@@ -75,6 +80,7 @@ impl Points {
     pub fn new(tolerances: Tolerances) -> Self {
         Self {
             points: Vec::new(),
+            fixed: HashSet::new(),
             reach: Vec::new(),
             spread: Vec::new(),
             own: Vec::new(),
@@ -95,6 +101,11 @@ impl Points {
         n
     }
 
+    pub(super) fn compatible(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (self.root(a), self.root(b));
+        a == b || !self.fixed.contains(&a) || !self.fixed.contains(&b)
+    }
+
     /// Makes points `a` and `b` one, at the lower of their roots.
     pub fn join(&self, a: usize, b: usize) {
         let (ra, rb) = (self.root(a), self.root(b));
@@ -109,9 +120,16 @@ impl Points {
 
     /// Puts root `high` under root `low`.
     fn join_under(&self, high: usize, low: usize) {
-        if high == low {
+        if self.fixed.contains(&high) && !self.fixed.contains(&low) {
+            self.join_under(low, high);
             return;
         }
+        if high == low || !self.compatible(high, low) {
+            return;
+        }
+        self.combine(high, low);
+    }
+    fn combine(&self, high: usize, low: usize) {
         let mut joined = self.joined.borrow_mut();
         // The points joined to `high` are within its spread of it, so that far further from `low`.
         let spread = joined.1.get(&high).copied().unwrap_or(0.);
@@ -231,12 +249,13 @@ impl Points {
     /// Whether points `a` and `b` are within the merging distance, either's tolerance or
     /// `tolerance`, that of a curve through both, of each other.
     pub fn near(&self, a: usize, b: usize, tolerance: f64) -> bool {
-        (self.points[a] - self.points[b]).length()
-            <= self
-                .tolerance(a)
-                .max(self.tolerance(b))
-                .max(self.tolerances.merge())
-                .max(tolerance)
+        self.compatible(a, b)
+            && (self.points[a] - self.points[b]).length()
+                <= self
+                    .tolerance(a)
+                    .max(self.tolerance(b))
+                    .max(self.tolerances.merge())
+                    .max(tolerance)
     }
 }
 
@@ -323,13 +342,16 @@ pub(crate) struct Found {
     /// point, collecting them by point keeps the same one every time.
     pub vertices: BTreeMap<(usize, VertexKey), usize>,
     pub sections: Vec<Section>,
+    /// Incident source faces for each clipped edge. There is only one cut
+    /// on the destination even where both neighbours nominate it.
+    pub contributors: HashMap<(FaceId, OperandEdge), Vec<FaceId>>,
     /// Where each edge is split: each parameter and the point there, increasing.
     pub splits: BTreeMap<OperandEdge, Vec<(f64, usize)>>,
     /// Faces of the two operands on one surface, and whether they face the same way.
     pub coincident: Vec<(FaceId, FaceId, bool)>,
     /// Faces that touch a face of the other operand somewhere, without crossing it there.
     pub touching: HashSet<FaceId>,
-    /// The points of vertices of the two operands within the reach of either, or of their edges,
+    /// The points of vertices of the two operands within the capped reach of either
     /// of each other, made one: those within the merging distance already one point, and those
     /// further apart, as two files' copies of one corner are.
     pub corners: HashSet<usize>,
@@ -502,22 +524,6 @@ pub(super) fn on_surface(
         .comes_within(&surface.isometry.inverse_transform_point(*p), tolerance)
 }
 
-/// The parameters of `a` where it meets `b` within `reach`: where they cross or touch, and both
-/// ends of a stretch along each other.
-fn meetings(a: &golf_core::part::Edge, b: &golf_core::part::Edge, reach: f64) -> Vec<f64> {
-    let range = |e: &golf_core::part::Edge| (e.range().0.0, e.range().1.0);
-    intersections(
-        &a.curve_local(),
-        range(a),
-        &b.curve_local(),
-        range(b),
-        reach,
-    )
-    .into_iter()
-    .flat_map(|m| m.on_a())
-    .collect()
-}
-
 /// Where an edge is carried on onto a face from the face across one of its edges: at the edge's
 /// parameter `at`, and whether its end past there may end it there (see
 /// `Builder::carry_across`).
@@ -527,24 +533,22 @@ struct Carried {
     end_ends: bool,
 }
 
-/// The parameters of `a` where it crosses `b` within `reach`, at a point, not touching it.
-fn crossings_within(a: &golf_core::part::Edge, b: &golf_core::part::Edge, reach: f64) -> Vec<f64> {
-    let range = |e: &golf_core::part::Edge| (e.range().0.0, e.range().1.0);
-    intersections(
-        &a.curve_local(),
-        range(a),
-        &b.curve_local(),
-        range(b),
-        reach,
-    )
-    .into_iter()
-    .filter_map(|m| match m {
-        Meet::Point {
-            a, touching: false, ..
-        } => Some(a),
-        _ => None,
-    })
-    .collect()
+struct ProjectedExit {
+    at: f64,
+    end: f64,
+    rim: OperandEdge,
+    along: f64,
+    neighbour: FaceId,
+}
+
+impl ProjectedExit {
+    /// Whether a meeting cuts the tail away from both the handoff and the endpoint.
+    fn meets_inside(&self, t: f64, end_reach: f64, point: impl Fn(f64) -> Point3) -> bool {
+        let margin = Tolerances::same_parameter((self.end - self.at).abs());
+        self.at.min(self.end) + margin < t
+            && t < self.at.max(self.end) - margin
+            && (point(t) - point(self.end)).length() > end_reach
+    }
 }
 
 /// The parameter of `segment`, `span` long, nearest `p`, by Newton steps from `u`.
@@ -618,18 +622,27 @@ const SHORT_SPACINGS: f64 = 2.;
 const END_REACHES: f64 = 2.;
 
 pub(super) struct Builder<'b> {
+    pub(super) discover: bool,
+    allow_recovery: bool,
+    missing: Vec<events::Missing>,
+    verified: Vec<events::Verified>,
+    events: RefCell<events::Events>,
     operands: [PartView<'b>; 2],
     tolerances: Tolerances,
     found: Found,
     /// Edge sections already made, by the face they cut, the edge and the ends of their range.
+    clipped: HashSet<(OperandEdge, FaceId)>,
     made: HashSet<(FaceId, OperandEdge, i64, i64)>,
     /// Each edge's box, grown by the reach of its tolerance. `edge_box` gives an estimated box
     /// where no proven one is known; where only a proven box may skip an edge, read `proven`.
     edge_boxes: EdgeBoxes,
-    /// Where each edge meets each face of the other operand, inside it, within a tolerance, by the
-    /// tolerance's bits: found once for both faces the edge bounds, where their pairs' tolerances
-    /// are the same.
-    crossings: HashMap<(OperandEdge, FaceId, u64), Vec<Point3>>,
+    /// Native parameters of candidates. They become splits only where a
+    /// section actually needs them. A point contact alone leaves no history.
+    stops: BTreeMap<OperandEdge, Vec<(f64, usize)>>,
+    active: Vec<Option<usize>>,
+    budgets: HashMap<(OperandEdge, usize), f64>,
+    /// Full edge against the destination surface in the common frame.
+    crossings: HashMap<(OperandEdge, FaceId), Vec<CurveSurfaceMeeting>>,
     /// Each face's leaves, cut to its box of parameters, made the first time the face is met;
     /// `None` for a face with no hierarchy.
     face_leaves: HashMap<FaceId, Option<Rc<golf_core::geometry::FaceLeafParts<'b>>>>,
@@ -642,6 +655,7 @@ pub(crate) fn sections(
     mapping: Mapping,
 ) -> Result<Found, OpError> {
     let mut b = Builder::new(operands, tolerances, mapping)?;
+    b.discover = true;
     b.join_near_vertices()?;
     let pairs = face_pairs(operands, tolerances, &b.found.owns);
     let keys = pairs
@@ -653,17 +667,70 @@ pub(crate) fn sections(
     b.found.mapping = mapping;
     #[cfg(debug_assertions)]
     b.check_vertex_mapping();
-    for (fa, fb) in pairs {
-        b.pair(fa, fb)?;
+    b.finish(&pairs, true)
+}
+
+impl Builder<'_> {
+    fn freeze_vertices(&mut self) {
+        self.found.points.fixed = self
+            .found
+            .vertices
+            .values()
+            .map(|&id| self.found.points.root(id))
+            .collect();
     }
-    b.cut_at_touching();
-    b.cut_at_other_ends();
-    b.split_beside();
-    for list in b.found.splits.values_mut() {
-        list.sort_by(|x, y| x.0.total_cmp(&y.0));
-        list.dedup_by(|x, y| x.1 == y.1);
+
+    fn finish(
+        mut self,
+        pairs: &[(FaceId, FaceId)],
+        allow_recovery: bool,
+    ) -> Result<Found, OpError> {
+        self.allow_recovery = allow_recovery;
+        self.freeze_vertices();
+        // Discover every boundary hit before activating any cut. Coincident
+        // faces use their trim intersections instead of surface seeds.
+        for &(a, b) in pairs {
+            if !self
+                .found
+                .mapping
+                .face(0, a.1)
+                .is_some_and(|v| v.iter().any(|s| s.face == b.1))
+            {
+                self.boundary_points(a, b);
+            }
+        }
+        self.index_events();
+        for &(a, b) in pairs {
+            if self.prepare(a, b)? {
+                self.pair(a, b)?;
+            }
+        }
+        if !self.missing.is_empty() {
+            if !allow_recovery {
+                return Err(self.missing[0].error());
+            }
+            return self.recover(pairs);
+        }
+        self.cut_at_touching();
+        self.cut_at_other_ends();
+        self.split_beside();
+        self.propagate()?;
+        for list in self.found.splits.values_mut() {
+            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+            list.dedup_by(|x, y| x.1 == y.1);
+        }
+        self.reconcile();
+        self.partition();
+        self.found.points.fixed = self
+            .found
+            .vertices
+            .values()
+            .copied()
+            .chain(self.found.splits.values().flatten().map(|x| x.1))
+            .map(|id| self.found.points.root(id))
+            .collect();
+        Ok(self.found)
     }
-    Ok(b.found)
 }
 
 /// The pairs of faces, the first operand's and the second's, whose boxes, grown by the reach of
@@ -775,6 +842,7 @@ impl<'b> Builder<'b> {
                 points,
                 vertices,
                 sections: Vec::new(),
+                contributors: HashMap::new(),
                 splits: BTreeMap::new(),
                 coincident: Vec::new(),
                 touching: HashSet::new(),
@@ -786,7 +854,16 @@ impl<'b> Builder<'b> {
                 mark_places: Vec::new(),
             },
             made: HashSet::new(),
+            clipped: HashSet::new(),
+            allow_recovery: false,
+            missing: Vec::new(),
+            verified: Vec::new(),
+            discover: false,
+            events: RefCell::default(),
             edge_boxes,
+            stops: BTreeMap::new(),
+            active: Vec::new(),
+            budgets: HashMap::new(),
             crossings: HashMap::new(),
             face_leaves: HashMap::new(),
         })
@@ -843,8 +920,14 @@ impl<'b> Builder<'b> {
         for (v, _) in self.operands[1].vertices() {
             if let Some(super::mapping::VertexMatch::Vertex(w)) = self.found.mapping.vertex(1, v) {
                 debug_assert_eq!(
-                    self.found.vertices.get(&(1, v)),
-                    self.found.vertices.get(&(0, w)),
+                    self.found
+                        .vertices
+                        .get(&(1, v))
+                        .map(|&id| self.found.points.root(id)),
+                    self.found
+                        .vertices
+                        .get(&(0, w))
+                        .map(|&id| self.found.points.root(id)),
                     "the mapping puts a tool vertex at a target vertex it is not merged with"
                 );
             }
@@ -960,6 +1043,15 @@ impl<'b> Builder<'b> {
         faces: [FaceId; 2],
         p: &Point3,
     ) -> Option<usize> {
+        self.nearest_stop(edges, faces, p).map(|(_, _, id)| id)
+    }
+
+    fn nearest_stop(
+        &self,
+        edges: &[OperandEdge],
+        faces: [FaceId; 2],
+        p: &Point3,
+    ) -> Option<(OperandEdge, f64, usize)> {
         edges
             .iter()
             .filter_map(|&e| {
@@ -997,10 +1089,10 @@ impl<'b> Builder<'b> {
                 ends.chain(splits)
                     .map(move |(s, id)| (id, (s - t).abs(), s))
                     .filter(move |&(id, d, s)| d <= reach || (!vertex(id) && crossing(s)))
-                    .map(|(id, d, _)| (id, d))
+                    .map(move |(id, d, s)| ((e, s, id), d))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| id)
+            .map(|(stop, _)| stop)
     }
 
     /// Each section cut where a section along a line where faces only touch meets it inside it, on
@@ -1077,37 +1169,25 @@ impl<'b> Builder<'b> {
     }
 
     /// Makes the point of each vertex of the second operand one with the nearest vertex of the
-    /// first within the looser of their reaches, or of their edges', as two files' copies of one
+    /// first within their capped vertex reach, as two files' copies of one
     /// corner are; the first operand's point stays.
     fn join_near_vertices(&mut self) -> Result<(), OpError> {
-        let reach = |o: usize, v: VertexKey| {
-            Ok::<_, OpError>(
-                self.operands[o]
-                    .vertex_edges(v)?
-                    .iter()
-                    .map(|&e| self.tolerances.reach(self.found.owns.edge(o, e)))
-                    .fold(
-                        self.tolerances.reach(self.found.owns.vertex(o, v)),
-                        f64::max,
-                    ),
-            )
-        };
         let points = &self.found.points.points;
         let of = |o: usize| {
             self.found
                 .vertices
                 .iter()
                 .filter(|((p, _), _)| *p == o)
-                .map(|(&(_, v), &id)| Ok::<_, OpError>((id, points[id], reach(o, v)?)))
-                .collect::<Result<Vec<_>, _>>()
+                .map(|(&(_, v), &id)| (id, points[id], self.found.owns.vertex(o, v)))
+                .collect::<Vec<_>>()
         };
-        let (first, second) = (of(0)?, of(1)?);
+        let (first, second) = (of(0), of(1));
         // The first operand's vertices in cells as wide as the largest reach, so that the nearest
         // within any reach is in the cells next to a point's own.
         let width = first
             .iter()
             .chain(&second)
-            .map(|v| v.2)
+            .map(|v| self.tolerances.reach(v.2))
             .fold(self.tolerances.merge(), f64::max);
         let cell = |p: Point3| [p.x, p.y, p.z].map(|x| (x / width).floor() as i64);
         let mut cells = HashMap::<[i64; 3], Vec<usize>>::new();
@@ -1122,10 +1202,9 @@ impl<'b> Builder<'b> {
                 })
                 .flat_map(|c| cells.get(&c).into_iter().flatten())
                 .map(|&k| (first[k], (first[k].1 - p).length()))
+                .filter(|((_, _, other), d)| *d <= self.tolerances.reach(own.looser(*other)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some(((other, _, theirs), d)) = nearest
-                && d <= own.max(theirs)
-            {
+            if let Some(((other, _, _), _)) = nearest {
                 self.found.points.join_into(id, other);
                 self.found.corners.extend([id, other]);
             }
@@ -1140,12 +1219,14 @@ impl<'b> Builder<'b> {
     fn split_beside(&mut self) {
         // Each split point, with the loosest reach of the edges split there.
         let points = self.found.splits.iter().fold(
-            BTreeMap::<usize, f64>::new(),
+            BTreeMap::<usize, Own>::new(),
             |mut points, (&e, splits)| {
-                let reach = self.tolerances.reach(self.found.owns.edge(e.0, e.1));
+                let own = self.found.owns.edge(e.0, e.1);
                 for &(_, id) in splits {
-                    let at = points.entry(id).or_default();
-                    *at = at.max(reach);
+                    points
+                        .entry(id)
+                        .and_modify(|v| *v = v.looser(own))
+                        .or_insert(own);
                 }
                 points
             },
@@ -1154,7 +1235,10 @@ impl<'b> Builder<'b> {
             .into_iter()
             .map(|(id, theirs)| (id, self.found.points.points[id], theirs))
             .collect::<Vec<_>>();
-        let loosest = points.iter().map(|p| p.2).fold(0., f64::max);
+        let loosest = points
+            .iter()
+            .map(|p| self.tolerances.reach(p.2))
+            .fold(0., f64::max);
         let mut adds = Vec::new();
         for o in 0..2 {
             for (k, rec) in self.operands[o].edges() {
@@ -1189,7 +1273,10 @@ impl<'b> Builder<'b> {
                     // A point within the edge's own reach of it is split there short of its ends
                     // and stops by more than that reach; one further off, but within the looser
                     // reach of the edges split at it, only where it is that far from them too.
-                    let wide = own.max(theirs);
+                    let wide = self
+                        .tolerances
+                        .reach(self.found.owns.edge(o, k).looser(theirs));
+                    let own = own.min(wide);
                     let Some((t, near)) = self
                         .within_edge(e, &p, own)
                         .map(|t| (t, own))
@@ -1256,10 +1343,52 @@ impl<'b> Builder<'b> {
                         continue;
                     };
                     let u = in_range(u.0, a.range, curve.period());
-                    if u - a.range.0 > near
-                        && a.range.1 - u > near
-                        && (curve.point(Umm(u)) - p).length() <= reach
+                    let interior = u - a.range.0 > near && a.range.1 - u > near;
+                    let mut cut = interior;
+                    // A tighter connector joins the loose edge at a shared
+                    // corner. Preserve its far end when the loose curve meets
+                    // the corner to the connector's precision. Reconcile a
+                    // displaced corner even for a square connector projecting
+                    // exactly onto the endpoint.
+                    if let (SectionCurve::Edge(e), SectionCurve::Edge(c)) = (&a.curve, &b.curve)
+                        && e.0 == c.0
+                        && e != c
+                        && let Some(&corner) = a.ends.iter().find(|v| b.ends.contains(v))
                     {
+                        let gap = (p - self.found.points.points[corner]).length();
+                        let tight = self.tolerances.reach(self.found.owns.edge(c.0, c.1));
+                        let loose = self.tolerances.reach(self.found.owns.edge(e.0, e.1));
+                        if gap <= loose && gap > tight {
+                            let end = if a.ends[0] == corner {
+                                a.range.0
+                            } else {
+                                a.range.1
+                            };
+                            let miss =
+                                (curve.point(Umm(end)) - self.found.points.points[corner]).length();
+                            cut = miss > tight && interior;
+                            // At an existing endpoint split_at has nothing to split.
+                            // Join only a compatible stop, never two fixed vertices.
+                            // The full edge can have a larger parameter margin
+                            // than this clipped section. Ask the splitter which
+                            // point it would reuse, respecting the edge cap too.
+                            if miss > tight
+                                && ((u - end).abs() <= near
+                                    || self.found.point_at(self.operands, *e, u).is_some_and(
+                                        |hit| {
+                                            self.found.points.root(hit)
+                                                == self.found.points.root(corner)
+                                        },
+                                    ))
+                                && (curve.point(Umm(u)) - p).length() <= reach.min(loose)
+                                && self.found.points.compatible(corner, id)
+                            {
+                                self.found.points.join(id, corner);
+                                cut = false;
+                            }
+                        }
+                    }
+                    if cut && (curve.point(Umm(u)) - p).length() <= reach {
                         stops.entry(s).or_default().push((u, id));
                     }
                 }
@@ -1300,6 +1429,11 @@ impl<'b> Builder<'b> {
 
     /// Splits `e` at `t`, at point `id`, unless it is split there or ends there already.
     fn split_at(&mut self, e: OperandEdge, t: f64, id: usize) {
+        self.split_with_limit(e, t, id, f64::INFINITY);
+    }
+
+    fn split_with_limit(&mut self, e: OperandEdge, t: f64, id: usize, limit: f64) {
+        let t = self.activate(e, t, id);
         if self.found.point_at(self.operands, e, t).is_some() {
             return;
         }
@@ -1313,13 +1447,15 @@ impl<'b> Builder<'b> {
             return;
         }
         // A point within the edge's reach of an end is that end.
-        let reach = self.tolerances.reach(self.found.owns.edge(e.0, e.1));
+        let reach = self
+            .tolerances
+            .reach(self.found.owns.edge(e.0, e.1))
+            .min(limit);
         let p = self.found.points.points[id];
-        if let Some(end) = ends
-            .into_iter()
-            .flatten()
-            .find(|&end| (self.found.points.points[end] - p).length() <= reach)
-        {
+        if let Some(end) = ends.into_iter().flatten().find(|&end| {
+            self.found.points.compatible(id, end)
+                && (self.found.points.points[end] - p).length() <= reach
+        }) {
             self.found.points.join(id, end);
             return;
         }
@@ -1377,6 +1513,47 @@ impl<'b> Builder<'b> {
         })
     }
 
+    // A shallow crossing also stays inside the tolerance band for a stretch.
+    // Suppress tracing only for the same supported runs used in clipping.
+    fn resolved_stretch(
+        &self,
+        edge: OperandEdge,
+        onto: FaceId,
+        hit: &CurveSurfaceMeeting,
+    ) -> Option<(f64, f64)> {
+        let CurveSurfaceMeeting::Stretch {
+            t: (a, b), points, ..
+        } = *hit
+        else {
+            return None;
+        };
+        let reach = self.edge_face_reach(edge, onto);
+        if (points[1] - points[0]).length() <= 2. * reach {
+            return None;
+        }
+        let g = geometry(self.operands[onto.0], onto.1)?;
+        let c = self.operands[edge.0]
+            .edge_record(edge.1)
+            .ok()?
+            .curve_local();
+        ALONG_SHARES
+            .iter()
+            .all(|&f| {
+                let t = Umm(a + f * (b - a));
+                let p = c.point(t);
+                g.surface.project(&p, None).is_ok_and(|uv| {
+                    (g.surface.point(uv) - p).length() <= self.tolerances.base()
+                        && c.tangent(t)
+                            .normalize_or_zero()
+                            .dot(g.surface.normal(uv).normalize_or_zero())
+                            .abs()
+                            <= f64::EPSILON.sqrt()
+                        && g.contains(&p, reach)
+                })
+            })
+            .then_some((a, b))
+    }
+
     /// The edges of each of the two faces that the mapping puts on the other face's surface or
     /// along its edges, with that other face and the stretch of the edge's parameters on it.
     fn known_edges(&self, fa: FaceId, fb: FaceId) -> Vec<(OperandEdge, FaceId, (f64, f64))> {
@@ -1394,6 +1571,11 @@ impl<'b> Builder<'b> {
                 if found.on_faces.contains(&other.1) {
                     known.push((e, other, whole));
                     continue;
+                }
+                for m in self.crossings.get(&(e, other)).into_iter().flatten() {
+                    if let Some(t) = self.resolved_stretch(e, other, m) {
+                        known.push((e, other, t));
+                    }
                 }
                 for along in &found.along {
                     if !bounding.contains(&OperandEdge(other.0, along.edge())) {
@@ -1413,23 +1595,22 @@ impl<'b> Builder<'b> {
     /// Where the edges of each of the two faces meet the other face, inside it, but for edges on
     /// the other face's surface or along its edges.
     pub(super) fn boundary_points(&mut self, fa: FaceId, fb: FaceId) -> Vec<Point3> {
-        let tolerance = self.tolerances.reach(self.pair_tolerance(fa, fb));
         let mut found = Vec::new();
         for (face, other) in [(fa, fb), (fb, fa)] {
             for e in self.edges_of(face) {
                 if self.found.mapping.edge_on(self.operands, e.0, e.1, other.1) {
                     continue;
                 }
-                let key = (e, other, tolerance.to_bits());
-                let met = match self.crossings.get(&key) {
-                    Some(met) => met.clone(),
-                    None => {
-                        let met = self.edge_meets(e, other, tolerance);
-                        self.crossings.insert(key, met.clone());
-                        met
-                    }
-                };
-                found.extend(met);
+                let key = (e, other);
+                if !self.crossings.contains_key(&key) {
+                    let met = self.edge_meets(e, other, self.edge_face_reach(e, other));
+                    self.crossings.insert(key, met);
+                }
+                found.extend(
+                    self.crossings[&key]
+                        .iter()
+                        .filter_map(|m| m.as_point().map(|p| p.point)),
+                );
             }
         }
         found
@@ -1456,23 +1637,46 @@ impl<'b> Builder<'b> {
             if edges.iter().any(|&e| self.on_edge(e, &middle).is_some()) {
                 continue;
             }
-            if let Some(at) = segment.ends().into_iter().find(|end| {
-                !boundary.iter().any(|b| (b - end).length() <= reach)
-                    && self.on_edges_near(&edges, [fa, fb], end).is_none()
-                    && !known.iter().any(|&e| self.on_edge(e, end).is_some())
-                    && self.on_both([fa, fb], end)
-            }) {
-                return Err(OpError::UntracedSection {
-                    faces: [fa.1, fb.1],
+            let missing = segment
+                .ends()
+                .into_iter()
+                .filter(|end| {
+                    !boundary.iter().any(|b| (b - end).length() <= reach)
+                        && self.on_edges_near(&edges, [fa, fb], end).is_none()
+                        && !known.iter().any(|&e| self.on_edge(e, end).is_some())
+                        && self.on_both([fa, fb], end)
+                })
+                .collect::<Vec<_>>();
+            for at in missing {
+                let hit = events::Missing {
+                    faces: [fa, fb],
                     at,
-                });
+                };
+                if !self.allow_recovery {
+                    return Err(hit.error());
+                }
+                self.missing.push(hit);
             }
         }
         Ok(())
     }
 
+    fn edge_face_reach(&self, e: OperandEdge, face: FaceId) -> f64 {
+        self.tolerances.reach(
+            self.found
+                .owns
+                .edge(e.0, e.1)
+                .looser(self.found.owns.face(face.0, face.1)),
+        )
+    }
+
     /// Where edge `e` meets face `other` within `tolerance` of its surface, inside it.
-    fn edge_meets(&mut self, e: OperandEdge, other: FaceId, tolerance: f64) -> Vec<Point3> {
+    fn edge_meets(
+        &mut self,
+        e: OperandEdge,
+        other: FaceId,
+        tolerance: f64,
+    ) -> Vec<CurveSurfaceMeeting> {
         let (Ok(rec), Some(g)) = (
             self.operands[e.0].edge_record(e.1),
             geometry(self.operands[other.0], other.1),
@@ -1486,19 +1690,16 @@ impl<'b> Builder<'b> {
             return Vec::new();
         }
         let (from, to) = rec.range();
-        let Some(parts) = self.leaf_parts(other, &g) else {
-            return Vec::new();
-        };
-        golf_core::intersect::section_seeds_near(
-            rec.curve_local(),
-            (from.0, to.0),
-            g.surface,
-            &parts,
-            tolerance,
-        )
+        let curve = rec.curve_local();
+        let range = (from.0, to.0);
+        match self.leaf_parts(other, &g) {
+            None => golf_core::intersect::section_events(curve, range, g.surface, tolerance),
+            Some(parts) => golf_core::intersect::section_events_near(
+                curve, range, g.surface, &parts, tolerance,
+            ),
+        }
         .into_iter()
-        .map(|m| m.point)
-        .filter(|p| g.contains(p, tolerance))
+        .filter(|m| m.as_point().is_none_or(|m| g.contains(&m.point, tolerance)))
         .collect()
     }
 
@@ -1515,18 +1716,10 @@ impl<'b> Builder<'b> {
             .clone()
     }
 
-    fn pair(&mut self, fa: FaceId, fb: FaceId) -> Result<(), OpError> {
-        let (Some(ga), Some(gb)) = (
-            geometry(self.operands[0], fa.1),
-            geometry(self.operands[1], fb.1),
-        ) else {
-            return Ok(());
-        };
-        let parts = [self.leaf_parts(fa, &ga), self.leaf_parts(fb, &gb)];
-        let [ga, gb] = [(ga, &parts[0]), (gb, &parts[1])].map(|(g, parts)| FaceGeometry {
-            parts: parts.as_deref(),
-            ..g
-        });
+    /// Clip this pair's original boundaries before tracing it. All pairs'
+    /// geometric events are known, but cuts are activated in face order so
+    /// a later pair cannot seed a dormant seam on an earlier face.
+    fn prepare(&mut self, fa: FaceId, fb: FaceId) -> Result<bool, OpError> {
         let pair_tolerance = self.pair_tolerance(fa, fb);
         let shared = self
             .found
@@ -1539,7 +1732,7 @@ impl<'b> Builder<'b> {
             let reach = self.tolerances.reach(pair_tolerance);
             self.edges_onto(fb, fa, reach)?;
             self.edges_onto(fa, fb, reach)?;
-            return Ok(());
+            return Ok(false);
         }
         // An edge of either face that lies on the other face's surface is where the faces meet
         // already: it is a section of the other face where it is inside it, and no piece is
@@ -1559,21 +1752,27 @@ impl<'b> Builder<'b> {
                             && self.edges_of(fa).contains(&OperandEdge(fa.0, a.edge()))
                     })
                 });
-            // An edge the mapping puts on the other face is on it within the pair's reach, as the
-            // mapping found it.
-            let on_face = self
-                .found
-                .mapping
-                .edge(e.0, e.1)
-                .is_some_and(|m| m.on_faces.contains(&onto.1));
-            let least = match on_face {
-                true => self.tolerances.reach(pair_tolerance),
-                false => 0.,
-            };
             if !along_first {
-                self.parts_on_within(e, onto, from, None, least)?;
+                self.parts_on_within(e, onto, from, None)?;
             }
         }
+        Ok(true)
+    }
+
+    fn pair(&mut self, fa: FaceId, fb: FaceId) -> Result<(), OpError> {
+        let (Some(ga), Some(gb)) = (
+            geometry(self.operands[0], fa.1),
+            geometry(self.operands[1], fb.1),
+        ) else {
+            return Ok(());
+        };
+        let parts = [self.leaf_parts(fa, &ga), self.leaf_parts(fb, &gb)];
+        let [ga, gb] = [(ga, &parts[0]), (gb, &parts[1])].map(|(g, parts)| FaceGeometry {
+            parts: parts.as_deref(),
+            ..g
+        });
+        let pair_tolerance = self.pair_tolerance(fa, fb);
+        let known = self.known_edges(fa, fb);
         // Curves in closed form are cut where the faces' edges meet the other face and at the
         // ends of the known edges, so their pieces never run partly along an edge.
         let reach = self.tolerances.reach(pair_tolerance);
@@ -1682,7 +1881,11 @@ impl<'b> Builder<'b> {
         }
         if !cut {
             let known = known.iter().map(|&(e, _, _)| e).collect::<Vec<_>>();
+            let pending = self.missing.len();
             self.check_boundary_points(fa, fb, &segments, &known)?;
+            if self.missing.len() != pending {
+                return Ok(());
+            }
         }
         let edges = [self.domain_edges(fa), self.domain_edges(fb)].concat();
         // Faces that only touch at a point meet in a piece no longer than the reach of a point of
@@ -1881,14 +2084,14 @@ impl<'b> Builder<'b> {
                 for (face, other) in [(fa, fb), (fb, fa)] {
                     if !self.edges_of(face).contains(&e) {
                         for &within in &ranges {
-                            self.parts_on_within(e, face, other, within, 0.)?;
+                            self.parts_on_within(e, face, other, within)?;
                         }
                     }
                 }
             }
             let curve = Arc::new(SpaceCurve::free(segment.curve.clone(), segment.isometry));
             for stretch in own {
-                self.new_sections(&segment, &curve, [fa, fb], (&edges, &cuts), stretch);
+                self.new_sections(&segment, &curve, [fa, fb], (&edges, &cuts, !cut), stretch);
             }
         }
         // Faces that meet only along edges of theirs that lie on the other face touch there.
@@ -1905,20 +2108,35 @@ impl<'b> Builder<'b> {
         segment: &golf_core::intersect::Segment,
         curve: &Arc<SpaceCurve>,
         [fa, fb]: [FaceId; 2],
-        (edges, cuts): (&[OperandEdge], &[f64]),
+        (edges, cuts, traced): (&[OperandEdge], &[f64], bool),
         Stretch {
             range: (u0, u1),
             ends: [p, q],
         }: Stretch,
     ) {
-        let start = self
-            .on_edges_near(edges, [fa, fb], &p)
-            .unwrap_or_else(|| self.found.points.id(p));
-        let end = match segment.closed {
-            true => start,
-            false => self
-                .on_edges_near(edges, [fa, fb], &q)
-                .unwrap_or_else(|| self.found.points.id(q)),
+        let mut endpoint = |x| {
+            self.verified_end(
+                [fa, fb],
+                if traced && !segment.closed {
+                    edges
+                } else {
+                    &[]
+                },
+                x,
+            )
+            .unwrap_or_else(|| {
+                (
+                    x,
+                    self.on_edges_near(edges, [fa, fb], &x)
+                        .unwrap_or_else(|| self.found.points.id(x)),
+                )
+            })
+        };
+        let (first, start) = endpoint(p);
+        let (last, end) = if segment.closed {
+            (first, start)
+        } else {
+            endpoint(q)
         };
         // The ends may be put at a point of an edge up to its reach away.
         for (x, id) in [(p, start), (q, end)] {
@@ -1937,8 +2155,8 @@ impl<'b> Builder<'b> {
             // An end is on the faces' boundary within their reach, which may be wider than an
             // edge's own.
             let reach = self.tolerances.reach(self.pair_tolerance(fa, fb));
-            self.split_within(edges, &p, start, reach);
-            self.split_within(edges, &q, end, reach);
+            self.split_within(edges, &first, start, reach);
+            self.split_within(edges, &last, end, reach);
         }
         let [pa, pb] = &segment.pcurves;
         let mut stops = vec![(u0, start)];
@@ -2351,13 +2569,13 @@ impl<'b> Builder<'b> {
                 on_surface(surface, &p, self.tolerances.merge().max(reach))
             });
             if on_surface {
-                self.parts_on_within(edge, onto, from, None, reach)?;
+                self.parts_on_within(edge, onto, from, None)?;
             }
         }
         Ok(())
     }
 
-    /// The parts of `edge` that lie on the surface of `onto`, within the edge's reach or `least`,
+    /// The parts of `edge` on `onto` within the reach of the edge and destination,
     /// and inside it, as sections of it, for the edge's parameters in `within` where given; `from`
     /// is the face the edge bounds. Where the edge leaves `onto` over one of its edges, the parts
     /// of it past there on the face across that edge are sections of that face too.
@@ -2367,9 +2585,8 @@ impl<'b> Builder<'b> {
         onto: FaceId,
         from: FaceId,
         within: Option<(f64, f64)>,
-        least: f64,
     ) -> Result<(), OpError> {
-        self.parts_on(edge, onto, from, within, least, None)
+        self.parts_on(edge, onto, from, within, None)
     }
 
     /// [`Self::parts_on_within`]; where `carried` on from a face across one of `onto`'s edges,
@@ -2381,7 +2598,6 @@ impl<'b> Builder<'b> {
         onto: FaceId,
         from: FaceId,
         within: Option<(f64, f64)>,
-        least: f64,
         carried: Option<Carried>,
     ) -> Result<(), OpError> {
         let Some(g) = geometry(self.operands[onto.0], onto.1) else {
@@ -2403,6 +2619,16 @@ impl<'b> Builder<'b> {
         {
             return Ok(());
         }
+        let sources = self.found.contributors.entry((onto, edge)).or_default();
+        if !sources.contains(&from) {
+            sources.push(from);
+        }
+        if self.clipped.contains(&(edge, onto)) {
+            return Ok(());
+        }
+        if within.is_none() {
+            self.clipped.insert((edge, onto));
+        }
         let (mut t0, mut t1) = (rec.range().0.0, rec.range().1.0);
         if let Some((a, b)) = within {
             (t0, t1) = (t0.max(a), t1.min(b));
@@ -2413,15 +2639,21 @@ impl<'b> Builder<'b> {
         // On the face's boundary counts as on it: a part along one of its edges is one. A part off
         // the face's surface is not on it, though a segment taken for the edge, as a short one by
         // the edge's end, can bring an edge only part of which lies on it.
-        let reach = self
-            .tolerances
-            .reach(self.found.owns.edge(edge.0, edge.1))
-            .max(least);
+        let reach = self.edge_face_reach(edge, onto);
         // Where the edge may enter or leave the face: where it meets the face's boundary edges,
         // and where it crosses one within both their reaches, as an edge within its reach of the
         // surface passes the face's edges no nearer than that, but for a crossing within that of
         // a meeting or an end, which is that one.
         let mut breaks = vec![t0, t1];
+        // A measured on-surface run can be shorter than two samples of
+        // the full edge. Preserve it as an interval in the common clip.
+        for hit in self.crossings.get(&(edge, onto)).into_iter().flatten() {
+            if let Some((a, b)) = self.resolved_stretch(edge, onto, hit)
+                && b - a <= (t1 - t0) * ON_SURFACE_RUN as f64 / ALONG_SAMPLES as f64
+            {
+                breaks.extend([a, b]);
+            }
+        }
         let mut crossed = Vec::new();
         let onto_part = self.operands[onto.0];
         let merge = self.tolerances.merge();
@@ -2433,36 +2665,17 @@ impl<'b> Builder<'b> {
         };
         if let Ok(face) = onto_part.face_record(onto.1) {
             for c in face.loops().iter().flatten() {
-                let Ok(other) = onto_part.edge_record(c.edge_key()) else {
-                    continue;
-                };
-                if !nearby(OperandEdge(onto.0, c.edge_key())) {
-                    continue;
-                }
-                breaks.extend(meetings(rec, other, merge));
-                let both = reach
-                    + self
-                        .tolerances
-                        .reach(self.found.owns.edge(onto.0, c.edge_key()));
                 let e = OperandEdge(onto.0, c.edge_key());
-                crossed.extend(
-                    crossings_within(rec, other, both)
-                        .into_iter()
-                        .map(|t| (t, e, both)),
-                );
+                if nearby(e) {
+                    self.breaks(edge, e, &mut breaks, &mut crossed);
+                }
             }
         }
-        let met_at = breaks
-            .iter()
-            .map(|&t| rec.curve_local().point(Umm(t)))
-            .collect::<Vec<_>>();
-        crossed.retain(|&(t, _, both)| {
-            let p = rec.curve_local().point(Umm(t));
-            met_at.iter().all(|m| (m - p).length() > both)
-        });
-        let crossings = crossed
+        Self::retain_crossings(&mut crossed, &breaks, |t| rec.curve_local().point(Umm(t)));
+        let mut crossings = crossed
             .into_iter()
             .filter(|&(t, ..)| (t0..=t1).contains(&t))
+            .map(|(t, e, u, _)| (t, e, u))
             .collect::<Vec<_>>();
         breaks.extend(crossings.iter().map(|c| c.0));
         breaks.retain(|t| (t0..=t1).contains(t));
@@ -2545,6 +2758,33 @@ impl<'b> Builder<'b> {
         }
         breaks.sort_by(f64::total_cmp);
         breaks.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON * (t1 - t0).abs());
+        let real_crossings = crossings.len();
+        let mut tails = Vec::new();
+        if carried.is_none()
+            && breaks.len() >= 2
+            && reach > merge
+            && self
+                .found
+                .mapping
+                .edge(edge.0, edge.1)
+                .is_some_and(|m| m.on_faces.contains(&onto.1))
+        {
+            let last = breaks.len() - 1;
+            for (end, next) in [(breaks[0], breaks[1]), (breaks[last], breaks[last - 1])] {
+                let p = rec.curve_local().point(Umm(end));
+                if !on(end) || g.contains(&p, self.tolerances.base()) || !inside(end, next) {
+                    continue;
+                }
+                if let Some(exit) = self.projected_exit(edge, onto, &g, end, next)? {
+                    tails.push(exit);
+                }
+            }
+            for exit in &tails {
+                breaks.push(exit.at);
+                crossings.push((exit.at, exit.rim, exit.along));
+            }
+            breaks.sort_by(f64::total_cmp);
+        }
         let along_boundary = |a: f64, b: f64| {
             ALONG_SHARES.iter().all(|f| {
                 let t = a + (b - a) * f;
@@ -2571,11 +2811,12 @@ impl<'b> Builder<'b> {
                     .map(move |at| (a, b, at))
             })
             .collect::<Vec<_>>();
+        let connected = |t| self.connected_corner(edge, t, onto, &boundary);
         for (k, w) in breaks.windows(2).enumerate() {
             if !within_face[k] {
                 continue;
             }
-            let along = along_boundary(w[0], w[1]);
+            let along = along_boundary(w[0], w[1]) && !connected(w[0]) && !connected(w[1]);
             match parts.last_mut() {
                 Some(last) if last.1 == w[0] && last.2 == along => last.1 = w[1],
                 _ => parts.push((w[0], w[1], along)),
@@ -2586,7 +2827,7 @@ impl<'b> Builder<'b> {
             .into_iter()
             .map(|(s0, s1, _)| {
                 let beside_all = ALONG_SHARES.iter().all(|f| beside(s0 + (s1 - s0) * f));
-                (s0, s1, beside_all)
+                (s0, s1, beside_all && !connected(s0) && !connected(s1))
             })
             .collect::<Vec<_>>();
         // Carried on from another face, the edge runs on over this one only from where it came
@@ -2647,8 +2888,18 @@ impl<'b> Builder<'b> {
             self.edge_part(edge, (s0, s1), (onto, from), beside_all, &crossings)?;
         }
         if carried.is_none() {
-            self.carry_across(edge, onto, from, (&past, &boundary), least)?;
-            self.turn_at_crossings(edge, onto, &ends, &crossings, least)?;
+            for exit in tails {
+                let range = (exit.at.min(exit.end), exit.at.max(exit.end));
+                self.edge_part(
+                    edge,
+                    range,
+                    (exit.neighbour, from),
+                    false,
+                    &[(exit.at, exit.rim, exit.along)],
+                )?;
+            }
+            self.carry_across(edge, onto, from, (&past, &boundary))?;
+            self.turn_at_crossings(edge, onto, &ends, &crossings[..real_crossings])?;
         }
         Ok(())
     }
@@ -2666,7 +2917,6 @@ impl<'b> Builder<'b> {
         onto: FaceId,
         ends: &[f64],
         crossings: &[(f64, OperandEdge, f64)],
-        least: f64,
     ) -> Result<(), OpError> {
         if !self
             .found
@@ -2678,12 +2928,10 @@ impl<'b> Builder<'b> {
         }
         let base = self.tolerances.base();
         let p = {
-            let rec = self.operands[edge.0].edge_record(edge.1)?;
-            let curve = rec.curve_local();
             crossings
                 .iter()
                 .filter(|&&(t, ..)| ends.iter().any(|&s| (s - t).abs() <= base))
-                .map(|&(t, e, both)| (curve.point(Umm(t)), e, both))
+                .map(|&(_, e, u)| (e, u))
                 .collect::<Vec<_>>()
         };
         let faces = self.operands[edge.0]
@@ -2691,10 +2939,7 @@ impl<'b> Builder<'b> {
             .iter()
             .map(|&f| FaceId(edge.0, f))
             .collect::<Vec<_>>();
-        for (p, e, both) in p {
-            let Some(u) = self.within_edge(e, &p, both) else {
-                continue;
-            };
+        for (e, u) in p {
             let (a, b) = {
                 let rec = self.operands[e.0].edge_record(e.1)?;
                 (rec.range().0.0, rec.range().1.0)
@@ -2708,7 +2953,7 @@ impl<'b> Builder<'b> {
                         at: u,
                         end_ends: true,
                     };
-                    self.parts_on(e, face, onto, Some(within), least, Some(carried))?;
+                    self.parts_on(e, face, onto, Some(within), Some(carried))?;
                 }
             }
         }
@@ -2730,7 +2975,6 @@ impl<'b> Builder<'b> {
         onto: FaceId,
         from: FaceId,
         (past, boundary): (&[(f64, f64, f64)], &[OperandEdge]),
-        least: f64,
     ) -> Result<(), OpError> {
         let Ok(rec) = self.operands[edge.0].edge_record(edge.1) else {
             return Ok(());
@@ -2742,10 +2986,7 @@ impl<'b> Builder<'b> {
             return Ok(());
         }
         let on_faces = found.on_faces.clone();
-        let reach = self
-            .tolerances
-            .reach(self.found.owns.edge(edge.0, edge.1))
-            .max(least);
+        let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
         let point = |t: f64| rec.curve_local().point(Umm(t));
         let mut onward: Vec<(golf_core::part::FaceKey, (f64, f64), Carried)> = Vec::new();
         for &(a, b, t) in past {
@@ -2770,14 +3011,7 @@ impl<'b> Builder<'b> {
             }
         }
         for (f, within, carried) in onward {
-            self.parts_on(
-                edge,
-                FaceId(onto.0, f),
-                from,
-                Some(within),
-                least,
-                Some(carried),
-            )?;
+            self.parts_on(edge, FaceId(onto.0, f), from, Some(within), Some(carried))?;
         }
         Ok(())
     }
@@ -2816,6 +3050,206 @@ impl<'b> Builder<'b> {
             })
     }
 
+    // An isolated transverse crossing counts even outside the strict merge distance.
+    // Near an end or an existing stop, keep the more precise event.
+    fn retain_crossings(
+        crossed: &mut Vec<(f64, OperandEdge, f64, f64)>,
+        breaks: &[f64],
+        point: impl Fn(f64) -> Point3,
+    ) {
+        let met_at = breaks.iter().map(|&t| point(t)).collect::<Vec<_>>();
+        crossed.retain(|&(t, _, _, both)| {
+            let p = point(t);
+            met_at.iter().all(|m| (m - p).length() > both)
+        });
+    }
+
+    // The edge can clear the rim in 3D while its projection leaves the trim. Only
+    // carry the remaining arc when its end connects on the neighbouring face.
+    fn projected_exit(
+        &self,
+        edge: OperandEdge,
+        onto: FaceId,
+        g: &FaceGeometry<'_>,
+        end: f64,
+        next: f64,
+    ) -> Result<Option<ProjectedExit>, OpError> {
+        let curve = self.operands[edge.0].edge_record(edge.1)?.curve_local();
+        let point = |t| curve.point(Umm(t));
+        let base = self.tolerances.base();
+        let reach = self.edge_face_reach(edge, onto);
+        let mut outside = end;
+        let mut inside = (end + next) / 2.;
+        for _ in 0..BESIDE_BISECTIONS {
+            let mid = (inside + outside) / 2.;
+            if g.contains(&point(mid), base) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        let at = (inside + outside) / 2.;
+        let x = point(at);
+        if (x - point(end)).length() <= reach || (x - point(next)).length() <= reach {
+            return Ok(None);
+        }
+        let part = self.operands[onto.0];
+        let nearest = self
+            .domain_edges(onto)
+            .into_iter()
+            .filter_map(|rim| {
+                let along = self.within_edge(rim, &x, reach)?;
+                let gap = (part
+                    .edge_record(rim.1)
+                    .ok()?
+                    .curve_local()
+                    .point(Umm(along))
+                    - x)
+                    .length();
+                Some((rim, along, gap))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((rim, along, gap)) = nearest else {
+            return Ok(None);
+        };
+        let both = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1))
+            + self.tolerances.reach(self.found.owns.edge(rim.0, rim.1));
+        if gap <= both {
+            return Ok(None);
+        }
+        for &f in part.edge_faces(rim.1)? {
+            let neighbour = FaceId(onto.0, f);
+            if f == onto.1
+                || self
+                    .found
+                    .mapping
+                    .edge(edge.0, edge.1)
+                    .is_some_and(|m| m.on_faces.contains(&f))
+                || !self.end_on(edge, end, neighbour)?
+            {
+                continue;
+            }
+            let Some(h) = geometry(part, f) else {
+                continue;
+            };
+            // The carried section starts off the rim by the measured gap. Bound
+            // its departure from the next surface by that gap and its own reach.
+            let adjacent = self.edge_face_reach(edge, neighbour);
+            // A continuation must change surfaces. A curve already on the
+            // neighbour is clipped by that face in its own right.
+            if on_surface(h.surface, &point((at + next) / 2.), adjacent) {
+                continue;
+            }
+            let allowance = gap + adjacent;
+            let exit = ProjectedExit {
+                at,
+                end,
+                rim,
+                along,
+                neighbour,
+            };
+            // Decline a second rim crossing. The continuation has only one handoff.
+            let mut hits = Vec::new();
+            let mut crossed = Vec::new();
+            for other in self.domain_edges(neighbour) {
+                if other != rim {
+                    self.breaks(edge, other, &mut hits, &mut crossed);
+                }
+            }
+            // Use the same isolated crossings as clipping. A stop so near
+            // the endpoint that split_at takes it as the end is not another exit.
+            let mut stops = vec![at, end];
+            stops.extend_from_slice(&hits);
+            Self::retain_crossings(&mut crossed, &stops, point);
+            hits.extend(crossed.into_iter().map(|c| c.0));
+            let end_reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
+            if hits.iter().any(|&t| exit.meets_inside(t, end_reach, point)) {
+                continue;
+            }
+            if (0..=ALONG_SAMPLES).all(|i| {
+                let p = point(at + (end - at) * i as f64 / ALONG_SAMPLES as f64);
+                let trim_reach = if i == ALONG_SAMPLES { end_reach } else { base };
+                (i == 0 || h.contains(&p, trim_reach)) && on_surface(h.surface, &p, allowance)
+            }) {
+                return Ok(Some(exit));
+            }
+        }
+        Ok(None)
+    }
+
+    // A tight edge leaving this corner can cross the rim separately, even
+    // within the loose edge's reach. Look up the crossing before either
+    // section is drawn so the result is independent of face order.
+    fn connected_corner(
+        &self,
+        edge: OperandEdge,
+        t: f64,
+        face: FaceId,
+        boundary: &[OperandEdge],
+    ) -> bool {
+        let part = self.operands[edge.0];
+        let Ok(record) = part.edge_record(edge.1) else {
+            return false;
+        };
+        let (a, b) = record.range();
+        let Some((_, vertex)) = [a.0, b.0]
+            .into_iter()
+            .zip(record.ends())
+            .find(|(s, _)| (*s - t).abs() <= Tolerances::same_parameter(b.0 - a.0))
+        else {
+            return false;
+        };
+        let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
+        let x = record.curve_local().point(Umm(t));
+        if boundary.iter().any(|&rim| self.on_edge(rim, &x).is_some()) {
+            return false;
+        }
+        let Some(g) = geometry(self.operands[face.0], face.1) else {
+            return false;
+        };
+        let Ok(incident) = part.vertex_edges(vertex) else {
+            return false;
+        };
+        incident.iter().any(|&k| {
+            let connector = OperandEdge(edge.0, k);
+            let tight = self.tolerances.reach(self.found.owns.edge(edge.0, k));
+            if tight >= reach {
+                return false;
+            }
+            let Ok(other) = part.edge_record(k) else {
+                return false;
+            };
+            let start = if other.ends()[0] == vertex {
+                other.range().0.0
+            } else {
+                other.range().1.0
+            };
+            let corner = other.curve_local().point(Umm(start));
+            boundary.iter().any(|&rim| {
+                if self.within_edge(rim, &corner, reach).is_none() {
+                    return false;
+                }
+                let mut hits = Vec::new();
+                let mut crossed = Vec::new();
+                self.breaks(connector, rim, &mut hits, &mut crossed);
+                let (lo, hi) = other.range();
+                let mut stops = vec![lo.0, hi.0];
+                stops.extend_from_slice(&hits);
+                Self::retain_crossings(&mut crossed, &stops, |u| other.curve_local().point(Umm(u)));
+                hits.extend(crossed.into_iter().map(|c| c.0));
+                hits.into_iter().any(|u| {
+                    let gap = (other.curve_local().point(Umm(u)) - corner).length();
+                    if gap <= tight || gap > reach {
+                        return false;
+                    }
+                    let mid = other.curve_local().point(Umm((u + start) / 2.));
+                    g.contains(&mid, self.tolerances.base())
+                        && on_surface(g.surface, &mid, self.edge_face_reach(connector, face))
+                })
+            })
+        })
+    }
+
     /// Part of `edge` as a section of `face`, which `other`, the face the edge bounds, lies on or
     /// crosses; only a split of the boundary where the part runs `beside` it. `crossings` are
     /// where the edge crosses edges of the face's boundary within the reach given with each.
@@ -2844,6 +3278,18 @@ impl<'b> Builder<'b> {
         // them at the part's own edge's vertices, which are exact where the part's ends are not.
         let [p, q] = [s0, s1].map(|t| curve.point(Umm(t)));
         let boundary = self.edges_of(face);
+        for &other in &boundary {
+            for [t, u] in self.strip_crossings(edge, other) {
+                if !(s0..=s1).contains(&t) {
+                    continue;
+                }
+                let id = self
+                    .active(edge, t)
+                    .unwrap_or_else(|| self.found.points.id(curve.point(Umm(t))));
+                self.split_at(edge, t, id);
+                self.split_at(other, u, id);
+            }
+        }
         let along_boundary = beside
             || (0..=ALONG_SAMPLES).all(|k| {
                 let x = curve.point(Umm(s0 + (s1 - s0) * k as f64 / ALONG_SAMPLES as f64));
@@ -2908,11 +3354,13 @@ impl<'b> Builder<'b> {
                 .map(|(_, id)| id)
         };
         let start = vertex_at(s0)
+            .or_else(|| self.active(edge, s0))
             .or_else(|| split_at(s0))
             .unwrap_or_else(|| self.found.points.id(p));
         let end = match closed {
             true => start,
             false => vertex_at(s1)
+                .or_else(|| self.active(edge, s1))
                 .or_else(|| split_at(s1))
                 .unwrap_or_else(|| self.found.points.id(q)),
         };
@@ -2921,10 +3369,9 @@ impl<'b> Builder<'b> {
             return Ok(());
         }
         let boundary = self.edges_of(face);
-        let own = [edge];
         if !closed {
-            self.split(&own, &p, start);
-            self.split(&own, &q, end);
+            self.split_at(edge, s0, start);
+            self.split_at(edge, s1, end);
             // An end where the edge leaves the boundary beside it is within the edge's reach of
             // it; one where it crosses a boundary edge within both their reaches is on that edge.
             for (x, id, s) in [(p, start, s0), (q, end, s1)] {
@@ -2932,11 +3379,8 @@ impl<'b> Builder<'b> {
                     .iter()
                     .find(|c| (c.0 - s).abs() <= self.tolerances.base())
                 {
-                    Some(&(_, e, both)) => {
-                        if let Some(t) = self.within_edge(e, &x, both) {
-                            self.split_at(e, t, id);
-                        }
-                    }
+                    Some(&(_, e, t)) => self.split_at(e, t, id),
+                    None if self.connected_corner(edge, s, face, &boundary) => (),
                     None => self.split_within(&boundary, &x, id, reach),
                 }
             }
@@ -3183,14 +3627,8 @@ mod tests {
             Mapping::new(),
         )
         .expect("complete operands");
-        b.parts_on_within(
-            OperandEdge(1, edge),
-            FaceId(0, top),
-            FaceId(1, from),
-            None,
-            0.,
-        )
-        .expect("the edge is looked at");
+        b.parts_on_within(OperandEdge(1, edge), FaceId(0, top), FaceId(1, from), None)
+            .expect("the edge is looked at");
         assert!(b.found.sections.is_empty(), "{:?}", b.found.sections.len());
     }
 
@@ -3206,7 +3644,10 @@ mod tests {
     }
 
     /// The face of `part` whose point inside `keep` accepts.
-    fn face_where(part: &Part, keep: impl Fn(Point3) -> bool) -> golf_core::part::FaceKey {
+    pub(super) fn face_where(
+        part: &Part,
+        keep: impl Fn(Point3) -> bool,
+    ) -> golf_core::part::FaceKey {
         part.faces()
             .map(|(f, _)| f)
             .find(|&f| {
@@ -3225,7 +3666,15 @@ mod tests {
         // A cube of side 10 and a slab across its top, x from 4 to 6: the slab's face x = 4 meets
         // the cube's top along y from 0 to 10. Traced only to y = 5, inside both faces, the
         // section is refused there; traced across, it is not.
-        let cube = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+        let mut cube = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+        let (rim, _) = edge_between(&cube, Point3::new(0., 10., 10.), Point3::new(10., 10., 10.));
+        cube.edit(|op| {
+            let mut batch = op.batch()?;
+            let edge = batch.edge(rim)?;
+            batch.set_edge_tolerance(edge, 0.001, false)?;
+            batch.materialize()
+        })
+        .expect("loose rim on accurate faces");
         let mut slab = crate::cuboid(2., 20., 20.).expect("the box is valid").0;
         slab.edit(|op| {
             op.move_by(&Isometry3::translation(4., -5., 5.))?;
@@ -3279,6 +3728,99 @@ mod tests {
                 at: short.ends()[1],
             })
         );
+
+        let edges = [b.edges_of(fa), b.edges_of(fb)].concat();
+        let delta = b.tolerances.base() * 0.75;
+        let displaced = Point3::new(4. + delta, 10., 10.);
+        let (point, id) = b
+            .verified_end([fa, fb], &edges, displaced)
+            .expect("known rim hit");
+        assert!((point.x - 4.).abs() < 1e-12);
+        assert!(
+            b.found
+                .splits
+                .iter()
+                .any(|(&e, stops)| stops.iter().any(|&(t, i)| i == id
+                    && (b.operands[e.0]
+                        .edge_record(e.1)
+                        .expect("rim")
+                        .curve_local()
+                        .point(Umm(t))
+                        .x
+                        - 4.)
+                        .abs()
+                        < 1e-12))
+        );
+        let curve = Arc::new(SpaceCurve::free(across.curve.clone(), across.isometry));
+        let (rim, _) = edge_between(&cube, Point3::new(0., 10., 10.), Point3::new(10., 10., 10.));
+        let drift = 0.0001;
+        assert!(drift > b.tolerances.reach(b.pair_tolerance(fa, fb)));
+        assert!(drift < b.tolerances.reach(b.found.owns.edge(0, rim)));
+        for dx in [-delta, delta, -drift, drift] {
+            let mut ends = across.ends();
+            let last = usize::from(ends[1].y > ends[0].y);
+            ends[last].x += dx;
+            b.new_sections(
+                across,
+                &curve,
+                [fa, fb],
+                (&edges, &[], true),
+                Stretch {
+                    range: (0., across.curve.span()),
+                    ends,
+                },
+            );
+            let rim = b
+                .found
+                .splits
+                .iter()
+                .find(|(_, stops)| stops.iter().any(|&(_, i)| i == id))
+                .expect("rim stop");
+            assert_eq!(rim.1.len(), 1);
+            let point = b.operands[rim.0.0]
+                .edge_record(rim.0.1)
+                .expect("rim")
+                .curve_local()
+                .point(Umm(rim.1[0].0));
+            assert!((point.x - 4.).abs() < 1e-12);
+        }
+        b.found.sections.clear();
+        b.found.splits.clear();
+
+        // Simulate a missed leaf. The complete curve query verifies the
+        // two real endpoints but refuses a point in the middle of the face.
+        for hits in b.crossings.values_mut() {
+            hits.clear();
+        }
+        b.allow_recovery = true;
+        b.check_boundary_points(fa, fb, &[traced_to(Point3::new(4., 10., 10.))], &[])
+            .expect("collected for verification");
+        assert_eq!(b.missing.len(), 2);
+        b.missing[1].at.x += b.tolerances.base() * 0.75;
+        let mut invalid = Builder::new(b.operands, b.tolerances, Mapping::new()).expect("operands");
+        invalid.missing.push(events::Missing {
+            faces: [fa, fb],
+            at: short.ends()[1],
+        });
+        assert!(matches!(
+            invalid.recover(&[(fa, fb)]),
+            Err(OpError::UntracedSection { .. })
+        ));
+        let found = b
+            .recover(&[(fa, fb)])
+            .expect("both ends verified in one pass");
+        assert_eq!(found.on(fa).count(), 1);
+        assert_eq!(found.on(fb).count(), 1);
+        for &id in &found.sections[0].ends {
+            assert!((found.points.points[id].x - 4.).abs() < 1e-10);
+            assert!(
+                found
+                    .splits
+                    .values()
+                    .flatten()
+                    .any(|&(_, i)| found.points.root(i) == found.points.root(id))
+            );
+        }
     }
 
     /// The edge of `part` between points within 1e-9 of `a` and `b`, and a face it bounds.
@@ -3334,14 +3876,8 @@ mod tests {
             Mapping::new(),
         )
         .expect("complete operands");
-        b.parts_on_within(
-            OperandEdge(1, edge),
-            FaceId(0, top),
-            FaceId(1, from),
-            None,
-            0.,
-        )
-        .expect("the edge is looked at");
+        b.parts_on_within(OperandEdge(1, edge), FaceId(0, top), FaceId(1, from), None)
+            .expect("the edge is looked at");
         assert!(b.found.sections.is_empty(), "{:?}", b.found.sections.len());
     }
 
@@ -3382,14 +3918,8 @@ mod tests {
             Mapping::new(),
         )
         .expect("complete operands");
-        b.parts_on_within(
-            OperandEdge(1, edge),
-            FaceId(0, side),
-            FaceId(1, from),
-            None,
-            0.,
-        )
-        .expect("the edge is looked at");
+        b.parts_on_within(OperandEdge(1, edge), FaceId(0, side), FaceId(1, from), None)
+            .expect("the edge is looked at");
         let [section] = &b.found.sections[..] else {
             panic!("{} sections", b.found.sections.len());
         };
@@ -3417,6 +3947,194 @@ mod tests {
             top,
             tolerances.reach(Own::of(golf_core::part::BASE_TOLERANCE)),
         )
+    }
+
+    #[test]
+    fn a_projected_exit_continues_across_a_trim_without_an_edge_hit() {
+        projected_tail(4., true);
+        // The projected end can miss the trim within the edge reach.
+        projected_tail(-5. * golf_core::part::BASE_TOLERANCE, true);
+        projected_tail(-0.0005, false);
+    }
+
+    fn projected_tail(x: f64, accepted: bool) {
+        // The line runs just under the lid, leaving it in projection at x=4.
+        // Its end is on a line mapped to the front. No point hits the rim in 3D.
+        let (mut base, top, _) = box_top();
+        base.edit(|op| {
+            let mut batch = op.batch()?;
+            let face = batch.face(top)?;
+            batch.set_face_tolerance(face, 0.0001, false)?;
+            batch.materialize()
+        })
+        .expect("loose lid");
+        let top = face_where(&base, |p| (p.z - 10.).abs() <= 1e-9);
+        let front = face_where(&base, |p| p.y.abs() <= 1e-9);
+        let gap = 0.00005;
+        let turn = Rotation3::from_axis_angle(Vector3::Z, 0.01);
+        let start = Point3::new(x, -gap, 10. - gap);
+        let pose = Isometry3::from_parts(start, turn);
+        let mut tool = crate::cuboid(2., 1., 1.).expect("box").0;
+        tool.edit(|op| {
+            op.move_by(&pose)?;
+            op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+        })
+        .expect("move");
+        let (line, from) = edge_between(&tool, start, pose * Point3::new(2., 0., 0.));
+        let (next, _) = edge_between(&tool, start, pose * Point3::Z);
+        let mut mapping = Mapping::new();
+        for (edge, face) in [(line, top), (next, front)] {
+            mapping.set_edge(
+                1,
+                edge,
+                crate::boolean::EdgeMatch {
+                    along: vec![],
+                    on_faces: vec![face],
+                },
+            );
+        }
+        let mut b = Builder::new(
+            [base.view(), tool.view()],
+            Tolerances::new(golf_core::part::BASE_TOLERANCE),
+            mapping,
+        )
+        .expect("operands");
+        let edge = OperandEdge(1, line);
+        let rim = OperandEdge(
+            0,
+            edge_between(&base, Point3::new(0., 0., 10.), Point3::new(10., 0., 10.)).0,
+        );
+        b.parts_on_within(edge, FaceId(0, top), FaceId(1, from), None)
+            .expect("clip");
+        if x == 4. {
+            let exit = ProjectedExit {
+                at: 0.005,
+                end: 0.,
+                rim,
+                along: x,
+                neighbour: FaceId(0, front),
+            };
+            let reach = b.tolerances.reach(b.found.owns.edge(1, line));
+            let point = |t| pose * Point3::new(t, 0., 0.);
+            let margin = Tolerances::same_parameter(exit.at - exit.end);
+            assert!(!exit.meets_inside(exit.at - margin / 2., reach, point));
+            assert!(exit.meets_inside(exit.at - 2. * margin, reach, point));
+            assert!(!exit.meets_inside(reach / 2., reach, point));
+            assert!(exit.meets_inside(2. * reach, reach, point));
+        }
+        let sections = &b.found.sections;
+        if !accepted {
+            assert!(sections.iter().all(|s| s.cuts[0].0 != FaceId(0, front)));
+            return;
+        }
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].cuts[0].0, FaceId(0, top));
+        assert_eq!(sections[1].cuts[0].0, FaceId(0, front));
+        let id = b.found.splits[&rim][0].1;
+        assert_eq!(b.found.splits[&rim].len(), 1);
+        assert_eq!(b.found.splits[&edge].len(), 1);
+        assert!(sections.iter().all(|s| s.ends.contains(&id)));
+    }
+
+    #[test]
+    fn a_short_crossing_keeps_the_next_section_off_the_rim() {
+        short_crossing(0., 0.001, 0., false);
+        // The rim hit projects strictly inside the loose edge at this acute corner.
+        short_crossing(0., 0.001, 1., false);
+        short_crossing(0., 0.001, 1., true);
+        short_crossing(0., 0.001, 0., true);
+        short_crossing(0., 0.001, 0.0004, true);
+        short_crossing(0., 0.001, 0.0004, false);
+        short_crossing(0., std::f64::consts::FRAC_PI_4, 0., false);
+        short_crossing(0., 0., 0., false);
+        short_crossing(0.0000015, 0.001, 0., false);
+    }
+
+    fn short_crossing(offset: f64, turn: f64, slope: f64, displaced: bool) {
+        let (base, top, _) = box_top();
+        let start = Point3::new(4., 0.00005, 10. - offset);
+        let pose = Isometry3::from_parts(start, Rotation3::from_axis_angle(Vector3::Z, turn));
+        // Clip a long edge so its native endpoint margin exceeds the
+        // section's. The shallow hit lies between the two margins.
+        let length = if displaced && slope == 0.0004 {
+            40.
+        } else {
+            2.
+        };
+        let p = golf_spaces::Point2::new;
+        let mut sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+        sketch.polygon(&[p(0., 0.), p(slope, -1.), p(length, -1.), p(length, 0.)]);
+        let wires = golf_sketch::wires(&sketch, golf_core::part::BASE_TOLERANCE).expect("closed");
+        let region = golf_sketch::regions(&wires).remove(0);
+        let mut tool = crate::extrude(&region, &pose, 1.).expect("prism").0;
+        let end = pose * Point3::new(length, 0., 0.);
+        let (line, _) = edge_between(&tool, start, end);
+        tool.edit(|op| {
+            let mut batch = op.batch()?;
+            let key = batch.edge(line)?;
+            batch.set_edge_tolerance(key, 0.000025, false)?;
+            batch.materialize()
+        })
+        .expect("loose edge");
+        let (line, from) = edge_between(&tool, start, end);
+        let (cross, side) = edge_between(&tool, start, pose * Point3::new(slope, -1., 0.));
+        let order = [(cross, side), (line, from)];
+        for edges in [order, [order[1], order[0]]] {
+            let mut b = Builder::new(
+                [base.view(), tool.view()],
+                Tolerances::new(golf_core::part::BASE_TOLERANCE),
+                Mapping::new(),
+            )
+            .expect("operands");
+            let edge = OperandEdge(1, line);
+            let rim = OperandEdge(
+                0,
+                edge_between(&base, Point3::new(0., 0., 10.), Point3::new(10., 0., 10.)).0,
+            );
+            for (edge, face) in edges {
+                b.parts_on_within(OperandEdge(1, edge), FaceId(0, top), FaceId(1, face), None)
+                    .expect("clip");
+            }
+            if displaced {
+                // Simulate a recorded corner nine nanometres from the loose
+                // line, within its tolerance but outside the connector's reach.
+                // Only the recorded position at finalisation differs.
+                let corner = *b.found.sections[0]
+                    .ends
+                    .iter()
+                    .find(|id| b.found.sections[1].ends.contains(id))
+                    .expect("shared corner");
+                let hit = b.found.splits[&rim][0].1;
+                b.found.points.points[corner] -= Vector3::Y * 0.000009;
+                b.freeze_vertices();
+                assert_ne!(b.found.points.root(corner), b.found.points.root(hit));
+                b.cut_at_other_ends();
+                assert_eq!(b.found.points.root(corner), b.found.points.root(hit));
+                continue;
+            }
+            b.freeze_vertices();
+            b.cut_at_other_ends();
+            b.split_beside();
+            b.propagate().expect("stops");
+            b.reconcile();
+            b.partition();
+            assert_eq!(b.found.sections.len(), 2);
+            assert_eq!(
+                b.found.splits[&rim].len(),
+                1,
+                "turn {turn}, offset {offset}"
+            );
+            assert!(!b.found.splits.contains_key(&edge));
+            let end_id = b.found.sections[0]
+                .ends
+                .iter()
+                .find(|id| b.found.sections[1].ends.contains(id))
+                .expect("shared corner");
+            assert_ne!(
+                b.found.points.root(*end_id),
+                b.found.points.root(b.found.splits[&rim][0].1)
+            );
+        }
     }
 
     #[test]
@@ -3460,14 +4178,8 @@ mod tests {
         b.found
             .splits
             .insert(OperandEdge(0, side), vec![(off, traced)]);
-        b.parts_on_within(
-            OperandEdge(1, edge),
-            FaceId(0, top),
-            FaceId(1, from),
-            None,
-            0.,
-        )
-        .expect("the edge is looked at");
+        b.parts_on_within(OperandEdge(1, edge), FaceId(0, top), FaceId(1, from), None)
+            .expect("the edge is looked at");
         let [section] = &b.found.sections[..] else {
             panic!("{} sections", b.found.sections.len());
         };
@@ -3488,6 +4200,140 @@ mod tests {
             golf_core::geometry::Curve::Line(line),
             golf_spaces::Rigid::new(isometry).expect("a finite placement"),
         )
+    }
+
+    #[test]
+    fn clipping_a_shallow_crossing_keeps_only_a_resolved_change_of_side() {
+        let mut plate = crate::cuboid(10., 10., 10.).expect("plate").0;
+        let (rim, _) = edge_between(&plate, Point3::ZERO, 10. * Point3::X);
+        plate
+            .edit(|op| {
+                let mut batch = op.batch()?;
+                let e = batch.edge(rim)?;
+                batch.set_edge_tolerance(e, 0.001, false)?;
+                batch.materialize()
+            })
+            .expect("loose rim");
+        let bottom = face_where(&plate, |p| p.z.abs() <= 1e-9);
+        let (rim, _) = edge_between(&plate, Point3::ZERO, 10. * Point3::X);
+        for (offset, crosses) in [(0.001, true), (5e-7, false)] {
+            let start = Point3::new(0., -offset, 0.);
+            let end = Point3::new(10., offset, 0.);
+            let mut trim = crate::cuboid((end - start).length(), 1., 1.)
+                .expect("trim")
+                .0;
+            trim.edit(|op| {
+                op.move_by(&Isometry3::from_parts(
+                    start,
+                    Rotation3::from_axis_angle(
+                        Vector3::Z,
+                        golf_spaces::real::atan2(2. * offset, 10.),
+                    ),
+                ))?;
+                op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+            })
+            .expect("position");
+            let (edge, from) = edge_between(&trim, start, end);
+            for i in [0, 1] {
+                let parts = if i == 0 {
+                    [&trim, &plate]
+                } else {
+                    [&plate, &trim]
+                };
+                let mut b = Builder::new(
+                    parts.map(Part::view),
+                    Tolerances::new(golf_core::part::BASE_TOLERANCE),
+                    Mapping::new(),
+                )
+                .expect("parts");
+                let a = OperandEdge(i, edge);
+                let other = OperandEdge(1 - i, rim);
+                b.breaks(a, other, &mut Vec::new(), &mut Vec::new());
+                b.index_events();
+                assert_eq!(!b.strip_crossings(a, other).is_empty(), crosses);
+                b.parts_on_within(a, FaceId(1 - i, bottom), FaceId(i, from), None)
+                    .expect("clip");
+                let stops = [a, other].map(|e| {
+                    let t = b.on_edge(e, &(5. * Point3::X)).expect("centre");
+                    b.found.point_at(b.operands, e, t)
+                });
+                assert_eq!(stops[0], stops[1]);
+                assert_eq!(stops[0].is_some(), crosses);
+            }
+        }
+    }
+
+    #[test]
+    fn a_disc_breaking_through_a_loose_rim_shares_both_stops() {
+        let mut plate = crate::cuboid(30., 10., 1.).expect("plate").0;
+        let start = 10. * Point3::Y;
+        let end = start + 30. * Point3::X;
+        let (rim, _) = edge_between(&plate, start, end);
+        plate
+            .edit(|op| {
+                let mut batch = op.batch()?;
+                let e = batch.edge(rim)?;
+                batch.set_edge_tolerance(e, 0.001, false)?;
+                batch.materialize()
+            })
+            .expect("loose rim");
+        let face = face_where(&plate, |p| p.z.abs() <= 1e-9);
+        let (rim, _) = edge_between(&plate, start, end);
+        let mut disc = crate::cylinder(10., 1.).expect("disc").0;
+        disc.edit(|op| {
+            op.move_by(&Isometry3::translation(15., 19.998, 0.))?;
+            op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+        })
+        .expect("position");
+        let from = face_where(&disc, |p| p.z.abs() <= 1e-9);
+        let arc = disc.face_record(from).expect("disc").loops()[0][0].edge_key();
+        for i in [0, 1] {
+            let parts = if i == 0 {
+                [&disc, &plate]
+            } else {
+                [&plate, &disc]
+            };
+            let mut b = Builder::new(
+                parts.map(Part::view),
+                Tolerances::new(golf_core::part::BASE_TOLERANCE),
+                Mapping::new(),
+            )
+            .expect("parts");
+            let a = OperandEdge(i, arc);
+            let other = OperandEdge(1 - i, rim);
+            b.breaks(a, other, &mut Vec::new(), &mut Vec::new());
+            b.index_events();
+            let hits = b.strip_crossings(a, other);
+            assert_eq!(hits.len(), 2, "{hits:?}");
+            b.parts_on_within(a, FaceId(1 - i, face), FaceId(i, from), None)
+                .expect("clip");
+            let ids = hits
+                .iter()
+                .map(|&[t, u]| {
+                    let id = b.found.point_at(b.operands, a, t).expect("arc stop");
+                    assert_eq!(b.found.point_at(b.operands, other, u), Some(id));
+                    id
+                })
+                .collect::<Vec<_>>();
+            assert_ne!(ids[0], ids[1]);
+        }
+    }
+
+    #[test]
+    fn a_shallow_crossing_is_not_a_shared_strip() {
+        let x = ray(Point3::ZERO, Vector3::X);
+        let y = ray(
+            Point3::new(0., -5e-7, 0.),
+            Vector3::new(1., 1e-6, 0.).normalize(),
+        );
+        let range = (0., 1.);
+        for (a, b) in [(&x, &y), (&y, &x)] {
+            let hit = events::transverse(a.into(), b.into(), range, range, 1e-7);
+            assert!(
+                matches!(hit,Some(Meet::Point{a,b,touching:false,..}) if (a-0.5).abs()<1e-8 && (b-0.5).abs()<1e-8)
+            );
+            assert!(events::transverse(a.into(), a.into(), range, range, 1e-7).is_none());
+        }
     }
 
     #[test]
@@ -3658,10 +4504,223 @@ mod tests {
     }
 
     #[test]
+    fn two_interior_circles_do_not_need_boundary_recovery() {
+        let sphere = crate::sphere(3.).expect("sphere").0;
+        let mut block = crate::cuboid(10., 10., 2.).expect("box").0;
+        block
+            .edit(|op| {
+                op.move_by(&Isometry3::translation(-5., -5., -1.))?;
+                op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+            })
+            .expect("position");
+        let operands = [sphere.view(), block.view()];
+        let tol = Tolerances::new(golf_core::part::BASE_TOLERANCE);
+        let mut b = Builder::new(operands, tol, Mapping::new()).expect("operands");
+        b.discover = true;
+        let pairs = face_pairs(operands, tol, &b.found.owns);
+        let mut mapping = Mapping::new();
+        b.classify(
+            &mut mapping,
+            &pairs.iter().map(|(a, b)| (a.1, b.1)).collect::<Vec<_>>(),
+        )
+        .expect("classification");
+        b.found.mapping = mapping;
+        let found = b.finish(&pairs, false).expect("normal loop creation");
+        for z in [-1., 1.] {
+            assert!(found.sections.iter().any(|s| {
+                s.ends
+                    .iter()
+                    .all(|&i| (found.points.points[i].z - z).abs() < 1e-8)
+            }));
+        }
+        assert!(found.splits.keys().all(|e| e.0 != 1));
+    }
+
+    #[test]
+    fn one_wide_witness_has_one_identity_in_both_directions() {
+        let mut block = crate::cuboid(2., 2., 2.).expect("block").0;
+        let (key, _) = edge_between(&block, Point3::ZERO, 2. * Point3::X);
+        block
+            .edit(|op| {
+                let mut batch = op.batch()?;
+                let edge = batch.edge(key)?;
+                batch.set_edge_tolerance(edge, 0.001, false)?;
+                batch.materialize()
+            })
+            .expect("loose edge");
+        let mut other = block.fork().expect("copy").0;
+        other
+            .edit(|op| {
+                op.move_by(&Isometry3::from_parts(
+                    Point3::new(1., -1., 0.005),
+                    Rotation3::from_axis_angle(Vector3::Z, PI / 2.),
+                ))?;
+                op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+            })
+            .expect("move");
+        for parts in [[&block, &other], [&other, &block]] {
+            let mut b = Builder::new(
+                parts.map(Part::view),
+                Tolerances::new(golf_core::part::BASE_TOLERANCE),
+                Mapping::new(),
+            )
+            .expect("parts");
+            let edges = [0, 1].map(|o| {
+                let (key, _) = if std::ptr::eq(parts[o], &block) {
+                    edge_between(parts[o], Point3::ZERO, 2. * Point3::X)
+                } else {
+                    edge_between(
+                        parts[o],
+                        Point3::new(1., -1., 0.005),
+                        Point3::new(1., 1., 0.005),
+                    )
+                };
+                OperandEdge(o, key)
+            });
+            let mut witnesses = Vec::new();
+            b.breaks(edges[0], edges[1], &mut Vec::new(), &mut witnesses);
+            b.index_events();
+            let (t, _, u, _) = witnesses[0];
+            let p = parts[0]
+                .edge_record(edges[0].1)
+                .expect("edge")
+                .curve_local()
+                .point(Umm(t));
+            let id = b.found.points.id(p);
+            b.split_at(edges[0], t, id);
+            assert_eq!(b.active(edges[1], u), Some(id));
+        }
+    }
+
+    #[test]
+    fn a_precise_corner_just_inside_a_loose_rim_does_not_erase_the_short_piece() {
+        let mut plate = crate::cuboid(10., 2., 2.).expect("plate").0;
+        let (edge, _) = edge_between(&plate, Point3::ZERO, 10. * Point3::X);
+        plate
+            .edit(|op| {
+                let mut batch = op.batch()?;
+                let e = batch.edge(edge)?;
+                batch.set_edge_tolerance(e, 0.001, false)?;
+                batch.materialize()
+            })
+            .expect("loose rim");
+        let mut tool = crate::cuboid(1., 1., 1.).expect("tool").0;
+        tool.edit(|op| {
+            op.move_by(&Isometry3::translation(0.005, 0., 0.))?;
+            op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+        })
+        .expect("position");
+        let (rim, _) = edge_between(&plate, Point3::ZERO, 10. * Point3::X);
+        let e = OperandEdge(0, rim);
+        let mut b = Builder::new(
+            [plate.view(), tool.view()],
+            Tolerances::new(golf_core::part::BASE_TOLERANCE),
+            Mapping::new(),
+        )
+        .expect("parts");
+        b.join_near_vertices().expect("corners");
+        b.freeze_vertices();
+        let p = 0.005 * Point3::X;
+        let id = b.found.points.id(p);
+        let start = b.found.points.id(Point3::ZERO);
+        let t = b.on_edge(e, &p).expect("on rim");
+        b.split_at(e, t, id);
+        b.reconcile();
+        b.partition();
+        assert_ne!(b.found.points.root(id), b.found.points.root(start));
+        assert_eq!(b.found.splits[&e], [(t, id)]);
+    }
+
+    #[test]
+    fn a_stop_reaches_both_reversed_partial_spans_in_either_order() {
+        let mut left = crate::cuboid(4., 2., 2.).expect("left").0;
+        let (rim, _) = edge_between(&left, Point3::ZERO, 4. * Point3::X);
+        left.edit(|op| {
+            let mut batch = op.batch()?;
+            let edge = batch.edge(rim)?;
+            batch.set_edge_tolerance(edge, 0.001, false)?;
+            batch.materialize()
+        })
+        .expect("loose receiver");
+        let mut right = crate::cuboid(4., 2., 2.).expect("right").0;
+        right
+            .edit(|op| {
+                op.move_by(&Isometry3::from_parts(
+                    Point3::new(5., 0., 0.),
+                    Rotation3::from_axis_angle(Vector3::Z, PI),
+                ))?;
+                op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+            })
+            .expect("reverse");
+        for parts in [[&left, &right], [&right, &left]] {
+            let mut b = Builder::new(
+                parts.map(Part::view),
+                Tolerances::new(golf_core::part::BASE_TOLERANCE),
+                Mapping::new(),
+            )
+            .expect("operands");
+            let edges = [0, 1].map(|o| {
+                let x = if std::ptr::eq(parts[o], &left) {
+                    0.
+                } else {
+                    1.
+                };
+                OperandEdge(
+                    o,
+                    edge_between(parts[o], Point3::X * x, Point3::X * (x + 4.)).0,
+                )
+            });
+            let ranges = edges.map(|e| {
+                let [a, c] = [1., 4.].map(|x| b.on_edge(e, &(Point3::X * x)).expect("overlap"));
+                (a.min(c), a.max(c))
+            });
+            for k in [0, 1] {
+                b.found.mapping.set_edge(
+                    k,
+                    edges[k].1,
+                    crate::boolean::EdgeMatch {
+                        along: vec![EdgeAlong::Part {
+                            edge: edges[1 - k].1,
+                            own: ranges[k],
+                            other: ranges[1 - k],
+                        }],
+                        on_faces: Vec::new(),
+                    },
+                );
+            }
+            let p = 2. * Point3::X;
+            let id = b.found.points.id(p);
+            let ts = edges.map(|e| b.on_edge(e, &p).expect("midpoint"));
+            b.split_at(edges[0], ts[0], id);
+            b.propagate().expect("across");
+            b.propagate().expect("idempotent");
+            for k in [0, 1] {
+                assert_eq!(b.found.splits[&edges[k]].len(), 1);
+                assert_eq!(b.found.point_at(b.operands, edges[k], ts[k]), Some(id));
+            }
+            let precise = usize::from(std::ptr::eq(parts[0], &left));
+            let p = 3.995 * Point3::X;
+            let id = b.found.points.id(p);
+            let ts = edges.map(|e| b.on_edge(e, &p).expect("near the end"));
+            b.split_at(edges[precise], ts[precise], id);
+            b.propagate().expect("keep the precise stop");
+            b.reconcile();
+            b.partition();
+            for (e, t) in edges.into_iter().zip(ts) {
+                assert_eq!(b.found.point_at(b.operands, e, t), Some(id));
+            }
+        }
+    }
+
+    #[test]
     fn split_points_reach_nearby_edges_by_edge_tolerance_not_face_tolerance() {
         const LOOSE: f64 = 0.01;
         const OFFSET: f64 = 0.05;
-        for (edge_tolerance, expected) in [(golf_core::part::BASE_TOLERANCE, 0), (LOOSE, 1)] {
+        for (edge_tolerance, maximum, expected) in [
+            (golf_core::part::BASE_TOLERANCE, false, 0),
+            (LOOSE, false, 1),
+            (LOOSE, true, 0),
+        ] {
             let mut source = crate::cuboid(2., 2., 2.).expect("positive box sizes").0;
             let (edge, face) = edge_between(&source, Point3::ZERO, Point3::new(2., 0., 0.));
             source
@@ -3682,6 +4741,21 @@ mod tests {
                     op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
                 })
                 .expect("rigid placement");
+            if maximum {
+                let (before, _) = edge_between(
+                    &other,
+                    Point3::new(0., OFFSET, 0.),
+                    Point3::new(2., OFFSET, 0.),
+                );
+                other
+                    .edit(|op| {
+                        let mut batch = op.batch()?;
+                        let e = batch.edge(before)?;
+                        batch.set_edge_tolerance(e, golf_core::part::BASE_TOLERANCE, true)?;
+                        batch.materialize()
+                    })
+                    .expect("cap the receiving edge");
+            }
             let (nearby, _) = edge_between(
                 &other,
                 Point3::new(0., OFFSET, 0.),

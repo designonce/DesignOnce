@@ -24,6 +24,7 @@ use golf_core::geometry::Surface;
 use golf_core::geometry::Torus;
 use golf_core::geometry::UVmm;
 use golf_core::geometry::offset_surface;
+use golf_core::nurbs::CurveEnd;
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::Spline;
@@ -775,8 +776,19 @@ pub(crate) fn trimmed(
             if length < 0. {
                 return Err(Problem::WrongWay(-length));
             }
-            let from = origin + direction * along(start);
-            let (line, isometry) = Line::along(&from, &(direction * sense), length)?;
+            // The file's line sets the sense, but can miss a shared vertex. Keep the
+            // topological endpoints so that consecutive straight edges meet there.
+            let foot = |p| origin + direction * along(p);
+            let gap = (start - foot(start))
+                .length()
+                .max((end - foot(end)).length());
+            let (line, isometry) =
+                if gap <= crate::read::MAX_TOLERANCE.min(END_REPAIR_SHARE * length) {
+                    Line::between(start, end)?
+                } else {
+                    // Leave large discrepancies for add_edge to report as gaps.
+                    Line::along(&foot(start), &(direction * sense), length)?
+                };
             Ok(Some((Curve::Line(line), isometry, Error::ZERO)))
         }
         FileCurve::Conic { axes, radii } => {
@@ -860,6 +872,20 @@ pub(crate) fn trimmed(
                 false if (low, high) == (0., span) => spline.clone(),
                 false => spline.segment(low, high)?,
             };
+            let piece = if ends_meet || spline.knots().is_closed() {
+                piece
+            } else {
+                let (first, last) = if same_sense {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                fit_endpoints(
+                    piece,
+                    (low == 0.).then_some(*first),
+                    (high == span).then_some(*last),
+                )?
+            };
             let piece = match same_sense {
                 true => piece,
                 false => piece.reversed(),
@@ -870,6 +896,40 @@ pub(crate) fn trimmed(
             Ok(Some(Curve::recognised(piece, tolerance)?))
         }
     }
+}
+
+/// Limit a repair to one percent of the local control segment so it cannot
+/// reverse a short end tangent, even within the STEP import tolerance ceiling.
+const END_REPAIR_SHARE: f64 = 0.01;
+
+fn fit_endpoints(
+    mut piece: Spline<Vector3>,
+    first: Option<Point3>,
+    last: Option<Point3>,
+) -> Result<Spline<Vector3>, GeometryError> {
+    let end = piece.homogeneous().len() - 1;
+    for (side, i, neighbour, vertex) in [
+        (CurveEnd::Start, 0, 1, first),
+        (CurveEnd::End, end, end - 1, last),
+    ] {
+        let Some(vertex) = vertex else { continue };
+        let poles = piece.homogeneous();
+        let point = poles[i].point();
+        let gap = (point - vertex).length();
+        let length = (point - poles[neighbour].point()).length();
+        // An exported interior trim becomes a clamped end. Leave gaps within the
+        // precision of imported records alone on reread.
+        if gap > crate::read::PRECISE_TOLERANCE
+            && gap <= crate::read::MAX_TOLERANCE.min(END_REPAIR_SHARE * length)
+        {
+            piece = match piece.with_end_point(side, vertex) {
+                Ok(moved) => moved,
+                Err(GeometryError::NotClamped { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+        }
+    }
+    Ok(piece)
 }
 
 /// Whether `nurbs` is no longer than `tolerance`. The chord between its ends is no longer than it,
@@ -1238,13 +1298,58 @@ mod tests {
     }
 
     #[test]
+    fn a_clamped_spline_meets_its_vertices_in_either_sense() {
+        const PRECISION: f64 = 1e-7;
+        let spline = Spline::new(
+            KnotVector::bezier(3).expect("cubic"),
+            vec![Point3::ZERO, Point3::Y, Point3::X + Point3::Y, Point3::X],
+            Some(vec![2., 1., 1., 3.]),
+        )
+        .expect("four weighted poles");
+        let gap = 0.000204 * Vector3::Z;
+        let a = Point3::ZERO + gap;
+        let b = Point3::X - gap;
+        let curve = FileCurve::Nurbs(spline);
+        for (start, end, forward) in [(a, b, true), (b, a, false)] {
+            let (piece, at, _) = trimmed(&curve, &start, &end, false, forward, PRECISION)
+                .expect("valid sense")
+                .expect("nonempty");
+            for (t, point) in [(0., start), (piece.span(), end)] {
+                assert!(
+                    (at * piece.point(golf_core::geometry::Umm(t)) - point).length() <= PRECISION
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_repair_neither_crosses_a_large_gap_nor_distorts_a_short_end_segment() {
+        let spline =
+            Spline::bezier(vec![Point3::ZERO, 0.001 * Point3::Y, Point3::X]).expect("three poles");
+        let fixed = fit_endpoints(
+            spline.clone(),
+            Some(0.000204 * Vector3::Z),
+            Some(Point3::X + 0.002 * Vector3::Z),
+        )
+        .expect("valid spline");
+        assert_eq!(fixed.homogeneous(), spline.homogeneous());
+        let precise = fit_endpoints(
+            spline.clone(),
+            None,
+            Some(Point3::X + crate::read::PRECISE_TOLERANCE * Vector3::Z),
+        )
+        .expect("valid spline");
+        assert_eq!(precise.homogeneous(), spline.homogeneous());
+    }
+
+    #[test]
     fn trimming_a_nurbs_uses_the_projected_ends_for_near_and_far_vertices() {
         const PRECISION: f64 = 1e-12;
         let nurbs = Spline::bezier(vec![Point3::ZERO, Point3::Y, Point3::X])
             .expect("three poles for a quadratic");
         let [start, end] = [0.25, 0.75].map(|t| nurbs.point(t));
         let curve = FileCurve::Nurbs(nurbs);
-        for height in [PRECISION, 10.] {
+        for height in [PRECISION, 0.000204, 10.] {
             let offset = height * Vector3::Z;
             let (piece, at, _) = trimmed(
                 &curve,

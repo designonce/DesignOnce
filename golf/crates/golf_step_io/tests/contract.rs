@@ -3584,12 +3584,8 @@ fn a_representation_without_an_uncertainty_reads_its_records_at_a_billionth_of_t
     );
 }
 
-/// How far a gap measured between an edge's curve and its vertex may be from its closed form.
-const GAP_ROUNDING: f64 = 1e-15;
-
 #[test]
-fn an_edge_whose_curve_ends_away_from_its_vertices_takes_the_gap_as_its_tolerance() {
-    // The side at x = 10 on a line 2e-6 further along x than its vertices.
+fn a_step_line_between_vertices_uses_the_vertices_even_when_the_line_misses_them() {
     let text = square_face(
         "#9=PLANE('',#8);
 #8=AXIS2_PLACEMENT_3D('',#10,$,$);
@@ -3598,8 +3594,48 @@ fn an_edge_whose_curve_ends_away_from_its_vertices_takes_the_gap_as_its_toleranc
     );
     let read = read(text.as_bytes(), &ReadOptions::default()).expect("the file reads");
     assert_eq!(read.warnings, vec![]);
+    assert_eq!(read.report.tolerances_raised, 0);
+    let (_, part) = read.assembly.parts().next().expect("one sheet");
+    for (_, edge) in part.edges() {
+        let (from, to) = edge.range();
+        let curve = edge.curve_local();
+        let ends = edge.vertex_positions_local();
+        let rounding = golf_spaces::rounding::of(golf_spaces::rounding::size_of(ends));
+        for (u, point) in [from, to].into_iter().zip(ends) {
+            assert!((curve.point(u) - point).length() <= rounding);
+        }
+    }
+}
+
+#[test]
+fn a_line_far_from_the_vertices_keeps_its_direction_and_reports_the_gap() {
+    let text = square_face(
+        "#9=PLANE('',#8);
+#8=AXIS2_PLACEMENT_3D('',#10,$,$);
+#7=CARTESIAN_POINT('',(10.002,0.,0.));",
+        "LINE('',#7,#27)",
+    );
+    let read = read(text.as_bytes(), &ReadOptions::default()).expect("the file reads");
     assert_eq!(read.report.tolerances_raised, 1);
-    let gap = 10.000002 - 10.;
+    assert!((read.report.largest_gap - 0.002).abs() < 1e-12);
+}
+
+#[test]
+fn an_arc_whose_curve_ends_away_from_its_vertices_takes_the_gap_as_its_tolerance() {
+    // A semicircle with its radius two nanometres longer than the distance to either vertex.
+    let text = square_face(
+        "#9=PLANE('',#8);
+#8=AXIS2_PLACEMENT_3D('',#10,$,$);
+#7=CARTESIAN_POINT('',(10.,5.,0.));
+#6=AXIS2_PLACEMENT_3D('',#7,$,$);",
+        "CIRCLE('',#6,5.000002)",
+    );
+    let read = read(text.as_bytes(), &ReadOptions::default()).expect("the file reads");
+    assert_eq!(read.warnings, vec![]);
+    assert_eq!(read.report.tolerances_raised, 1);
+    let gap = 5.000002 - 5.;
+    // The coordinates are at most 15 mm from the origin.
+    const GAP_ROUNDING: f64 = 15. * f64::EPSILON;
     assert!(
         (read.report.largest_gap - gap).abs() <= GAP_ROUNDING,
         "{}",

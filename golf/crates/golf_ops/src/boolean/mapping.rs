@@ -365,7 +365,12 @@ impl Mapping {
                 .face(face)
                 .ok()
                 .and_then(|query| query.edges().ok())
-                .is_some_and(|edges| found.along.iter().any(|a| edges.contains(&a.edge())))
+                .is_some_and(|edges| {
+                    found
+                        .along
+                        .iter()
+                        .any(|a| matches!(a, EdgeAlong::Whole { .. }) && edges.contains(&a.edge()))
+                })
     }
 }
 
@@ -404,6 +409,8 @@ impl<'b> Coincidence<'b> {
     /// face where it has one; a sampled test reads one face's points against the other's surface,
     /// so it is asked from each face that has a point. `None` where neither order shows one
     /// surface, or where either face cannot be read.
+    /// Revision comparison deliberately omits the Boolean's extra refit
+    /// allowance for two independently fitted NURBS patches.
     pub(crate) fn same_surface(
         &self,
         fa: FaceKey,
@@ -507,12 +514,12 @@ impl Builder<'_> {
         mapping: &mut Mapping,
         face_pairs: &[(FaceKey, FaceKey)],
     ) -> Result<(), crate::OpError> {
-        self.classify_faces(mapping, face_pairs)?;
         // Edges run along each other only where two of their ends are on the other edge, which
         // the vertices say.
         for operand in 0..2 {
             self.classify_vertices(mapping, operand);
         }
+        self.classify_faces(mapping, face_pairs)?;
         for operand in 0..2 {
             self.classify_edges(mapping, operand, face_pairs)?;
         }
@@ -583,9 +590,25 @@ impl Builder<'_> {
             return Ok(None);
         };
         let tolerance = self.pair_tolerance(fa, fb);
-        let one = ga.surface.same_geometry(&gb.surface)
-            || (super::sections::on_surface(gb.surface, &p, self.reach_of(tolerance))
-                && golf_core::intersect::on_one_surface(ga, gb, tolerance.bounded())?);
+        let one = if ga.surface.same_geometry(&gb.surface) {
+            true
+        } else if let (Surface::Nurbs(x), Surface::Nurbs(y)) =
+            (ga.surface.as_geometry(), gb.surface.as_geometry())
+            && let Some(bound) = self.owns().refit_bound(fa.1, fb.1, tolerance)
+            && (x.spline().u_knots().knots() != y.spline().u_knots().knots()
+                || x.spline().v_knots().knots() != y.spline().v_knots().knots())
+            && super::sections::on_surface(gb.surface, &p, bound)
+            && same_boundary(
+                operands[0].face_record(fa.1)?,
+                operands[1].face_record(fb.1)?,
+                bound,
+            )
+        {
+            golf_core::intersect::coincident_refits(ga, gb, bound)?
+        } else {
+            super::sections::on_surface(gb.surface, &p, self.reach_of(tolerance))
+                && golf_core::intersect::on_one_surface(ga, gb, tolerance.bounded())?
+        };
         if !one {
             return Ok(None);
         }
@@ -616,7 +639,7 @@ impl Builder<'_> {
             },
         );
         for (e, rec) in own.edges() {
-            if mapping.edge(operand, e).is_some() {
+            if mapping.edge(operand, e).is_some() && !(self.discover && operand == 0) {
                 continue;
             }
             let id = OperandEdge(operand, e);
@@ -627,7 +650,15 @@ impl Builder<'_> {
             let own_ranged = Ranged::new(&curve, (from.0, to.0));
             for other_edge in index.near(edge_box.as_ref()) {
                 let other_id = OperandEdge(1 - operand, other_edge);
-                if self.ends_on(mapping, id, other_id) + self.ends_on(mapping, other_id, id) < 2 {
+                if self.discover
+                    && operand == 0
+                    && let Some(rhs) = other_ranged.get(&other_edge)
+                {
+                    self.discover_pair(id, other_id, |reach| own_ranged.intersections(rhs, reach));
+                }
+                if mapping.edge(operand, e).is_some()
+                    || self.ends_on(mapping, id, other_id) + self.ends_on(mapping, other_id, id) < 2
+                {
                     continue;
                 }
                 let Some(other_ranged) = other_ranged.get(&other_edge) else {
@@ -636,6 +667,9 @@ impl Builder<'_> {
                 found
                     .along
                     .extend(self.along((id, &own_ranged), (other_id, other_ranged)));
+            }
+            if mapping.edge(operand, e).is_some() {
+                continue;
             }
             let mut faces = own
                 .edge_faces(e)?
@@ -725,7 +759,9 @@ impl Builder<'_> {
         let mid_a = (a_range.0 + a_range.1) * 0.5;
         let a_tol = Tolerances::same_parameter((a_range.1 - a_range.0).max(0.));
         if ka.zip(kb).is_none_or(|(x, y)| x == y) {
-            let meets = ranged_a.intersections(ranged_b, reach_a.min(reach_b));
+            let meets = self
+                .overlaps(a, b, curve_a)
+                .unwrap_or_else(|| ranged_a.intersections(ranged_b, reach_a.min(reach_b)));
             let found = aggregate_overlaps(
                 b.1,
                 a_range,
@@ -818,9 +854,14 @@ impl Builder<'_> {
             let reach = self.reach_of(self.owns().vertex(operand, v));
             let mut nearest: Option<(f64, VertexKey)> = None;
             tree.overlapping(&point_box.grown(reach), |i| {
-                let (w, q, theirs) = others[i];
+                let (w, q, _) = others[i];
                 let d = (q - p).length();
-                if d <= reach.max(theirs) && nearest.is_none_or(|(b, _)| d < b) {
+                if d <= self.reach_of(
+                    self.owns()
+                        .vertex(operand, v)
+                        .looser(self.owns().vertex(1 - operand, w)),
+                ) && nearest.is_none_or(|(b, _)| d < b)
+                {
                     nearest = Some((d, w));
                 }
             });
@@ -878,6 +919,39 @@ impl Builder<'_> {
         }
         self.on_edge(edge, p)
     }
+}
+
+/// Compare complete trims within the measured gaps. One export can split an edge where the
+/// other has a single curve, so test each sample against the union of the other trimmed edges.
+fn same_boundary(a: &golf_core::part::Face, b: &golf_core::part::Face, tolerance: f64) -> bool {
+    if a.loops().is_empty() || a.loops().len() != b.loops().len() {
+        return false;
+    }
+    [(a, b), (b, a)].into_iter().all(|(source, target)| {
+        let curves = target
+            .loops()
+            .iter()
+            .flatten()
+            .map(|c| {
+                let (start, end) = c.edge.range();
+                (c.edge_key(), (c.edge.curve_local(), (start.0, end.0)))
+            })
+            .collect();
+        let edges = ranged(&curves);
+        let near = |p| edges.values().any(|edge| edge.is_within(p, tolerance));
+        source.loops().iter().flatten().all(|c| {
+            let curve = c.edge.curve_local();
+            let (start, end) = c.edge.range();
+            let range = Ranged::new(&curve, (start.0, end.0));
+            (0..=ALONG_SAMPLES).all(|k| {
+                let t = start.0 + (end.0 - start.0) * k as f64 / ALONG_SAMPLES as f64;
+                near(curve.point(Umm(t)))
+            }) && range.leaves().iter().all(|leaf| {
+                let (lo, hi) = leaf.domain;
+                leaf.ends.into_iter().all(near) && near(curve.point(Umm((lo + hi) * 0.5)))
+            })
+        })
+    })
 }
 
 /// Each of `part`'s edges' curves, in the part's frame, with its range.

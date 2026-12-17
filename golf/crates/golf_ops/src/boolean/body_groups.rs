@@ -116,6 +116,11 @@ impl Groups {
         for section in &found.sections {
             for (a, b, _) in &section.cuts {
                 join(&mut parent, faces[a], faces[b]);
+                if let super::sections::SectionCurve::Edge(edge) = section.curve {
+                    for source in found.contributors.get(&(*a, edge)).into_iter().flatten() {
+                        join(&mut parent, faces[a], faces[source]);
+                    }
+                }
             }
         }
         // A contained solid can contribute no boundary intersection. Use a point

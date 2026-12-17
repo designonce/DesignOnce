@@ -142,6 +142,8 @@ pub(crate) struct Owns {
     vertices: HashMap<(usize, VertexKey), Own>,
     edges: HashMap<(usize, EdgeKey), Own>,
     faces: HashMap<(usize, FaceKey), Own>,
+    /// Only measured departures of boundary curves from their face, never a nominal tolerance.
+    gaps: HashMap<(usize, FaceKey), f64>,
     /// Each face's tolerance from its edges' tolerances alone, not lowered by what was measured,
     /// for tracing a pair of faces again where the tighter tracing falls short.
     faces_without_measurements: HashMap<(usize, FaceKey), Own>,
@@ -153,6 +155,7 @@ impl Owns {
             vertices: HashMap::new(),
             edges: HashMap::new(),
             faces: HashMap::new(),
+            gaps: HashMap::new(),
             faces_without_measurements: HashMap::new(),
         };
         for (o, part) in operands.into_iter().enumerate() {
@@ -192,6 +195,7 @@ impl Owns {
             for (f, rec) in part.faces() {
                 let own = Own::face(rec);
                 let precision = precisions.remove(&f);
+                let mut largest_gap = 0_f64;
                 let (measured, without) = match &precision {
                     None => (own, own),
                     Some(precision) => rec
@@ -201,9 +205,10 @@ impl Owns {
                         .flat_map(|(coedges, values)| coedges.iter().zip(values))
                         .map(|(coedge, value)| {
                             let edge = Own::edge(&coedge.edge);
-                            let share = value.curve_to_surface.map_or(edge, |gap| Own {
-                                tolerance: gap.min(edge.tolerance),
-                                ..edge
+                            let share = value.curve_to_surface.map_or(edge, |gap| {
+                                let tolerance = gap.min(edge.tolerance);
+                                largest_gap = largest_gap.max(tolerance);
+                                Own { tolerance, ..edge }
                             });
                             (share, edge)
                         })
@@ -211,6 +216,9 @@ impl Owns {
                             (measured.looser(share), without.looser(edge))
                         }),
                 };
+                if largest_gap > own.tolerance {
+                    owns.gaps.insert((o, f), largest_gap);
+                }
                 owns.faces.insert((o, f), measured.at_most(limits[&f]));
                 owns.faces_without_measurements
                     .insert((o, f), without.at_most(limits[&f]));
@@ -252,6 +260,14 @@ impl Owns {
             .get(&(operand, face))
             .copied()
             .unwrap_or(Own::of(0.))
+    }
+
+    /// The two fitted surfaces can miss their common boundary in opposite directions.
+    /// Only independent measurements can raise the bound, and all maxima still apply.
+    pub(super) fn refit_bound(&self, a: FaceKey, b: FaceKey, pair: Own) -> Option<f64> {
+        let sum = self.gaps.get(&(0, a))? + self.gaps.get(&(1, b))?;
+        let bound = sum.min(pair.most);
+        (bound > pair.bounded()).then_some(bound)
     }
 
     /// The looser of two faces' tolerances, as of a region of one lying on the other.

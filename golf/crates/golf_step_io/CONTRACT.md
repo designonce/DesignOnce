@@ -55,6 +55,17 @@
   of that distance as their tolerance where that is less than the tolerance they are made at, marked
   as a maximum. The report counts each short edge that is not a strip's, whether or not its
   tolerance is lowered.
+- For an edge on a STEP `LINE`, the direction and sense still determine whether the edge runs the
+  right way and its projected length still determines whether it is too short. The straight segment
+  joins the resolved vertices if the line misses them by at most 0.001 mm and at most 1% of its
+  projected length. Otherwise the file's line is kept and the gap counted as for other curves.
+  Repairs use the resolved vertices as the reference. The edge's tolerance accounts for its measured
+  distance from the faces it bounds, not the discarded line.
+- On an open B-spline edge, when a trim reaches a natural end of the clamped spline, the importer
+  moves its end control point to the resolved vertex, keeping its weight. Gaps within the importer's
+  precise record tolerance (0.000001 mm) stay as measured. Larger gaps must be at most 0.001 mm and
+  at most 1% of the adjacent control segment of the trimmed piece. Interior trims and curves whose
+  ends meet keep their projected endpoints.
 - A NURBS recognised as a simpler curve or surface is within a tenth of the part's tolerance, and
   the report keeps the furthest found. The record's tolerance is raised by that distance, and a
   face's by how far snapping a side that nearly collapses to a point moved its surface. An edge

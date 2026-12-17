@@ -676,3 +676,15 @@ fn a_distant_box_preserves_the_sphere_face() {
     assert!(result.edges.is_empty());
     assert_eq!(ball.faces().map(|(f, _)| f).collect::<Vec<_>>(), before);
 }
+
+#[test]
+fn a_point_on_the_interior_of_a_target_edge_leaves_no_split() {
+    let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
+    // A ball touching (1,2,2), off the vertices on either side.
+    let ball = golf_ops::sphere(5.).expect("positive radius").0;
+    let tool = common::placed(&ball, &Isometry3::translation(1., 5., 6.));
+    let record = imprint(&mut target, &tool).expect("an isolated contact");
+    assert_eq!(counts(&target), [6, 12, 8]);
+    assert!(record.edges.is_empty());
+    assert!(record.faces.is_empty());
+}

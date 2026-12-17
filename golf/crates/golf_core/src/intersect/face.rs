@@ -1051,7 +1051,15 @@ const OVERLAP_GRID_LEAST: usize = 2;
 /// [`OVERLAP_GRID_LEAST`] while fewer than [`SAME_GRID`] points are found where the faces overlap.
 const OVERLAP_GRID_MOST: usize = 16;
 
-/// The points of face `a`, whose leaf parts are `parts`, where it overlaps face `b`, each with its
+/// A refit must cover the whole trim. Ordinary coincidence tests only the overlap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Overlap,
+    Whole,
+}
+
+/// In whole-face mode every interior sample of `a` must project onto the surface of `b`,
+/// even on leaves too far away to overlap. Otherwise take the points of `a` over `b`, each with its
 /// unit normal and the nearest point of `b`'s surface with its normal there, more than `tolerance`
 /// inside both boundaries in the parameters. `visit` stops the search where it returns false;
 /// the points found are returned, each once where parts share it. Points that `b`'s leaves show
@@ -1062,6 +1070,7 @@ fn overlap(
     parts: &FaceLeafParts<'_>,
     b: FaceGeometry<'_>,
     tolerance: f64,
+    coverage: Coverage,
     mut visit: impl FnMut(Point3, Vector3, Point3, Vector3) -> bool,
 ) -> Option<Vec<Point3>> {
     // Over the parts of `a`'s leaves whose boxes come within the tolerance of `b`'s.
@@ -1072,7 +1081,10 @@ fn overlap(
         .collect::<Vec<_>>();
     let boxes = theirs.iter().map(QuadLeaf::aabb).collect::<Vec<_>>();
     let tree = golf_bvh::Bvh::new(&boxes);
-    let near = near_parts(parts, a.clone(), &boxes, &tree, tolerance);
+    let near = match coverage {
+        Coverage::Overlap => near_parts(parts, a.clone(), &boxes, &tree, tolerance),
+        Coverage::Whole => parts.parts().collect(),
+    };
     let tolerance_squared = tolerance * tolerance;
     let (lows, periods) = (
         [a.low(), b.low()],
@@ -1117,6 +1129,16 @@ fn overlap(
                     continue;
                 };
                 let (p, na) = (a.surface.isometry * p, a.surface.isometry.rotation() * na);
+                if coverage == Coverage::Whole {
+                    if a.domain.locate(at, tolerance) == crate::geometry::Location::Inside {
+                        let (q, nb, _) = march::nearest(b.surface, &p, None, 0.)?;
+                        found.push(p);
+                        if !visit(p, na, q, nb) {
+                            return Some(found);
+                        }
+                    }
+                    continue;
+                }
                 let near_b = tree
                     .find(
                         |t| t.distance_squared(&p) <= tolerance_squared,
@@ -1219,8 +1241,49 @@ fn same_faces(a: FaceGeometry<'_>, b: FaceGeometry<'_>, tolerance: f64) -> bool 
         .reduce(f64::max)
         .map_or(0., |d| d / OVERLAP_GRID_LEAST as f64);
     let turn = (SAME_TURN * tolerance / spacing).clamp(PARALLEL_TURN, MOST_SAME_TURN);
+    same_over_grid(a, &parts, b, tolerance, turn, Coverage::Overlap)
+}
+
+/// Compare two independent NURBS fits of a patch whose complete trims already agree. Their
+/// derivatives can differ even where the points agree. Keep the normal guard against crossings,
+/// but use the measured distance in both directions to decide whether the fits agree.
+pub fn coincident_refits(
+    a: FaceGeometry<'_>,
+    b: FaceGeometry<'_>,
+    tolerance: f64,
+) -> Result<bool, ToleranceError> {
+    Tolerance::given(tolerance)?;
+    if !matches!(a.surface.as_geometry(), Surface::Nurbs(_))
+        || !matches!(b.surface.as_geometry(), Surface::Nurbs(_))
+    {
+        return Ok(false);
+    }
+    Ok([(a.clone(), b.clone()), (b, a)]
+        .into_iter()
+        .all(|(source, target)| {
+            source.leaf_parts().is_some_and(|parts| {
+                same_over_grid(
+                    source.clone(),
+                    &parts,
+                    target,
+                    tolerance,
+                    MOST_SAME_TURN,
+                    Coverage::Whole,
+                )
+            })
+        }))
+}
+
+fn same_over_grid(
+    a: FaceGeometry<'_>,
+    parts: &FaceLeafParts<'_>,
+    b: FaceGeometry<'_>,
+    tolerance: f64,
+    turn: f64,
+    coverage: Coverage,
+) -> bool {
     let mut apart = false;
-    let found = overlap(a, &parts, b, tolerance, |p, na, q, nb| {
+    let found = overlap(a, parts, b, tolerance, coverage, |p, na, q, nb| {
         apart = (q - p).length() > tolerance || na.cross(nb).length() > turn;
         !apart
     });
@@ -3872,6 +3935,69 @@ pub(in crate::intersect) mod tests {
         );
         let fit = samples.curve(MOST_SPANS).expect("the piece fits");
         assert!(fit.met, "{} at {} spans", fit.worst, fit.spans);
+    }
+
+    #[test]
+    fn a_partial_band_uses_the_other_nurbs_offset_when_only_one_is_smooth() {
+        use crate::intersect::band::Band;
+        use crate::nurbs::KnotVector;
+        use crate::nurbs::SplineSurface;
+
+        // A plane and a ramp z = 0.002 x. The ramp's internal knot prevents
+        // constructing its offset. The band ends at x = 1/4 in either order.
+        const TOLERANCE: f64 = 0.001;
+        let flat = nurbs_dome(0., 0.);
+        let u = KnotVector::new(vec![0., 0., 0.75, 1., 1.], 1, false).expect("linear");
+        let v = KnotVector::bezier(1).expect("linear");
+        // Reverse both axes so interchanging the pcurves would put them in the wrong place.
+        let points = [1., 0.25, 0.]
+            .into_iter()
+            .flat_map(|x| [1., 0.].map(|y| Point3::new(x, y, 0.002 * x)))
+            .collect();
+        let ramp = Placed::new(
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(
+                SplineSurface::new(u, v, points, None).expect("a ramp"),
+            )),
+            golf_spaces::Rigid::IDENTITY,
+        );
+        let domain = square();
+        let [flat, ramp] = [&flat, &ramp].map(|surface| FaceGeometry {
+            surface: surface.borrowed(),
+            domain: (&domain).into(),
+            bounds: None,
+            leaves: None,
+            parts: None,
+        });
+        assert!(
+            crate::intersect::band::offset_face(
+                &ramp,
+                TOLERANCE / 2.,
+                &crate::geometry::OffsetOptions::default()
+            )
+            .is_err()
+        );
+        let bounds = meeting_box(flat.clone(), ramp.clone(), TOLERANCE).expect("the faces meet");
+        for (a, b, sign) in [(&ramp, &flat, 1.), (&flat, &ramp, -1.)] {
+            let Some(Band::Bounded(curves)) =
+                crate::intersect::band::band(a, b, &bounds, None, &[], TOLERANCE)
+                    .expect("a regular band")
+            else {
+                panic!("the ramp leaves the band");
+            };
+            let [edge] = curves.as_slice() else {
+                panic!("one straight boundary, got {}", curves.len())
+            };
+            assert_eq!(edge.apart, Some(sign * TOLERANCE / 2.));
+            for share in [0., 0.5, 1.] {
+                let t = crate::geometry::Umm(share * edge.curve.span());
+                let p = edge.point(t.0);
+                assert!((p.x - 0.25).abs() <= TOLERANCE, "{p:?}");
+                for (face, pc) in [a, b].into_iter().zip(&edge.pcurves) {
+                    let q = face.surface.isometry * face.surface.geometry.point(pc.point(t));
+                    assert!((q - p).length() <= TOLERANCE);
+                }
+            }
+        }
     }
 
     #[test]

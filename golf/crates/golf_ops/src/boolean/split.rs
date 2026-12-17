@@ -431,12 +431,16 @@ fn add_sections(
                 == Some(Location::Inside)
         };
         for (cut, stops) in raised.iter().zip(stops) {
-            let sections = pieces(found, cut, stops, tolerances)
+            // A cut wholly inside the face can have two free ends even with no stops.
+            let closed = (cut.curve.point(Umm(cut.range.0)) - cut.curve.point(Umm(cut.range.1)))
+                .length()
+                <= tolerances.base();
+            let sections = pieces(found, cut, stops, closed, tolerances)
                 .into_iter()
                 .filter(|&(range, _)| inside(cut, range))
                 .map(|(range, ends)| {
                     let [start, end] = ends;
-                    let closed = range == cut.range && start.is_none() && end.is_none();
+                    let closed = closed && range == cut.range && start.is_none() && end.is_none();
                     // An end inside the face is a point of its own: the part bounds no region
                     // and becomes a mark.
                     let mut end_point = |end: Option<usize>, at: f64| match end {
@@ -523,6 +527,7 @@ fn pieces(
     found: &mut Found,
     cut: &Raised,
     mut stops: Vec<(f64, usize)>,
+    closed: bool,
     tolerances: Tolerances,
 ) -> Vec<CutPart> {
     let (from, to) = cut.range;
@@ -535,14 +540,16 @@ fn pieces(
             _ => merged.push((t.clamp(from, to), id)),
         }
     }
-    let start = cut.curve.point(Umm(from));
-    let closed = (start - cut.curve.point(Umm(to))).length() <= tolerances.base();
     let at_start = merged.first().filter(|&&(t, _)| t - from <= near);
     let at_end = merged.last().filter(|&&(t, _)| to - t <= near);
     let wrap = match (closed && !merged.is_empty(), at_start, at_end) {
         (false, ..) => None,
         (true, Some(&(_, id)), _) | (true, None, Some(&(_, id))) => Some(id),
-        (true, None, None) => Some(found.points.id_within(start, Own::of(tolerances.base()))),
+        (true, None, None) => Some(
+            found
+                .points
+                .id_within(cut.curve.point(Umm(from)), Own::of(tolerances.base())),
+        ),
     };
     let nodes = at_start
         .is_none()

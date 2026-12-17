@@ -134,15 +134,16 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
   no step of the grid leaves the part, faces that `same_faces` finds one are coincident. An error
   clipping those curves, or fitting their pcurves, is passed up, as is one marching where the faces
   meet; so is `Unresolved` where a step leaves the part inside the meeting box (grown by a marching
-  step) and no point of its edge is found there, or that point is on no curve traced. Where the
-  surface the curves are traced on has no offset, as an extrusion, the faces are marched as though
-  they were not one over a part. Each curve lies on that face's surface and on the other surface
-  moved half the tolerance along its normal, traced from where a step of the grid leaves the part,
-  as `surfaces` traces a branch, and is clipped and fitted as a closed piece is; its pcurve on the
-  other face is fitted to it, and its `error` includes how far that pcurve, raised, is from it, at
-  least half the tolerance. With them, the pieces marched where the faces meet are kept but for
-  those whose normals are within 0.05 of parallel at each of 7 points evenly inside them: complete
-  or not, touching or crossing.
+  step) and no point of its edge is found there, or that point is on no curve traced. For two NURBS
+  surfaces, if the offset cannot be made, the search starts again on the other grid with the
+  surfaces exchanged. The pcurves and signed distance still follow the input order. Where no offset
+  is available the faces are marched as though they were not one over a part. Each curve lies on the
+  surface sampled by the grid and on the other surface moved half the tolerance along its normal,
+  traced from where a step of the grid leaves the part, as `surfaces` traces a branch, and is
+  clipped and fitted as a closed piece is; its pcurve on the other face is fitted to it, and its
+  `error` includes how far that pcurve, raised, is from it, at least half the tolerance. With them,
+  the pieces marched where the faces meet are kept but for those whose normals are within 0.05 of
+  parallel at each of 7 points evenly inside them: complete or not, touching or crossing.
 
 - `face_face(a, b, tolerance)` is `face_face_given`, with no known stretches, and with the points
   where each face's coedges, raised onto its surface, meet the other face within 20 tolerances of
@@ -161,7 +162,10 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
 
 - `section_seeds_near` uses the caller's search reach as the penetration depth needed for two
   boundary seeds. A shallower dip gives one contact, as does a dip exactly as deep as the reach. The
-  Boolean supplies the pair reach. `face_face` supplies twenty times its face tolerance.
+  Boolean supplies the reach of the edge and the destination face. `face_face` supplies twenty times
+  its face tolerance. `section_events_near` applies the same depth rule and also returns stretches
+  on the supporting surface. Their endpoints have curve and surface parameters. The caller clips
+  those stretches to the trimmed face.
 
 - Faces are looked at inside the meeting box: where their boxes overlap, grown by the tolerance.
   Boxes meeting only at a point within the tolerance give no meeting. For faces whose surfaces have
@@ -275,6 +279,11 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
   within the tolerance of the other's, cut to the other's. Others are one where at every point the
   second surface is within the tolerance and its normal along one line with the first's, to within
   ten tolerances over half the largest part's diagonal (at least 1e-6 and at most 0.05, as sines).
+
+- `coincident_refits(a, b, tolerance)` tests two NURBS patches whose boundaries the caller has
+  already checked. It samples in both directions. At the sampled points the surfaces must be within
+  the given distance and the sine of the angle between the normals at most 0.05. A small difference
+  in the derivatives of two fits need not mean a difference in position.
 
 - `curve_surface(curve, range, surface, tolerance)` gives where a curve meets a surface, in
   increasing parameter, each a `CurveSurfaceMeeting`: a `Point` (a `CurveMeeting`) or a `Stretch`

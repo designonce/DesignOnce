@@ -60,6 +60,8 @@ use crate::assemble::root;
 /// The angle within which two ways out of a node are taken to leave in one direction, so that how
 /// they turn orders them: wider than a fitted pcurve's tangent is known to.
 const TANGENT_TIE: f64 = 1e-4;
+/// Smallest cosine of two departures considered side by side in a failed walk.
+const ALONG_CHORD: f64 = 0.999;
 /// The same for a line, circle or ellipse, whose tangent is exact to rounding: two such curves that
 /// cross at a small angle, as arcs through rounded points do, are ordered by it.
 const EXACT_TANGENT_TIE: f64 = 1e-7;
@@ -622,6 +624,22 @@ impl<'f> Graph<'f> {
         [0, 1].map(|k| (uv[k] / self.epsilon).floor() as i64)
     }
 
+    fn boundary_node(
+        &mut self,
+        uv: Point2,
+        vertex: Option<usize>,
+        reach: f64,
+        corner: Option<DomainCovertex>,
+    ) -> usize {
+        // A plane has one chart. Both incident pcurves meet at the loop's corner even
+        // when their evaluated ends miss each other by more than a short edge's reach.
+        let uv = match (self.surface, corner) {
+            (Some(Surface::Plane(_)), Some(c)) if c.vertex.is_some() => c.uv,
+            _ => uv,
+        };
+        self.node(uv, vertex, reach)
+    }
+
     /// The node at `uv`, made where there is none, of the end of a curve of `reach` at point
     /// `vertex` where it has one.
     fn node(&mut self, uv: Point2, vertex: Option<usize>, reach: f64) -> usize {
@@ -683,13 +701,19 @@ impl<'f> Graph<'f> {
         }
     }
 
-    /// The first node at point `id` within its reach or `reach` of `uv` on the surface. Ends on a
+    /// The first node at point `id`. Off a plane it must also lie within its reach or
+    /// `reach` of `uv` on the surface. Ends on a
     /// side where the surface collapses to a point, as at a pole, are at that point wherever they
     /// are along it, so they are not found this way.
     fn at(&self, uv: Point2, id: usize, reach: f64) -> Option<usize> {
         let surface = self.surface?;
         self.at_point.get(&id)?.iter().copied().find(|&i| {
             let node = &self.nodes[i];
+            // On a plane the same topological point has only one chart
+            // position, even for a section arriving on the displaced side.
+            if matches!(surface, Surface::Plane(_)) {
+                return true;
+            }
             let Some(apart) = self.apart_on(surface, node.uv, uv) else {
                 return false;
             };
@@ -706,17 +730,12 @@ impl Graph<'_> {
     /// The first node at a corner point joined to corner point `id`, within the joined points'
     /// spread and the curves' reach, its or `reach`, of `uv` on the surface.
     fn at_joined(&self, uv: Point2, id: usize, reach: f64) -> Option<usize> {
-        let (surface, points, corners) = (self.surface?, self.points?, self.corners?);
-        if !corners.contains(&id) {
-            return None;
-        }
+        let (surface, points) = (self.surface?, self.points?);
         let root = points.root(id);
         let spread = points.joined_tolerance(root);
         self.at_point
             .iter()
-            .filter(|&(&other, _)| {
-                other != id && corners.contains(&other) && points.root(other) == root
-            })
+            .filter(|&(&other, _)| other != id && points.root(other) == root)
             .flat_map(|(_, nodes)| nodes.iter().copied())
             .filter(|&i| {
                 let node = &self.nodes[i];
@@ -1023,15 +1042,17 @@ pub(crate) fn regions(
                     if to < from {
                         cuts.reverse();
                     }
-                    let mut stops = vec![(from, start_point)];
-                    stops.extend(cuts.into_iter().map(|(t, v)| (t, Some(v))));
-                    stops.push((to, end_point));
+                    let mut stops = vec![(from, start_point, Some(c.start))];
+                    stops.extend(cuts.into_iter().map(|(t, v)| (t, Some(v), None)));
+                    stops.push((to, end_point, Some(next.start)));
                     let reach = tolerances.reach(found.owns.edge(e.0, e.1));
                     for w in stops.windows(2) {
                         let a_eval = chart_param(&pcurve, w[0].0);
                         let b_eval = chart_param(&pcurve, w[1].0);
-                        let a = graph.node(pcurve.point(Umm(a_eval)).0, w[0].1, reach);
-                        let b = graph.node(pcurve.point(Umm(b_eval)).0, w[1].1, reach);
+                        let a =
+                            graph.boundary_node(pcurve.point(Umm(a_eval)).0, w[0].1, reach, w[0].2);
+                        let b =
+                            graph.boundary_node(pcurve.point(Umm(b_eval)).0, w[1].1, reach, w[1].2);
                         graph.items.push(Item {
                             kind: ItemKind::Edge(e, pcurve.clone()),
                             from: w[0].0,
@@ -1067,6 +1088,14 @@ pub(crate) fn regions(
     let mut on_sides = Vec::new();
     // A section's own tolerance, or the faces it cuts', within whose reach its ends are points.
     let section_reach = |section: &Section| {
+        if let SectionCurve::Edge(edge) = section.curve {
+            return tolerances.reach(
+                found
+                    .owns
+                    .edge(edge.0, edge.1)
+                    .looser(found.owns.face(face.0, face.1)),
+            );
+        }
         let own = section
             .cuts
             .iter()
@@ -2027,6 +2056,12 @@ fn snap_loose(graph: &mut Graph, points: &super::sections::Points) {
         let p = at[n];
         let nearest = (0..graph.nodes.len())
             .filter(|&m| m != n && ends[m] > 0)
+            .filter(|&m| {
+                graph.nodes[n]
+                    .vertex
+                    .zip(graph.nodes[m].vertex)
+                    .is_none_or(|(a, b)| points.compatible(a, b))
+            })
             .map(|m| (m, (at[m] - p).length()))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         let Some((m, distance)) = nearest else {
@@ -2071,6 +2106,13 @@ pub(crate) struct Narrow {
 /// forwards, and the parts of sections left out of them because an end of each is reached by
 /// nothing else. `None` where a walk does not come back to where it started.
 fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
+    walk(graph, false).or_else(|| walk(graph, true))
+}
+
+// A short lens can have two different directions at a snapped end. When
+// local headings send two walks through the same exit, order those ways
+// by their position between the shared ends. Never move or merge nodes.
+fn walk(graph: &Graph, by_chord: bool) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
     // How item `i` leaves its start, or its end, ranked by its number among curves that cannot
     // otherwise be told apart.
     let heading = |i: usize, start: bool| {
@@ -2344,8 +2386,8 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
                 .filter(|&&(i, f, _)| (i, f) != (current.0, !current.1) || out[node].len() == 1)
                 .copied()
                 .collect::<Vec<_>>();
-            let (ways, back) =
-                untied(graph, node, &ways, (current.0, !current.1, back)).unwrap_or((ways, back));
+            let (ways, back) = untied(graph, node, &ways, (current.0, !current.1, back), by_chord)
+                .unwrap_or((ways, back));
             // The first way out clockwise from the way back.
             let next = ways
                 .iter()
@@ -2372,6 +2414,7 @@ fn untied(
     node: usize,
     ways: &[(usize, bool, Heading)],
     back: (usize, bool, Heading),
+    by_chord: bool,
 ) -> Option<Reordered> {
     let reach = graph.nodes[node].reach;
     let all = ways
@@ -2412,6 +2455,23 @@ fn untied(
         .flat_map(|a| (a + 1..all.len()).map(move |b| (a, b)))
         .filter(|&(a, b)| tied(a, b))
         .collect::<Vec<_>>();
+    if by_chord {
+        let far = |k: usize| graph.items[all[k].0].nodes[usize::from(all[k].1)];
+        let parallel = (0..all.len())
+            .flat_map(|a| (a + 1..all.len()).map(move |b| (a, b)))
+            .filter(|&(a, b)| {
+                far(a) == far(b)
+                    && far(a) != node
+                    && real::cos(all[a].2.angle - all[b].2.angle) > ALONG_CHORD
+            })
+            .collect::<Vec<_>>();
+        if !parallel.is_empty()
+            && pairs.iter().all(|pair| parallel.contains(pair))
+            && let Some(order) = beside_to_one_node(graph, node, &all, &parallel)
+        {
+            return Some(order);
+        }
+    }
     if pairs.is_empty() {
         return None;
     }
@@ -3565,6 +3625,15 @@ mod tests {
     }
 
     #[test]
+    fn a_section_that_converges_on_a_boundary_from_a_displaced_end_closes() {
+        let points = [Point2::new(0., 0.0006), Point2::new(10., 0.)];
+        let g = square_with(&[], &[(&points, &[0., 10.], [0, 1])]);
+        let (cycles, loose) = trace(&g).expect("the strip closes");
+        assert_eq!(cycles.len(), 2);
+        assert!(loose.is_empty());
+    }
+
+    #[test]
     fn sections_near_an_edge_are_kept_when_the_chain_leaves_it() {
         let first = [Point2::new(0., 0.), Point2::new(4., 0.05)];
         let second = [first[1], Point2::new(8., 0.05)];
@@ -3594,6 +3663,25 @@ mod tests {
     }
 
     #[test]
+    fn a_planar_corner_connects_both_sides_beyond_the_short_edges_reach() {
+        let plane = Surface::Plane(golf_core::geometry::Plane);
+        let mut graph = Graph::new(0.00008, Some(&plane));
+        let corner = DomainCovertex {
+            uv: Point2::ZERO,
+            vertex: Some(golf_core::geometry::VertexId(1)),
+        };
+        let gap = Point2::new(0.0003, 0.);
+        let reach = 0.0001;
+        let incoming = graph.boundary_node(gap, Some(1), reach, Some(corner));
+        let outgoing = graph.boundary_node(Point2::ZERO, Some(1), reach, Some(corner));
+        assert_eq!(incoming, outgoing);
+        assert_eq!(graph.nodes[incoming].uv, corner.uv);
+        assert_eq!(graph.node(gap, Some(1), reach), incoming);
+        // An interior split at the same coordinates as the displaced end stays separate.
+        assert_ne!(graph.boundary_node(gap, Some(2), reach, None), incoming);
+    }
+
+    #[test]
     fn corners_made_one_at_a_cylinders_seam_stay_on_their_own_sides_of_the_window() {
         // Two corners 0.0001 apart along the axis, made one, at u = 0 and u = 2π: one place on
         // the cylinder, but on the window's two sides.
@@ -3612,6 +3700,15 @@ mod tests {
         let high = graph.node(Point2::new(TAU, 0.0001), Some(b), 0.001);
         let near = graph.node(Point2::new(0., 0.0001), Some(b), 0.001);
         assert_eq!((low, high, near), (0, 1, 0));
+        let none = HashSet::new();
+        for (first, last) in [(a, b), (b, a)] {
+            let mut graph = Graph::new(1e-6, Some(&cylinder));
+            graph.points = Some(&points);
+            graph.corners = Some(&none);
+            assert_eq!(graph.node(Point2::ZERO, Some(first), 0.), 0);
+            assert_eq!(graph.node(Point2::new(0., 0.0001), Some(last), 0.), 0);
+            assert_eq!(graph.node(Point2::new(TAU, 0.0001), Some(last), 0.), 1);
+        }
     }
 
     /// A section from the square's corner (0, 0) to (10, 0) through `points`, each at its x as

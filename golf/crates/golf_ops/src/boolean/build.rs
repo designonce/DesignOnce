@@ -32,7 +32,6 @@ use super::sections::Found;
 use super::sections::SectionCurve;
 use super::sections::geometry;
 use super::sections::on_surface;
-use super::tolerances::Own;
 use super::tolerances::Tolerances;
 use crate::OpError;
 use crate::curves::Uncertainty;
@@ -44,6 +43,7 @@ type VertexKey = BatchRef<golf_core::part::Vertex>;
 type DraftCoedge = Coedge<EdgeKey>;
 
 struct EdgeInput {
+    original: Option<OperandEdge>,
     curve: Arc<golf_core::geometry::SpaceCurve>,
     range: (Umm, Umm),
     tolerance: f64,
@@ -575,7 +575,9 @@ impl Builder<'_, '_, '_> {
                     self.tolerances.base(),
                     uncertainty,
                 )?;
-                Ok(Some((pcurve, error, edge.tolerance)))
+                let replacement = unstalled(&pcurve, surface, edge, self.tolerances.base());
+                let (pcurve, sampled) = replacement.unwrap_or((pcurve, 0.));
+                Ok(Some((pcurve, error.max(sampled), edge.tolerance)))
             })
             .collect()
     }
@@ -584,8 +586,8 @@ impl Builder<'_, '_, '_> {
         self.known[o].contains(curve)
     }
 
-    /// The edge of `edges` from `ends[0]` to `ends[1]`, or back, through `middle` within `near`,
-    /// or whose curve `off` puts within the looser of its reach and `reach` of `middle`; and
+    /// Find an edge between the same ends whose interior passes the check in `off`,
+    /// which may tighten the search reach for original spans. Return the edge and
     /// whether it runs back. A closed edge, whose ends are one point, runs back where `back` says
     /// it does at `middle`.
     fn along_ends<K: Copy>(
@@ -594,7 +596,7 @@ impl Builder<'_, '_, '_> {
         middle: Point3,
         near: f64,
         reach: f64,
-        off: impl Fn(K) -> Option<f64>,
+        off: impl Fn(K, f64) -> Option<f64>,
         back: impl Fn(K) -> bool,
     ) -> Option<(K, bool)> {
         [(ends, false), ([ends[1], ends[0]], true)]
@@ -604,12 +606,8 @@ impl Builder<'_, '_, '_> {
                     .get(&key)?
                     .iter()
                     .find(|&&(e, m, r)| {
-                        if (m - middle).length() <= near {
-                            return true;
-                        }
-                        // Edges may be drawn with their parameters apart: the middle of one is
-                        // then measured to the other's curve, within the looser one's reach.
-                        off(e).is_some_and(|d| d <= near.max(r).max(reach))
+                        let budget = near.max(r).max(reach);
+                        off(e, budget).is_some_and(|d| (m - middle).length() <= near || d <= budget)
                     })
                     .map(|&(e, ..)| match ends[0] == ends[1] {
                         true => (e, back(e)),
@@ -624,6 +622,7 @@ impl Builder<'_, '_, '_> {
         &mut self,
         ends: [usize; 2],
         (middle, direction): (Point3, Vector3),
+        source: Option<(OperandEdge, [Point3; 2], [Point3; 2])>,
         reach: f64,
         make: impl FnOnce(&mut Self) -> Result<EdgeKey, OpError>,
     ) -> Result<(EdgeKey, bool), OpError> {
@@ -638,10 +637,38 @@ impl Builder<'_, '_, '_> {
             curve.project_for_or(&middle, None, ProjectionRequest::Foot(near.max(reach)))
         };
         // The distance from the middle to the nearest point of an edge, within its range.
-        let off = |curve: golf_core::geometry::SpaceCurveRef<'_>, (from, to): (Umm, Umm)| {
+        let off = |original: Option<OperandEdge>,
+                   curve: golf_core::geometry::SpaceCurveRef<'_>,
+                   (from, to): (Umm, Umm),
+                   budget: f64| {
+            // Joined corners and a common midpoint alone cannot establish
+            // that two original spans agree. Check the interior on either
+            // side in the other edge's own parameter range.
+            let mut budget = budget;
+            if let Some((input, points, samples)) = source {
+                if let Some(old) = original
+                    && input.0 != old.0
+                {
+                    // A common endpoint can have been fitted at two different
+                    // positions. Only allow that measured discrepancy, never
+                    // the full spread of unrelated edges meeting there.
+                    let shared = [old, input]
+                        .map(|e| self.tolerances.reach(self.found.owns.edge(e.0, e.1)))
+                        .into_iter()
+                        .fold(budget, f64::min);
+                    let [a, b] = [from, to].map(|t| curve.point(t));
+                    let gap = |[p, q]: [Point3; 2]| (a - p).length().max((b - q).length());
+                    let offset = gap(points).min(gap([points[1], points[0]]));
+                    budget = budget.min(shared + offset);
+                }
+                if !follows(curve, (from, to), samples, budget) {
+                    return None;
+                }
+            }
             let t = foot(curve).ok()?.0;
             let t = super::sections::in_range(t, (from.0, to.0), curve.period());
-            Some((curve.point(Umm(t)) - middle).length())
+            let d = (curve.point(Umm(t)) - middle).length();
+            (d <= budget).then_some(d)
         };
         // Whether an edge runs against `direction` where it passes nearest the middle.
         let back = |curve: golf_core::geometry::SpaceCurveRef<'_>| {
@@ -653,9 +680,9 @@ impl Builder<'_, '_, '_> {
             middle,
             near,
             reach,
-            |key| {
+            |key, budget| {
                 let edge = self.inputs.get(&key)?;
-                off(edge.curve.borrowed(), edge.range)
+                off(edge.original, edge.curve.borrowed(), edge.range, budget)
             },
             |key| {
                 self.inputs
@@ -672,9 +699,14 @@ impl Builder<'_, '_, '_> {
             middle,
             near,
             reach,
-            |key| {
+            |key, budget| {
                 let edge = self.operands[0].edge_record(key).ok()?;
-                off(edge.curve_local(), edge.range())
+                off(
+                    Some(OperandEdge(0, key)),
+                    edge.curve_local(),
+                    edge.range(),
+                    budget,
+                )
             },
             |key| {
                 self.operands[0]
@@ -779,14 +811,8 @@ impl Builder<'_, '_, '_> {
             rec.curve_local().point(half),
             rec.curve_local().tangent(half),
         );
-        // The edge lies on its faces within their tolerances too.
-        let reach = self.tolerances.reach(
-            self.operands[edge.0]
-                .edge_faces(edge.1)?
-                .iter()
-                .map(|&f| self.found.owns.face(edge.0, f))
-                .fold(self.found.owns.edge(edge.0, edge.1), Own::looser),
-        );
+        // A loose incident face cannot make two different arcs one.
+        let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
         // An edge of operand 0 that is not split, and whose ends stay, keeps its key.
         if edge.0 == 0 && stops.len() == 2 && self.staying_edges.contains(&edge.1) {
             for &id in &[stops[0].1, stops[1].1] {
@@ -797,6 +823,7 @@ impl Builder<'_, '_, '_> {
             self.inputs.insert(
                 reference,
                 EdgeInput {
+                    original: Some(edge),
                     curve: rec.owned_curve_local(),
                     range: rec.range(),
                     tolerance: rec.tolerance(),
@@ -812,6 +839,12 @@ impl Builder<'_, '_, '_> {
         let made = self.shared(
             [stops[k].1, stops[k + 1].1],
             (middle, direction),
+            Some((
+                edge,
+                [stops[k].0, stops[k + 1].0].map(|t| rec.curve_local().point(Umm(t))),
+                [stops[k].0, stops[k + 1].0]
+                    .map(|t| rec.curve_local().point(Umm((half.0 + t) / 2.))),
+            )),
             reach,
             |b| {
                 let ends = [b.vertex(stops[k].1)?, b.vertex(stops[k + 1].1)?];
@@ -826,6 +859,7 @@ impl Builder<'_, '_, '_> {
                 b.inputs.insert(
                     made,
                     EdgeInput {
+                        original: Some(edge),
                         curve: rec.owned_curve_local(),
                         range: (Umm(stops[k].0), Umm(stops[k + 1].0)),
                         tolerance: rec.tolerance(),
@@ -937,7 +971,7 @@ impl Builder<'_, '_, '_> {
                             None => {
                                 let half = Umm((section.range.0 + section.range.1) / 2.);
                                 let at = (curve.point(half), curve.tangent(half));
-                                let e = self.shared(section.ends, at, 0., |b| {
+                                let e = self.shared(section.ends, at, None, 0., |b| {
                                     let ends =
                                         [b.vertex(section.ends[0])?, b.vertex(section.ends[1])?];
                                     let made = b.edit.add_placed_edge(
@@ -949,6 +983,7 @@ impl Builder<'_, '_, '_> {
                                     b.inputs.insert(
                                         made,
                                         EdgeInput {
+                                            original: None,
                                             curve: curve.clone(),
                                             range: (Umm(section.range.0), Umm(section.range.1)),
                                             tolerance: section.tolerance,
@@ -1073,9 +1108,204 @@ impl KnownCurves {
     }
 }
 
+fn follows(
+    curve: golf_core::geometry::SpaceCurveRef<'_>,
+    (from, to): (Umm, Umm),
+    samples: [Point3; 2],
+    budget: f64,
+) -> bool {
+    samples.into_iter().all(|p| {
+        curve
+            .project_for_or(&p, None, ProjectionRequest::Foot(budget))
+            .is_ok_and(|u| {
+                let t = super::sections::in_range(u.0, (from.0, to.0), curve.period());
+                (curve.point(Umm(t)) - p).length() <= budget
+            })
+    })
+}
+
+// Projection onto a bounded surface can stall at its limit, then turn back
+// before leaving the limit. Replace only the stalled end of a fitted spline.
+fn unstalled(
+    pc: &golf_core::geometry::Pcurve,
+    surface: &golf_core::geometry::Placed<golf_core::geometry::Surface>,
+    edge: &EdgeInput,
+    base: f64,
+) -> Option<(golf_core::geometry::Pcurve, f64)> {
+    let (Umm(lo), Umm(hi)) = edge.range;
+    let first = repair_end(pc, surface, edge, base, lo, hi);
+    let (current, error) = first.as_ref().map_or((pc, 0.), |(p, e)| (p, *e));
+    match repair_end(current, surface, edge, base, hi, lo) {
+        Some((p, e)) => Some((p, error.max(e))),
+        None => first,
+    }
+}
+
+fn repair_end(
+    pc: &golf_core::geometry::Pcurve,
+    surface: &golf_core::geometry::Placed<golf_core::geometry::Surface>,
+    edge: &EdgeInput,
+    base: f64,
+    start: f64,
+    other: f64,
+) -> Option<(golf_core::geometry::Pcurve, f64)> {
+    use golf_core::geometry::Curve;
+    use golf_core::geometry::NurbsCurve;
+    use golf_core::geometry::Pcurve;
+    use golf_core::geometry::Surface;
+    use golf_core::nurbs::KnotVector;
+    use golf_core::nurbs::Spline;
+    const END_SAMPLES: usize = 16;
+    if !matches!(*surface.geometry, Surface::Nurbs(_)) {
+        return None;
+    }
+    let Curve::Nurbs(curve) = pc.curve() else {
+        return None;
+    };
+    let spline = curve.spline();
+    if spline.is_rational() {
+        return None;
+    }
+    let lift = |p: &Pcurve, t| surface.isometry * surface.geometry.point(p.point(Umm(t)));
+    let (Umm(lo), Umm(hi)) = edge.range;
+    let p = edge.curve.point(Umm(start));
+    let foot = lift(pc, start);
+    let gap = (p - foot).length();
+    // A stationary first eighth is meaningful only if normal motion there
+    // would be measurable. Do not straighten ordinary near-tolerance fits.
+    const PROBE_DIVISOR: f64 = 8.;
+    if gap <= PROBE_DIVISOR * base || !gap.is_finite() {
+        return None;
+    }
+    // Bracket the end by chord length, independently of its parameter scale.
+    // A chord of two to four gaps extends past the overhang while
+    // keeping the replacement local. Its first eighth should still
+    // project to the same point to operation precision.
+    let mut distance = other - start;
+    let mut span = false;
+    const MAX_HALVINGS: usize = 40; // Resolve a local span down to about a trillionth of the range.
+    for _ in 0..MAX_HALVINGS {
+        let length = (edge.curve.point(Umm(start + distance)) - p).length();
+        if length <= 4. * gap {
+            span = length >= 2. * gap;
+            break;
+        }
+        distance *= 0.5;
+    }
+    if !span || distance.abs() >= (hi - lo) * 0.5 {
+        return None;
+    }
+    if (lift(pc, start + distance / PROBE_DIVISOR) - foot).length() > base
+        || (lift(pc, start + distance) - foot).length() <= base
+    {
+        return None;
+    }
+    let join = start + distance;
+    let (a, b) = if start == lo { (join, hi) } else { (lo, join) };
+    let segment = spline.segment(a - pc.origin(), b - pc.origin()).ok()?;
+    let degree = segment.degree();
+    let mut knots = segment.knots().knots().to_vec();
+    let mut points: Vec<_> = segment.control_points().collect();
+    let x = curve.point(Umm(start - pc.origin()));
+    let y = curve.point(Umm(join - pc.origin()));
+    // A straight Bezier span of the same degree joins the clamped
+    // segment at a knot of multiplicity degree. The edge keeps its u.
+    let line = (0..degree).map(|i| x + (y - x) * (i as f64 / degree as f64));
+    if start == lo {
+        knots.splice(0..1, std::iter::repeat_n(lo - pc.origin(), degree + 1));
+        points.splice(0..0, line);
+    } else {
+        knots.pop();
+        knots.extend(std::iter::repeat_n(hi - pc.origin(), degree + 1));
+        points.extend(line.rev());
+    }
+    let spline = Spline::new(KnotVector::new(knots, degree, false).ok()?, points, None).ok()?;
+    let result = Pcurve::at_origin(
+        Curve::Nurbs(NurbsCurve::new(spline).ok()?),
+        pc.isometry(),
+        lo,
+    )
+    .ok()?;
+    let mut sampled = 0_f64;
+    for i in 0..=END_SAMPLES {
+        let t = start + distance * (i as f64 / END_SAMPLES as f64);
+        let deviation = (edge.curve.point(Umm(t)) - lift(&result, t)).length();
+        if !deviation.is_finite() || deviation > gap + base {
+            return None;
+        }
+        sampled = sampled.max(deviation);
+    }
+    Some((result, sampled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_projection_advances_from_the_corner_without_moving_the_rest() {
+        use golf_core::geometry::Curve;
+        use golf_core::geometry::Line;
+        use golf_core::geometry::NurbsCurve;
+        use golf_core::geometry::NurbsSurface;
+        use golf_core::geometry::Pcurve;
+        use golf_core::geometry::Placed;
+        use golf_core::geometry::SpaceCurve;
+        use golf_core::geometry::Surface;
+        use golf_core::nurbs::KnotVector;
+        use golf_core::nurbs::Spline;
+        use golf_core::nurbs::SplineSurface;
+        use golf_spaces::Rigid;
+        use golf_spaces::Vector2;
+        let knots = || KnotVector::bezier(1).expect("linear");
+        let gap = 1. / 1024.;
+        let width = 0.25;
+        let origin = 2.;
+        let corners = [(gap, 0.), (gap, 1.), (gap + width, 0.), (gap + width, 1.)]
+            .map(|(x, y)| Point3::new(origin + x, y, 0.))
+            .to_vec();
+        let patch = SplineSurface::new(knots(), knots(), corners, None).expect("rectangle");
+        let surface = Placed::new(Surface::Nurbs(NurbsSurface::new(patch)), Rigid::IDENTITY);
+        let edge = EdgeInput {
+            original: None,
+            curve: Arc::new(SpaceCurve::free(
+                Curve::Line(Line::new(origin + width + 2. * gap).expect("line")),
+                Rigid::IDENTITY,
+            )),
+            range: (Umm(origin), Umm(origin + width + 2. * gap)),
+            tolerance: gap,
+        };
+        let flat = Spline::new(
+            KnotVector::new(
+                vec![0., 0., gap, width + gap, width + 2. * gap, width + 2. * gap],
+                1,
+                false,
+            )
+            .expect("linear pieces"),
+            vec![Vector2::ZERO, Vector2::ZERO, Vector2::X, Vector2::X],
+            None,
+        )
+        .expect("clamped end");
+        let pc = Pcurve::at_origin(
+            Curve::Nurbs(NurbsCurve::new(flat).expect("valid")),
+            Rigid::IDENTITY,
+            origin,
+        )
+        .expect("shifted");
+        let base = golf_core::part::BASE_TOLERANCE;
+
+        let (fit, sampled) =
+            unstalled(&pc, &surface, &edge, base).expect("the projection leaves the limit");
+        assert_eq!(sampled, gap);
+        assert_eq!(fit.point(Umm(origin)), pc.point(Umm(origin)));
+        assert!(fit.point(Umm(origin + gap / 2.)).0.x > 0.);
+        assert!(fit.point(Umm(origin + width + 1.5 * gap)).0.x < 1.);
+        for t in [width / 2., width * 0.75, width + 2. * gap] {
+            let delta = fit.point(Umm(origin + t)).0 - pc.point(Umm(origin + t)).0;
+            assert!(delta.length() <= golf_spaces::rounding::of(1.));
+        }
+        assert!(unstalled(&fit, &surface, &edge, base).is_none());
+    }
 
     #[test]
     fn an_end_beside_a_stop_where_points_were_joined_is_that_stop() {
@@ -1101,7 +1331,7 @@ mod tests {
     #[test]
     fn an_edge_between_the_same_ends_is_matched_within_the_looser_reach_of_the_two() {
         let middle = Point3::new(0., 2e-6, 0.);
-        let off = |_| Some(2e-6);
+        let off = |_, _| Some(2e-6);
         let never = |_| false;
         // Further apart than the merging distance, but within the reach of either edge.
         for (theirs, ours) in [(1e-3, 0.), (0., 1e-3), (1e-3, 1e-3)] {
@@ -1121,11 +1351,58 @@ mod tests {
     }
 
     #[test]
+    fn arcs_between_the_same_corners_must_agree_inside_the_tighter_reach() {
+        use golf_core::geometry::Circle;
+        use golf_core::geometry::Curve;
+        use golf_core::geometry::SpaceCurve;
+        let arc = |h| {
+            let (circle, pose) =
+                Circle::through(&-Point3::X, &(h * Point3::Y), &Point3::X).expect("arc");
+            SpaceCurve::free(
+                Curve::Circle(circle),
+                golf_spaces::Rigid::new(pose).expect("placement"),
+            )
+        };
+        let old = arc(1.);
+        let range = (Umm(0.), Umm(core::f64::consts::PI));
+        for (height, expected) in [(1.0005, false), (1.0000001, true)] {
+            let candidate = arc(height);
+            let samples = [0.25, 0.75].map(|f| candidate.point(Umm(f * range.1.0)));
+            assert!(follows((&old).into(), range, samples, 0.01));
+            assert_eq!(follows((&old).into(), range, samples, 2e-6), expected);
+        }
+    }
+
+    #[test]
+    fn a_common_midpoint_cannot_override_incompatible_interiors() {
+        assert_eq!(
+            Builder::along_ends(
+                &one_edge(1e-6),
+                [1, 2],
+                Point3::ZERO,
+                1e-7,
+                0.,
+                |_, _| None,
+                |_| false
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn a_closed_edge_runs_back_where_its_direction_says_so() {
         let edges = HashMap::from([([3, 3], vec![(7, Point3::ZERO, 0.)])]);
         for back in [false, true] {
             assert_eq!(
-                Builder::along_ends(&edges, [3, 3], Point3::ZERO, 1e-7, 0., |_| None, |_| back),
+                Builder::along_ends(
+                    &edges,
+                    [3, 3],
+                    Point3::ZERO,
+                    1e-7,
+                    0.,
+                    |_, _| Some(0.),
+                    |_| back
+                ),
                 Some((7, back))
             );
         }
