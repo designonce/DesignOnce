@@ -9,6 +9,20 @@ STEP files into the project, retaining names and provenance; use those project p
 and comparison. Use the original STEP files (not flattened or re-exported parts) for assembly
 identity and world movement.
 
+## Temporary edits in an analysis
+
+`golf analyse` reads saved parts, assemblies and placements as read-only. For a temporary edit use
+`trial = part.fork()` and resolve saved handles on `trial`. An assembly fork copies its placements
+and shares their targets. Fork each target along the path you change.
+
+```python
+trial = frame.fork()
+module = trial.placements[i]
+module.target = module.target.fork()
+plate = module.target.placements[j]
+plate.target = plate.target.fork()
+```
+
 ## Pick the inputs
 
 - For supplied revisions, keep separate import entries for the original assets. After the initial

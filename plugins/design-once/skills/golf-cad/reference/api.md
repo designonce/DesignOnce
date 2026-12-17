@@ -287,9 +287,14 @@ rounded_faces = rounding.treatment_faces()
   keeping every piece. A projection that lands on no face raises `InvalidArgumentError`; one that
   ends inside a face becomes a mark there.
 
-- `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss or pocket and the
-  faces beside it close over where it was. It refuses faces that meet the rest of the part other
-  than along whole inner loops of the faces beside them, such as a fillet between two walls.
+- `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss, pocket, slot
+  breaking across edges or corners, fillet, chamfer, or fillet ring (including split or seamed
+  neighbours), and the faces beside each opening extend to meet and close over where it was. It
+  raises `UnsupportedError` (naming the blocking faces in `entities`) when a neighbouring surface
+  cannot be extended, an opening does not close, a neighbour would shrink outside a cut-off corner
+  region, neighbours meet tangentially, the closure is ambiguous, a grown face would cross another
+  face, coincident neighbours have opposite sense, a seam cannot be removed, or an intersection
+  trace fails.
 
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
@@ -756,8 +761,8 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 `part.features(chord=0.1, angle=15.0, occlusion=True)` analyzes the selected product in the part's
 local coordinates. Positive finite chord (mm) and angle (degrees) control mesh preparation. The
 returned `Features` records the effective `chord()`, `angle()` and `occlusion_enabled()` settings.
-It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()`
-lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Read
+It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `fillets()`, `chamfers()`, `occluded()`
+and `sharp_corners()` lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Read
 `recognition_skipped()` for `FeatureSkipped` rows. Each row and each preparation diagnostic has an
 optional `entity()` and an exact `debug_record_key()`. Tool bodies excluded from the product are
 outside the search. An empty product yields empty findings.
@@ -815,7 +820,9 @@ also gives `hand()` (`ThreadHand.Right` or `Left`), `pitch()`, `starts()`, `flan
 radians, `pitch_diameter()` and `designation()`, the standard thread it matches, such as `"M6"` or
 `"1/2-14 NPT"`, or `None`. An imported thread gives them too where its NURBS flanks are helicoids
 within their tolerance; otherwise they are `None`. Its axis starts at the end of the flanks where
-the diameters are least. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A
+the diameters are least. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A `Fillet`
+gives `faces()`, `min_radius()`, `max_radius()` in millimetres, `is_convex()`, `is_concave()` and
+`is_current(part)`. A `Chamfer` gives `faces()`, `width()` in millimetres and `is_current(part)`. A
 `SharpCorner` gives `vertices()`, `edges()` and `faces()`. An occluded `FeatureFaces` result has
 `faces()`. These geometry accessors now return typed handles in Python and JavaScript. Code that
 passed the old string IDs to another API must use the handle methods or obtain a record ID for the
@@ -1001,7 +1008,7 @@ importers read geometry and import diagnostics. Read an STL as a mesh part with
 `import_stl_file(path)` or `import_stl(data)`.
 
 For an `Assembly` named `frame`, the tuple `frame.placements` contains its direct children in order.
-Each `Placement` holds an editable part or assembly. Use `frame.remove(index)` to detach one. Use
+Each `Placement` holds a part or assembly. Use `frame.remove(index)` to detach one. Use
 `frame.reorder(index, new_index)` to move a placement within the tuple. Editing a shared part
 updates every placement. Moving one placement changes its local transform. Assign
 `placement.target = placement.target.fork()` before editing just that instance. An assembly fork
@@ -1127,7 +1134,18 @@ dataclass, as in `Plate(part, PlateFeatures(top))` in the
 [plate example](../SKILL.md#build-and-inspect). Handles store identity alone. Sketches, chains,
 extrusion results, offsets, imprints and face, edge and vertex selections can also be saved.
 
-Each Golf build load gives an editable copy. A handle saved with its own part binds to that copy.
+Builder inputs are editable copies. Analysis inputs keep the saved revision and are read-only. Check
+`assembly.read_only` or `placement.read_only` before editing a placement. A handle saved with its
+own part binds to that part. For a temporary change, fork the part. An assembly fork copies its
+immediate placements and shares their targets. Fork and reassign each target along the edited path
+before changing it.
+
+To use a face from a [render pick](live-commands.md#pick-from-a-render), call
+`part.face_by_id(selection["id"])` on the saved definition. Use `edge_by_id` or `vertex_by_id` for
+the other kinds. For a placement, use `placed, handle = assembly.resolve_selection(selection)`. Keep
+the full selection for CLI calls. Use the returned handle on the explicit part in Python. Resolve
+that handle on a fork to follow an edit.
+
 Using it directly on another load or a fork raises `WrongPartError`. Call `handle.resolve(part)` on
 each individual handle, including those inside result objects. An inherited selection saved with a
 fork carries no parent geometry. Resolve each handle in the selection, for example
