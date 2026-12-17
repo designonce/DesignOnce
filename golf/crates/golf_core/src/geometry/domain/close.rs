@@ -650,15 +650,19 @@ fn given(given: &[Vec<EdgeId>], closed: &[Coedge]) -> usize {
 fn cut(samples: &[Vec<Vec<Point2>>], axis: usize, period: f64) -> f64 {
     let mut spans = Vec::new();
     let mut points = Vec::new();
-    for samples in samples {
-        let ends = samples
+    for loop_samples in samples {
+        let non_empty: Vec<&[Point2]> = loop_samples
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| (s[0][axis], s[s.len() - 1][axis]))
-            .collect::<Vec<_>>();
-        if ends.is_empty() {
+            .map(Vec::as_slice)
+            .collect();
+        if non_empty.is_empty() {
             continue;
         }
+        let ends: Vec<(f64, f64)> = non_empty
+            .iter()
+            .map(|s| (s[0][axis], s[s.len() - 1][axis]))
+            .collect();
         points.extend(ends.iter().flat_map(|&(a, b)| [a, b]));
         // Along the pcurves, and across each join reduced to within half a period.
         let along = ends.iter().map(|(a, b)| b - a).sum::<f64>();
@@ -669,10 +673,25 @@ fn cut(samples: &[Vec<Vec<Point2>>], axis: usize, period: f64) -> f64 {
             })
             .sum::<f64>();
         if (along + across).abs() < period / 2. {
-            let values = samples.iter().flatten().map(|p| p[axis]);
-            let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
-                (lo.min(x), hi.max(x))
-            });
+            // Unwrap whole-period jumps between consecutive coedges so the span reflects the
+            // continuous coverage of the loop rather than mixed period copies.
+            let mut shift_periods = 0_i64;
+            let mut low = f64::INFINITY;
+            let mut high = f64::NEG_INFINITY;
+            let mut prev_raw_end: Option<f64> = None;
+            for s in &non_empty {
+                if let Some(prev) = prev_raw_end {
+                    let jump = s[0][axis] - prev;
+                    shift_periods -= (jump / period).round() as i64;
+                }
+                let shift = shift_periods as f64 * period;
+                for p in *s {
+                    let x = p[axis] + shift;
+                    low = low.min(x);
+                    high = high.max(x);
+                }
+                prev_raw_end = Some(s[s.len() - 1][axis]);
+            }
             spans.push((low, high));
         }
     }
@@ -2064,5 +2083,67 @@ mod tests {
             torus_cell.interior_cell(below_samples, Point2::new(1., 0.5)),
             [0, 0]
         );
+    }
+
+    #[test]
+    fn cut_unwraps_whole_period_jumps_across_coedges_of_wide_non_wrapping_loop() {
+        const TOL: f64 = 1e-6;
+        const RADIUS: f64 = 0.75;
+        let cyl =
+            Surface::Cylinder(crate::geometry::Cylinder::new(RADIUS).expect("valid cylinder"));
+        let period = cyl.periods()[0].expect("cylinder is periodic in u");
+        // A 270-degree loop spanning u in [0.5 * P, 1.25 * P] (empty gap [0.25 * P, 0.5 * P]),
+        // with one vertical edge expressed one period lower at 0.25 * P instead of 1.25 * P.
+        let u_lo = 0.5 * period;
+        let u_hi = 1.25 * period;
+        let u_hi_wrapped = 0.25 * period;
+        let line_open = |edge: u64, a: Point2, b: Point2, start: u64, end: u64| {
+            let (line, iso) = Line::between(&a, &b).expect("non-degenerate line");
+            let len = line.length();
+            Open {
+                edge: EdgeId(edge),
+                reversed: false,
+                pcurve: Pcurve::new(line.into(), golf_spaces::Rigid::new(iso).expect("rigid")),
+                range: (0., len),
+                start: VertexId(start),
+                end: VertexId(end),
+            }
+        };
+        let loops = vec![vec![
+            line_open(0, Point2::new(u_lo, 5.), Point2::new(u_hi, 5.), 0, 1),
+            line_open(
+                1,
+                Point2::new(u_hi_wrapped, 5.),
+                Point2::new(u_hi_wrapped, 0.),
+                1,
+                2,
+            ),
+            line_open(2, Point2::new(u_hi, 0.), Point2::new(u_lo, 0.), 2, 3),
+            line_open(3, Point2::new(u_lo, 0.), Point2::new(u_lo, 5.), 3, 0),
+        ]];
+        let domain = close(&cyl, false, &loops, TOL).expect("270-degree loop closes cleanly");
+        assert_eq!(domain.loops().len(), 1);
+        assert_eq!(domain.loops()[0].kind, LoopKind::Outer);
+        assert!(domain.interior_point().is_some());
+
+        // Also check `cut` directly at the origin and translated far from zero.
+        let expected = 0.375 * period;
+        for shift in [0., 1_000_000. * period] {
+            let samples = vec![vec![
+                vec![Point2::new(shift + u_lo, 5.), Point2::new(shift + u_hi, 5.)],
+                vec![
+                    Point2::new(shift + u_hi_wrapped, 5.),
+                    Point2::new(shift + u_hi_wrapped, 0.),
+                ],
+                vec![Point2::new(shift + u_hi, 0.), Point2::new(shift + u_lo, 0.)],
+                vec![Point2::new(shift + u_lo, 0.), Point2::new(shift + u_lo, 5.)],
+            ]];
+            let chosen = cut(&samples, 0, period).rem_euclid(period);
+            let bound = rounding::of(shift + u_hi);
+            assert!(
+                (chosen - expected).abs() <= bound,
+                "shift={shift}: expected cut in empty gap at {expected} ± {bound}, got {chosen}"
+            );
+        }
     }
 }

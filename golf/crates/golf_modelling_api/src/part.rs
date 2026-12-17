@@ -2366,10 +2366,15 @@ impl Part {
     /// opening are extended so they meet and close over where `faces` were.
     ///
     /// Handles holes, bosses, pockets, slots breaking out across edges or corners, fillets,
-    /// chamfers, fillet rings, and split or seamed neighbouring faces. Neighbouring faces only
-    /// grow, except for a cut-off corner region bounded solely by removed boundary edges and new
-    /// or lengthened edges with no kept edge shortened and no kept vertex, inner loop or mark
-    /// inside it.
+    /// chamfers, fillet rings, and split or seamed neighbouring faces. Neighbouring faces keep
+    /// their area, except they may lose a cut-off region bounded only by their edges against the
+    /// removed faces and their own new or lengthened edges. This happens, for example, at the end
+    /// caps of a concave fillet. That cut-off region may also include the shortened end of a kept
+    /// edge between two neighbours where a third neighbour crosses strictly inside it. One of those two neighbours
+    /// must grow across the cut-off span, and the shortened edge cannot be removed whole or joined
+    /// or extended at its other end. No kept vertex, inner loop or mark may lie inside the lost
+    /// region, and the face must stay one non-empty piece. A torus or sphere corner patch may also
+    /// be removed together with another fillet while an adjacent cylindrical fillet keeps running.
     ///
     /// # Errors
     ///

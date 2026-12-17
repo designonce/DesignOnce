@@ -26,9 +26,11 @@ use golf_spaces::rounding;
 
 use super::RemoveReason;
 use super::edges::CurveSource;
+use super::edges::KeptContinuation;
 use super::edges::PairCache;
 use super::edges::TravelMeeting;
 use super::edges::WalkCurve;
+use super::edges::kept_edge_corner_info;
 use super::opening::BodyOpenings;
 use super::opening::Opening;
 use super::surfaces::PreparedSurface;
@@ -76,6 +78,19 @@ pub(super) enum PlanVertex {
     New(usize),
 }
 
+/// Outward continuation state for a corner's kept edge.
+#[derive(Clone, Debug)]
+pub(super) enum KeptWalk {
+    /// No kept edge separates the two groups at this corner (a four-face corner).
+    None,
+    /// Outward continuation of the kept edge built successfully.
+    Ready(WalkCurve),
+    /// Outward continuation failed (e.g. a spline hit a pole); preserved as its own state so an
+    /// unused corner does not abort the opening and a used corner never falls back to a fresh
+    /// unconstrained intersection search.
+    Failed(OpError),
+}
+
 /// One start corner of a walk on `group`: kept edge `kept_edge` (when present) between `group`
 /// and `other_group` ends at `vertex`, continuing along `walk_curve` into the opening. When
 /// `kept_edge` is `None` (a four-face corner where `group` and `other_group` share no kept edge),
@@ -87,7 +102,15 @@ pub(super) struct StartCorner {
     pub group: FaceKey,
     pub other_group: FaceKey,
     pub kept_edge: Option<EdgeKey>,
-    pub walk_curve: Option<WalkCurve>,
+    /// Whether `vertex` is the end (`true`) or start (`false`) of `kept_edge`.
+    pub kept_edge_end: Option<bool>,
+    /// For a periodic outward `walk_curve` on a two-vertex kept edge, the travel distance along
+    /// `walk_curve` (in its own parameter units) from `vertex` to the edge's far vertex.
+    pub outward_periodic_limit: Option<f64>,
+    pub walk_curve: KeptWalk,
+    /// Inward walk strictly along `kept_edge`'s existing range, used when outward continuation
+    /// finds no candidate or failed.
+    pub inward_walk_curve: Option<WalkCurve>,
 }
 
 /// One target (end) corner on `group`: kept edge `kept_edge` (when present) between `group` and
@@ -100,7 +123,12 @@ pub(super) struct EndCorner {
     pub group: FaceKey,
     pub other_group: FaceKey,
     pub kept_edge: Option<EdgeKey>,
-    pub walk_curve: Option<WalkCurve>,
+    /// Whether `vertex` is the end (`true`) or start (`false`) of `kept_edge`.
+    pub kept_edge_end: Option<bool>,
+    pub walk_curve: KeptWalk,
+    /// Inward walk strictly along `kept_edge`'s existing range, used to detect a closing crossing
+    /// strictly inside `kept_edge`.
+    pub inward_walk_curve: Option<WalkCurve>,
 }
 
 /// One kept edge of a neighbour group, used to detect curves that cross into the face's existing
@@ -139,10 +167,19 @@ pub(super) struct OpeningProblem {
 /// How a planned edge between `faces[0]` and `faces[1]` is built during editing.
 #[derive(Clone, Debug)]
 pub(super) enum PlannedEdgeKind {
-    /// Extends `kept_edge` past one end to `new_vertex`.
+    /// Extends `kept_edge` past one end to `target` (a new crossing vertex or an unmoved existing
+    /// corner vertex lying within tolerance of the crossing).
     ExtendKept {
         kept_edge: EdgeKey,
         extend_end: bool,
+        target: PlanVertex,
+        continuation: KeptContinuation,
+    },
+    /// Shortens `kept_edge` by moving one end (`cut_end`: `true` for end vertex, `false` for
+    /// start vertex) inward to `new_vertex`.
+    ShortenKept {
+        kept_edge: EdgeKey,
+        cut_end: bool,
         new_vertex: usize,
     },
     /// Joins two kept edges on the same curve across the opening into the lower key.
@@ -390,23 +427,52 @@ fn build_problem(
             let position = part.vertex(corner.vertex)?.point_local();
             // `corner.next_group` starts a boundary run at `corner.vertex`; its kept edge with
             // `corner.prev_group` (when present) ends at `corner.vertex`.
-            let walk_curve = match corner.kept_edge {
-                Some(kept_edge) => Some(WalkCurve::from_kept_edge(
-                    part,
-                    kept_edge,
-                    corner.vertex,
-                    &opening.search_box,
-                    [corner.next_group, corner.prev_group],
-                )?),
-                None => None,
-            };
+            let (kept_edge_end, outward_periodic_limit, walk_curve, inward_walk_curve) =
+                match corner.kept_edge {
+                    Some(kept_edge) => {
+                        let pair = [corner.next_group, corner.prev_group];
+                        let info = kept_edge_corner_info(part, kept_edge, corner.vertex, pair)?;
+                        let outward = match WalkCurve::from_kept_edge(
+                            part,
+                            kept_edge,
+                            corner.vertex,
+                            &opening.search_box,
+                            pair,
+                        ) {
+                            Ok(wc) => KeptWalk::Ready(wc),
+                            Err(err @ OpError::RemoveFailed { .. }) => KeptWalk::Failed(err),
+                            Err(err) => return Err(err),
+                        };
+                        // Periodic kept walks stay in the stored curve's parameterisation, so
+                        // derive the far-vertex limit from `info.far_u` directly (staying `None`
+                        // only for a one-vertex closed loop).
+                        let outward_periodic_limit = match &outward {
+                            KeptWalk::Ready(wc) if wc.period.is_some() => {
+                                info.far_u.and_then(|far_u| wc.u_to_travel(far_u, 0.))
+                            }
+                            _ => None,
+                        };
+                        let inward =
+                            WalkCurve::inward_from_kept_edge(part, kept_edge, corner.vertex, pair)?;
+                        (
+                            Some(info.at_end),
+                            outward_periodic_limit,
+                            outward,
+                            Some(inward),
+                        )
+                    }
+                    None => (None, None, KeptWalk::None, None),
+                };
             starts.push(StartCorner {
                 vertex: corner.vertex,
                 position,
                 group: corner.next_group,
                 other_group: corner.prev_group,
                 kept_edge: corner.kept_edge,
+                kept_edge_end,
+                outward_periodic_limit,
                 walk_curve: walk_curve.clone(),
+                inward_walk_curve: inward_walk_curve.clone(),
             });
             // `corner.prev_group` ends a boundary run at `corner.vertex`; its next kept edge with
             // `corner.next_group` (when present) starts at `corner.vertex`.
@@ -416,7 +482,9 @@ fn build_problem(
                 group: corner.prev_group,
                 other_group: corner.next_group,
                 kept_edge: corner.kept_edge,
+                kept_edge_end,
                 walk_curve,
+                inward_walk_curve,
             });
         }
     }
@@ -621,8 +689,17 @@ struct WalkStep {
     end_kept_edge: Option<EdgeKey>,
     /// Branch details when not solely extending/joining/closing a kept edge.
     branch_info: Option<(Branch, (f64, f64), bool)>,
-    /// Whether this step started by extending the end (`true`) or start (`false`) of `start_kept_edge`.
-    extend_end: Option<bool>,
+    /// Which end (`true` = end, `false` = start) of `start_kept_edge` changes.
+    start_kept_edge_end: Option<bool>,
+    /// Which end (`true` = end, `false` = start) of `end_kept_edge` changes.
+    end_kept_edge_end: Option<bool>,
+    /// Whether this step shortens `start_kept_edge` inward from its corner vertex.
+    start_shortens: bool,
+    /// Whether this step closes onto `end_kept_edge` by shortening it inward from its corner vertex.
+    end_shortens: bool,
+    /// Whether this step was launched directly from an unmoved corner vertex by
+    /// `try_start_at_coincident_crossing`.
+    from_coincident_start: bool,
 }
 
 impl WalkStep {
@@ -633,9 +710,10 @@ impl WalkStep {
             return true;
         }
         let on_curve = |step: &Self, pt: Point3| {
+            let end_tol = step.curve.param_tol_at(step.travel, tolerance);
             step.curve
                 .travel_to_point(pt, 0., tolerance)
-                .is_some_and(|t| t <= step.travel + tolerance)
+                .is_some_and(|t| t <= step.travel + end_tol)
         };
         on_curve(self, other.mid_point) && on_curve(other, self.mid_point)
     }
@@ -712,156 +790,235 @@ fn solve_opening_with_caps(
     let mut walk_expansions = 0usize;
 
     // For every start corner, search for all candidate walks reaching an end corner of its group.
+    let ctx = WalkSearchCtx {
+        problem,
+        contains_point: &contains_point,
+        caps,
+    };
     let mut all_candidates: Vec<Vec<CandidateWalk>> = Vec::with_capacity(problem.starts.len());
     for (start_index, start) in problem.starts.iter().enumerate() {
-        let mut candidates = Vec::new();
-        let mut failure = None;
-        let mut visited_states: Vec<(FaceKey, usize, bool)> = Vec::new();
-        let mut steps = Vec::new();
+        let mut state = WalkSearchState {
+            cache: &mut cache,
+            visited: Vec::new(),
+            steps: Vec::new(),
+            candidates: Vec::new(),
+            failure: None,
+            expansions: &mut walk_expansions,
+            cap_hit: &mut cap_hit,
+        };
 
-        if let Some(wc) = &start.walk_curve {
-            let extend_end = Some(wc.sign > 0.);
-            walk_dfs(
-                problem,
-                &mut cache,
-                &contains_point,
-                caps,
-                WalkFrame {
-                    start_index,
-                    group: start.group,
-                    other_group: start.other_group,
-                    start_endpoint: StepEndpoint::Existing(start.vertex),
-                    start_point: start.position,
-                    start_kept_edge: start.kept_edge,
-                    extend_end,
-                    curve: wc.clone(),
-                    is_continued_kept: true,
-                },
-                &mut visited_states,
-                &mut steps,
-                &mut candidates,
-                &mut failure,
-                &mut walk_expansions,
-                &mut cap_hit,
-            )?;
-        } else {
-            // Four-face corner: `group` and `other_group` share no kept edge at `start.vertex`,
-            // so start directly along an intersection branch between them passing through it.
-            let surf_f =
-                problem
-                    .surfaces
-                    .get(&start.group)
-                    .ok_or_else(|| OpError::RemoveFailed {
-                        reason: RemoveReason::NotExtended,
-                        faces: vec![start.group],
-                    })?;
-            let surf_g =
-                problem
-                    .surfaces
-                    .get(&start.other_group)
-                    .ok_or_else(|| OpError::RemoveFailed {
+        match &start.walk_curve {
+            KeptWalk::Ready(wc) => {
+                let start_kept_edge_end = start.kept_edge_end.or(Some(wc.sign > 0.));
+                walk_dfs(
+                    &ctx,
+                    WalkFrame {
+                        start_index,
+                        group: start.group,
+                        other_group: start.other_group,
+                        start_endpoint: StepEndpoint::Existing(start.vertex),
+                        start_point: start.position,
+                        start_kept_edge: start.kept_edge,
+                        start_kept_edge_end,
+                        curve: wc.clone(),
+                        is_continued_kept: true,
+                        shortens_kept: false,
+                        outward_periodic_limit: start.outward_periodic_limit,
+                        from_coincident_start: false,
+                    },
+                    &mut state,
+                )?;
+                if state.candidates.is_empty()
+                    && !*state.cap_hit
+                    && let Some(inward) = &start.inward_walk_curve
+                {
+                    walk_dfs(
+                        &ctx,
+                        WalkFrame {
+                            start_index,
+                            group: start.group,
+                            other_group: start.other_group,
+                            start_endpoint: StepEndpoint::Existing(start.vertex),
+                            start_point: start.position,
+                            start_kept_edge: start.kept_edge,
+                            start_kept_edge_end,
+                            curve: inward.clone(),
+                            is_continued_kept: true,
+                            shortens_kept: true,
+                            outward_periodic_limit: None,
+                            from_coincident_start: false,
+                        },
+                        &mut state,
+                    )?;
+                }
+                if state.candidates.is_empty() && !*state.cap_hit {
+                    // If a third neighbour surface passes within tolerance of `start.position`, the
+                    // crossing lies within tolerance of `start.vertex`, so the kept edge does not
+                    // move and the walk leaves `start.vertex` directly along the branch with that
+                    // neighbour.
+                    try_start_at_coincident_crossing(&ctx, start_index, start, &mut state)?;
+                }
+            }
+            KeptWalk::Failed(err) => {
+                if let OpError::RemoveFailed { reason, faces } = err {
+                    let prio = match reason {
+                        RemoveReason::WouldShrink => PRIO_WOULD_SHRINK,
+                        RemoveReason::Tangent => PRIO_TANGENT,
+                        RemoveReason::Ambiguous => PRIO_AMBIGUOUS,
+                        RemoveReason::NotExtended => PRIO_NOT_EXTENDED,
+                        _ => PRIO_DOES_NOT_CLOSE,
+                    };
+                    SearchFailure::record(&mut state.failure, prio, *reason, faces.clone());
+                }
+                if let Some(inward) = &start.inward_walk_curve {
+                    walk_dfs(
+                        &ctx,
+                        WalkFrame {
+                            start_index,
+                            group: start.group,
+                            other_group: start.other_group,
+                            start_endpoint: StepEndpoint::Existing(start.vertex),
+                            start_point: start.position,
+                            start_kept_edge: start.kept_edge,
+                            start_kept_edge_end: start.kept_edge_end,
+                            curve: inward.clone(),
+                            is_continued_kept: true,
+                            shortens_kept: true,
+                            outward_periodic_limit: None,
+                            from_coincident_start: false,
+                        },
+                        &mut state,
+                    )?;
+                }
+                if state.candidates.is_empty() && !*state.cap_hit {
+                    try_start_at_coincident_crossing(&ctx, start_index, start, &mut state)?;
+                }
+            }
+            KeptWalk::None => {
+                // Four-face corner: `group` and `other_group` share no kept edge at `start.vertex`,
+                // so start directly along an intersection branch between them passing through it.
+                let surf_f =
+                    problem
+                        .surfaces
+                        .get(&start.group)
+                        .ok_or_else(|| OpError::RemoveFailed {
+                            reason: RemoveReason::NotExtended,
+                            faces: vec![start.group],
+                        })?;
+                let surf_g = problem.surfaces.get(&start.other_group).ok_or_else(|| {
+                    OpError::RemoveFailed {
                         reason: RemoveReason::NotExtended,
                         faces: vec![start.other_group],
-                    })?;
-            let pair_tol = problem
-                .tolerance
-                .max(surf_f.tolerance)
-                .max(surf_g.tolerance);
-            if surfaces_tangent_at(
-                &surf_f.surface,
-                surf_f.same_sense,
-                &surf_g.surface,
-                surf_g.same_sense,
-                start.position,
-            ) {
-                SearchFailure::record(
-                    &mut failure,
-                    PRIO_TANGENT,
-                    RemoveReason::Tangent,
-                    vec![start.group, start.other_group],
-                );
-            } else {
-                let hit = match cache.get(start.group, start.other_group, surf_f, surf_g) {
-                    Ok(hit) => Some(hit.clone()),
-                    Err(OpError::RemoveFailed { reason, faces }) => {
-                        SearchFailure::record(&mut failure, PRIO_NOT_EXTENDED, reason, faces);
-                        None
                     }
-                    Err(err) => return Err(err),
-                };
-                if let Some(hit) = hit
-                    && !hit.coincident
-                {
-                    for (branch_idx, branch) in hit.branches.iter().enumerate() {
-                        if let Branch::Points { stopped, .. } = branch
-                            && stopped.iter().any(Stop::short)
-                        {
+                })?;
+                let pair_tol = problem
+                    .tolerance
+                    .max(surf_f.tolerance)
+                    .max(surf_g.tolerance);
+                if surfaces_tangent_at(
+                    &surf_f.surface,
+                    surf_f.same_sense,
+                    &surf_g.surface,
+                    surf_g.same_sense,
+                    start.position,
+                ) {
+                    SearchFailure::record(
+                        &mut state.failure,
+                        PRIO_TANGENT,
+                        RemoveReason::Tangent,
+                        vec![start.group, start.other_group],
+                    );
+                } else {
+                    let hit = match state
+                        .cache
+                        .get(start.group, start.other_group, surf_f, surf_g)
+                    {
+                        Ok(hit) => Some(hit.clone()),
+                        Err(OpError::RemoveFailed { reason, faces }) => {
                             SearchFailure::record(
-                                &mut failure,
+                                &mut state.failure,
                                 PRIO_NOT_EXTENDED,
-                                RemoveReason::NotExtended,
-                                vec![start.group, start.other_group],
+                                reason,
+                                faces,
                             );
-                            continue;
+                            None
                         }
-                        for sign in [1., -1.] {
-                            let Some(wc) = WalkCurve::from_branch(
-                                branch,
-                                [&surf_f.surface, &surf_g.surface],
-                                [start.group, start.other_group],
-                                &problem.search_box,
-                                start.position,
-                                sign,
-                                pair_tol,
-                            )?
-                            else {
-                                continue;
-                            };
-                            if let Some(t_out) = wc.tangent_at_travel(0.)
-                                && !side_of_travel_ok(
-                                    problem,
-                                    start.group,
-                                    surf_f,
-                                    start.position,
-                                    &wc,
-                                    t_out,
-                                    pair_tol,
-                                )
+                        Err(err) => return Err(err),
+                    };
+                    if let Some(hit) = hit
+                        && !hit.coincident
+                    {
+                        for (branch_idx, branch) in hit.branches.iter().enumerate() {
+                            if let Branch::Points { stopped, .. } = branch
+                                && stopped.iter().any(Stop::short)
                             {
+                                SearchFailure::record(
+                                    &mut state.failure,
+                                    PRIO_NOT_EXTENDED,
+                                    RemoveReason::NotExtended,
+                                    vec![start.group, start.other_group],
+                                );
                                 continue;
                             }
-                            let state = (start.other_group, branch_idx, sign > 0.);
-                            visited_states.push(state);
-                            walk_dfs(
-                                problem,
-                                &mut cache,
-                                &contains_point,
-                                caps,
-                                WalkFrame {
-                                    start_index,
-                                    group: start.group,
-                                    other_group: start.other_group,
-                                    start_endpoint: StepEndpoint::Existing(start.vertex),
-                                    start_point: start.position,
-                                    start_kept_edge: None,
-                                    extend_end: None,
-                                    curve: wc,
-                                    is_continued_kept: false,
-                                },
-                                &mut visited_states,
-                                &mut steps,
-                                &mut candidates,
-                                &mut failure,
-                                &mut walk_expansions,
-                                &mut cap_hit,
-                            )?;
-                            visited_states.pop();
+                            for sign in [1., -1.] {
+                                let Some(wc) = WalkCurve::from_branch(
+                                    branch,
+                                    [&surf_f.surface, &surf_g.surface],
+                                    [start.group, start.other_group],
+                                    &problem.search_box,
+                                    start.position,
+                                    sign,
+                                    pair_tol,
+                                )?
+                                else {
+                                    continue;
+                                };
+                                if let Some(t_out) = wc.tangent_at_travel(0.)
+                                    && !side_of_travel_ok(
+                                        problem,
+                                        start.group,
+                                        surf_f,
+                                        start.position,
+                                        &wc,
+                                        t_out,
+                                        pair_tol,
+                                    )
+                                {
+                                    continue;
+                                }
+                                let visited_state = (start.other_group, branch_idx, sign > 0.);
+                                state.visited.push(visited_state);
+                                walk_dfs(
+                                    &ctx,
+                                    WalkFrame {
+                                        start_index,
+                                        group: start.group,
+                                        other_group: start.other_group,
+                                        start_endpoint: StepEndpoint::Existing(start.vertex),
+                                        start_point: start.position,
+                                        start_kept_edge: None,
+                                        start_kept_edge_end: None,
+                                        curve: wc,
+                                        is_continued_kept: false,
+                                        shortens_kept: false,
+                                        outward_periodic_limit: None,
+                                        from_coincident_start: false,
+                                    },
+                                    &mut state,
+                                )?;
+                                state.visited.pop();
+                            }
                         }
                     }
                 }
             }
         }
 
+        let WalkSearchState {
+            candidates,
+            failure,
+            ..
+        } = state;
         if cap_hit {
             #[cfg(test)]
             if let Some(s) = stats.as_deref_mut() {
@@ -946,6 +1103,159 @@ fn solve_opening_with_caps(
     }
 }
 
+/// Immutable inputs shared across one start corner's walk search.
+struct WalkSearchCtx<'a, F> {
+    problem: &'a OpeningProblem,
+    contains_point: &'a F,
+    caps: SearchCaps,
+}
+
+/// Mutable search state carried across `walk_dfs` and its helper routines.
+struct WalkSearchState<'a> {
+    cache: &'a mut PairCache,
+    visited: Vec<(FaceKey, usize, bool)>,
+    steps: Vec<WalkStep>,
+    candidates: Vec<CandidateWalk>,
+    failure: Option<SearchFailure>,
+    expansions: &'a mut usize,
+    cap_hit: &'a mut bool,
+}
+
+/// Crossing details passed to `try_close_on_shortened_end`.
+struct CrossingHit<'a> {
+    surf_f: &'a PreparedSurface,
+    surf_h: &'a PreparedSurface,
+    h: FaceKey,
+    travel: f64,
+    mid_point: Point3,
+    refined: Point3,
+    h_tol: f64,
+}
+
+/// When a third neighbour surface passes within tolerance of a start corner `V`, its crossing with
+/// the kept edge lies at `V` itself: branch directly from `Existing(V)` onto `(group, h)` without
+/// moving `V` or changing the kept edge.
+fn try_start_at_coincident_crossing(
+    ctx: &WalkSearchCtx<'_, impl Fn(FaceKey, Point3) -> bool>,
+    start_index: usize,
+    start: &StartCorner,
+    state: &mut WalkSearchState<'_>,
+) -> Result<(), OpError> {
+    let problem = ctx.problem;
+    let Some(surf_f) = problem.surfaces.get(&start.group) else {
+        return Ok(());
+    };
+    let Some(surf_g) = problem.surfaces.get(&start.other_group) else {
+        return Ok(());
+    };
+    let base_tol = problem
+        .tolerance
+        .max(surf_f.tolerance)
+        .max(surf_g.tolerance);
+    for &h in &problem.groups {
+        if *state.cap_hit {
+            return Ok(());
+        }
+        if h == start.group || h == start.other_group {
+            continue;
+        }
+        let Some(surf_h) = problem.surfaces.get(&h) else {
+            continue;
+        };
+        if surf_h
+            .surface
+            .as_ref()
+            .same_geometry(&surf_f.surface.as_ref())
+            || surf_h
+                .surface
+                .as_ref()
+                .same_geometry(&surf_g.surface.as_ref())
+        {
+            continue;
+        }
+        let h_tol = base_tol.max(surf_h.tolerance);
+        let Ok(uv_h) = surf_h.surface.project(&start.position, None) else {
+            continue;
+        };
+        if (surf_h.surface.point(uv_h) - start.position).length() > h_tol {
+            continue;
+        }
+        if surfaces_tangent_at(
+            &surf_f.surface,
+            surf_f.same_sense,
+            &surf_h.surface,
+            surf_h.same_sense,
+            start.position,
+        ) {
+            continue;
+        }
+        let hit = match state.cache.get(start.group, h, surf_f, surf_h) {
+            Ok(hit) => hit.clone(),
+            Err(OpError::RemoveFailed { .. }) => continue,
+            Err(err) => return Err(err),
+        };
+        if hit.coincident {
+            continue;
+        }
+        for (branch_idx, branch) in hit.branches.iter().enumerate() {
+            if let Branch::Points { stopped, .. } = branch
+                && stopped.iter().any(Stop::short)
+            {
+                continue;
+            }
+            for sign in [1., -1.] {
+                let Some(wc) = WalkCurve::from_branch(
+                    branch,
+                    [&surf_f.surface, &surf_h.surface],
+                    [start.group, h],
+                    &problem.search_box,
+                    start.position,
+                    sign,
+                    h_tol,
+                )?
+                else {
+                    continue;
+                };
+                if let Some(t_out) = wc.tangent_at_travel(0.)
+                    && !side_of_travel_ok(
+                        problem,
+                        start.group,
+                        surf_f,
+                        start.position,
+                        &wc,
+                        t_out,
+                        h_tol,
+                    )
+                {
+                    continue;
+                }
+                let visited_state = (h, branch_idx, sign > 0.);
+                state.visited.push(visited_state);
+                walk_dfs(
+                    ctx,
+                    WalkFrame {
+                        start_index,
+                        group: start.group,
+                        other_group: h,
+                        start_endpoint: StepEndpoint::Existing(start.vertex),
+                        start_point: start.position,
+                        start_kept_edge: None,
+                        start_kept_edge_end: None,
+                        curve: wc,
+                        is_continued_kept: false,
+                        shortens_kept: false,
+                        outward_periodic_limit: None,
+                        from_coincident_start: true,
+                    },
+                    state,
+                )?;
+                state.visited.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
 struct WalkFrame {
     start_index: usize,
     group: FaceKey,
@@ -953,9 +1263,17 @@ struct WalkFrame {
     start_endpoint: StepEndpoint,
     start_point: Point3,
     start_kept_edge: Option<EdgeKey>,
-    extend_end: Option<bool>,
+    start_kept_edge_end: Option<bool>,
     curve: WalkCurve,
     is_continued_kept: bool,
+    shortens_kept: bool,
+    /// For an outward continuation of a periodic kept edge, the travel distance along `curve`
+    /// (in `curve`'s own parameter units) from `start_u` to the edge's far vertex, preventing
+    /// crossings that re-enter the kept edge's interior.
+    outward_periodic_limit: Option<f64>,
+    /// Whether this frame was launched directly from an unmoved corner vertex by
+    /// `try_start_at_coincident_crossing`.
+    from_coincident_start: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -985,31 +1303,24 @@ impl WalkEvent {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_dfs(
-    problem: &OpeningProblem,
-    cache: &mut PairCache,
-    contains_point: &impl Fn(FaceKey, Point3) -> bool,
-    caps: SearchCaps,
+    ctx: &WalkSearchCtx<'_, impl Fn(FaceKey, Point3) -> bool>,
     frame: WalkFrame,
-    visited: &mut Vec<(FaceKey, usize, bool)>,
-    steps: &mut Vec<WalkStep>,
-    candidates: &mut Vec<CandidateWalk>,
-    failure: &mut Option<SearchFailure>,
-    expansions: &mut usize,
-    cap_hit: &mut bool,
+    state: &mut WalkSearchState<'_>,
 ) -> Result<(), OpError> {
-    if *cap_hit {
+    let problem = ctx.problem;
+    let caps = ctx.caps;
+    if *state.cap_hit {
         return Ok(());
     }
-    *expansions += 1;
-    if steps.len() >= caps.max_walk_steps
-        || candidates.len() >= caps.max_candidate_walks
-        || *expansions > caps.max_walk_expansions
+    *state.expansions += 1;
+    if state.steps.len() >= caps.max_walk_steps
+        || state.candidates.len() >= caps.max_candidate_walks
+        || *state.expansions > caps.max_walk_expansions
     {
-        *cap_hit = true;
+        *state.cap_hit = true;
         SearchFailure::record(
-            failure,
+            &mut state.failure,
             PRIO_AMBIGUOUS,
             RemoveReason::Ambiguous,
             vec![frame.group],
@@ -1035,30 +1346,45 @@ fn walk_dfs(
         .tolerance
         .max(surf_f.tolerance)
         .max(surf_g.tolerance);
-    let min_travel = tol;
+    let min_travel = frame.curve.param_tol_at(0., tol);
 
     // Collect candidate events strictly ahead of start_u.
     let mut events: Vec<WalkEvent> = Vec::new();
 
-    // Targets: any end corner of `frame.group` on the curve ahead.
-    for (end_index, end) in problem.ends.iter().enumerate() {
-        if end.group != frame.group {
-            continue;
-        }
-        if frame.start_endpoint == StepEndpoint::Existing(end.vertex)
-            && frame.curve.period.is_none()
-        {
-            continue;
-        }
-        if let Some(travel) = frame.curve.travel_to_point(end.position, min_travel, tol)
-            && point_in_box(&problem.search_box, end.position, tol)
-        {
-            events.push(WalkEvent::Target { travel, end_index });
+    // Targets: any end corner of `frame.group` on the curve ahead (skipped on an inward
+    // shortening walk, which only looks for a crossing strictly inside the kept edge's range).
+    if !frame.shortens_kept {
+        let limit_tol = frame
+            .outward_periodic_limit
+            .map(|limit| frame.curve.param_tol_at(limit, tol));
+        for (end_index, end) in problem.ends.iter().enumerate() {
+            if end.group != frame.group {
+                continue;
+            }
+            if frame.start_endpoint == StepEndpoint::Existing(end.vertex)
+                && frame.curve.period.is_none()
+            {
+                continue;
+            }
+            if let Some(travel) = frame.curve.travel_to_point(end.position, min_travel, tol)
+                && frame
+                    .outward_periodic_limit
+                    .zip(limit_tol)
+                    .is_none_or(|(limit, l_tol)| travel <= limit + l_tol)
+                && point_in_box(&problem.search_box, end.position, tol)
+            {
+                events.push(WalkEvent::Target { travel, end_index });
+            }
         }
     }
 
     // Crossings with every other neighbour surface `h` of the opening (leaving out `f`'s and
     // `g`'s own groups and any group whose surface is coincident with `f` or `g`).
+    let inward_span = frame.shortens_kept.then(|| frame.curve.max_travel());
+    let inward_far_point = inward_span.map(|span| frame.curve.point_at_travel(span));
+    let periodic_far_point = frame
+        .outward_periodic_limit
+        .map(|limit| frame.curve.point_at_travel(limit));
     for &h in &problem.groups {
         if h == frame.group || h == frame.other_group {
             continue;
@@ -1081,9 +1407,19 @@ fn walk_dfs(
         let meetings = frame
             .curve
             .meetings_with_surface(&surf_h.surface, min_travel, h_tol);
+        let limit_tol_h = frame
+            .outward_periodic_limit
+            .map(|limit| frame.curve.param_tol_at(limit, h_tol));
+        let inward_start_tol = inward_span.map(|_| frame.curve.param_tol_at(0., h_tol));
+        let inward_end_tol = inward_span.map(|span| frame.curve.param_tol_at(span, h_tol));
         for m in meetings {
             match m {
                 TravelMeeting::Stretch { travel_start } => {
+                    if let (Some(limit), Some(l_tol)) = (frame.outward_periodic_limit, limit_tol_h)
+                        && travel_start >= limit - l_tol
+                    {
+                        continue;
+                    }
                     let p = frame.curve.point_at_travel(travel_start);
                     if !point_in_box(&problem.search_box, p, h_tol) {
                         continue;
@@ -1094,16 +1430,46 @@ fn walk_dfs(
                     });
                 }
                 TravelMeeting::Point { travel, point } => {
+                    if let (Some(limit), Some(l_tol), Some(far_pt)) = (
+                        frame.outward_periodic_limit,
+                        limit_tol_h,
+                        periodic_far_point,
+                    ) && (travel >= limit - l_tol || (point - far_pt).length() <= h_tol)
+                    {
+                        continue;
+                    }
+                    if let (Some(span), Some(start_t), Some(end_t), Some(far_pt)) = (
+                        inward_span,
+                        inward_start_tol,
+                        inward_end_tol,
+                        inward_far_point,
+                    ) {
+                        if travel <= start_t || (point - frame.start_point).length() <= h_tol {
+                            continue;
+                        }
+                        if travel >= span - end_t || (point - far_pt).length() <= h_tol {
+                            SearchFailure::record(
+                                &mut state.failure,
+                                PRIO_WOULD_SHRINK,
+                                RemoveReason::WouldShrink,
+                                vec![frame.group],
+                            );
+                            continue;
+                        }
+                    }
                     if !point_in_box(&problem.search_box, point, h_tol) {
                         continue;
                     }
+                    let travel_tol = frame.curve.param_tol_at(travel, h_tol);
                     let is_target_surface = events.iter().any(|ev| match ev {
                         WalkEvent::Target {
                             travel: t_ev,
                             end_index,
                         } => {
                             problem.ends[*end_index].other_group == h
-                                && (travel - *t_ev).abs() <= h_tol
+                                && ((travel - *t_ev).abs() <= travel_tol
+                                    || (point - problem.ends[*end_index].position).length()
+                                        <= h_tol)
                         }
                         _ => false,
                     });
@@ -1131,23 +1497,26 @@ fn walk_dfs(
             && !stopped.is_empty()
         {
             SearchFailure::record(
-                failure,
+                &mut state.failure,
                 PRIO_NOT_EXTENDED,
                 RemoveReason::NotExtended,
                 vec![frame.group, frame.other_group],
             );
             return Ok(());
         }
-        if steps.is_empty() && backwards_meets_inside(problem, &frame, contains_point, tol) {
+        if !frame.shortens_kept
+            && state.steps.is_empty()
+            && backwards_meets_inside(problem, &frame, ctx.contains_point, tol)
+        {
             SearchFailure::record(
-                failure,
+                &mut state.failure,
                 PRIO_WOULD_SHRINK,
                 RemoveReason::WouldShrink,
                 vec![frame.group],
             );
         } else {
             SearchFailure::record(
-                failure,
+                &mut state.failure,
                 PRIO_DOES_NOT_CLOSE,
                 RemoveReason::DoesNotClose,
                 vec![frame.group],
@@ -1159,11 +1528,12 @@ fn walk_dfs(
     // Try events in order of increasing travel distance. Check ties only between the event being
     // taken and the next one; stop at a tie or a stretch so earlier valid events are still tried.
     for (idx, &ev) in events.iter().enumerate() {
-        if *cap_hit {
+        if *state.cap_hit {
             return Ok(());
         }
+        let tie_tol = frame.curve.param_tol_at(ev.travel(), tol);
         if let Some(&next_ev) = events.get(idx + 1)
-            && (next_ev.travel() - ev.travel()).abs() <= tol
+            && (next_ev.travel() - ev.travel()).abs() <= tie_tol
         {
             let faces = match (ev, next_ev) {
                 (
@@ -1176,7 +1546,12 @@ fn walk_dfs(
                 ) => vec![frame.group, h1, h2],
                 _ => vec![frame.group, frame.other_group],
             };
-            SearchFailure::record(failure, PRIO_AMBIGUOUS, RemoveReason::Ambiguous, faces);
+            SearchFailure::record(
+                &mut state.failure,
+                PRIO_AMBIGUOUS,
+                RemoveReason::Ambiguous,
+                faces,
+            );
             break;
         }
         if let WalkEvent::Stretch {
@@ -1184,7 +1559,7 @@ fn walk_dfs(
         } = ev
         {
             SearchFailure::record(
-                failure,
+                &mut state.failure,
                 PRIO_AMBIGUOUS,
                 RemoveReason::Ambiguous,
                 vec![frame.group, h],
@@ -1204,7 +1579,7 @@ fn walk_dfs(
                 .lies_on_surfaces(travel, &surf_f.surface, &surf_g.surface, tol)
         {
             SearchFailure::record(
-                failure,
+                &mut state.failure,
                 PRIO_NOT_EXTENDED,
                 RemoveReason::NotExtended,
                 vec![frame.group, frame.other_group],
@@ -1216,6 +1591,26 @@ fn walk_dfs(
             WalkEvent::Stretch { .. } => unreachable!("handled above"),
             WalkEvent::Target { end_index, .. } => {
                 let end = &problem.ends[end_index];
+                // Do not let a non-shortening branch walk land on a kept edge from inside that
+                // edge's own range (arriving in the edge's outward continuation direction); that
+                // case is handled explicitly by `try_close_on_shortened_end`.
+                let end_out_tangent = match &end.walk_curve {
+                    KeptWalk::Ready(end_outward) => end_outward.tangent_at_travel(0.),
+                    KeptWalk::Failed(_) => end
+                        .inward_walk_curve
+                        .as_ref()
+                        .and_then(|inw| inw.tangent_at_travel(0.))
+                        .map(|t| -t),
+                    KeptWalk::None => None,
+                };
+                if !state.steps.is_empty()
+                    && end.other_group == frame.other_group
+                    && let (Some(t_arrive), Some(t_out)) =
+                        (frame.curve.tangent_at_travel(travel), end_out_tangent)
+                    && t_arrive.dot(t_out) > 0.
+                {
+                    continue;
+                }
                 if crosses_kept_edge(
                     problem,
                     frame.group,
@@ -1228,7 +1623,7 @@ fn walk_dfs(
                     tol,
                 ) {
                     SearchFailure::record(
-                        failure,
+                        &mut state.failure,
                         PRIO_WOULD_SHRINK,
                         RemoveReason::WouldShrink,
                         vec![frame.group],
@@ -1239,12 +1634,13 @@ fn walk_dfs(
                 let end_kept_edge = (end.other_group == frame.other_group)
                     .then_some(end.kept_edge)
                     .flatten();
+                let end_kept_edge_end = end_kept_edge.and(end.kept_edge_end);
                 let branch_info = frame
                     .curve
                     .branch_range_for_travel(travel, frame.start_point, end.position)
                     .map(|(b, r, fwd)| (b.clone(), r, fwd));
 
-                steps.push(WalkStep {
+                state.steps.push(WalkStep {
                     from_face: frame.group,
                     other_face: frame.other_group,
                     start: frame.start_endpoint,
@@ -1257,19 +1653,23 @@ fn walk_dfs(
                     start_kept_edge: frame.start_kept_edge,
                     end_kept_edge,
                     branch_info,
-                    extend_end: frame.extend_end,
+                    start_kept_edge_end: frame.start_kept_edge_end,
+                    end_kept_edge_end,
+                    start_shortens: frame.shortens_kept,
+                    end_shortens: false,
+                    from_coincident_start: frame.from_coincident_start,
                 });
-                if candidates.len() >= caps.max_candidate_walks {
-                    *cap_hit = true;
-                    steps.pop();
+                if state.candidates.len() >= caps.max_candidate_walks {
+                    *state.cap_hit = true;
+                    state.steps.pop();
                     return Ok(());
                 }
-                candidates.push(CandidateWalk {
+                state.candidates.push(CandidateWalk {
                     start_index: frame.start_index,
                     end_vertex: end.vertex,
-                    steps: steps.clone(),
+                    steps: state.steps.clone(),
                 });
-                steps.pop();
+                state.steps.pop();
             }
             WalkEvent::Crossing {
                 point,
@@ -1289,9 +1689,34 @@ fn walk_dfs(
                     _ => continue,
                 };
 
+                if let Some(far_pt) = inward_far_point {
+                    if (refined - frame.start_point).length() <= h_tol {
+                        continue;
+                    }
+                    if (refined - far_pt).length() <= h_tol {
+                        SearchFailure::record(
+                            &mut state.failure,
+                            PRIO_WOULD_SHRINK,
+                            RemoveReason::WouldShrink,
+                            vec![frame.group],
+                        );
+                        continue;
+                    }
+                }
+
+                let crossing = CrossingHit {
+                    surf_f,
+                    surf_h,
+                    h,
+                    travel,
+                    mid_point,
+                    refined,
+                    h_tol,
+                };
+
                 // Check tangency between `group` and `h` at the crossing vertex. A continuation
-                // along an existing kept smooth edge to an end corner of `group` is allowed; any
-                // new tangent intersection is refused.
+                // along an existing kept smooth edge (extending or shortening) to an end corner of
+                // `group` is allowed; any new tangent intersection is refused.
                 if surfaces_tangent_at(
                     &surf_f.surface,
                     surf_f.same_sense,
@@ -1304,10 +1729,14 @@ fn walk_dfs(
                         if end.group != frame.group || end.other_group != h {
                             continue;
                         }
-                        let (Some(ek), Some(end_curve)) = (end.kept_edge, &end.walk_curve) else {
+                        let (Some(ek), KeptWalk::Ready(end_curve)) =
+                            (end.kept_edge, &end.walk_curve)
+                        else {
                             continue;
                         };
-                        let Some(dist) = end_curve.travel_to_point(refined, h_tol, h_tol) else {
+                        let end_min_travel = end_curve.param_tol_at(0., h_tol);
+                        let Some(dist) = end_curve.travel_to_point(refined, end_min_travel, h_tol)
+                        else {
                             continue;
                         };
                         let mut to_end = end_curve.clone();
@@ -1346,7 +1775,7 @@ fn walk_dfs(
                             h_tol,
                         ) {
                             SearchFailure::record(
-                                failure,
+                                &mut state.failure,
                                 PRIO_WOULD_SHRINK,
                                 RemoveReason::WouldShrink,
                                 vec![frame.group],
@@ -1354,15 +1783,15 @@ fn walk_dfs(
                             continued_kept_smooth = true;
                             continue;
                         }
-                        if candidates.len() >= caps.max_candidate_walks {
-                            *cap_hit = true;
+                        if state.candidates.len() >= caps.max_candidate_walks {
+                            *state.cap_hit = true;
                             return Ok(());
                         }
                         let branch_info = frame
                             .curve
                             .branch_range_for_travel(travel, frame.start_point, refined)
                             .map(|(b, r, fwd)| (b.clone(), r, fwd));
-                        steps.push(WalkStep {
+                        state.steps.push(WalkStep {
                             from_face: frame.group,
                             other_face: frame.other_group,
                             start: frame.start_endpoint,
@@ -1375,9 +1804,13 @@ fn walk_dfs(
                             start_kept_edge: frame.start_kept_edge,
                             end_kept_edge: None,
                             branch_info,
-                            extend_end: frame.extend_end,
+                            start_kept_edge_end: frame.start_kept_edge_end,
+                            end_kept_edge_end: None,
+                            start_shortens: frame.shortens_kept,
+                            end_shortens: false,
+                            from_coincident_start: frame.from_coincident_start,
                         });
-                        steps.push(WalkStep {
+                        state.steps.push(WalkStep {
                             from_face: frame.group,
                             other_face: h,
                             start: StepEndpoint::New,
@@ -1390,26 +1823,43 @@ fn walk_dfs(
                             start_kept_edge: None,
                             end_kept_edge: Some(ek),
                             branch_info: None,
-                            extend_end: Some(end_curve.sign > 0.),
+                            start_kept_edge_end: None,
+                            end_kept_edge_end: end.kept_edge_end.or(Some(end_curve.sign > 0.)),
+                            start_shortens: false,
+                            end_shortens: false,
+                            from_coincident_start: false,
                         });
-                        candidates.push(CandidateWalk {
+                        state.candidates.push(CandidateWalk {
                             start_index: frame.start_index,
                             end_vertex: end.vertex,
-                            steps: steps.clone(),
+                            steps: state.steps.clone(),
                         });
-                        steps.pop();
-                        steps.pop();
+                        state.steps.pop();
+                        state.steps.pop();
                         continued_kept_smooth = true;
+                    }
+                    if try_close_on_shortened_end(ctx, &frame, &crossing, state) {
+                        continued_kept_smooth = true;
+                    }
+                    if *state.cap_hit {
+                        return Ok(());
                     }
                     if !continued_kept_smooth {
                         SearchFailure::record(
-                            failure,
+                            &mut state.failure,
                             PRIO_TANGENT,
                             RemoveReason::Tangent,
                             vec![frame.group, h],
                         );
                     }
                     continue;
+                }
+
+                // If `refined` lands strictly inside a kept edge shared between `frame.group` and
+                // `h` at an end corner, offer a closing shortening step onto that edge.
+                let _ = try_close_on_shortened_end(ctx, &frame, &crossing, state);
+                if *state.cap_hit {
+                    return Ok(());
                 }
 
                 if crosses_kept_edge(
@@ -1424,7 +1874,7 @@ fn walk_dfs(
                     h_tol,
                 ) {
                     SearchFailure::record(
-                        failure,
+                        &mut state.failure,
                         PRIO_WOULD_SHRINK,
                         RemoveReason::WouldShrink,
                         vec![frame.group],
@@ -1437,10 +1887,10 @@ fn walk_dfs(
                     .branch_range_for_travel(travel, frame.start_point, refined)
                     .map(|(b, r, fwd)| (b.clone(), r, fwd));
 
-                let hit = match cache.get(frame.group, h, surf_f, surf_h) {
+                let hit = match state.cache.get(frame.group, h, surf_f, surf_h) {
                     Ok(hit) => hit.clone(),
                     Err(OpError::RemoveFailed { reason, faces }) => {
-                        SearchFailure::record(failure, PRIO_NOT_EXTENDED, reason, faces);
+                        SearchFailure::record(&mut state.failure, PRIO_NOT_EXTENDED, reason, faces);
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -1449,7 +1899,7 @@ fn walk_dfs(
                     continue;
                 }
 
-                steps.push(WalkStep {
+                state.steps.push(WalkStep {
                     from_face: frame.group,
                     other_face: frame.other_group,
                     start: frame.start_endpoint,
@@ -1462,7 +1912,11 @@ fn walk_dfs(
                     start_kept_edge: frame.start_kept_edge,
                     end_kept_edge: None,
                     branch_info,
-                    extend_end: frame.extend_end,
+                    start_kept_edge_end: frame.start_kept_edge_end,
+                    end_kept_edge_end: None,
+                    start_shortens: frame.shortens_kept,
+                    end_shortens: false,
+                    from_coincident_start: frame.from_coincident_start,
                 });
 
                 let incoming_tangent = frame.curve.tangent_at_travel(travel);
@@ -1471,7 +1925,7 @@ fn walk_dfs(
                         && stopped.iter().any(Stop::short)
                     {
                         SearchFailure::record(
-                            failure,
+                            &mut state.failure,
                             PRIO_NOT_EXTENDED,
                             RemoveReason::NotExtended,
                             vec![frame.group, h],
@@ -1479,8 +1933,8 @@ fn walk_dfs(
                         continue;
                     }
                     for sign in [1., -1.] {
-                        let state = (h, branch_idx, sign > 0.);
-                        if visited.contains(&state) {
+                        let visited_state = (h, branch_idx, sign > 0.);
+                        if state.visited.contains(&visited_state) {
                             continue;
                         }
                         let Some(next_curve) = WalkCurve::from_branch(
@@ -1513,12 +1967,9 @@ fn walk_dfs(
                                 continue;
                             }
                         }
-                        visited.push(state);
+                        state.visited.push(visited_state);
                         walk_dfs(
-                            problem,
-                            cache,
-                            contains_point,
-                            caps,
+                            ctx,
                             WalkFrame {
                                 start_index: frame.start_index,
                                 group: frame.group,
@@ -1526,26 +1977,167 @@ fn walk_dfs(
                                 start_endpoint: StepEndpoint::New,
                                 start_point: refined,
                                 start_kept_edge: None,
-                                extend_end: None,
+                                start_kept_edge_end: None,
                                 curve: next_curve,
                                 is_continued_kept: false,
+                                shortens_kept: false,
+                                outward_periodic_limit: None,
+                                from_coincident_start: false,
                             },
-                            visited,
-                            steps,
-                            candidates,
-                            failure,
-                            expansions,
-                            cap_hit,
+                            state,
                         )?;
-                        visited.pop();
+                        state.visited.pop();
                     }
                 }
 
-                steps.pop();
+                state.steps.pop();
             }
         }
     }
     Ok(())
+}
+
+/// Tries to complete the current walk at crossing `hit.refined` by shortening an end corner's kept
+/// edge between `frame.group` and `hit.h` inward from its corner vertex. Returns `true` if any end
+/// corner matched (including when rejected for crossing another kept edge).
+///
+/// This extra candidate cannot compete with a valid non-shortening continuation from `hit.refined`:
+/// because `hit.refined` lies strictly inside `end`'s kept edge `ek`, continuing onward toward
+/// `end.vertex` arrives in `ek`'s outward direction and is skipped by `walk_dfs`'s target-arrival
+/// guard, while walking the other way into `ek` cannot pair with `hit.h`'s outward extension of
+/// `ek` (which never enters `ek`'s interior).
+fn try_close_on_shortened_end(
+    ctx: &WalkSearchCtx<'_, impl Fn(FaceKey, Point3) -> bool>,
+    frame: &WalkFrame,
+    hit: &CrossingHit<'_>,
+    state: &mut WalkSearchState<'_>,
+) -> bool {
+    let problem = ctx.problem;
+    let mut matched = false;
+    for end in &problem.ends {
+        if end.group != frame.group || end.other_group != hit.h {
+            continue;
+        }
+        let (Some(ek), Some(inward)) = (end.kept_edge, &end.inward_walk_curve) else {
+            continue;
+        };
+        let span = inward.max_travel();
+        let start_param_tol = inward.param_tol_at(0., hit.h_tol);
+        let end_param_tol = inward.param_tol_at(span, hit.h_tol);
+        let Some(dist) = inward.travel_to_point(hit.refined, start_param_tol, hit.h_tol) else {
+            continue;
+        };
+        if dist <= start_param_tol || (hit.refined - end.position).length() <= hit.h_tol {
+            continue;
+        }
+        if dist >= span - end_param_tol
+            || (hit.refined - inward.point_at_travel(span)).length() <= hit.h_tol
+        {
+            SearchFailure::record(
+                &mut state.failure,
+                PRIO_WOULD_SHRINK,
+                RemoveReason::WouldShrink,
+                vec![frame.group],
+            );
+            matched = true;
+            continue;
+        }
+        let mut to_end = inward.clone();
+        to_end.start_u = inward.u_at_travel(dist);
+        to_end.sign = -inward.sign;
+        to_end.max_travel_override = Some(dist);
+        let end_mid = to_end.point_at_travel(0.5 * dist);
+        if !point_in_box(&problem.search_box, end_mid, hit.h_tol)
+            || !to_end.lies_on_surfaces(dist, &hit.surf_f.surface, &hit.surf_h.surface, hit.h_tol)
+        {
+            continue;
+        }
+        if crosses_kept_edge(
+            problem,
+            frame.group,
+            &frame.curve,
+            hit.travel,
+            frame.start_kept_edge,
+            None,
+            frame.start_point,
+            hit.refined,
+            hit.h_tol,
+        ) || crosses_kept_edge(
+            problem,
+            frame.group,
+            &to_end,
+            dist,
+            None,
+            Some(ek),
+            hit.refined,
+            end.position,
+            hit.h_tol,
+        ) {
+            SearchFailure::record(
+                &mut state.failure,
+                PRIO_WOULD_SHRINK,
+                RemoveReason::WouldShrink,
+                vec![frame.group],
+            );
+            matched = true;
+            continue;
+        }
+        if state.candidates.len() >= ctx.caps.max_candidate_walks {
+            *state.cap_hit = true;
+            return true;
+        }
+        let branch_info = frame
+            .curve
+            .branch_range_for_travel(hit.travel, frame.start_point, hit.refined)
+            .map(|(b, r, fwd)| (b.clone(), r, fwd));
+        state.steps.push(WalkStep {
+            from_face: frame.group,
+            other_face: frame.other_group,
+            start: frame.start_endpoint,
+            end: StepEndpoint::New,
+            start_point: frame.start_point,
+            end_point: hit.refined,
+            mid_point: hit.mid_point,
+            curve: frame.curve.clone(),
+            travel: hit.travel,
+            start_kept_edge: frame.start_kept_edge,
+            end_kept_edge: None,
+            branch_info,
+            start_kept_edge_end: frame.start_kept_edge_end,
+            end_kept_edge_end: None,
+            start_shortens: frame.shortens_kept,
+            end_shortens: false,
+            from_coincident_start: frame.from_coincident_start,
+        });
+        state.steps.push(WalkStep {
+            from_face: frame.group,
+            other_face: hit.h,
+            start: StepEndpoint::New,
+            end: StepEndpoint::Existing(end.vertex),
+            start_point: hit.refined,
+            end_point: end.position,
+            mid_point: end_mid,
+            curve: to_end,
+            travel: dist,
+            start_kept_edge: None,
+            end_kept_edge: Some(ek),
+            branch_info: None,
+            start_kept_edge_end: None,
+            end_kept_edge_end: end.kept_edge_end,
+            start_shortens: false,
+            end_shortens: true,
+            from_coincident_start: false,
+        });
+        state.candidates.push(CandidateWalk {
+            start_index: frame.start_index,
+            end_vertex: end.vertex,
+            steps: state.steps.clone(),
+        });
+        state.steps.pop();
+        state.steps.pop();
+        matched = true;
+    }
+    matched
 }
 
 /// Whether leaving `refined` along `t_out` on `surf_f` keeps `group`'s kept area on the inward
@@ -1607,7 +2199,7 @@ fn backwards_meets_inside(
     tolerance: f64,
 ) -> bool {
     let back = frame.curve.reversed();
-    let min_travel = tolerance;
+    let min_travel = back.param_tol_at(0., tolerance);
     for end in &problem.ends {
         if end.group == frame.group
             && back
@@ -1891,12 +2483,61 @@ fn assemble_closure(
 ) -> Result<OpeningClosure, OpError> {
     let tol = problem.tolerance;
 
+    // Existing corner vertices that are kept unmoved by all walks (no step extends or shortens a
+    // kept edge at them). A `New` crossing landing within tolerance of such a corner merges with
+    // it rather than shortening the kept edge or introducing a duplicate vertex.
+    let mut moved_kept_verts: BTreeSet<VertexKey> = BTreeSet::new();
+    for walk in walks {
+        for step in &walk.steps {
+            if step.start_kept_edge.is_some()
+                && let StepEndpoint::Existing(v) = step.start
+            {
+                moved_kept_verts.insert(v);
+            }
+            if step.end_kept_edge.is_some()
+                && let StepEndpoint::Existing(v) = step.end
+            {
+                moved_kept_verts.insert(v);
+            }
+        }
+    }
+    let mut coincident_vertices: BTreeSet<VertexKey> = BTreeSet::new();
+    for walk in walks {
+        for step in &walk.steps {
+            if step.from_coincident_start
+                && let StepEndpoint::Existing(v) = step.start
+            {
+                coincident_vertices.insert(v);
+            }
+        }
+    }
+    let mut unmoved_existing: Vec<(VertexKey, Point3)> = Vec::new();
+    let mut seen_unmoved: BTreeSet<VertexKey> = BTreeSet::new();
+    for walk in walks {
+        for step in &walk.steps {
+            for (ep, pos) in [(step.start, step.start_point), (step.end, step.end_point)] {
+                if let StepEndpoint::Existing(v) = ep
+                    && !moved_kept_verts.contains(&v)
+                    && seen_unmoved.insert(v)
+                {
+                    unmoved_existing.push((v, pos));
+                }
+            }
+        }
+    }
+
     // Cluster new vertex positions in deterministic walk order using the incident faces' tolerances.
     let mut new_vertices: Vec<(Point3, f64)> = Vec::new();
     let mut cluster_vertex = |ep: StepEndpoint, pos: Point3, v_tol: f64| -> PlanVertex {
         match ep {
             StepEndpoint::Existing(v) => PlanVertex::Existing(v),
             StepEndpoint::New => {
+                if let Some(&(v, _)) = unmoved_existing
+                    .iter()
+                    .find(|(_, v_pos)| (*v_pos - pos).length() <= v_tol)
+                {
+                    return PlanVertex::Existing(v);
+                }
                 if let Some((idx, (_, existing_tol))) =
                     new_vertices
                         .iter_mut()
@@ -2007,7 +2648,7 @@ fn assemble_closure(
             matched[i] = true;
             matched[j] = true;
             let b = &all_steps[j];
-            let kind = resolve_edge_kind(a.step, b.step, a.start, a.end)?;
+            let kind = resolve_edge_kind(a.step, b.step, a.start, a.end, &coincident_vertices)?;
             edges.push(PlannedEdge {
                 id: edge_id,
                 faces: [a.step.from_face, a.step.other_face],
@@ -2037,7 +2678,7 @@ fn assemble_closure(
             );
         } else if whole_loop_groups.contains(&a.step.other_face) {
             matched[i] = true;
-            let kind = resolve_single_edge_kind(a.step, a.start, a.end)?;
+            let kind = resolve_single_edge_kind(a.step, a.start, a.end, &coincident_vertices)?;
             edges.push(PlannedEdge {
                 id: edge_id,
                 faces: [a.step.from_face, a.step.other_face],
@@ -2129,35 +2770,111 @@ fn resolve_edge_kind(
     b: &WalkStep,
     start: PlanVertex,
     end: PlanVertex,
+    coincident_vertices: &BTreeSet<VertexKey>,
 ) -> Result<PlannedEdgeKind, OpError> {
     let kept_a = a.start_kept_edge.or(b.end_kept_edge);
     let kept_b = a.end_kept_edge.or(b.start_kept_edge);
+    let can_extend_to = |target: PlanVertex| match target {
+        PlanVertex::New(_) => true,
+        PlanVertex::Existing(v) => coincident_vertices.contains(&v),
+    };
+    if a.start_kept_edge.is_some()
+        && b.end_kept_edge.is_some()
+        && a.start_shortens != b.end_shortens
+    {
+        return Err(OpError::RemoveFailed {
+            reason: RemoveReason::Ambiguous,
+            faces: vec![a.from_face, a.other_face],
+        });
+    }
+    if a.end_kept_edge.is_some()
+        && b.start_kept_edge.is_some()
+        && a.end_shortens != b.start_shortens
+    {
+        return Err(OpError::RemoveFailed {
+            reason: RemoveReason::Ambiguous,
+            faces: vec![a.from_face, a.other_face],
+        });
+    }
+    let shortens_a = a.start_shortens || b.end_shortens;
+    let shortens_b = a.end_shortens || b.start_shortens;
+
+    let continued = a
+        .curve
+        .continued_continuation()
+        .or_else(|| b.curve.continued_continuation())
+        .cloned()
+        .unwrap_or_default();
 
     match (kept_a, kept_b, start, end) {
-        (Some(e1), Some(e2), PlanVertex::Existing(_), PlanVertex::Existing(_)) if e1 == e2 => {
+        (Some(e1), Some(e2), PlanVertex::Existing(_), PlanVertex::Existing(_))
+            if !shortens_a && !shortens_b && e1 == e2 =>
+        {
             Ok(PlannedEdgeKind::CloseKept { kept_edge: e1 })
         }
-        (Some(e1), Some(e2), PlanVertex::Existing(v0), PlanVertex::Existing(v1)) => {
+        (Some(e1), Some(e2), PlanVertex::Existing(v0), PlanVertex::Existing(v1))
+            if !shortens_a && !shortens_b =>
+        {
             Ok(PlannedEdgeKind::JoinKept {
                 edges: [e1, e2],
                 gap_vertices: [v0, v1],
             })
         }
-        (Some(kept_edge), None, PlanVertex::Existing(_), PlanVertex::New(new_vertex)) => {
-            Ok(PlannedEdgeKind::ExtendKept {
+        (Some(kept_edge), None, PlanVertex::Existing(_), PlanVertex::New(new_vertex))
+            if shortens_a =>
+        {
+            let edge_end = a
+                .start_kept_edge_end
+                .or(b.end_kept_edge_end)
+                .unwrap_or(true);
+            Ok(PlannedEdgeKind::ShortenKept {
                 kept_edge,
-                extend_end: a.extend_end.or(b.extend_end).unwrap_or(true),
+                cut_end: edge_end,
                 new_vertex,
             })
         }
-        (None, Some(kept_edge), PlanVertex::New(new_vertex), PlanVertex::Existing(_)) => {
+        (Some(kept_edge), None, PlanVertex::Existing(_), target)
+            if !shortens_a && can_extend_to(target) =>
+        {
+            let edge_end = a
+                .start_kept_edge_end
+                .or(b.end_kept_edge_end)
+                .unwrap_or(true);
             Ok(PlannedEdgeKind::ExtendKept {
                 kept_edge,
-                extend_end: b.extend_end.or(a.extend_end).unwrap_or(true),
+                extend_end: edge_end,
+                target,
+                continuation: continued,
+            })
+        }
+        (None, Some(kept_edge), PlanVertex::New(new_vertex), PlanVertex::Existing(_))
+            if shortens_b =>
+        {
+            let edge_end = a
+                .end_kept_edge_end
+                .or(b.start_kept_edge_end)
+                .unwrap_or(true);
+            Ok(PlannedEdgeKind::ShortenKept {
+                kept_edge,
+                cut_end: edge_end,
                 new_vertex,
             })
         }
-        _ => resolve_single_edge_kind(a, start, end),
+        (None, Some(kept_edge), target, PlanVertex::Existing(_))
+            if !shortens_b && can_extend_to(target) =>
+        {
+            let edge_end = a
+                .end_kept_edge_end
+                .or(b.start_kept_edge_end)
+                .unwrap_or(true);
+            Ok(PlannedEdgeKind::ExtendKept {
+                kept_edge,
+                extend_end: edge_end,
+                target,
+                continuation: continued,
+            })
+        }
+        _ => resolve_single_edge_kind(a, start, end, coincident_vertices),
     }
 }
 
@@ -2165,14 +2882,37 @@ fn resolve_single_edge_kind(
     a: &WalkStep,
     start: PlanVertex,
     end: PlanVertex,
+    coincident_vertices: &BTreeSet<VertexKey>,
 ) -> Result<PlannedEdgeKind, OpError> {
+    let can_extend_to = |target: PlanVertex| match target {
+        PlanVertex::New(_) => true,
+        PlanVertex::Existing(v) => coincident_vertices.contains(&v),
+    };
     if let (Some(kept_edge), PlanVertex::Existing(_), PlanVertex::New(new_vertex)) =
         (a.start_kept_edge, start, end)
+        && a.start_shortens
     {
+        let edge_end = a.start_kept_edge_end.unwrap_or(true);
+        return Ok(PlannedEdgeKind::ShortenKept {
+            kept_edge,
+            cut_end: edge_end,
+            new_vertex,
+        });
+    }
+    if let (Some(kept_edge), PlanVertex::Existing(_), target) = (a.start_kept_edge, start, end)
+        && !a.start_shortens
+        && can_extend_to(target)
+    {
+        let edge_end = a.start_kept_edge_end.unwrap_or(true);
         return Ok(PlannedEdgeKind::ExtendKept {
             kept_edge,
-            extend_end: a.extend_end.unwrap_or(true),
-            new_vertex,
+            extend_end: edge_end,
+            target,
+            continuation: a
+                .curve
+                .continued_continuation()
+                .cloned()
+                .unwrap_or_default(),
         });
     }
     let Some((branch, range, forward)) = &a.branch_info else {
@@ -2480,7 +3220,8 @@ mod tests {
             period: None,
             start_u: pad,
             sign: 1.,
-            source: CurveSource::Continued,
+            max_travel_override: None,
+            source: CurveSource::Continued(KeptContinuation::Stored),
         }
     }
 
@@ -2522,7 +3263,10 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p1, Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p1, Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -2530,7 +3274,10 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -2540,7 +3287,9 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -2548,7 +3297,9 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -2602,7 +3353,10 @@ mod tests {
                     group: top,
                     other_group: left,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p_tl, -Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_tl, -Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -2610,7 +3364,10 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p_tf, -Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_tf, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[2],
@@ -2618,7 +3375,10 @@ mod tests {
                     group: left,
                     other_group: front,
                     kept_edge: Some(e[2]),
-                    walk_curve: Some(line_walk_curve(p_fl, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_fl, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -2628,7 +3388,9 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[2],
@@ -2636,7 +3398,9 @@ mod tests {
                     group: front,
                     other_group: left,
                     kept_edge: Some(e[2]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -2644,7 +3408,9 @@ mod tests {
                     group: left,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -2699,7 +3465,10 @@ mod tests {
                     group: top,
                     other_group: left,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p_tl, -Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_tl, -Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -2707,7 +3476,10 @@ mod tests {
                     group: right,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p_tr, -Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_tr, -Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[2],
@@ -2715,7 +3487,10 @@ mod tests {
                     group: front,
                     other_group: right,
                     kept_edge: Some(e[2]),
-                    walk_curve: Some(line_walk_curve(p_fr, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_fr, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[3],
@@ -2723,7 +3498,10 @@ mod tests {
                     group: left,
                     other_group: front,
                     kept_edge: Some(e[3]),
-                    walk_curve: Some(line_walk_curve(p_fl, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_fl, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -2733,7 +3511,9 @@ mod tests {
                     group: top,
                     other_group: right,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[2],
@@ -2741,7 +3521,9 @@ mod tests {
                     group: right,
                     other_group: front,
                     kept_edge: Some(e[2]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[3],
@@ -2749,7 +3531,9 @@ mod tests {
                     group: front,
                     other_group: left,
                     kept_edge: Some(e[3]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -2757,7 +3541,9 @@ mod tests {
                     group: left,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -2827,7 +3613,10 @@ mod tests {
                     group: front,
                     other_group: right,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p_fr, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_fr, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -2835,7 +3624,10 @@ mod tests {
                     group: left,
                     other_group: front,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p_lf, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_lf, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[2],
@@ -2843,7 +3635,10 @@ mod tests {
                     group: back,
                     other_group: left,
                     kept_edge: Some(e[2]),
-                    walk_curve: Some(line_walk_curve(p_bl, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_bl, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[3],
@@ -2851,7 +3646,10 @@ mod tests {
                     group: right,
                     other_group: back,
                     kept_edge: Some(e[3]),
-                    walk_curve: Some(line_walk_curve(p_rb, Vector3::Z, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_rb, Vector3::Z, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -2861,7 +3659,9 @@ mod tests {
                     group: front,
                     other_group: left,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[2],
@@ -2869,7 +3669,9 @@ mod tests {
                     group: left,
                     other_group: back,
                     kept_edge: Some(e[2]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[3],
@@ -2877,7 +3679,9 @@ mod tests {
                     group: back,
                     other_group: right,
                     kept_edge: Some(e[3]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -2885,7 +3689,9 @@ mod tests {
                     group: right,
                     other_group: front,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -2951,7 +3757,10 @@ mod tests {
                     group: top,
                     other_group: right,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p_r1, Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_r1, Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -2959,7 +3768,10 @@ mod tests {
                     group: right,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p_r2, -Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_r2, -Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[2],
@@ -2967,7 +3779,10 @@ mod tests {
                     group: top,
                     other_group: left,
                     kept_edge: Some(e[2]),
-                    walk_curve: Some(line_walk_curve(p_l2, -Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_l2, -Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[3],
@@ -2975,7 +3790,10 @@ mod tests {
                     group: left,
                     other_group: top,
                     kept_edge: Some(e[3]),
-                    walk_curve: Some(line_walk_curve(p_l1, Vector3::Y, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p_l1, Vector3::Y, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -2985,7 +3803,9 @@ mod tests {
                     group: top,
                     other_group: right,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -2993,7 +3813,9 @@ mod tests {
                     group: right,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[3],
@@ -3001,7 +3823,9 @@ mod tests {
                     group: top,
                     other_group: left,
                     kept_edge: Some(e[3]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[2],
@@ -3009,7 +3833,9 @@ mod tests {
                     group: left,
                     other_group: top,
                     kept_edge: Some(e[2]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -3064,7 +3890,8 @@ mod tests {
                 period: None,
                 start_u: 3.,
                 sign: -1.,
-                source: CurveSource::Continued,
+                max_travel_override: None,
+                source: CurveSource::Continued(KeptContinuation::Stored),
             }
         };
 
@@ -3083,7 +3910,10 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[2]),
-                    walk_curve: Some(line_walk_curve(p3, Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p3, Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[0],
@@ -3091,7 +3921,10 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p1, Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p1, Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[3],
@@ -3099,7 +3932,10 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[3]),
-                    walk_curve: Some(short_p4_curve),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(short_p4_curve),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -3107,7 +3943,10 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -3117,7 +3956,9 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[3],
@@ -3125,7 +3966,9 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[3]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[2],
@@ -3133,7 +3976,9 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[2]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -3141,7 +3986,9 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -3235,7 +4082,10 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[0]),
-                    walk_curve: Some(line_walk_curve(p1, Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p1, Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
                 StartCorner {
                     vertex: v[1],
@@ -3243,7 +4093,10 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[1]),
-                    walk_curve: Some(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    kept_edge_end: None,
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
                 },
             ],
             ends: vec![
@@ -3253,7 +4106,9 @@ mod tests {
                     group: top,
                     other_group: front,
                     kept_edge: Some(e[1]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
                 EndCorner {
                     vertex: v[0],
@@ -3261,7 +4116,9 @@ mod tests {
                     group: front,
                     other_group: top,
                     kept_edge: Some(e[0]),
-                    walk_curve: None,
+                    kept_edge_end: None,
+                    walk_curve: KeptWalk::None,
+                    inward_walk_curve: None,
                 },
             ],
             kept_edges: BTreeMap::new(),
@@ -3359,5 +4216,220 @@ mod tests {
                 faces: vec![top, far_a],
             }
         );
+    }
+
+    #[test]
+    fn failed_kept_continuation_keeps_constraint_and_reports_not_extended() {
+        // Two planes meeting along `y = 0, z = 10` across a gap from x = 3 to x = 7. Even though
+        // the two planes intersect cleanly along that line, a corner whose kept-edge continuation
+        // failed (`KeptWalk::Failed`) must not drop the kept-edge constraint by falling back to a
+        // fresh four-face intersection search; with no inward shortening candidate, it reports its
+        // recorded `NotExtended` failure.
+        let (faces, edges, verts) = harvest_keys();
+        let (top, front) = (faces[0], faces[1]);
+        let (v1, v2) = (verts[0], verts[1]);
+        let (e1, e2) = (edges[0], edges[1]);
+        let p1 = Point3::new(3., 0., 10.);
+        let p2 = Point3::new(7., 0., 10.);
+        let search_box = Aabb {
+            min: Point3::new(-5., -5., -5.),
+            max: Point3::new(15., 15., 15.),
+        };
+        let mut surfaces = BTreeMap::new();
+        surfaces.insert(
+            top,
+            plane_surface(Point3::new(0., 0., 10.), Vector3::Z, Vector3::X),
+        );
+        surfaces.insert(front, plane_surface(Point3::ZERO, -Vector3::Y, Vector3::X));
+        let problem = OpeningProblem {
+            groups: BTreeSet::from([top, front]),
+            surfaces,
+            search_box,
+            tolerance: TOL,
+            starts: vec![
+                StartCorner {
+                    vertex: v1,
+                    position: p1,
+                    group: top,
+                    other_group: front,
+                    kept_edge: Some(e1),
+                    kept_edge_end: Some(true),
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Failed(OpError::RemoveFailed {
+                        reason: RemoveReason::NotExtended,
+                        faces: vec![top, front],
+                    }),
+                    inward_walk_curve: None,
+                },
+                StartCorner {
+                    vertex: v2,
+                    position: p2,
+                    group: front,
+                    other_group: top,
+                    kept_edge: Some(e2),
+                    kept_edge_end: Some(false),
+                    outward_periodic_limit: None,
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
+                },
+            ],
+            ends: vec![
+                EndCorner {
+                    vertex: v2,
+                    position: p2,
+                    group: top,
+                    other_group: front,
+                    kept_edge: Some(e2),
+                    kept_edge_end: Some(false),
+                    walk_curve: KeptWalk::Ready(line_walk_curve(p2, -Vector3::X, &search_box)),
+                    inward_walk_curve: None,
+                },
+                EndCorner {
+                    vertex: v1,
+                    position: p1,
+                    group: front,
+                    other_group: top,
+                    kept_edge: Some(e1),
+                    kept_edge_end: Some(true),
+                    walk_curve: KeptWalk::Failed(OpError::RemoveFailed {
+                        reason: RemoveReason::NotExtended,
+                        faces: vec![top, front],
+                    }),
+                    inward_walk_curve: None,
+                },
+            ],
+            kept_edges: BTreeMap::new(),
+            whole_loops: Vec::new(),
+        };
+        let err = solve_opening(&problem, |_, _| false)
+            .expect_err("failed kept continuation must not fall back to unconstrained branch walk");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::NotExtended,
+                faces: vec![top, front],
+            }
+        );
+    }
+
+    #[test]
+    fn outward_periodic_limit_uses_stored_parameters_when_far_vertex_is_offset() {
+        let (cyl, _) = crate::cylinder(10., 10.).expect("cylinder builds");
+        let (mut notch, _) = crate::cuboid(12., 24., 6.).expect("notch cuboid");
+        notch
+            .edit(|op| op.move_by(&golf_spaces::Isometry3::translation(0., -12., -1.)))
+            .expect("notch translates");
+        let (mut notched, _) = cyl.fork().expect("cyl forks");
+        crate::boolean(&mut notched, &notch, crate::BooleanOp::Cut).expect("notch cuts");
+        let v_edges: Vec<EdgeKey> = notched
+            .edges()
+            .filter(|&(ek, _)| {
+                notched
+                    .edge(ek)
+                    .expect("edge")
+                    .vertex_positions()
+                    .is_ok_and(|[a, b]| {
+                        a.raw().x.abs() < 0.01
+                            && b.raw().x.abs() < 0.01
+                            && (a.raw().y - 10.).abs() < 0.01
+                            && (b.raw().y - 10.).abs() < 0.01
+                            && (a.raw().z - b.raw().z).abs() > 4.
+                    })
+            })
+            .map(|(ek, _)| ek)
+            .collect();
+        assert_eq!(v_edges.len(), 1);
+        let (mut filleted, _) = notched.fork().expect("notched forks");
+        let fil_rec = crate::fillet(&mut filleted, &v_edges, 2.).expect("fillet builds");
+        let fillet_faces: Vec<FaceKey> = fil_rec
+            .made
+            .iter()
+            .filter_map(|e| match *e {
+                golf_core::part::Entity::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fillet_faces.len(), 1);
+
+        let arc_edge = filleted
+            .edges()
+            .find_map(|(ek, rec)| {
+                rec.curve_local()
+                    .as_free()
+                    .is_some_and(|(c, _)| matches!(c.as_ref(), Curve::Circle(_)))
+                    .then(|| {
+                        let [a, b] = filleted.edge(ek).expect("e").vertex_positions().expect("p");
+                        ((a.raw().z - 5.).abs() < 0.01 && (b.raw().z - 5.).abs() < 0.01)
+                            .then_some(ek)
+                    })
+                    .flatten()
+            })
+            .expect("circular arc rim exists");
+        let arc_rec = filleted.edge_record(arc_edge).expect("arc rec");
+        let [v0, v1] = arc_rec.ends();
+        let far_v = [v0, v1]
+            .into_iter()
+            .find(|&v| filleted.vertex(v).expect("v").point_local().y < 0.)
+            .expect("far vertex at y = -10");
+        let far_pt = filleted.vertex(far_v).expect("v").point_local();
+        let expected_limit = {
+            let period = arc_rec.curve_local().period().expect("circle is periodic");
+            let (u0, u1) = arc_rec.range();
+            period - (u1.0 - u0.0)
+        };
+
+        let rim_limit = |part: &Part, removed: &[FaceKey], edge: EdgeKey| -> Option<f64> {
+            let body =
+                super::super::opening::analyse(part, removed, golf_core::part::BASE_TOLERANCE)
+                    .expect("analyse succeeds");
+            let droppable = BTreeMap::new();
+            let problem = build_problem(
+                part,
+                &body,
+                &body.openings[0],
+                &droppable,
+                golf_core::part::BASE_TOLERANCE,
+            )
+            .expect("build_problem succeeds");
+            problem
+                .starts
+                .iter()
+                .find(|s| s.kept_edge == Some(edge))
+                .expect("start corner for circular arc exists")
+                .outward_periodic_limit
+        };
+
+        let base_limit = rim_limit(&filleted, &fillet_faces, arc_edge)
+            .expect("two-vertex rim has outward periodic limit");
+        assert!((base_limit - expected_limit).abs() <= POS_ROUNDING);
+
+        // Offset `far_v` radially off the circle by 5e-5 mm (> edge tolerance 1e-7 mm) while
+        // keeping it within validation's `vertex_tol + edge_tol` allowance (1e-4 + 1e-7 mm).
+        let mut op = golf_core::part::Operation::new(filleted).expect("op opens");
+        {
+            let mut batch = op.batch().expect("batch opens");
+            let vref = batch.vertex(far_v).expect("vref");
+            batch
+                .set_vertex_point(vref, far_pt + Vector3::new(0., -5e-5, 0.))
+                .expect("set point");
+            batch
+                .set_vertex_tolerance(vref, 1e-4, false)
+                .expect("set tolerance");
+            batch.materialize().expect("materialize");
+        }
+        let (perturbed, changes) = op.commit().expect("commit");
+        assert!(
+            perturbed.validate().is_empty(),
+            "perturbed part validates: {:?}",
+            perturbed.validate()
+        );
+        let perturbed_faces: Vec<FaceKey> = fillet_faces
+            .iter()
+            .map(|&f| changes.face(f).expect("f").expect("f kept"))
+            .collect();
+        let perturbed_arc = changes.edge(arc_edge).expect("e").expect("arc kept");
+        let perturbed_limit = rim_limit(&perturbed, &perturbed_faces, perturbed_arc)
+            .expect("offset far vertex still yields outward periodic limit");
+        assert!((perturbed_limit - base_limit).abs() <= POS_ROUNDING);
     }
 }

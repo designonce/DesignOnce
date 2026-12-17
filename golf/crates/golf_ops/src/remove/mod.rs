@@ -54,12 +54,19 @@ pub enum RemoveReason {
 
 /// Removes `faces` from `target` and extends the neighbour faces' surfaces to close each opening.
 ///
-/// Neighbour faces keep their existing area, except for cut-off regions bounded only by boundary
-/// edges against the removed faces and the neighbour's own new or lengthened edges (with no kept
-/// edge shortened, no kept vertex, inner loop or mark inside the lost region, and the face
-/// staying one non-empty piece). Any case that would otherwise lose area, cannot be extended,
-/// does not close, is ambiguous, is tangent, crosses another face, has opposite-sense coincident
-/// neighbours, has unremovable seams, or fails an intersection trace is refused.
+/// Neighbour faces keep their existing area, except they may lose a cut-off region bounded only by
+/// their edges against the removed faces and their own new or lengthened edges. This happens, for
+/// example, at the end caps of a concave fillet. That cut-off region may also include the shortened
+/// end of a kept edge between two neighbours where a third neighbour crosses strictly inside that
+/// edge. One of those
+/// two neighbours must grow across the cut-off span, and the shortened edge cannot be removed
+/// whole or joined or extended at its other end. No kept vertex, inner loop, or mark may lie
+/// inside the lost region, and the face must stay one non-empty piece. Removing part of a smooth
+/// fillet chain refuses as tangent, except when a torus or sphere corner patch is removed with
+/// another fillet outside a kept cylindrical fillet's own chain. Any case that otherwise loses
+/// area, cannot be extended, does not close, is ambiguous, meets tangentially, crosses another
+/// face, has opposite-sense coincident neighbours, has unremovable seams, or fails an intersection
+/// trace is refused.
 ///
 /// # Errors
 ///

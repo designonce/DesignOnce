@@ -9,11 +9,13 @@ use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::FRAC_PI_4;
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use common::edit_fork;
 use common::placed;
 use golf_core::geometry::Curve;
 use golf_core::geometry::Line;
+use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::Placed;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Surface;
@@ -24,6 +26,7 @@ use golf_core::nurbs::Spline;
 use golf_core::part::EdgeKey;
 use golf_core::part::Entity;
 use golf_core::part::FaceKey;
+use golf_core::part::Operation;
 use golf_core::part::Part;
 use golf_ops::BooleanOp;
 use golf_ops::LoftMatching;
@@ -3438,4 +3441,1996 @@ fn removing_feature_at_four_face_corner_restores_sharp_part() {
             faces: vec![slope_yp[0], slope_ym[0], slope_xp[0]],
         }
     );
+}
+
+fn relief_corner_270_step(seam_a_deg: f64, seam_b_deg: f64, circle_ref_deg: f64) -> String {
+    let r = 2.0_f64;
+    let h = 5.0_f64;
+    let pt = |deg: f64| {
+        let (s, c) = golf_spaces::real::sin_cos(deg.to_radians());
+        (r * c, r * s)
+    };
+    let dir = |deg: f64| {
+        let (s, c) = golf_spaces::real::sin_cos(deg.to_radians());
+        (c, s)
+    };
+    let (x0, y0) = pt(135.);
+    let (x1, y1) = pt(30.);
+    let (x2, y2) = pt(-30.);
+    let (x3, y3) = pt(-135.);
+    let (sa_x, sa_y) = dir(seam_a_deg);
+    let (sb_x, sb_y) = dir(seam_b_deg);
+    let (cr_x, cr_y) = dir(circle_ref_deg);
+    format!(
+        "ISO-10303-21;
+HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;
+DATA;
+#1=DIRECTION('',(0.,0.,1.));
+#2=DIRECTION('',(1.,0.,0.));
+#3=DIRECTION('',(-1.,0.,0.));
+#4=DIRECTION('',(0.,1.,0.));
+#5=DIRECTION('',(0.,-1.,0.));
+#6=DIRECTION('',({sa_x:.15},{sa_y:.15},0.));
+#7=DIRECTION('',({sb_x:.15},{sb_y:.15},0.));
+#8=DIRECTION('',({cr_x:.15},{cr_y:.15},0.));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(0.,0.,{h:.15}));
+#12=AXIS2_PLACEMENT_3D('',#10,#1,#8);
+#13=AXIS2_PLACEMENT_3D('',#11,#1,#8);
+#14=AXIS2_PLACEMENT_3D('',#10,#1,#6);
+#15=AXIS2_PLACEMENT_3D('',#10,#1,#7);
+#16=AXIS2_PLACEMENT_3D('',#10,#1,#2);
+#17=AXIS2_PLACEMENT_3D('',#11,#1,#2);
+#18=VECTOR('',#1,1.);
+#19=VECTOR('',#2,1.);
+#20=VECTOR('',#3,1.);
+#21=VECTOR('',#4,1.);
+#22=VECTOR('',#5,1.);
+#30=CARTESIAN_POINT('',({x0:.15},{y0:.15},0.));
+#31=CARTESIAN_POINT('',({x1:.15},{y1:.15},0.));
+#32=CARTESIAN_POINT('',({x2:.15},{y2:.15},0.));
+#33=CARTESIAN_POINT('',({x3:.15},{y3:.15},0.));
+#34=CARTESIAN_POINT('',(-10.,{y3:.15},0.));
+#35=CARTESIAN_POINT('',(-10.,-10.,0.));
+#36=CARTESIAN_POINT('',(10.,-10.,0.));
+#37=CARTESIAN_POINT('',(10.,10.,0.));
+#38=CARTESIAN_POINT('',(-10.,10.,0.));
+#39=CARTESIAN_POINT('',(-10.,{y0:.15},0.));
+#40=CARTESIAN_POINT('',({x0:.15},{y0:.15},{h:.15}));
+#41=CARTESIAN_POINT('',({x1:.15},{y1:.15},{h:.15}));
+#42=CARTESIAN_POINT('',({x2:.15},{y2:.15},{h:.15}));
+#43=CARTESIAN_POINT('',({x3:.15},{y3:.15},{h:.15}));
+#44=CARTESIAN_POINT('',(-10.,{y3:.15},{h:.15}));
+#45=CARTESIAN_POINT('',(-10.,-10.,{h:.15}));
+#46=CARTESIAN_POINT('',(10.,-10.,{h:.15}));
+#47=CARTESIAN_POINT('',(10.,10.,{h:.15}));
+#48=CARTESIAN_POINT('',(-10.,10.,{h:.15}));
+#49=CARTESIAN_POINT('',(-10.,{y0:.15},{h:.15}));
+#50=VERTEX_POINT('',#30);
+#51=VERTEX_POINT('',#31);
+#52=VERTEX_POINT('',#32);
+#53=VERTEX_POINT('',#33);
+#54=VERTEX_POINT('',#34);
+#55=VERTEX_POINT('',#35);
+#56=VERTEX_POINT('',#36);
+#57=VERTEX_POINT('',#37);
+#58=VERTEX_POINT('',#38);
+#59=VERTEX_POINT('',#39);
+#60=VERTEX_POINT('',#40);
+#61=VERTEX_POINT('',#41);
+#62=VERTEX_POINT('',#42);
+#63=VERTEX_POINT('',#43);
+#64=VERTEX_POINT('',#44);
+#65=VERTEX_POINT('',#45);
+#66=VERTEX_POINT('',#46);
+#67=VERTEX_POINT('',#47);
+#68=VERTEX_POINT('',#48);
+#69=VERTEX_POINT('',#49);
+#70=CIRCLE('',#12,{r:.15});
+#71=CIRCLE('',#13,{r:.15});
+#72=LINE('',#31,#22);
+#73=LINE('',#41,#22);
+#74=LINE('',#33,#20);
+#75=LINE('',#43,#20);
+#76=LINE('',#34,#22);
+#77=LINE('',#44,#22);
+#78=LINE('',#35,#19);
+#79=LINE('',#45,#19);
+#80=LINE('',#36,#21);
+#81=LINE('',#46,#21);
+#82=LINE('',#37,#20);
+#83=LINE('',#47,#20);
+#84=LINE('',#38,#22);
+#85=LINE('',#48,#22);
+#86=LINE('',#39,#19);
+#87=LINE('',#49,#19);
+#88=LINE('',#30,#18);
+#89=LINE('',#31,#18);
+#90=LINE('',#32,#18);
+#91=LINE('',#33,#18);
+#92=LINE('',#34,#18);
+#93=LINE('',#35,#18);
+#94=LINE('',#36,#18);
+#95=LINE('',#37,#18);
+#96=LINE('',#38,#18);
+#97=LINE('',#39,#18);
+#100=EDGE_CURVE('',#51,#50,#70,.T.);
+#101=EDGE_CURVE('',#51,#52,#72,.T.);
+#102=EDGE_CURVE('',#53,#52,#70,.T.);
+#103=EDGE_CURVE('',#53,#54,#74,.T.);
+#104=EDGE_CURVE('',#54,#55,#76,.T.);
+#105=EDGE_CURVE('',#55,#56,#78,.T.);
+#106=EDGE_CURVE('',#56,#57,#80,.T.);
+#107=EDGE_CURVE('',#57,#58,#82,.T.);
+#108=EDGE_CURVE('',#58,#59,#84,.T.);
+#109=EDGE_CURVE('',#59,#50,#86,.T.);
+#110=EDGE_CURVE('',#61,#60,#71,.T.);
+#111=EDGE_CURVE('',#61,#62,#73,.T.);
+#112=EDGE_CURVE('',#63,#62,#71,.T.);
+#113=EDGE_CURVE('',#63,#64,#75,.T.);
+#114=EDGE_CURVE('',#64,#65,#77,.T.);
+#115=EDGE_CURVE('',#65,#66,#79,.T.);
+#116=EDGE_CURVE('',#66,#67,#81,.T.);
+#117=EDGE_CURVE('',#67,#68,#83,.T.);
+#118=EDGE_CURVE('',#68,#69,#85,.T.);
+#119=EDGE_CURVE('',#69,#60,#87,.T.);
+#120=EDGE_CURVE('',#50,#60,#88,.T.);
+#121=EDGE_CURVE('',#51,#61,#89,.T.);
+#122=EDGE_CURVE('',#52,#62,#90,.T.);
+#123=EDGE_CURVE('',#53,#63,#91,.T.);
+#124=EDGE_CURVE('',#54,#64,#92,.T.);
+#125=EDGE_CURVE('',#55,#65,#93,.T.);
+#126=EDGE_CURVE('',#56,#66,#94,.T.);
+#127=EDGE_CURVE('',#57,#67,#95,.T.);
+#128=EDGE_CURVE('',#58,#68,#96,.T.);
+#129=EDGE_CURVE('',#59,#69,#97,.T.);
+#130=AXIS2_PLACEMENT_3D('',#31,#3,#5);
+#131=AXIS2_PLACEMENT_3D('',#33,#4,#3);
+#132=AXIS2_PLACEMENT_3D('',#34,#3,#5);
+#133=AXIS2_PLACEMENT_3D('',#35,#5,#2);
+#134=AXIS2_PLACEMENT_3D('',#36,#2,#4);
+#135=AXIS2_PLACEMENT_3D('',#37,#4,#3);
+#136=AXIS2_PLACEMENT_3D('',#38,#3,#5);
+#137=AXIS2_PLACEMENT_3D('',#39,#5,#2);
+#140=PLANE('',#16);
+#141=PLANE('',#17);
+#142=CYLINDRICAL_SURFACE('',#14,{r:.15});
+#143=CYLINDRICAL_SURFACE('',#15,{r:.15});
+#144=PLANE('',#130);
+#145=PLANE('',#131);
+#146=PLANE('',#132);
+#147=PLANE('',#133);
+#148=PLANE('',#134);
+#149=PLANE('',#135);
+#150=PLANE('',#136);
+#151=PLANE('',#137);
+#160=ORIENTED_EDGE('',*,*,#109,.F.);
+#161=ORIENTED_EDGE('',*,*,#108,.F.);
+#162=ORIENTED_EDGE('',*,*,#107,.F.);
+#163=ORIENTED_EDGE('',*,*,#106,.F.);
+#164=ORIENTED_EDGE('',*,*,#105,.F.);
+#165=ORIENTED_EDGE('',*,*,#104,.F.);
+#166=ORIENTED_EDGE('',*,*,#103,.F.);
+#167=ORIENTED_EDGE('',*,*,#102,.T.);
+#168=ORIENTED_EDGE('',*,*,#101,.F.);
+#169=ORIENTED_EDGE('',*,*,#100,.T.);
+#170=EDGE_LOOP('',(#160,#161,#162,#163,#164,#165,#166,#167,#168,#169));
+#171=FACE_OUTER_BOUND('',#170,.T.);
+#172=ADVANCED_FACE('',(#171),#140,.F.);
+#180=ORIENTED_EDGE('',*,*,#110,.F.);
+#181=ORIENTED_EDGE('',*,*,#111,.T.);
+#182=ORIENTED_EDGE('',*,*,#112,.F.);
+#183=ORIENTED_EDGE('',*,*,#113,.T.);
+#184=ORIENTED_EDGE('',*,*,#114,.T.);
+#185=ORIENTED_EDGE('',*,*,#115,.T.);
+#186=ORIENTED_EDGE('',*,*,#116,.T.);
+#187=ORIENTED_EDGE('',*,*,#117,.T.);
+#188=ORIENTED_EDGE('',*,*,#118,.T.);
+#189=ORIENTED_EDGE('',*,*,#119,.T.);
+#190=EDGE_LOOP('',(#180,#181,#182,#183,#184,#185,#186,#187,#188,#189));
+#191=FACE_OUTER_BOUND('',#190,.T.);
+#192=ADVANCED_FACE('',(#191),#141,.T.);
+#200=ORIENTED_EDGE('',*,*,#100,.F.);
+#201=ORIENTED_EDGE('',*,*,#121,.T.);
+#202=ORIENTED_EDGE('',*,*,#110,.T.);
+#203=ORIENTED_EDGE('',*,*,#120,.F.);
+#204=EDGE_LOOP('',(#200,#201,#202,#203));
+#205=FACE_OUTER_BOUND('',#204,.T.);
+#206=ADVANCED_FACE('',(#205),#142,.F.);
+#210=ORIENTED_EDGE('',*,*,#101,.T.);
+#211=ORIENTED_EDGE('',*,*,#122,.T.);
+#212=ORIENTED_EDGE('',*,*,#111,.F.);
+#213=ORIENTED_EDGE('',*,*,#121,.F.);
+#214=EDGE_LOOP('',(#210,#211,#212,#213));
+#215=FACE_OUTER_BOUND('',#214,.T.);
+#216=ADVANCED_FACE('',(#215),#144,.T.);
+#220=ORIENTED_EDGE('',*,*,#102,.F.);
+#221=ORIENTED_EDGE('',*,*,#123,.T.);
+#222=ORIENTED_EDGE('',*,*,#112,.T.);
+#223=ORIENTED_EDGE('',*,*,#122,.F.);
+#224=EDGE_LOOP('',(#220,#221,#222,#223));
+#225=FACE_OUTER_BOUND('',#224,.T.);
+#226=ADVANCED_FACE('',(#225),#143,.F.);
+#230=ORIENTED_EDGE('',*,*,#103,.T.);
+#231=ORIENTED_EDGE('',*,*,#124,.T.);
+#232=ORIENTED_EDGE('',*,*,#113,.F.);
+#233=ORIENTED_EDGE('',*,*,#123,.F.);
+#234=EDGE_LOOP('',(#230,#231,#232,#233));
+#235=FACE_OUTER_BOUND('',#234,.T.);
+#236=ADVANCED_FACE('',(#235),#145,.T.);
+#240=ORIENTED_EDGE('',*,*,#104,.T.);
+#241=ORIENTED_EDGE('',*,*,#125,.T.);
+#242=ORIENTED_EDGE('',*,*,#114,.F.);
+#243=ORIENTED_EDGE('',*,*,#124,.F.);
+#244=EDGE_LOOP('',(#240,#241,#242,#243));
+#245=FACE_OUTER_BOUND('',#244,.T.);
+#246=ADVANCED_FACE('',(#245),#146,.T.);
+#250=ORIENTED_EDGE('',*,*,#105,.T.);
+#251=ORIENTED_EDGE('',*,*,#126,.T.);
+#252=ORIENTED_EDGE('',*,*,#115,.F.);
+#253=ORIENTED_EDGE('',*,*,#125,.F.);
+#254=EDGE_LOOP('',(#250,#251,#252,#253));
+#255=FACE_OUTER_BOUND('',#254,.T.);
+#256=ADVANCED_FACE('',(#255),#147,.T.);
+#260=ORIENTED_EDGE('',*,*,#106,.T.);
+#261=ORIENTED_EDGE('',*,*,#127,.T.);
+#262=ORIENTED_EDGE('',*,*,#116,.F.);
+#263=ORIENTED_EDGE('',*,*,#126,.F.);
+#264=EDGE_LOOP('',(#260,#261,#262,#263));
+#265=FACE_OUTER_BOUND('',#264,.T.);
+#266=ADVANCED_FACE('',(#265),#148,.T.);
+#270=ORIENTED_EDGE('',*,*,#107,.T.);
+#271=ORIENTED_EDGE('',*,*,#128,.T.);
+#272=ORIENTED_EDGE('',*,*,#117,.F.);
+#273=ORIENTED_EDGE('',*,*,#127,.F.);
+#274=EDGE_LOOP('',(#270,#271,#272,#273));
+#275=FACE_OUTER_BOUND('',#274,.T.);
+#276=ADVANCED_FACE('',(#275),#149,.T.);
+#280=ORIENTED_EDGE('',*,*,#108,.T.);
+#281=ORIENTED_EDGE('',*,*,#129,.T.);
+#282=ORIENTED_EDGE('',*,*,#118,.F.);
+#283=ORIENTED_EDGE('',*,*,#128,.F.);
+#284=EDGE_LOOP('',(#280,#281,#282,#283));
+#285=FACE_OUTER_BOUND('',#284,.T.);
+#286=ADVANCED_FACE('',(#285),#150,.T.);
+#290=ORIENTED_EDGE('',*,*,#109,.T.);
+#291=ORIENTED_EDGE('',*,*,#120,.T.);
+#292=ORIENTED_EDGE('',*,*,#119,.F.);
+#293=ORIENTED_EDGE('',*,*,#129,.F.);
+#294=EDGE_LOOP('',(#290,#291,#292,#293));
+#295=FACE_OUTER_BOUND('',#294,.T.);
+#296=ADVANCED_FACE('',(#295),#151,.T.);
+#300=CLOSED_SHELL('',(#172,#192,#206,#216,#226,#236,#246,#256,#266,#276,#286,#296));
+#301=MANIFOLD_SOLID_BREP('',#300);
+#302=AXIS2_PLACEMENT_3D('',#10,$,$);
+#303=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#304=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#303))REPRESENTATION_CONTEXT('',''));
+#305=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#302,#301),#304);
+ENDSEC;
+END-ISO-10303-21;"
+    )
+}
+
+#[test]
+fn merging_periodic_cylinder_halves_across_parameter_seam() {
+    let r = 2.0_f64;
+    let h = 5.0_f64;
+    let y_slot = r * golf_spaces::real::sin(135_f64.to_radians());
+    let block = placed_box(20., 20., h, [-10., -10., 0.]);
+    let cyl = moved(&centred_cylinder(r, h + 2.), 0., 0., 0.5 * h);
+    let slot = placed_box(12. - y_slot, 2. * y_slot, h + 2., [-12., -y_slot, -1.]);
+    let (with_cyl, _) = edit_fork(&block, |t| boolean(t, &cyl, BooleanOp::Cut)).expect("cut cyl");
+    let (expected, _) =
+        edit_fork(&with_cyl, |t| boolean(t, &slot, BooleanOp::Cut)).expect("cut slot");
+
+    let bevel_x = r * golf_spaces::real::cos(30_f64.to_radians());
+    for &(seam_a, seam_b, circ_ref) in &[
+        (0., 0., 0.),
+        (45., 45., 0.),
+        (90., 90., 0.),
+        (135., 135., 0.),
+        (180., 180., 0.),
+        (-90., -90., 0.),
+        (-45., -45., 0.),
+        (90., -90., 180.),
+        (180., 0., 90.),
+    ] {
+        let text = relief_corner_270_step(seam_a, seam_b, circ_ref);
+        let part = read_step(&text);
+        assert!(
+            part.validate().is_empty(),
+            "invalid fixture for seam=({seam_a}, {seam_b}, {circ_ref}): {:?}",
+            part.validate()
+        );
+        let cyl_halves: Vec<FaceKey> = part
+            .faces()
+            .filter(|&(f, _)| {
+                matches!(
+                    part.face(f).expect("f").surface_local().as_geometry(),
+                    Surface::Cylinder(c) if (c.radius() - r).abs() < 0.01
+                )
+            })
+            .map(|(f, _)| f)
+            .collect();
+        assert_eq!(cyl_halves.len(), 2);
+        let bevel = faces_where(&part, |p| (p.x - bevel_x).abs() < 0.01 && p.y.abs() < 0.9);
+        assert_eq!(bevel.len(), 1);
+        let (restored, rec) = edit_fork(&part, |t| remove_faces(t, &bevel)).unwrap_or_else(|e| {
+            panic!("seam=({seam_a}, {seam_b}, {circ_ref}) failed to remove bevel: {e:?}")
+        });
+        assert_matches_part(
+            &restored,
+            &expected,
+            RECORD_TOL,
+            &format!("270-degree relief corner seam=({seam_a}, {seam_b}, {circ_ref})"),
+        );
+        let low_cyl = cyl_halves[0].min(cyl_halves[1]);
+        let high_cyl = cyl_halves[0].max(cyl_halves[1]);
+        let low_after = rec
+            .revisions
+            .face(low_cyl)
+            .expect("revisions")
+            .expect("lower cylinder half survives");
+        assert!(restored.face_record(low_after).is_ok());
+        assert!(rec.removed.contains(&Entity::Face(high_cyl)));
+        assert!(rec.removed.contains(&Entity::Face(bevel[0])));
+    }
+}
+
+#[test]
+fn removing_convex_fillet_ending_under_ceiling_and_on_floor_shortens_kept_edge() {
+    let base = placed_box(20., 20., 10., [0., 0., 0.]);
+
+    // 1. Ceiling (chain 18 shape): convex vertical fillet ending under a notch ceiling.
+    let notch = placed_box(12., 12., 6., [10., -2., -1.]);
+    let (notched, _) = edit_fork(&base, |t| boolean(t, &notch, BooleanOp::Cut)).expect("notch");
+    let v_edge = edges_where(&notched, |a, b| {
+        (a.x - 10.).abs() < 0.01
+            && (b.x - 10.).abs() < 0.01
+            && a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - b.z).abs() > 4.
+    });
+    assert_eq!(v_edge.len(), 1);
+    let (filleted, fil_rec) =
+        edit_fork(&notched, |t| fillet(t, &v_edge, 2.)).expect("ceiling fillet builds");
+    let fillet_faces: Vec<FaceKey> = fil_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fillet_faces.len(), 1);
+    let e_fg = edges_where(&filleted, |a, b| {
+        a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - 5.).abs() < 0.01
+            && (b.z - 5.).abs() < 0.01
+            && (a.x.min(b.x) - 8.).abs() < 0.01
+            && (a.x.max(b.x) - 20.).abs() < 0.01
+    });
+    assert_eq!(e_fg.len(), 1);
+    let (restored, rec) = edit_fork(&filleted, |t| remove_faces(t, &fillet_faces))
+        .expect("ceiling convex fillet removed");
+    assert_matches_part(&restored, &notched, RECORD_TOL, "ceiling shortened edge");
+    let e_fg_after = rec
+        .revisions
+        .edge(e_fg[0])
+        .expect("revisions")
+        .expect("shortened ceiling-wall edge keeps its key");
+    let [p0, p1] = restored
+        .edge(e_fg_after)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!((p0.raw().x.min(p1.raw().x) - 10.).abs() <= RECORD_TOL);
+    assert!((p0.raw().x.max(p1.raw().x) - 20.).abs() <= RECORD_TOL);
+    assert!(rec.removed.contains(&Entity::Face(fillet_faces[0])));
+
+    // 2. Floor (chain 25 shape): convex vertical fillet ending on a ledge floor.
+    let ledge_cut = placed_box(12., 12., 6., [10., -2., 5.]);
+    let (ledged, _) = edit_fork(&base, |t| boolean(t, &ledge_cut, BooleanOp::Cut)).expect("ledge");
+    let v_edge_f = edges_where(&ledged, |a, b| {
+        (a.x - 10.).abs() < 0.01
+            && (b.x - 10.).abs() < 0.01
+            && a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - b.z).abs() > 4.
+    });
+    assert_eq!(v_edge_f.len(), 1);
+    let (filleted_f, fil_rec_f) =
+        edit_fork(&ledged, |t| fillet(t, &v_edge_f, 2.)).expect("floor fillet builds");
+    let fillet_faces_f: Vec<FaceKey> = fil_rec_f
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fillet_faces_f.len(), 1);
+    let e_fg_f = edges_where(&filleted_f, |a, b| {
+        a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - 5.).abs() < 0.01
+            && (b.z - 5.).abs() < 0.01
+            && (a.x.min(b.x) - 8.).abs() < 0.01
+            && (a.x.max(b.x) - 20.).abs() < 0.01
+    });
+    assert_eq!(e_fg_f.len(), 1);
+    let (restored_f, rec_f) = edit_fork(&filleted_f, |t| remove_faces(t, &fillet_faces_f))
+        .expect("floor convex fillet removed");
+    assert_matches_part(&restored_f, &ledged, RECORD_TOL, "floor shortened edge");
+    let e_fg_f_after = rec_f
+        .revisions
+        .edge(e_fg_f[0])
+        .expect("revisions")
+        .expect("shortened floor-wall edge keeps its key");
+    let [fp0, fp1] = restored_f
+        .edge(e_fg_f_after)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!((fp0.raw().x.min(fp1.raw().x) - 10.).abs() <= RECORD_TOL);
+    assert!((fp0.raw().x.max(fp1.raw().x) - 20.).abs() <= RECORD_TOL);
+    assert!(rec_f.removed.contains(&Entity::Face(fillet_faces_f[0])));
+}
+
+#[test]
+fn removing_convex_fillet_shortening_circular_arc_kept_edge() {
+    // 1. 180-degree circular arc between cylindrical wall and notch ceiling shortened by fillet
+    //    removal.
+    let (cyl_raw, _) = cylinder(10., 10.).expect("cyl");
+    let cyl_notch = placed_box(12., 24., 6., [0., -12., -1.]);
+    let (cyl_notched, _) =
+        edit_fork(&cyl_raw, |t| boolean(t, &cyl_notch, BooleanOp::Cut)).expect("cyl notch");
+    let arc_v_edge = edges_where(&cyl_notched, |a, b| {
+        a.x.abs() < 0.01
+            && b.x.abs() < 0.01
+            && (a.y - 10.).abs() < 0.01
+            && (b.y - 10.).abs() < 0.01
+            && (a.z - b.z).abs() > 4.
+    });
+    assert_eq!(arc_v_edge.len(), 1);
+    let (cyl_filleted, cyl_rec) =
+        edit_fork(&cyl_notched, |t| fillet(t, &arc_v_edge, 2.)).expect("arc fillet builds");
+    let cyl_fillet_faces: Vec<FaceKey> = cyl_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cyl_fillet_faces.len(), 1);
+    let arc_edges: Vec<EdgeKey> = cyl_filleted
+        .edges()
+        .filter(|&(ek, rec)| {
+            rec.curve_local().as_free().is_some_and(|(c, _)| {
+                matches!(c.as_ref(), Curve::Circle(circ) if (circ.radius() - 10.).abs() < 0.01)
+            }) && cyl_filleted
+                .edge(ek)
+                .expect("e")
+                .vertex_positions()
+                .is_ok_and(|[a, b]| (a.raw().z - 5.).abs() < 0.01 && (b.raw().z - 5.).abs() < 0.01)
+        })
+        .map(|(ek, _)| ek)
+        .collect();
+    assert_eq!(arc_edges.len(), 1);
+    let (restored, rec) = edit_fork(&cyl_filleted, |t| remove_faces(t, &cyl_fillet_faces))
+        .expect("circular arc shortened cleanly");
+    assert_matches_part(
+        &restored,
+        &cyl_notched,
+        RECORD_TOL,
+        "shortened circular arc",
+    );
+    let arc_after = rec
+        .revisions
+        .edge(arc_edges[0])
+        .expect("revisions")
+        .expect("shortened circular arc keeps its key");
+    let (a0, a1) = restored.edge_record(arc_after).expect("arc rec").range();
+    assert!(((a1.0 - a0.0) - PI * 10.).abs() <= RECORD_TOL);
+
+    // 1b. Same circular rim with its far vertex offset from the circle by 5e-5 mm (well above
+    //     edge tolerance 1e-7 mm, within validation's `vertex_tol + edge_tol` allowance): the
+    //     periodic outward walk limit and shortened result are unchanged.
+    let far_v = cyl_filleted
+        .edge_record(arc_edges[0])
+        .expect("arc rec")
+        .ends()
+        .into_iter()
+        .find(|&v| cyl_filleted.vertex(v).expect("v").point_local().y < 0.)
+        .expect("far vertex at y = -10");
+    let far_pt = cyl_filleted.vertex(far_v).expect("v").point_local();
+    let (cyl_filleted_copy, _) = cyl_filleted.fork().expect("fork");
+    let mut op = Operation::new(cyl_filleted_copy).expect("op opens");
+    {
+        let mut batch = op.batch().expect("batch opens");
+        let vref = batch.vertex(far_v).expect("vref");
+        batch
+            .set_vertex_point(vref, far_pt + Vector3::new(0., -5e-5, 0.))
+            .expect("offset far vertex");
+        batch
+            .set_vertex_tolerance(vref, 1e-4, false)
+            .expect("raise vertex tolerance");
+        batch.materialize().expect("materialize");
+    }
+    let (perturbed, p_changes) = op.commit().expect("commit");
+    assert!(
+        perturbed.validate().is_empty(),
+        "perturbed rim validates: {:?}",
+        perturbed.validate()
+    );
+    let perturbed_fillet: Vec<FaceKey> = cyl_fillet_faces
+        .iter()
+        .map(|&f| p_changes.face(f).expect("f").expect("fillet face kept"))
+        .collect();
+    let perturbed_arc = p_changes
+        .edge(arc_edges[0])
+        .expect("e")
+        .expect("arc edge kept");
+    let (restored_offset, rec_offset) =
+        edit_fork(&perturbed, |t| remove_faces(t, &perturbed_fillet))
+            .expect("circular arc with offset far vertex shortens cleanly");
+    assert!(
+        restored_offset.validate().is_empty(),
+        "restored offset rim validates: {:?}",
+        restored_offset.validate()
+    );
+    assert_eq!(restored_offset.faces().count(), cyl_notched.faces().count());
+    assert_eq!(restored_offset.edges().count(), cyl_notched.edges().count());
+    assert_eq!(
+        restored_offset.vertices().count(),
+        cyl_notched.vertices().count()
+    );
+    let arc_offset_after = rec_offset
+        .revisions
+        .edge(perturbed_arc)
+        .expect("revisions")
+        .expect("offset circular arc keeps its key");
+    let (oa0, oa1) = restored_offset
+        .edge_record(arc_offset_after)
+        .expect("arc rec")
+        .range();
+    assert!(((oa1.0 - oa0.0) - (a1.0 - a0.0)).abs() <= RECORD_TOL);
+
+    // 2. Cut passes the old midpoint of the circular arc while the entire circle sits inside the
+    //    opening's search box (tall r = 5 half-cylinder, surviving arc ~11.5 deg vs old ~45.6 deg).
+    let (tall_cyl, _) = cylinder(5., 20.).expect("tall cyl");
+    let half_cut = placed_box(10., 20., 22., [-10., -10., -1.]);
+    let (half_cyl, _) =
+        edit_fork(&tall_cyl, |t| boolean(t, &half_cut, BooleanOp::Cut)).expect("half cyl");
+    let small_notch = placed_box(2., 10., 16., [-1., 0., -1.]);
+    let (expected_short, _) = edit_fork(&half_cyl, |t| boolean(t, &small_notch, BooleanOp::Cut))
+        .expect("small notch cuts");
+    let short_v_edge = edges_where(&expected_short, |a, b| {
+        (a.x - 1.).abs() < 0.01
+            && (b.x - 1.).abs() < 0.01
+            && a.y > 4.5
+            && b.y > 4.5
+            && (a.z - b.z).abs() > 10.
+    });
+    assert_eq!(short_v_edge.len(), 1);
+    let (filleted_short, short_rec) =
+        edit_fork(&expected_short, |t| fillet(t, &short_v_edge, 1.5)).expect("short arc fillet");
+    let short_fillet_faces: Vec<FaceKey> = short_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(short_fillet_faces.len(), 1);
+    let short_arc_edges: Vec<EdgeKey> = filleted_short
+        .edges()
+        .filter(|&(ek, rec)| {
+            rec.curve_local().as_free().is_some_and(|(c, _)| {
+                matches!(c.as_ref(), Curve::Circle(circ) if (circ.radius() - 5.).abs() < 0.01)
+            }) && filleted_short
+                .edge(ek)
+                .expect("e")
+                .vertex_positions()
+                .is_ok_and(|[a, b]| {
+                    (a.raw().z - 15.).abs() < 0.01 && (b.raw().z - 15.).abs() < 0.01
+                })
+        })
+        .map(|(ek, _)| ek)
+        .collect();
+    assert_eq!(short_arc_edges.len(), 1);
+    let (old_lo, old_hi) = filleted_short
+        .edge_record(short_arc_edges[0])
+        .expect("old arc")
+        .range();
+    let old_span = old_hi.0 - old_lo.0;
+    let (restored_short, rec_short) =
+        edit_fork(&filleted_short, |t| remove_faces(t, &short_fillet_faces))
+            .expect("arc cut past old midpoint succeeds without taking long way round");
+    assert_matches_part(
+        &restored_short,
+        &expected_short,
+        RECORD_TOL,
+        "arc cut past old midpoint",
+    );
+    let short_arc_after = rec_short
+        .revisions
+        .edge(short_arc_edges[0])
+        .expect("revisions")
+        .expect("short arc keeps its key");
+    let (new_lo, new_hi) = restored_short
+        .edge_record(short_arc_after)
+        .expect("new arc")
+        .range();
+    let new_span = new_hi.0 - new_lo.0;
+    assert!(
+        new_span < 0.5 * old_span,
+        "cut must pass the old midpoint (old_span={old_span}, new_span={new_span})"
+    );
+}
+
+#[test]
+fn refusal_would_shrink_shortened_edge_marks_far_vertex_and_joined_component() {
+    let base = placed_box(20., 20., 10., [0., 0., 0.]);
+    let notch = placed_box(12., 12., 6., [10., -2., -1.]);
+    let (notched, _) = edit_fork(&base, |t| boolean(t, &notch, BooleanOp::Cut)).expect("notch");
+    let v_edge = edges_where(&notched, |a, b| {
+        (a.x - 10.).abs() < 0.01
+            && (b.x - 10.).abs() < 0.01
+            && a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - b.z).abs() > 4.
+    });
+    assert_eq!(v_edge.len(), 1);
+    let (filleted, fil_rec) =
+        edit_fork(&notched, |t| fillet(t, &v_edge, 2.)).expect("ceiling fillet builds");
+    let fillet_faces: Vec<FaceKey> = fil_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fillet_faces.len(), 1);
+    let ceiling = faces_where(&filleted, |p| (p.z - 5.).abs() < 0.01);
+    assert_eq!(ceiling.len(), 1);
+    let outer_wall = faces_where(&filleted, |p| p.y.abs() < 0.01);
+    assert_eq!(outer_wall.len(), 1);
+
+    // 1. Mark inside the ceiling's lost sliver -> WouldShrink naming ceiling, part unchanged.
+    {
+        let mut marked = filleted.fork().expect("fork").0;
+        let (mark_line, mark_iso) =
+            Line::between(&Point3::new(8.5, 0.2, 5.), &Point3::new(9.8, 0.2, 5.))
+                .expect("mark line");
+        let mark_len = mark_line.length();
+        let mark_curve = SpaceCurve::Free(std::sync::Arc::new(Placed::new(
+            Curve::Line(mark_line),
+            Rigid::new(mark_iso).expect("rigid"),
+        )));
+        let mark_rec = add_mark(
+            &mut marked,
+            ceiling[0],
+            &mark_curve,
+            (0., mark_len),
+            TEST_ENTITY_TOL,
+        )
+        .expect("mark adds");
+        let marked_fillet = mark_rec
+            .record
+            .revisions
+            .face(fillet_faces[0])
+            .expect("rev")
+            .expect("fillet survives");
+        let marked_ceiling = mark_rec
+            .record
+            .revisions
+            .face(ceiling[0])
+            .expect("rev")
+            .expect("ceiling survives");
+        let snapshot = marked.fork().expect("snap").0;
+        let err = remove_faces(&mut marked, &[marked_fillet])
+            .expect_err("mark in lost sliver must refuse");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::WouldShrink,
+                faces: vec![marked_ceiling],
+            }
+        );
+        assert_part_unchanged(&marked, &snapshot, "mark in shortened-edge lost sliver");
+    }
+
+    // 2. Cut reaching E's far vertex -> WouldShrink, part unchanged.
+    {
+        let block = placed_box(10., 10., 10., [0., 0., 0.]);
+        let mut sk = Sketch::new(SketchSurface::XY);
+        sk.polygon(&[
+            Point2::new(8., -1.),
+            Point2::new(11., -1.),
+            Point2::new(11., 8.),
+            Point2::new(6., 8.),
+            Point2::new(8., 4.),
+        ]);
+        let reg = regions(&wires(&sk, 1e-9).expect("wires"))
+            .into_iter()
+            .next()
+            .expect("region");
+        let (cutter_raw, _) =
+            extrude(&reg, &Isometry3::IDENTITY, 6.).expect("wedge notch extrudes");
+        let cutter = moved(&cutter_raw, 0., 0., -1.);
+        let (with_wedge, _) =
+            edit_fork(&block, |t| boolean(t, &cutter, BooleanOp::Cut)).expect("wedge cuts");
+        let bevel = faces_where(&with_wedge, |p| {
+            (p.x - 8.).abs() < 0.01 && p.y > 0.1 && p.y < 3.9 && p.z < 4.99
+        });
+        assert_eq!(bevel.len(), 1);
+        let snapshot = with_wedge.fork().expect("snap").0;
+        let mut attempt = with_wedge;
+        let err = remove_faces(&mut attempt, &bevel)
+            .expect_err("cut reaching E's far vertex must refuse");
+        assert!(
+            matches!(
+                err,
+                OpError::RemoveFailed {
+                    reason: RemoveReason::WouldShrink,
+                    ..
+                }
+            ),
+            "expected WouldShrink when cut reaches E's far vertex, got {err:?}"
+        );
+        assert_part_unchanged(&attempt, &snapshot, "cut reaching far vertex");
+    }
+
+    // 3. Shortened edge that is also a member of a JoinKept component -> WouldShrink naming F and G.
+    {
+        let slot = placed_box(2., 4., 4., [14., -1., 3.]);
+        let (with_slot, slot_rec) =
+            edit_fork(&filleted, |t| boolean(t, &slot, BooleanOp::Cut)).expect("slot cuts");
+        let slot_faces: Vec<FaceKey> = slot_rec
+            .made
+            .iter()
+            .filter_map(|e| match *e {
+                Entity::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        let fil_after = slot_rec
+            .revisions
+            .face(fillet_faces[0])
+            .expect("rev")
+            .expect("fillet survives");
+        let ceil_after = slot_rec
+            .revisions
+            .face(ceiling[0])
+            .expect("rev")
+            .expect("ceiling survives");
+        let wall_after = slot_rec
+            .revisions
+            .face(outer_wall[0])
+            .expect("rev")
+            .expect("wall survives");
+        let mut to_remove = vec![fil_after];
+        to_remove.extend(slot_faces);
+        let mut expected_faces = vec![ceil_after, wall_after];
+        expected_faces.sort();
+        let snapshot = with_slot.fork().expect("snap").0;
+        let mut attempt = with_slot;
+        let err = remove_faces(&mut attempt, &to_remove)
+            .expect_err("shortened edge in joined component must refuse");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::WouldShrink,
+                faces: expected_faces,
+            }
+        );
+        assert_part_unchanged(&attempt, &snapshot, "shortened edge in joined component");
+    }
+
+    // 4. One end of E shortened while the other end is extended -> WouldShrink naming F and G.
+    {
+        let far_edge = edges_where(&filleted, |a, b| {
+            (a.x - 20.).abs() < 0.01
+                && (b.x - 20.).abs() < 0.01
+                && a.y.abs() < 0.01
+                && b.y.abs() < 0.01
+                && (a.z - b.z).abs() > 4.
+        });
+        assert_eq!(far_edge.len(), 1);
+        let (with_chamfer, ch_rec) =
+            edit_fork(&filleted, |t| chamfer(t, &far_edge, 2.)).expect("far chamfer builds");
+        let ch_faces: Vec<FaceKey> = ch_rec
+            .made
+            .iter()
+            .filter_map(|e| match *e {
+                Entity::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ch_faces.len(), 1);
+        let fil_after = ch_rec
+            .revisions
+            .face(fillet_faces[0])
+            .expect("rev")
+            .expect("fillet survives");
+        let ceil_after = ch_rec
+            .revisions
+            .face(ceiling[0])
+            .expect("rev")
+            .expect("ceiling survives");
+        let wall_after = ch_rec
+            .revisions
+            .face(outer_wall[0])
+            .expect("rev")
+            .expect("wall survives");
+        let mut expected_faces = vec![ceil_after, wall_after];
+        expected_faces.sort();
+        let snapshot = with_chamfer.fork().expect("snap").0;
+        let mut attempt = with_chamfer;
+        let err = remove_faces(&mut attempt, &[fil_after, ch_faces[0]])
+            .expect_err("shortening one end while extending the other must refuse");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::WouldShrink,
+                faces: expected_faces,
+            }
+        );
+        assert_part_unchanged(&attempt, &snapshot, "shorten plus extend on one edge");
+    }
+}
+
+#[test]
+fn removing_opening_with_crossing_within_tolerance_of_corner_leaves_kept_edge_unchanged() {
+    // Wall H runs from (10, 10) through W = (12 + eps, 0), strictly inside kept edge E (x in
+    // [12, 20], y = 0, z = 6) at distance `eps` well below check_tol from corner V = (12, 0, 6).
+    // Two removed step faces R1 ((12, 0) -> (10, 4)) and R2 ((10, 4) -> (x_H(4), 4)) keep every
+    // input edge well above tolerance while placing H's crossing within check_tol of V.
+    let eps = 0.25 * golf_core::part::BASE_TOLERANCE;
+    let x_h_at_4 = 12. + eps - 0.4 * (2. + eps);
+    let block = placed_box(20., 20., 10., [0., 0., 0.]);
+    let mut notch_sk = Sketch::new(SketchSurface::XY);
+    notch_sk.polygon(&[
+        Point2::new(22., -2.),
+        Point2::new(22., 10.),
+        Point2::new(10., 10.),
+        Point2::new(x_h_at_4, 4.),
+        Point2::new(10., 4.),
+        Point2::new(13., -2.),
+    ]);
+    let notch_reg = regions(&wires(&notch_sk, 1e-9).expect("notch wires"))
+        .into_iter()
+        .next()
+        .expect("notch region");
+    let (cutter_raw, _) = extrude(&notch_reg, &Isometry3::IDENTITY, 7.).expect("cutter extrudes");
+    let cutter = moved(&cutter_raw, 0., 0., -1.);
+    let (stepped, _) =
+        edit_fork(&block, |t| boolean(t, &cutter, BooleanOp::Cut)).expect("stepped notch cuts");
+
+    let mut expected_sk = Sketch::new(SketchSurface::XY);
+    expected_sk.polygon(&[
+        Point2::new(22., -2.),
+        Point2::new(22., 10.),
+        Point2::new(10., 10.),
+        Point2::new(12. + eps + 0.2 * (2. + eps), -2.),
+    ]);
+    let expected_reg = regions(&wires(&expected_sk, 1e-9).expect("expected wires"))
+        .into_iter()
+        .next()
+        .expect("expected region");
+    let (expected_cutter_raw, _) =
+        extrude(&expected_reg, &Isometry3::IDENTITY, 7.).expect("expected cutter extrudes");
+    let expected_cutter = moved(&expected_cutter_raw, 0., 0., -1.);
+    let (expected, _) = edit_fork(&block, |t| boolean(t, &expected_cutter, BooleanOp::Cut))
+        .expect("expected notch cuts");
+
+    let r1 = faces_where(&stepped, |p| {
+        p.z > 0.5 && p.z < 5.5 && p.y > 0.5 && p.y < 3.5 && (p.x - (12. - 0.5 * p.y)).abs() < 0.05
+    });
+    let r2 = faces_where(&stepped, |p| {
+        p.z > 0.5 && p.z < 5.5 && (p.y - 4.).abs() < 0.05 && p.x > 10.05 && p.x < x_h_at_4 - 0.05
+    });
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r2.len(), 1);
+
+    let e_fg = edges_where(&stepped, |a, b| {
+        a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - 6.).abs() < 0.01
+            && (b.z - 6.).abs() < 0.01
+            && (a.x.min(b.x) - 12.).abs() < 0.01
+            && (a.x.max(b.x) - 20.).abs() < 0.01
+    });
+    assert_eq!(e_fg.len(), 1);
+    let e_before_range = stepped.edge_record(e_fg[0]).expect("e").range();
+    let e_before_ends = stepped.edge_record(e_fg[0]).expect("e").ends();
+
+    let (restored, rec) =
+        edit_fork(&stepped, |t| remove_faces(t, &[r1[0], r2[0]])).expect("within-tol closes");
+    assert_matches_part(&restored, &expected, RECORD_TOL, "crossing within tol of V");
+
+    let e_after = rec
+        .revisions
+        .edge(e_fg[0])
+        .expect("revisions")
+        .expect("kept edge keeps its key");
+    let e_after_rec = restored.edge_record(e_after).expect("e after");
+    assert_eq!(
+        e_after_rec.range(),
+        e_before_range,
+        "kept edge range must be unchanged when crossing lies within tolerance of V"
+    );
+    assert_eq!(
+        e_after_rec.ends().map(|v| v.index()),
+        e_before_ends.map(|v| v.index()),
+        "kept edge vertices must be unchanged when crossing lies within tolerance of V"
+    );
+}
+
+#[test]
+fn removing_corner_patch_and_vertical_fillet_extends_kept_base_fillet_to_wall() {
+    // Pocket corner with chain 6's structure: a convex vertical fillet (r = 2) between wall
+    // x = 10 and outer wall y = 0, ending under ceiling z = 6; a concave ceiling fillet (r = 0.5)
+    // runs along wall x = 10 under ceiling z = 6 and wraps round the vertical fillet in a concave
+    // torus corner patch while y = 0 and z = 6 meet in a sharp edge.
+    let base = placed_box(20., 20., 12., [0., 0., 0.]);
+    let notch = placed_box(12., 12., 7., [10., -2., -1.]);
+    let (notched, _) = edit_fork(&base, |t| boolean(t, &notch, BooleanOp::Cut)).expect("notch");
+
+    let vert_edge = edges_where(&notched, |a, b| {
+        (a.x - 10.).abs() < 0.01
+            && (b.x - 10.).abs() < 0.01
+            && a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - b.z).abs() > 4.
+    });
+    assert_eq!(vert_edge.len(), 1);
+    let ceil_edge_expected = edges_where(&notched, |a, b| {
+        (a.x - 10.).abs() < 0.01
+            && (b.x - 10.).abs() < 0.01
+            && (a.z - 6.).abs() < 0.01
+            && (b.z - 6.).abs() < 0.01
+            && (a.y - b.y).abs() > 5.
+    });
+    assert_eq!(ceil_edge_expected.len(), 1);
+
+    // Expected part: sharp vertical corner with the ceiling fillet run out to outer wall y = 0.
+    let (expected, _) =
+        edit_fork(&notched, |t| fillet(t, &ceil_edge_expected, 0.5)).expect("expected fillet");
+
+    // Input part: vertical convex fillet first, then concave ceiling fillet + torus corner patch.
+    let (with_vert, vert_rec) =
+        edit_fork(&notched, |t| fillet(t, &vert_edge, 2.)).expect("vertical fillet builds");
+    let vert_fillet_orig: Vec<FaceKey> = vert_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vert_fillet_orig.len(), 1);
+
+    let ceil_chain_edges = edges_where(&with_vert, |a, b| {
+        (a.z - 6.).abs() < 0.01
+            && (b.z - 6.).abs() < 0.01
+            && a.x <= 10.01
+            && b.x <= 10.01
+            && a.x >= 7.99
+            && b.x >= 7.99
+            && a.y <= 10.01
+            && b.y <= 10.01
+            && !(a.y.abs() < 0.01 && b.y.abs() < 0.01)
+            && !((a.y - 10.).abs() < 0.01 && (b.y - 10.).abs() < 0.01)
+    });
+    assert_eq!(ceil_chain_edges.len(), 2);
+    let (corner, ceil_rec) =
+        edit_fork(&with_vert, |t| fillet(t, &ceil_chain_edges, 0.5)).expect("ceiling chain builds");
+
+    let vert_fillet = ceil_rec
+        .revisions
+        .face(vert_fillet_orig[0])
+        .expect("revisions")
+        .expect("vertical fillet survives");
+    let ceil_made: Vec<FaceKey> = ceil_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ceil_made.len(), 2);
+    let torus_patch = ceil_made
+        .iter()
+        .copied()
+        .find(|&f| {
+            matches!(
+                corner.face(f).expect("f").surface_local().as_geometry(),
+                Surface::Torus(_)
+            )
+        })
+        .expect("torus corner patch");
+    let kept_base_fillet = ceil_made
+        .iter()
+        .copied()
+        .find(|&f| {
+            matches!(
+                corner.face(f).expect("f").surface_local().as_geometry(),
+                Surface::Cylinder(_)
+            )
+        })
+        .expect("kept base cylinder fillet");
+
+    // Verify `fillet_chains` matches headstage's chain structure: the kept base fillet and torus
+    // corner patch belong to one concave chain while the vertical fillet is its own convex chain.
+    let all_fillets: Vec<_> = corner
+        .faces()
+        .filter_map(|(fk, _)| golf_ops::blends::fillet_face(&corner, fk).ok().flatten())
+        .collect();
+    let (chains, skipped) = golf_ops::blends::fillet_chains(&corner, &all_fillets);
+    assert!(skipped.is_empty(), "unexpected blend skips: {skipped:?}");
+    let base_chain = chains
+        .iter()
+        .find(|c| c.faces.contains(&kept_base_fillet))
+        .expect("kept base fillet chain");
+    assert!(
+        base_chain.faces.contains(&torus_patch),
+        "torus patch must share a fillet chain with the kept base fillet"
+    );
+    assert!(
+        !base_chain.faces.contains(&vert_fillet),
+        "vertical fillet must be in its own separate chain"
+    );
+    let vert_chain = chains
+        .iter()
+        .find(|c| c.faces.contains(&vert_fillet))
+        .expect("vertical fillet chain");
+    assert_eq!(vert_chain.faces, vec![vert_fillet]);
+
+    let sharp_edge_before = edges_where(&corner, |a, b| {
+        a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - 6.).abs() < 0.01
+            && (b.z - 6.).abs() < 0.01
+            && (a.x.max(b.x) - 20.).abs() < 0.01
+    });
+    assert_eq!(sharp_edge_before.len(), 1);
+
+    let (restored, rec) = edit_fork(&corner, |t| remove_faces(t, &[vert_fillet, torus_patch]))
+        .expect("removing vertical fillet and torus keeps and extends base fillet");
+    assert_matches_part(
+        &restored,
+        &expected,
+        RECORD_TOL,
+        "corner patch removed keeping base fillet",
+    );
+    assert!(rec.removed.contains(&Entity::Face(vert_fillet)));
+    assert!(rec.removed.contains(&Entity::Face(torus_patch)));
+    let base_after = rec
+        .revisions
+        .face(kept_base_fillet)
+        .expect("revisions")
+        .expect("base fillet survives");
+    let base_touches_front = restored
+        .face(base_after)
+        .expect("base face")
+        .loops()
+        .iter()
+        .flatten()
+        .any(|c| {
+            restored
+                .edge(c.edge_key())
+                .expect("e")
+                .vertex_positions()
+                .is_ok_and(|[a, b]| a.raw().y.abs() < 0.01 && b.raw().y.abs() < 0.01)
+        });
+    assert!(
+        base_touches_front,
+        "extended base fillet must reach the outer wall y = 0"
+    );
+    let sharp_edge_after = rec
+        .revisions
+        .edge(sharp_edge_before[0])
+        .expect("revisions")
+        .expect("shortened sharp edge keeps its key");
+    let [sp0, sp1] = restored
+        .edge(sharp_edge_after)
+        .expect("sharp edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!((sp0.raw().x.min(sp1.raw().x) - 10.5).abs() <= RECORD_TOL);
+    assert!((sp0.raw().x.max(sp1.raw().x) - 20.).abs() <= RECORD_TOL);
+}
+
+#[test]
+fn refusal_partial_fillet_chain_sphere_corner_and_split_cylinder() {
+    // 1. At a 3-fillet box corner (one sphere + three cylinders in one fillet chain), removing the
+    //    sphere alone or removing the sphere plus one cylinder both still refuse with Tangent
+    //    naming the kept chain faces in key order.
+    let plain = placed_box(16., 16., 16., [0., 0., 0.]);
+    let corner_edges = edges_where(&plain, |a, b| {
+        (a.x.abs() < 0.01 && a.y.abs() < 0.01 && a.z.abs() < 0.01)
+            || (b.x.abs() < 0.01 && b.y.abs() < 0.01 && b.z.abs() < 0.01)
+    });
+    assert_eq!(corner_edges.len(), 3);
+    let (rounded, rec) =
+        edit_fork(&plain, |t| fillet(t, &corner_edges, 2.)).expect("3-fillet corner builds");
+    let made_faces: Vec<FaceKey> = rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(made_faces.len(), 4);
+    let sphere = made_faces
+        .iter()
+        .copied()
+        .find(|&f| {
+            matches!(
+                rounded.face(f).expect("f").surface_local().as_geometry(),
+                Surface::Sphere(_)
+            )
+        })
+        .expect("sphere corner");
+    let mut cyls: Vec<FaceKey> = made_faces
+        .iter()
+        .copied()
+        .filter(|&f| {
+            matches!(
+                rounded.face(f).expect("f").surface_local().as_geometry(),
+                Surface::Cylinder(_)
+            )
+        })
+        .collect();
+    cyls.sort();
+    assert_eq!(cyls.len(), 3);
+
+    // 1a. Sphere alone.
+    {
+        let snapshot = rounded.fork().expect("snap").0;
+        let mut attempt = rounded.fork().expect("attempt").0;
+        let err = remove_faces(&mut attempt, &[sphere]).expect_err("sphere alone must refuse");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::Tangent,
+                faces: cyls.clone(),
+            }
+        );
+        assert_part_unchanged(&attempt, &snapshot, "sphere alone refusal");
+    }
+
+    // 1b. Sphere plus one cylinder.
+    {
+        let snapshot = rounded.fork().expect("snap").0;
+        let mut attempt = rounded.fork().expect("attempt").0;
+        let err = remove_faces(&mut attempt, &[sphere, cyls[0]])
+            .expect_err("sphere plus one cylinder must refuse");
+        assert_eq!(
+            err,
+            OpError::RemoveFailed {
+                reason: RemoveReason::Tangent,
+                faces: vec![cyls[1], cyls[2]],
+            }
+        );
+        assert_part_unchanged(&attempt, &snapshot, "sphere plus one cylinder refusal");
+    }
+
+    // 2. One piece of a cylinder fillet split into two co-cylindrical faces refuses with Tangent
+    //    naming the kept sibling piece.
+    let bar = placed_box(20., 10., 10., [0., 0., 0.]);
+    let front_top = edges_where(&bar, |a, b| {
+        a.y.abs() < 0.01 && b.y.abs() < 0.01 && (a.z - 10.).abs() < 0.01 && (b.z - 10.).abs() < 0.01
+    });
+    assert_eq!(front_top.len(), 1);
+    let (filleted_bar, _) =
+        edit_fork(&bar, |t| fillet(t, &front_top, 2.)).expect("bar fillet builds");
+    let splitter = placed_box(10., 14., 14., [0., -2., -2.]);
+    let mut split_bar = filleted_bar.fork().expect("fork").0;
+    golf_ops::imprint(&mut split_bar, &splitter).expect("imprint splits fillet into two pieces");
+    let mut split_cyls: Vec<FaceKey> = split_bar
+        .faces()
+        .filter(|&(fk, _)| {
+            matches!(
+                split_bar.face(fk).expect("f").surface_local().as_geometry(),
+                Surface::Cylinder(_)
+            )
+        })
+        .map(|(fk, _)| fk)
+        .collect();
+    split_cyls.sort();
+    assert_eq!(
+        split_cyls.len(),
+        2,
+        "fillet must be split into two cylinders"
+    );
+
+    let snapshot = split_bar.fork().expect("snap").0;
+    let err = remove_faces(&mut split_bar, &[split_cyls[0]])
+        .expect_err("removing one piece of a split fillet must refuse");
+    assert_eq!(
+        err,
+        OpError::RemoveFailed {
+            reason: RemoveReason::Tangent,
+            faces: vec![split_cyls[1]],
+        }
+    );
+    assert_part_unchanged(&split_bar, &snapshot, "split cylinder piece refusal");
+}
+
+/// Flips the stored curve direction of every `EDGE_CURVE` whose curve is a rational B-spline in
+/// `step_text` by reversing the spline's control points, weights, knot multiplicities and knots,
+/// swapping the `EDGE_CURVE` vertices, and flipping every referencing `ORIENTED_EDGE`'s sense.
+fn flip_rational_nurbs_edges_in_step(step_text: &str) -> String {
+    fn split_top_level(s: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        for (i, ch) in s.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    parts.push(s[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(s[start..].trim());
+        parts
+    }
+
+    fn paren_group_at(s: &str, open_idx: usize) -> Option<(usize, usize)> {
+        let mut depth = 0usize;
+        for (off, ch) in s[open_idx..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((open_idx, open_idx + off));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    let mut lines: Vec<String> = step_text.lines().map(str::to_owned).collect();
+    let mut curve_ids: BTreeSet<String> = BTreeSet::new();
+
+    for line in &mut lines {
+        if !line.contains("RATIONAL_B_SPLINE_CURVE") {
+            continue;
+        }
+        if let Some(eq) = line.find('=') {
+            curve_ids.insert(line[..eq].trim().to_owned());
+        }
+        // Reverse control point list in `B_SPLINE_CURVE(deg,(#p0,...),...)`.
+        if let Some(tag) = line.find("B_SPLINE_CURVE(") {
+            let open = tag + "B_SPLINE_CURVE".len();
+            if let Some((a, b)) = paren_group_at(line, open) {
+                let inner = &line[a + 1..b];
+                let args = split_top_level(inner);
+                if args.len() == 5 && args[1].starts_with('(') && args[1].ends_with(')') {
+                    let pts: Vec<&str> = split_top_level(&args[1][1..args[1].len() - 1])
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let rebuilt = format!(
+                        "({},({}),{},{},{})",
+                        args[0],
+                        pts.join(","),
+                        args[2],
+                        args[3],
+                        args[4]
+                    );
+                    line.replace_range(a..=b, &rebuilt);
+                }
+            }
+        }
+        // Reverse multiplicities and knots in `B_SPLINE_CURVE_WITH_KNOTS((m...),(k...),...)`.
+        if let Some(tag) = line.find("B_SPLINE_CURVE_WITH_KNOTS(") {
+            let open = tag + "B_SPLINE_CURVE_WITH_KNOTS".len();
+            if let Some((a, b)) = paren_group_at(line, open) {
+                let inner = &line[a + 1..b];
+                let args = split_top_level(inner);
+                if args.len() == 3
+                    && args[0].starts_with('(')
+                    && args[0].ends_with(')')
+                    && args[1].starts_with('(')
+                    && args[1].ends_with(')')
+                {
+                    let mults: Vec<&str> = split_top_level(&args[0][1..args[0].len() - 1])
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let knots: Vec<f64> = split_top_level(&args[1][1..args[1].len() - 1])
+                        .into_iter()
+                        .map(|k| k.parse::<f64>().expect("knot"))
+                        .collect();
+                    let k_sum =
+                        knots.first().copied().unwrap_or(0.) + knots.last().copied().unwrap_or(0.);
+                    let rev_knots: Vec<String> = knots
+                        .into_iter()
+                        .rev()
+                        .map(|k| format!("{:.17E}", k_sum - k))
+                        .collect();
+                    let rebuilt = format!(
+                        "(({}),({}),{})",
+                        mults.join(","),
+                        rev_knots.join(","),
+                        args[2]
+                    );
+                    line.replace_range(a..=b, &rebuilt);
+                }
+            }
+        }
+        // Reverse weights in `RATIONAL_B_SPLINE_CURVE((w0,...))`.
+        if let Some(tag) = line.find("RATIONAL_B_SPLINE_CURVE(") {
+            let open = tag + "RATIONAL_B_SPLINE_CURVE".len();
+            if let Some((a, b)) = paren_group_at(line, open) {
+                let inner = line[a + 1..b].trim();
+                if inner.starts_with('(') && inner.ends_with(')') {
+                    let ws: Vec<&str> = split_top_level(&inner[1..inner.len() - 1])
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let rebuilt = format!("(({}))", ws.join(","));
+                    line.replace_range(a..=b, &rebuilt);
+                }
+            }
+        }
+    }
+
+    let mut flipped_edges: BTreeSet<String> = BTreeSet::new();
+    for line in &mut lines {
+        if let Some(tag) = line.find("EDGE_CURVE(") {
+            let open = tag + "EDGE_CURVE".len();
+            if let Some((a, b)) = paren_group_at(line, open) {
+                let args = split_top_level(&line[a + 1..b]);
+                if args.len() == 5 && curve_ids.contains(args[3]) {
+                    if let Some(eq) = line.find('=') {
+                        flipped_edges.insert(line[..eq].trim().to_owned());
+                    }
+                    let rebuilt = format!(
+                        "({},{},{},{},{})",
+                        args[0], args[2], args[1], args[3], args[4]
+                    );
+                    line.replace_range(a..=b, &rebuilt);
+                }
+            }
+        }
+    }
+
+    for line in &mut lines {
+        if let Some(tag) = line.find("ORIENTED_EDGE(") {
+            let open = tag + "ORIENTED_EDGE".len();
+            if let Some((a, b)) = paren_group_at(line, open) {
+                let args = split_top_level(&line[a + 1..b]);
+                if args.len() == 5 && flipped_edges.contains(args[3]) {
+                    let flipped_sense = match args[4] {
+                        ".T." => ".F.",
+                        ".F." => ".T.",
+                        other => other,
+                    };
+                    let rebuilt = format!(
+                        "({},{},{},{},{})",
+                        args[0], args[1], args[2], args[3], flipped_sense
+                    );
+                    line.replace_range(a..=b, &rebuilt);
+                }
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
+#[test]
+fn removing_fillet_next_to_cone_plane_hyperbola_nurbs_kept_edge_in_both_directions() {
+    // Countersunk hole cut by a flat plane (y = 12.5) parallel to the cone axis so the
+    // cone/plane edge is a hyperbola arc stored as a rational NURBS; a fillet on the cone's top
+    // rim trims the hyperbola, and removing that fillet must extend the hyperbola back to z = 12
+    // in both stored curve directions.
+    let block = placed_box(20., 12.5, 12., [0., 0., 0.]);
+    let mut cs_sk = Sketch::new(SketchSurface::XY);
+    cs_sk.polygon(&[
+        Point2::new(0., -1.),
+        Point2::new(2., -1.),
+        Point2::new(2., 8.),
+        Point2::new(7., 13.),
+        Point2::new(0., 13.),
+    ]);
+    let cs_reg = regions(&wires(&cs_sk, 1e-9).expect("cs wires"))
+        .into_iter()
+        .next()
+        .expect("cs reg");
+    let xz_plane = Isometry3::from_rotation(Rotation3::from_rotation_x(FRAC_PI_2));
+    let axis_z = golf_ops::Axis {
+        origin: Point2::ZERO,
+        direction: Vector2::Y,
+    };
+    let (tool_raw, _) = golf_ops::revolve(&cs_reg, &xz_plane, axis_z, core::f64::consts::TAU)
+        .expect("countersink tool revolves");
+    let tool = moved(&tool_raw, 10., 10., 0.);
+    let (expected, _) =
+        edit_fork(&block, |t| boolean(t, &tool, BooleanOp::Cut)).expect("countersink cuts");
+
+    let back_top_left = edges_where(&expected, |a, b| {
+        (a.z - 12.).abs() < 0.01
+            && (b.z - 12.).abs() < 0.01
+            && (a.y - 12.5).abs() < 0.01
+            && (b.y - 12.5).abs() < 0.01
+            && a.x < 9.
+            && b.x < 9.
+    });
+    assert_eq!(back_top_left.len(), 1);
+    let (filleted, _) = edit_fork(&expected, |t| fillet(t, &back_top_left, 1.))
+        .expect("back-top fillet meeting cone builds");
+
+    let owners: Vec<_> = filleted.owners().collect();
+    let mut asm = golf_core::part::Assembly::new();
+    let pid = asm
+        .store_part(filleted.into())
+        .expect("complete part stores");
+    for owner in owners {
+        asm.place_body(
+            asm.root_key(),
+            golf_core::part::PlacedBody {
+                part: pid,
+                owner,
+                name: "hyperbola".into(),
+                placement: golf_spaces::typed::Isometry::identity(),
+                colour: None,
+            },
+        )
+        .expect("body places");
+    }
+    let step_fwd = golf_step_io::write(&asm, &Default::default()).expect("write STEP");
+    assert!(
+        step_fwd.contains("RATIONAL_B_SPLINE_CURVE"),
+        "STEP export must store the cone/plane hyperbola as a rational B-spline"
+    );
+    let step_rev = flip_rational_nurbs_edges_in_step(&step_fwd);
+
+    let find_hyperbola_edge = |part: &Part| -> EdgeKey {
+        let edges: Vec<EdgeKey> = part
+            .edges()
+            .filter(|&(ek, _)| {
+                let beside = part.edge_faces(ek).expect("faces");
+                beside.len() == 2
+                    && beside.iter().any(|&f| {
+                        matches!(
+                            part.face(f).expect("f").surface_local().as_geometry(),
+                            Surface::Cone(_)
+                        )
+                    })
+                    && beside.iter().any(|&f| {
+                        let face = part.face(f).expect("f");
+                        matches!(face.surface_local().as_geometry(), Surface::Plane(_))
+                            && face
+                                .point_inside()
+                                .ok()
+                                .flatten()
+                                .is_some_and(|(_, p)| (p.raw().y - 12.5).abs() < 0.01)
+                    })
+            })
+            .map(|(ek, _)| ek)
+            .collect();
+        assert_eq!(edges.len(), 1, "expected one cone/plane hyperbola edge");
+        edges[0]
+    };
+
+    let part_fwd = read_step(&step_fwd);
+    let part_rev = read_step(&step_rev);
+    let hyp_fwd = find_hyperbola_edge(&part_fwd);
+    let hyp_rev = find_hyperbola_edge(&part_rev);
+
+    // Assert input representation: both parts store the hyperbola as a rational NURBS curve in
+    // opposite stored directions.
+    let mid_tangent = |part: &Part, ek: EdgeKey| -> Vector3 {
+        let rec = part.edge_record(ek).expect("rec");
+        let curve = rec.curve_local();
+        let (geom, _) = curve.as_free().expect("free curve");
+        let Curve::Nurbs(n) = geom.as_ref() else {
+            panic!("cone/plane edge must be stored as a NURBS curve");
+        };
+        assert!(n.spline().is_rational(), "hyperbola NURBS must be rational");
+        let (u0, u1) = rec.range();
+        curve.tangent(Umm(0.5 * (u0.0 + u1.0))).normalize()
+    };
+    let t_fwd = mid_tangent(&part_fwd, hyp_fwd);
+    let t_rev = mid_tangent(&part_rev, hyp_rev);
+    assert!(
+        t_fwd.dot(t_rev) < -0.99,
+        "flipped STEP must reverse the stored hyperbola curve direction (dot={})",
+        t_fwd.dot(t_rev)
+    );
+
+    for (label, part, hyp_edge) in [
+        ("forward hyperbola NURBS", part_fwd, hyp_fwd),
+        ("reversed hyperbola NURBS", part_rev, hyp_rev),
+    ] {
+        let fillet_faces: Vec<FaceKey> = part
+            .faces()
+            .filter(|&(fk, _)| {
+                matches!(
+                    part.face(fk).expect("f").surface_local().as_geometry(),
+                    Surface::Cylinder(c) if (c.radius() - 1.).abs() < 0.01
+                )
+            })
+            .map(|(fk, _)| fk)
+            .collect();
+        assert_eq!(
+            fillet_faces.len(),
+            1,
+            "{label}: one r=1 cylinder fillet face"
+        );
+        let (restored, rec) = edit_fork(&part, |t| remove_faces(t, &fillet_faces)).expect(label);
+        assert_matches_part(&restored, &expected, FIT_TOL, label);
+        let hyp_after = rec
+            .revisions
+            .edge(hyp_edge)
+            .expect("revisions")
+            .expect("hyperbola edge keeps its key");
+        let [p0, p1] = restored
+            .edge(hyp_after)
+            .expect("edge")
+            .vertex_positions()
+            .expect("ends");
+        assert!(
+            (p0.raw().z - 12.).abs() <= FIT_TOL && (p1.raw().z - 12.).abs() <= FIT_TOL,
+            "{label}: extended hyperbola must reach z = 12 at both ends ({p0:?}, {p1:?})"
+        );
+    }
+}
+
+#[test]
+fn removing_chamfer_on_rational_nurbs_extrusion_uses_bounded_one_sided_extension() {
+    // Degree-2 rational Bezier section with weights [1, 1.5, 1] has its weight pole at
+    // delta = (sqrt(5) - 1)/2 ~= 0.618 of its domain past either end: a short extension (0.1 *
+    // domain) on the walking end stays positive-weight while a full-domain extension (1.0 *
+    // domain) hits negative weights.
+    let knots = KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("quad knots");
+    let section = Spline::new(
+        knots,
+        vec![
+            Vector2::new(0., 0.),
+            Vector2::new(15., -4.),
+            Vector2::new(30., 0.),
+        ],
+        Some(vec![1., 1.5, 1.]),
+    )
+    .expect("rational quad");
+    let mut sk = Sketch::new(SketchSurface::XY);
+    sk.add(SketchEntity::Spline(section));
+    sk.segment(Point2::new(30., 0.), Point2::new(30., 1.5));
+    sk.segment(Point2::new(30., 1.5), Point2::new(0., 1.5));
+    sk.segment(Point2::new(0., 1.5), Point2::new(0., 0.));
+    let reg = regions(&wires(&sk, 1e-9).expect("wires"))
+        .into_iter()
+        .next()
+        .expect("reg");
+    let (plain, _) = extrude(&reg, &Isometry3::IDENTITY, 2.).expect("rational nurbs extrudes");
+
+    // Cut a top-right bevel plane (`x + z >= 31` across `y`) using boolean Cut. This cuts back the
+    // top rational NURBS edge on `z = 2` while leaving the lower portion of the vertical `Line`
+    // edge at `(30, 0, z)` intact so `remove_faces` restores every edge with its original curve
+    // kind.
+    let mut bevel_sk = Sketch::new(SketchSurface::XY);
+    bevel_sk.polygon(&[
+        Point2::new(29., 2.),
+        Point2::new(29., 3.),
+        Point2::new(32., 3.),
+        Point2::new(32., 1.),
+        Point2::new(30., 1.),
+    ]);
+    let bevel_reg = regions(&wires(&bevel_sk, 1e-9).expect("bevel wires"))
+        .into_iter()
+        .next()
+        .expect("bevel reg");
+    let (bevel_raw, _) = extrude(
+        &bevel_reg,
+        &Isometry3::from_rotation(Rotation3::from_rotation_x(FRAC_PI_2)),
+        20.,
+    )
+    .expect("bevel extrudes");
+    let bevel_tool = moved(&bevel_raw, 0., 15., 0.);
+    let (chamfered, ch_rec) = edit_fork(&plain, |t| boolean(t, &bevel_tool, BooleanOp::Cut))
+        .expect("bevel cuts rational NURBS extrusion");
+    let ch_faces: Vec<FaceKey> = ch_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ch_faces.len(), 1);
+
+    // Find the kept rational NURBS edge on z = 2 and verify its short one-sided extension succeeds
+    // while full-domain extension on the walking end fails (negative weights).
+    let nurbs_top_edges: Vec<EdgeKey> = chamfered
+        .edges()
+        .filter(|&(ek, rec)| {
+            rec.curve_local().as_free().is_some_and(
+                |(c, _)| matches!(c.as_ref(), Curve::Nurbs(n) if n.spline().is_rational()),
+            ) && chamfered
+                .edge(ek)
+                .expect("e")
+                .vertex_positions()
+                .is_ok_and(|[a, b]| (a.raw().z - 2.).abs() < 0.01 && (b.raw().z - 2.).abs() < 0.01)
+        })
+        .map(|(ek, _)| ek)
+        .collect();
+    assert_eq!(nurbs_top_edges.len(), 1);
+    let rec = chamfered.edge_record(nurbs_top_edges[0]).expect("rec");
+    let (geom, _) = rec.curve_local().as_free().expect("free");
+    let Curve::Nurbs(n) = geom.as_ref() else {
+        unreachable!("filtered above");
+    };
+    let spline = n.spline();
+    let (dom_lo, dom_hi) = spline.domain();
+    let dom_span = dom_hi - dom_lo;
+    let [p0, p1] = chamfered
+        .edge(nurbs_top_edges[0])
+        .expect("e")
+        .vertex_positions()
+        .expect("ends");
+    let walking_after = p1.raw().x > p0.raw().x;
+    let (short_before, short_after) = if walking_after {
+        (0., 0.1 * dom_span)
+    } else {
+        (0.1 * dom_span, 0.)
+    };
+    let (full_before, full_after) = if walking_after {
+        (0., dom_span)
+    } else {
+        (dom_span, 0.)
+    };
+    assert!(
+        spline
+            .extended_in_pieces(short_before, short_after, 64)
+            .is_ok(),
+        "short extension on walking end must stay positive-weight"
+    );
+    assert!(
+        spline
+            .extended_in_pieces(full_before, full_after, 64)
+            .is_err(),
+        "full-domain extension on walking end must hit negative weights"
+    );
+
+    let (restored, rm_rec) = edit_fork(&chamfered, |t| remove_faces(t, &ch_faces))
+        .expect("bounded one-sided NURBS continuation restores extruded block");
+    assert_matches_part(&restored, &plain, FIT_TOL, "bounded one-sided NURBS");
+    let edge_after = rm_rec
+        .revisions
+        .edge(nurbs_top_edges[0])
+        .expect("revisions")
+        .expect("NURBS kept edge keeps its key");
+    let [rp0, rp1] = restored
+        .edge(edge_after)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!((rp0.raw().x.max(rp1.raw().x) - 30.).abs() <= FIT_TOL);
+    assert!((rp0.raw().x.min(rp1.raw().x)).abs() <= FIT_TOL);
+}
+
+#[test]
+fn removing_chamfer_next_to_pipe_tee_extends_polynomial_cylinder_nurbs_on_spline_path() {
+    let (main_raw, _) = cylinder(10., 40.).expect("main pipe");
+    let main_pipe = placed(
+        &main_raw,
+        &(Isometry3::translation(-20., 0., 0.)
+            * Isometry3::from_rotation(Rotation3::from_rotation_y(FRAC_PI_2))),
+    );
+    let (branch_pipe, _) = cylinder(5., 20.).expect("branch pipe");
+    let (plain_tee, _) =
+        edit_fork(&main_pipe, |t| boolean(t, &branch_pipe, BooleanOp::Fuse)).expect("tee fuses");
+    // Cut `x > 0` away so `branch_pipe` is a 180-degree half-cylinder (no seam) and the
+    // cylinder/cylinder polynomial NURBS junction ends on the `x = 0` plane at `(0, +-5, sqrt(75))`.
+    let side_cut = placed_box(25., 30., 40., [0., -15., -15.]);
+    let (cut_tee, _) =
+        edit_fork(&plain_tee, |t| boolean(t, &side_cut, BooleanOp::Cut)).expect("cut tee cuts");
+
+    let cyl_nurbs_edges: Vec<EdgeKey> = cut_tee
+        .edges()
+        .filter(|&(ek, rec)| {
+            let Ok(faces) = cut_tee.edge_faces(ek) else {
+                return false;
+            };
+            faces.len() == 2
+                && faces.iter().all(|&f| {
+                    matches!(
+                        cut_tee.face(f).expect("f").surface_local().as_geometry(),
+                        Surface::Cylinder(_)
+                    )
+                })
+                && rec.curve_local().as_free().is_some_and(
+                    |(c, _)| matches!(c.as_ref(), Curve::Nurbs(n) if !n.spline().is_rational()),
+                )
+        })
+        .map(|(ek, _)| ek)
+        .collect();
+    assert!(
+        !cyl_nurbs_edges.is_empty(),
+        "cut pipe tee has open polynomial NURBS edges between its two cylinders"
+    );
+
+    // Cut a single slanted planar bevel (`x >= -0.1 * (y - 4)` for `y >= 4`) touching only the
+    // `x = 0` plane, top cap `z = 20`, branch cylinder, and main cylinder, cutting back the open
+    // polynomial cylinder/cylinder NURBS edge near `(0, 5, sqrt(75))`.
+    let mut bevel_sk = Sketch::new(SketchSurface::XY);
+    bevel_sk.polygon(&[
+        Point2::new(0., 4.),
+        Point2::new(10., 4.),
+        Point2::new(10., 14.),
+        Point2::new(-1., 14.),
+    ]);
+    let bevel_reg = regions(&wires(&bevel_sk, 1e-9).expect("bevel wires"))
+        .into_iter()
+        .next()
+        .expect("bevel reg");
+    let (bevel_raw, _) = extrude(&bevel_reg, &Isometry3::IDENTITY, 40.).expect("bevel extrudes");
+    let bevel_tool = moved(&bevel_raw, 0., 0., -15.);
+    let (chamfered, ch_rec) = edit_fork(&cut_tee, |t| boolean(t, &bevel_tool, BooleanOp::Cut))
+        .expect("pipe tee bevel builds");
+    let ch_faces: Vec<FaceKey> = ch_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ch_faces.len(), 1);
+
+    let kept_nurbs_edges: Vec<EdgeKey> = chamfered
+        .edges()
+        .filter(|&(ek, rec)| {
+            let Ok(faces) = chamfered.edge_faces(ek) else {
+                return false;
+            };
+            faces.len() == 2
+                && faces.iter().all(|&f| {
+                    matches!(
+                        chamfered.face(f).expect("f").surface_local().as_geometry(),
+                        Surface::Cylinder(_)
+                    )
+                })
+                && rec.curve_local().as_free().is_some_and(
+                    |(c, _)| matches!(c.as_ref(), Curve::Nurbs(n) if !n.spline().is_rational()),
+                )
+                && chamfered
+                    .edge(ek)
+                    .expect("e")
+                    .vertex_positions()
+                    .is_ok_and(|[a, b]| a.raw().y > 4. || b.raw().y > 4.)
+        })
+        .map(|(ek, _)| ek)
+        .collect();
+    assert_eq!(
+        kept_nurbs_edges.len(),
+        1,
+        "chamfered cut pipe tee keeps the y > 4 polynomial cylinder/cylinder NURBS edge"
+    );
+    let kept_nurbs_before = kept_nurbs_edges[0];
+    let [bp0, bp1] = chamfered
+        .edge(kept_nurbs_before)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!(
+        bp0.raw().x.max(bp1.raw().x) < -0.05,
+        "bevel cuts back the polynomial cylinder/cylinder NURBS edge before x = 0"
+    );
+
+    let (restored, rm_rec) = edit_fork(&chamfered, |t| remove_faces(t, &ch_faces))
+        .expect("removing bevel restores cut pipe tee via spline continuation");
+    assert_matches_part(&restored, &cut_tee, FIT_TOL, "cut pipe tee");
+    let kept_nurbs_after = rm_rec
+        .revisions
+        .edge(kept_nurbs_before)
+        .expect("rev")
+        .expect("polynomial cylinder/cylinder NURBS edge keeps its key");
+    let [ap0, ap1] = restored
+        .edge(kept_nurbs_after)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!(
+        ap0.raw().x.max(ap1.raw().x).abs() <= FIT_TOL,
+        "polynomial cylinder/cylinder NURBS edge extends back to x = 0"
+    );
+    assert!(
+        restored
+            .edge_record(kept_nurbs_after)
+            .expect("rec")
+            .curve_local()
+            .as_free()
+            .is_some_and(
+                |(c, _)| matches!(c.as_ref(), Curve::Nurbs(n) if !n.spline().is_rational())
+            ),
+        "restored edge stays a polynomial NURBS on the spline path"
+    );
+}
+
+#[test]
+fn removing_bevel_shortening_unit_domain_nurbs_edge_near_far_vertex() {
+    // Build a 2000 mm block with a notch wall at `x = 1999.9999` (`1e-4 mm` = 1000 * BASE_TOLERANCE
+    // from the far end at `x = 2000`), then cut a large bevel so the ceiling-front kept edge runs
+    // from `x = 500` to `x = 2000` (length 1500 mm). Reparameterise that kept edge to a `[0, 1]`
+    // NURBS curve (speed = 1500 mm/unit): the cut lands `6.67e-8` parameter units from the far
+    // vertex — smaller than `BASE_TOLERANCE` in mm (`1e-7`) yet 1000x larger in world space.
+    let base = placed_box(2000., 500., 10., [0., 0., 0.]);
+    let far_gap = 1e-4;
+    let notch_x = 2000. - far_gap;
+    let notch = placed_box(20., 400., 6., [notch_x, -2., -1.]);
+    let (notched, _) = edit_fork(&base, |t| boolean(t, &notch, BooleanOp::Cut)).expect("notch");
+
+    let mut bevel_sk = Sketch::new(SketchSurface::XY);
+    bevel_sk.polygon(&[
+        Point2::new(500., -10.),
+        Point2::new(2020., -10.),
+        Point2::new(2020., 300.),
+        Point2::new(notch_x, 300.),
+        Point2::new(500., 0.),
+    ]);
+    let bevel_reg = regions(&wires(&bevel_sk, 1e-9).expect("bevel wires"))
+        .into_iter()
+        .next()
+        .expect("bevel reg");
+    let (bevel_raw, _) = extrude(&bevel_reg, &Isometry3::IDENTITY, 6.).expect("bevel extrudes");
+    let bevel_tool = moved(&bevel_raw, 0., 0., -1.);
+    let (beveled, bv_rec) =
+        edit_fork(&notched, |t| boolean(t, &bevel_tool, BooleanOp::Cut)).expect("bevel cuts");
+    let bevel_faces: Vec<FaceKey> = bv_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bevel_faces.len(), 1);
+
+    let e_fg_list = edges_where(&beveled, |a, b| {
+        a.y.abs() < 0.01
+            && b.y.abs() < 0.01
+            && (a.z - 5.).abs() < 0.01
+            && (b.z - 5.).abs() < 0.01
+            && (a.x.min(b.x) - 500.).abs() < 0.01
+            && (a.x.max(b.x) - 2000.).abs() < 0.01
+    });
+    assert_eq!(e_fg_list.len(), 1);
+    let e_fg = e_fg_list[0];
+
+    // Replace `e_fg`'s curve and its two planar pcurves with a degree-1 NURBS on domain `[0, 1]`.
+    let [p0, p1] = beveled
+        .edge(e_fg)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    let knots = KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
+    let curve_3d = Curve::Nurbs(
+        NurbsCurve::new(Spline::new(knots.clone(), vec![p0.raw(), p1.raw()], None).expect("3d"))
+            .expect("nurbs 3d"),
+    );
+    let incident: Vec<FaceKey> = beveled
+        .edge_faces(e_fg)
+        .expect("faces")
+        .iter()
+        .copied()
+        .collect();
+    let face_updates: Vec<_> = incident
+        .iter()
+        .map(|&fk| {
+            let face_q = beveled.face(fk).expect("face");
+            let surf = face_q.surface_local();
+            let uv0 = surf.project(&p0.raw(), None).expect("uv0").0;
+            let uv1 = surf.project(&p1.raw(), None).expect("uv1").0;
+            let pc_nurbs = NurbsCurve::new(
+                Spline::new(knots.clone(), vec![uv0, uv1], None).expect("2d spline"),
+            )
+            .expect("2d nurbs");
+            let pcurve = Arc::new(golf_core::geometry::Pcurve::new(
+                Curve::Nurbs(pc_nurbs),
+                Rigid::IDENTITY,
+            ));
+            let loops: Vec<Vec<_>> = face_q
+                .record()
+                .loops()
+                .iter()
+                .map(|l| {
+                    l.iter()
+                        .map(|c| {
+                            let pc = if c.edge_key() == e_fg {
+                                Some(Arc::clone(&pcurve))
+                            } else {
+                                c.pcurve.as_ref().map(|p| Arc::new((**p).clone()))
+                            };
+                            (c.edge_key(), c.reversed, pc)
+                        })
+                        .collect()
+                })
+                .collect();
+            (fk, loops)
+        })
+        .collect();
+    let mut op = Operation::new(beveled).expect("op opens");
+    {
+        let mut batch = op.batch().expect("batch");
+        let eref = batch.edge(e_fg).expect("eref");
+        let cref = batch.add_free_curve(Arc::new(curve_3d)).expect("cref");
+        batch
+            .set_edge_curve(eref, cref, Rigid::IDENTITY, (Umm(0.), Umm(1.)))
+            .expect("set curve");
+        for (fk, raw_loops) in face_updates {
+            let loops = raw_loops
+                .into_iter()
+                .map(|l| {
+                    l.into_iter()
+                        .map(|(ek, rev, pc)| {
+                            let ce = batch.edge(ek).expect("ce");
+                            golf_core::part::Coedge::new(ce, rev).with_pcurve(pc)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let fref = batch.face(fk).expect("fref");
+            batch.set_face_loops(fref, loops).expect("set loops");
+        }
+        batch.materialize().expect("materialize");
+    }
+    let (unit_domain_part, rep_changes) = op.commit().expect("commit");
+    assert!(
+        unit_domain_part.validate().is_empty(),
+        "reparameterised part validates: {:?}",
+        unit_domain_part.validate()
+    );
+    let bevel_faces_unit: Vec<FaceKey> = bevel_faces
+        .iter()
+        .map(|&f| {
+            rep_changes
+                .face(f)
+                .expect("face map")
+                .expect("bevel face survives")
+        })
+        .collect();
+    let e_fg_unit = rep_changes
+        .edge(e_fg)
+        .expect("edge map")
+        .expect("unit-domain edge survives");
+
+    let (restored, rm_rec) = edit_fork(&unit_domain_part, |t| remove_faces(t, &bevel_faces_unit))
+        .expect("shortening a [0, 1] NURBS edge 1e-4 mm from its far vertex succeeds");
+    assert_edges_and_pcurves_consistent(&restored, FIT_TOL, "unit-domain shortened NURBS");
+    assert_eq!(restored.faces().count(), notched.faces().count());
+    assert_eq!(restored.edges().count(), notched.edges().count());
+    assert_eq!(restored.vertices().count(), notched.vertices().count());
+    let e_fg_after = rm_rec
+        .revisions
+        .edge(e_fg_unit)
+        .expect("rev")
+        .expect("shortened unit-domain NURBS edge keeps its key");
+    let [q0, q1] = restored
+        .edge(e_fg_after)
+        .expect("edge")
+        .vertex_positions()
+        .expect("ends");
+    assert!((q0.raw().x.min(q1.raw().x) - notch_x).abs() <= RECORD_TOL);
+    assert!((q0.raw().x.max(q1.raw().x) - 2000.).abs() <= RECORD_TOL);
 }

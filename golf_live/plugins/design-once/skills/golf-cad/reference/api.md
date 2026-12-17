@@ -395,12 +395,21 @@ walls = reflected.tool_faces()
 
 - `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss, pocket, slot
   breaking across edges or corners, fillet, chamfer, or fillet ring (including split or seamed
-  neighbours), and the faces beside each opening extend to meet and close over where it was. It
-  raises `UnsupportedError` (naming the blocking faces in `entities`) when a neighbouring surface
-  cannot be extended, an opening does not close, a neighbour would shrink outside a cut-off corner
-  region, neighbours meet tangentially, the closure is ambiguous, a grown face would cross another
-  face, coincident neighbours have opposite sense, a seam cannot be removed, or an intersection
-  trace fails.
+  neighbours), and the faces beside each opening extend to meet and close over where it was. A
+  neighbour keeps its area, except it may lose a cut-off region bounded only by its edges against
+  the removed faces and its own new or lengthened edges, as at the end caps of a concave fillet.
+  That cut-off region may also include the shortened end of a kept edge between two neighbours where
+  a third neighbour crosses strictly inside it, as where a convex fillet ends under a ceiling or on
+  a floor. One of those two neighbours must grow across the cut-off span, and the shortened edge
+  cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop, or
+  mark may lie inside the lost region, and the face must stay one non-empty piece. A torus or sphere
+  corner patch may also be removed with another fillet while an adjacent cylindrical fillet keeps
+  running. It raises `UnsupportedError` (naming the blocking faces in `entities`) when a
+  neighbouring surface cannot be extended, an opening does not close, a neighbour would shrink
+  outside those rules, neighbours meet tangentially (or a partial fillet chain is removed outside
+  that corner-patch case), the closure is ambiguous, a grown face would cross another face,
+  coincident neighbours have opposite sense, a seam cannot be removed, or an intersection trace
+  fails.
 
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where

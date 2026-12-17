@@ -49,6 +49,7 @@ use super::closure::PlannedCoedge;
 use super::closure::PlannedEdgeKind;
 use super::closure::WholeLoopOutcome;
 use super::edges::BuiltBranchCurve;
+use super::edges::KeptContinuation;
 use super::edges::build_branch_curve;
 use super::opening::BodyOpenings;
 use super::surfaces::PreparedSurface;
@@ -82,7 +83,7 @@ pub(super) struct ExtendedCurveGeometry {
     pub reuse_stored_curve: bool,
 }
 
-/// Planned update to an existing kept edge (extended, joined, closed, or far-arc joined).
+/// Planned update to an existing kept edge (extended, shortened, joined, closed, or far-arc joined).
 #[derive(Clone, Debug)]
 pub(super) struct KeptEdgeUpdate {
     pub new_range_in_keep: (f64, f64),
@@ -90,6 +91,8 @@ pub(super) struct KeptEdgeUpdate {
     pub geometry: ExtendedCurveGeometry,
     pub space_curve: SpaceCurve,
     pub tolerance: f64,
+    /// Cut-off parameter spans in `keep`'s original parameter space when this edge was shortened.
+    pub shortened_spans: Vec<(f64, f64)>,
 }
 
 /// A brand-new edge created by an opening's closure.
@@ -293,11 +296,18 @@ fn assemble_planned_body(
         }
     };
 
-    // 2. Collect all kept-edge operations (ExtendKept, JoinKept, CloseKept) and brand-new branch
-    //    edges across all openings.
+    // 2. Collect all kept-edge operations (ExtendKept, ShortenKept, JoinKept, CloseKept) and
+    //    brand-new branch edges across all openings.
     struct ExtendOp {
         edge: EdgeKey,
         extend_end: bool,
+        target: PlanVertex,
+        new_point: Point3,
+        continuation: KeptContinuation,
+    }
+    struct ShortenOp {
+        edge: EdgeKey,
+        cut_end: bool,
         new_vertex: usize,
         new_point: Point3,
     }
@@ -307,6 +317,7 @@ fn assemble_planned_body(
     }
 
     let mut extend_ops: Vec<ExtendOp> = Vec::new();
+    let mut shorten_ops: Vec<ShortenOp> = Vec::new();
     let mut join_ops: Vec<JoinOp> = Vec::new();
     let mut close_ops: BTreeSet<EdgeKey> = BTreeSet::new();
     let mut new_edges: Vec<NewEdgePlan> = Vec::new();
@@ -319,12 +330,31 @@ fn assemble_planned_body(
                 PlannedEdgeKind::ExtendKept {
                     kept_edge,
                     extend_end,
-                    new_vertex,
+                    target,
+                    continuation,
                 } => {
-                    let gvid = opening_v_offsets[op_idx] + new_vertex;
+                    let gtarget = map_vertex(op_idx, *target);
+                    let new_point = match gtarget {
+                        PlanVertex::New(gvid) => new_vertices[gvid].0,
+                        PlanVertex::Existing(vk) => part.vertex(vk)?.point_local(),
+                    };
                     extend_ops.push(ExtendOp {
                         edge: *kept_edge,
                         extend_end: *extend_end,
+                        target: gtarget,
+                        new_point,
+                        continuation: continuation.clone(),
+                    });
+                }
+                PlannedEdgeKind::ShortenKept {
+                    kept_edge,
+                    cut_end,
+                    new_vertex,
+                } => {
+                    let gvid = opening_v_offsets[op_idx] + new_vertex;
+                    shorten_ops.push(ShortenOp {
+                        edge: *kept_edge,
+                        cut_end: *cut_end,
                         new_vertex: gvid,
                         new_point: new_vertices[gvid].0,
                     });
@@ -440,9 +470,12 @@ fn assemble_planned_body(
         }
     }
 
-    // 3. Resolve kept-edge update components (JoinKept + ExtendKept + CloseKept).
+    // 3. Resolve kept-edge update components (JoinKept + ExtendKept + ShortenKept + CloseKept).
     let mut touched_edges: BTreeSet<EdgeKey> = BTreeSet::new();
     for op in &extend_ops {
+        touched_edges.insert(op.edge);
+    }
+    for op in &shorten_ops {
         touched_edges.insert(op.edge);
     }
     for op in &join_ops {
@@ -487,12 +520,111 @@ fn assemble_planned_body(
     for (keep, comp) in components {
         let keep_rec = part.edge_record(keep)?;
         let (keep_u0, keep_u1) = (keep_rec.range().0.0, keep_rec.range().1.0);
-        let [keep_v0, _keep_v1] = keep_rec.ends();
+        let [keep_v0, keep_v1] = keep_rec.ends();
         let keep_curve = keep_rec.curve_local();
         let period = keep_curve.period();
         let mut max_tol = keep_rec.tolerance();
 
         let is_closed = comp.iter().any(|e| close_ops.contains(e));
+        let comp_shortens: Vec<&ShortenOp> = shorten_ops
+            .iter()
+            .filter(|op| comp.contains(&op.edge))
+            .collect();
+        if !comp_shortens.is_empty() {
+            let mut faces: Vec<FaceKey> = part.edge_faces(keep)?.iter().copied().collect();
+            faces.sort();
+            if comp.len() > 1 || is_closed || extend_ops.iter().any(|op| comp.contains(&op.edge)) {
+                return Err(OpError::RemoveFailed {
+                    reason: RemoveReason::WouldShrink,
+                    faces,
+                });
+            }
+            let edge_tol = tolerance.max(max_tol);
+            let param_tol_at = |u: f64| {
+                let speed = keep_curve.tangent(Umm(u)).length();
+                rounding::to_t(edge_tol, speed)
+                    .unwrap_or(rounding::of(rounding::range_size(keep_u0, keep_u1)))
+            };
+            let param_tol_0 = param_tol_at(keep_u0);
+            let param_tol_1 = param_tol_at(keep_u1);
+            let mut new_u0 = keep_u0;
+            let mut new_u1 = keep_u1;
+            let mut new_ends = [PlanVertex::Existing(keep_v0), PlanVertex::Existing(keep_v1)];
+            let mut cut_start_done = false;
+            let mut cut_end_done = false;
+            let mut shortened_spans = Vec::with_capacity(comp_shortens.len());
+            for op in comp_shortens {
+                let Some(u_in) = project_shortened_point_onto_keep(
+                    keep_curve,
+                    (keep_u0, keep_u1),
+                    op.new_point,
+                    edge_tol,
+                )?
+                else {
+                    return Err(OpError::RemoveFailed {
+                        reason: RemoveReason::WouldShrink,
+                        faces,
+                    });
+                };
+                if op.cut_end {
+                    if cut_end_done
+                        || u_in >= keep_u1 - param_tol_1
+                        || u_in <= keep_u0 + param_tol_0
+                    {
+                        return Err(OpError::RemoveFailed {
+                            reason: RemoveReason::WouldShrink,
+                            faces,
+                        });
+                    }
+                    cut_end_done = true;
+                    new_u1 = u_in;
+                    new_ends[1] = PlanVertex::New(op.new_vertex);
+                    shortened_spans.push((u_in, keep_u1));
+                } else {
+                    if cut_start_done
+                        || u_in <= keep_u0 + param_tol_0
+                        || u_in >= keep_u1 - param_tol_1
+                    {
+                        return Err(OpError::RemoveFailed {
+                            reason: RemoveReason::WouldShrink,
+                            faces,
+                        });
+                    }
+                    cut_start_done = true;
+                    new_u0 = u_in;
+                    new_ends[0] = PlanVertex::New(op.new_vertex);
+                    shortened_spans.push((keep_u0, u_in));
+                }
+            }
+            let mid_param_tol = param_tol_at(0.5 * (new_u0 + new_u1));
+            if new_u0 >= new_u1 - mid_param_tol
+                || (period.is_none()
+                    && (keep_curve.point(Umm(new_u1)) - keep_curve.point(Umm(new_u0))).length()
+                        <= edge_tol)
+            {
+                return Err(OpError::RemoveFailed {
+                    reason: RemoveReason::WouldShrink,
+                    faces,
+                });
+            }
+            let final_range = (new_u0, new_u1);
+            let geom = compute_extended_curve(part, keep, final_range)?;
+            let space_curve =
+                SpaceCurve::Free(Arc::new(Placed::new(geom.curve.clone(), geom.isometry)));
+            kept_edge_updates.insert(
+                keep,
+                KeptEdgeUpdate {
+                    new_range_in_keep: final_range,
+                    new_ends,
+                    geometry: geom,
+                    space_curve,
+                    tolerance: max_tol,
+                    shortened_spans,
+                },
+            );
+            continue;
+        }
+
         if is_closed {
             let Some(period) = period else {
                 return Err(OpError::RemoveFailed {
@@ -519,6 +651,7 @@ fn assemble_planned_body(
                     geometry: geom,
                     space_curve,
                     tolerance: max_tol,
+                    shortened_spans: Vec::new(),
                 },
             );
             continue;
@@ -565,8 +698,9 @@ fn assemble_planned_body(
                         u_orig,
                         ext.new_point,
                         is_end == same_dir,
+                        (e == keep).then_some(&ext.continuation),
                     )?;
-                    outer_ends.push((u_new, PlanVertex::New(ext.new_vertex)));
+                    outer_ends.push((u_new, ext.target));
                 } else {
                     outer_ends.push((u_orig, PlanVertex::Existing(v)));
                 }
@@ -590,7 +724,34 @@ fn assemble_planned_body(
             resolve_component_range(period, (keep_u0, keep_u1), &outer_ends, part, keep)?
         };
 
-        let geom = compute_extended_curve(part, keep, final_range)?;
+        let bounded_nurbs = extend_ops
+            .iter()
+            .filter(|op| op.edge == keep)
+            .find_map(|op| match &op.continuation {
+                KeptContinuation::ExtendedNurbs { nurbs, shift } => Some((nurbs, *shift)),
+                _ => None,
+            });
+        let geom = if let Some((nurbs, shift)) = bounded_nurbs
+            && let Some((_, iso)) = keep_curve.as_free()
+            && let (ext_lo, ext_hi) = nurbs.spline().domain()
+            && let near = rounding::of(rounding::range_size(ext_lo, ext_hi))
+            && final_range.0 + shift >= ext_lo - near
+            && final_range.1 + shift <= ext_hi + near
+        {
+            let from = (final_range.0 + shift).clamp(ext_lo, ext_hi);
+            let to = (final_range.1 + shift).clamp(ext_lo, ext_hi);
+            let trimmed = nurbs.spline().segment(from, to)?;
+            let trimmed_nurbs = NurbsCurve::new(trimmed)?;
+            let span = trimmed_nurbs.span();
+            ExtendedCurveGeometry {
+                curve: Curve::Nurbs(trimmed_nurbs),
+                isometry: iso,
+                range: (Umm(0.), Umm(span)),
+                reuse_stored_curve: false,
+            }
+        } else {
+            compute_extended_curve(part, keep, final_range)?
+        };
         let space_curve =
             SpaceCurve::Free(Arc::new(Placed::new(geom.curve.clone(), geom.isometry)));
         kept_edge_updates.insert(
@@ -601,6 +762,7 @@ fn assemble_planned_body(
                 geometry: geom,
                 space_curve,
                 tolerance: max_tol,
+                shortened_spans: Vec::new(),
             },
         );
     }
@@ -1030,6 +1192,7 @@ fn detect_far_arc_joins(
                     geometry: geom,
                     space_curve,
                     tolerance: tol,
+                    shortened_spans: Vec::new(),
                 },
             );
             done.insert(e0);
@@ -1076,11 +1239,51 @@ fn project_pair_onto_keep(
     Ok((u0, u1))
 }
 
+fn project_shortened_point_onto_keep(
+    keep_curve: golf_core::geometry::SpaceCurveRef<'_>,
+    keep_range: (f64, f64),
+    point: Point3,
+    tolerance: f64,
+) -> Result<Option<f64>, OpError> {
+    let (keep_u0, keep_u1) = keep_range;
+    if let Some((geom, iso)) = keep_curve.as_free()
+        && matches!(geom.as_ref(), Curve::Line(_))
+    {
+        let origin = iso * Point3::ZERO;
+        let dir = (iso.rotation() * Vector3::X).normalize();
+        let u = (point - origin).dot(dir);
+        if (keep_curve.point(Umm(u)) - point).length() > tolerance {
+            return Ok(None);
+        }
+        return Ok(Some(u));
+    }
+    let hint = Some(Umm(0.5 * (keep_u0 + keep_u1)));
+    let Ok(u_raw) = keep_curve.project(&point, hint) else {
+        return Ok(None);
+    };
+    if (keep_curve.point(u_raw) - point).length() > tolerance {
+        return Ok(None);
+    }
+    let u = match keep_curve.period() {
+        Some(period) => {
+            let delta = (u_raw.0 - keep_u0).rem_euclid(period);
+            let candidate = keep_u0 + delta;
+            if candidate > keep_u1 {
+                return Ok(None);
+            }
+            candidate
+        }
+        None => u_raw.0,
+    };
+    Ok(Some(u))
+}
+
 fn project_point_onto_keep(
     keep_curve: golf_core::geometry::SpaceCurveRef<'_>,
     hint_u: f64,
     point: Point3,
     forward: bool,
+    continuation: Option<&KeptContinuation>,
 ) -> Result<f64, OpError> {
     if let Some((geom, iso)) = keep_curve.as_free() {
         match geom.as_ref() {
@@ -1090,33 +1293,14 @@ fn project_point_onto_keep(
                 return Ok((point - origin).dot(dir));
             }
             Curve::Nurbs(n) if n.period().is_none() => {
-                // `point` may lie past the start or end of the unextended spline; extend the
-                // spline on the requested side before projecting and map back to the original
-                // spline's parameter space.
-                let spline = n.spline();
-                let (dom_lo, dom_hi) = spline.domain();
-                let end_pt = keep_curve.point(Umm(hint_u));
-                let dist = (point - end_pt).length();
-                if dist <= rounding::of(rounding::size_of([point, end_pt])) {
-                    return Ok(hint_u);
+                // Project onto the walk's own bounded continuation without extending again.
+                if let Some(KeptContinuation::ExtendedNurbs { nurbs, shift }) = continuation {
+                    let placed = Placed::new(Curve::Nurbs(nurbs.clone()), iso);
+                    let u_ext = placed.project(&point, Some(Umm(hint_u + *shift)))?.0;
+                    return Ok(u_ext - *shift);
                 }
-                let deriv = keep_curve.tangent(Umm(hint_u)).length();
-                let speed = if deriv.is_finite() && deriv > 0. {
-                    deriv
-                } else {
-                    1.
-                };
-                let margin = (2. * dist / speed).max(dom_hi - dom_lo);
-                let (before, after) = match forward {
-                    true => (0., margin),
-                    false => (margin, 0.),
-                };
-                let extended = super::surfaces::extend_spline_in_pieces(spline, before, after)?;
-                let shift = dom_lo - extended.domain().0;
-                let nurbs = NurbsCurve::new(extended)?;
-                let placed = Placed::new(Curve::Nurbs(nurbs), iso);
-                let u_ext = placed.project(&point, Some(Umm(hint_u + shift)))?.0;
-                return Ok(u_ext - shift);
+                let u = keep_curve.project(&point, Some(Umm(hint_u)))?.0;
+                return Ok(u);
             }
             _ => {}
         }
@@ -1434,42 +1618,114 @@ fn check_growth_and_crossings(
                     let edge = part.edge_record(ek)?;
                     let (u0, u1) = edge.range();
                     let curve = edge.curve_local();
+                    let mut check_range = (u0.0, u1.0);
                     if let Some(upd) = planned.kept_edge_updates.get(&ek) {
-                        let shortened = match curve.period() {
-                            Some(period) => {
-                                let speed = curve.tangent(Umm(0.5 * (u0.0 + u1.0))).length();
-                                let param_tol = rounding::to_t(check_tol, speed)
-                                    .unwrap_or(rounding::of(period));
-                                (upd.new_range_in_keep.1 - upd.new_range_in_keep.0) + param_tol
-                                    < (u1.0 - u0.0)
+                        if !upd.shortened_spans.is_empty() {
+                            let beside: Vec<FaceKey> =
+                                part.edge_faces(ek)?.iter().copied().collect();
+                            let [fa, fb] = match beside.as_slice() {
+                                [a, b] => [*a, *b],
+                                _ => {
+                                    return Err(OpError::RemoveFailed {
+                                        reason: RemoveReason::WouldShrink,
+                                        faces: vec![old_face],
+                                    });
+                                }
+                            };
+                            let (Some(&rep_a), Some(&rep_b)) =
+                                (openings.group_of.get(&fa), openings.group_of.get(&fb))
+                            else {
+                                return Err(OpError::RemoveFailed {
+                                    reason: RemoveReason::WouldShrink,
+                                    faces: vec![old_face],
+                                });
+                            };
+                            let (Some((ga, _)), Some((gb, _))) =
+                                (planned_geoms.get(&rep_a), planned_geoms.get(&rep_b))
+                            else {
+                                return Err(OpError::RemoveFailed {
+                                    reason: RemoveReason::WouldShrink,
+                                    faces: vec![old_face],
+                                });
+                            };
+                            if rep_a == rep_b {
+                                return Err(OpError::RemoveFailed {
+                                    reason: RemoveReason::WouldShrink,
+                                    faces: vec![old_face],
+                                });
                             }
-                            None => {
-                                let start_cut = upd.new_range_in_keep.0 > u0.0
-                                    && (curve.point(Umm(upd.new_range_in_keep.0))
-                                        - curve.point(u0))
-                                    .length()
-                                        > check_tol;
-                                let end_cut = upd.new_range_in_keep.1 < u1.0
-                                    && (curve.point(Umm(upd.new_range_in_keep.1))
-                                        - curve.point(u1))
-                                    .length()
-                                        > check_tol;
-                                start_cut || end_cut
+                            let tol_a = tolerance
+                                .max(planned.planned_faces[&rep_a].tolerance)
+                                .max(edge.tolerance());
+                            let tol_b = tolerance
+                                .max(planned.planned_faces[&rep_b].tolerance)
+                                .max(edge.tolerance());
+                            let low_a = ga.low();
+                            let low_b = gb.low();
+                            let edges_a = &planned_edges_by_face[&rep_a];
+                            let edges_b = &planned_edges_by_face[&rep_b];
+                            for &(cut_lo, cut_hi) in &upd.shortened_spans {
+                                let covered = cut_span_strictly_inside_face(
+                                    &curve,
+                                    (cut_lo, cut_hi),
+                                    ga,
+                                    low_a,
+                                    edges_a,
+                                    tol_a,
+                                ) || cut_span_strictly_inside_face(
+                                    &curve,
+                                    (cut_lo, cut_hi),
+                                    gb,
+                                    low_b,
+                                    edges_b,
+                                    tol_b,
+                                );
+                                if !covered {
+                                    return Err(OpError::RemoveFailed {
+                                        reason: RemoveReason::WouldShrink,
+                                        faces: vec![old_face],
+                                    });
+                                }
                             }
-                        };
-                        if shortened {
-                            return Err(OpError::RemoveFailed {
-                                reason: RemoveReason::WouldShrink,
-                                faces: vec![old_face],
-                            });
+                            check_range = upd.new_range_in_keep;
+                        } else {
+                            let shortened = match curve.period() {
+                                Some(period) => {
+                                    let speed = curve.tangent(Umm(0.5 * (u0.0 + u1.0))).length();
+                                    let param_tol = rounding::to_t(check_tol, speed)
+                                        .unwrap_or(rounding::of(period));
+                                    (upd.new_range_in_keep.1 - upd.new_range_in_keep.0) + param_tol
+                                        < (u1.0 - u0.0)
+                                }
+                                None => {
+                                    let start_cut = upd.new_range_in_keep.0 > u0.0
+                                        && (curve.point(Umm(upd.new_range_in_keep.0))
+                                            - curve.point(u0))
+                                        .length()
+                                            > check_tol;
+                                    let end_cut = upd.new_range_in_keep.1 < u1.0
+                                        && (curve.point(Umm(upd.new_range_in_keep.1))
+                                            - curve.point(u1))
+                                        .length()
+                                            > check_tol;
+                                    start_cut || end_cut
+                                }
+                            };
+                            if shortened {
+                                return Err(OpError::RemoveFailed {
+                                    reason: RemoveReason::WouldShrink,
+                                    faces: vec![old_face],
+                                });
+                            }
                         }
                     }
-                    // Verify the kept edge stays inside `new_geom`, including between samples where
-                    // a new or updated boundary edge might cross it.
+                    // Verify the surviving kept edge stays inside `new_geom`, including between
+                    // samples where a new or updated boundary edge might cross it.
                     let kept_ref = PlanEdgeRef::Kept(ek);
-                    let mut stops = vec![u0.0, u1.0];
+                    let (cr0, cr1) = check_range;
+                    let mut stops = vec![cr0, cr1];
                     for k in 1..GROWTH_SAMPLES {
-                        stops.push(u0.0 + (u1.0 - u0.0) * k as f64 / GROWTH_SAMPLES as f64);
+                        stops.push(cr0 + (cr1 - cr0) * k as f64 / GROWTH_SAMPLES as f64);
                     }
                     for other in &new_or_updated_edges {
                         if other.id == kept_ref {
@@ -1478,7 +1734,7 @@ fn check_growth_and_crossings(
                         let meet_tol = check_tol.max(edge.tolerance()).max(other.tolerance);
                         for meet in golf_core::geometry::meet::intersections(
                             &curve,
-                            (u0.0, u1.0),
+                            (cr0, cr1),
                             &other.curve.borrowed(),
                             other.range,
                             meet_tol,
@@ -1668,6 +1924,71 @@ fn check_growth_and_crossings(
     }
 
     Ok(())
+}
+
+/// Checks that the open cut-off span `(cut_lo, cut_hi)` of a shortened kept edge lies strictly
+/// inside `face`'s planned area (every interior sample and sub-interval midpoint between boundary
+/// crossings).
+fn cut_span_strictly_inside_face(
+    curve: &golf_core::geometry::SpaceCurveRef<'_>,
+    (cut_lo, cut_hi): (f64, f64),
+    face: &FaceGeometry<'_>,
+    low: golf_spaces::Point2,
+    face_edges: &[FaceEdgeGeom],
+    tolerance: f64,
+) -> bool {
+    if cut_hi <= cut_lo {
+        return false;
+    }
+    let mut stops = vec![cut_lo, cut_hi];
+    for k in 1..GROWTH_SAMPLES {
+        stops.push(cut_lo + (cut_hi - cut_lo) * k as f64 / GROWTH_SAMPLES as f64);
+    }
+    for edge_geom in face_edges {
+        let meet_tol = tolerance.max(edge_geom.tolerance);
+        for meet in golf_core::geometry::meet::intersections(
+            curve,
+            (cut_lo, cut_hi),
+            &edge_geom.curve.borrowed(),
+            edge_geom.range,
+            meet_tol,
+        ) {
+            match meet {
+                golf_core::geometry::meet::Meet::Point { a, .. } => stops.push(a),
+                golf_core::geometry::meet::Meet::Overlap { a, .. } => {
+                    stops.push(a.0);
+                    stops.push(a.1);
+                }
+            }
+        }
+    }
+    stops.sort_by(f64::total_cmp);
+    let near = rounding::of(rounding::range_size(cut_lo, cut_hi));
+    let mut unique = Vec::with_capacity(stops.len());
+    for t in stops {
+        if t < cut_lo - near || t > cut_hi + near {
+            continue;
+        }
+        let clamped = t.clamp(cut_lo, cut_hi);
+        if unique.last().is_none_or(|&prev| clamped - prev > near) {
+            unique.push(clamped);
+        }
+    }
+    if unique.len() < 2 {
+        return false;
+    }
+    for &t in &unique[1..unique.len() - 1] {
+        if !point_strictly_inside_face(face, low, curve.point(Umm(t)), tolerance) {
+            return false;
+        }
+    }
+    for w in unique.windows(2) {
+        let mid = 0.5 * (w[0] + w[1]);
+        if !point_strictly_inside_face(face, low, curve.point(Umm(mid)), tolerance) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Checks that the endpoints and every sub-interval midpoint between `stops` on `curve` stay

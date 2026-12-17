@@ -1213,11 +1213,18 @@ impl Part {
     /// The part without the feature `faces` make: the faces beside each opening are extended only
     /// when needed so they meet and close over where `faces` were. Handles holes, bosses, pockets,
     /// slots breaking out across edges or corners, fillets, chamfers, fillet rings, and split or
-    /// seamed neighbouring faces. Raises `UnsupportedError` (naming the offending faces in
+    /// seamed neighbouring faces. A neighbour keeps its area, except it may lose a cut-off region
+    /// bounded only by its edges against the removed faces and its own new or lengthened edges.
+    /// This happens, for example, at the end caps of a concave fillet. That cut-off region may also
+    /// include the shortened end of a kept edge between two neighbours where a third neighbour
+    /// crosses strictly inside it. One of those two neighbours must grow across the cut-off span, and the shortened edge
+    /// cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop,
+    /// or mark may lie inside the lost region, and the face must stay one non-empty piece. A torus
+    /// or sphere corner patch may also be removed with another fillet while an adjacent
+    /// cylindrical fillet keeps running. Raises `UnsupportedError` (naming the offending faces in
     /// `entities`) when a surface cannot be extended, an opening does not close, a face would
-    /// shrink (except a cut-off corner region bounded only by old boundary edges and new or
-    /// lengthened edges, with no kept edge shortened and no kept vertex, inner loop, or mark
-    /// inside), neighbours meet tangentially, the closure is ambiguous, a grown face would cross
+    /// shrink outside those rules, neighbours meet tangentially (or a partial fillet chain is
+    /// removed outside that corner-patch case), the closure is ambiguous, a grown face would cross
     /// another face, coincident neighbours have opposite sense, a seam cannot be removed, or an
     /// intersection trace fails.
     #[bind(edit)]

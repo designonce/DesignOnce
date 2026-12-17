@@ -1362,13 +1362,21 @@ torus |
   is one face), while same-sense coincident neighbours of different colours stay separate faces;
   unrelated split faces outside the opening stay as they are. Continued edges on one curve join into
   one edge (closing to a whole turn when a periodic edge closes on itself or forms a closed cycle of
-  joins). New vertices, curves and edges are added in deterministic order: by opening (lowest
-  removed face key), then cycle (lowest boundary edge key), then walk order. A neighbour may only
-  grow, except that it may lose a cut-off region bounded solely by its boundary edges against the
-  removed faces and its own new or lengthened edges (such as the end face of a straight concave
-  fillet), provided no kept edge is shortened, no kept vertex, inner loop or mark lies inside or
-  crosses into the lost region, and the face stays one non-empty piece. When an opening cannot be
-  closed cleanly, the call returns `OpError::RemoveFailed { reason, faces }` naming the input faces
+  joins). Non-periodic NURBS kept edges extend one-sidedly in doubling steps up to the search box
+  while keeping weights positive. New vertices, curves and edges are added in deterministic order:
+  by opening (lowest removed face key), then cycle (lowest boundary edge key), then walk order. A
+  neighbour may only grow, except that it may lose a cut-off region bounded solely by its edges
+  against the removed faces and its own new or lengthened edges. This happens, for example, at the
+  end caps of a concave fillet. That cut-off region may also include the shortened end of a kept
+  edge between two neighbours where a third neighbour crosses strictly inside that edge (such as a
+  convex fillet ending under a ceiling or on a floor). One of those two neighbours must grow across
+  the cut-off span, and the shortened edge may not be removed whole or joined or extended at its
+  other end. No kept vertex, inner loop or mark may lie inside or cross into the lost region, and
+  the face must stay one non-empty piece. Removing part of a smooth fillet chain refuses as
+  `Tangent`, except that a kept cylindrical fillet may remain across its own end edge when the
+  removed face across that edge is a torus or sphere corner patch and another removed face of the
+  same opening is a fillet outside the kept fillet's own chain. When an opening cannot be closed
+  cleanly, the call returns `OpError::RemoveFailed { reason, faces }` naming the input faces
   involved (`NotExtended`, `DoesNotClose`, `WouldShrink`, `Tangent`, `Ambiguous`, `Crosses`,
   `OppositeSense`, `Seam`, or `TraceFailed`) and leaves the part unchanged.
 - `scaled(part, by)` gives a new part, the part scaled about the origin: every point, length,

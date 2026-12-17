@@ -1,7 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! Single-batch application of a planned `remove_faces` edit and edge-range extension helper.
+//! Single-batch application of a planned `remove_faces` edit.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,27 +27,9 @@ use super::crossing::ExtendedCurveGeometry;
 use super::crossing::PlanEdgeRef;
 use super::crossing::PlannedBody;
 use super::crossing::PlannedLoopCoedge;
-use super::crossing::compute_extended_curve;
 use crate::OpError;
 use crate::curves::Uncertainty;
 use crate::curves::pcurve_over;
-
-/// Puts `edge_key` onto a longer range `new_range` (in `edge_key`'s original curve parameters)
-/// with endpoints `new_ends`.
-///
-/// Always calls `set_edge_curve` with a curve record covering the new increasing range and never
-/// modifies a curve record shared with another edge.
-pub(super) fn put_edge_on_range(
-    part: &Part,
-    batch: &mut Batch<'_>,
-    edge_key: EdgeKey,
-    new_range: (f64, f64),
-    new_ends: [BatchRef<Vertex>; 2],
-) -> Result<ExtendedCurveGeometry, OpError> {
-    let geom = compute_extended_curve(part, edge_key, new_range)?;
-    apply_edge_geometry(part, batch, edge_key, &geom, new_ends)?;
-    Ok(geom)
-}
 
 fn apply_edge_geometry(
     part: &Part,
@@ -223,13 +205,13 @@ pub(super) fn apply(
                 }
             }
 
-            // 3. Extend / join / close kept edges using the edge-range helper.
+            // 3. Extend / shorten / join / close kept edges using their planned geometry.
             for (&keep, upd) in &planned.kept_edge_updates {
                 let ends = [
                     resolve_vertex(batch, upd.new_ends[0])?,
                     resolve_vertex(batch, upd.new_ends[1])?,
                 ];
-                put_edge_on_range(part, batch, keep, upd.new_range_in_keep, ends)?;
+                apply_edge_geometry(part, batch, keep, &upd.geometry, ends)?;
             }
 
             // 4. Add brand-new edges in deterministic order.
@@ -343,6 +325,7 @@ mod tests {
     use golf_spaces::Point3;
     use golf_spaces::Rigid;
 
+    use super::super::crossing::compute_extended_curve;
     use super::*;
 
     const POS_ROUNDING: f64 = 1e-12;
@@ -376,7 +359,8 @@ mod tests {
         let (_, res) = crate::stage(&mut op, |batch, snapshot| {
             let new_start = batch.add_vertex(Point3::new(-5., 0., 0.), TOL)?;
             let old_end = batch.vertex(v_end)?;
-            put_edge_on_range(snapshot, batch, e_key, (-5., 10.), [new_start, old_end])?;
+            let geom = compute_extended_curve(snapshot, e_key, (-5., 10.))?;
+            apply_edge_geometry(snapshot, batch, e_key, &geom, [new_start, old_end])?;
             Ok(())
         })
         .expect("line extends at start");
@@ -428,7 +412,8 @@ mod tests {
 
         let (_, res) = crate::stage(&mut op, |batch, snapshot| {
             let vref = batch.vertex(v_start)?;
-            put_edge_on_range(snapshot, batch, e_key, (0., TAU * radius), [vref, vref])?;
+            let geom = compute_extended_curve(snapshot, e_key, (0., TAU * radius))?;
+            apply_edge_geometry(snapshot, batch, e_key, &geom, [vref, vref])?;
             Ok(())
         })
         .expect("circle closes to whole turn");
@@ -502,7 +487,8 @@ mod tests {
         let (_, res) = crate::stage(&mut op, |batch, snapshot| {
             let sref = batch.vertex(v0)?;
             let eref = batch.vertex(v2)?;
-            put_edge_on_range(snapshot, batch, e1, (0., PI * radius), [sref, eref])?;
+            let geom = compute_extended_curve(snapshot, e1, (0., PI * radius))?;
+            apply_edge_geometry(snapshot, batch, e1, &geom, [sref, eref])?;
             let drop_ref = batch.edge(e2)?;
             batch.remove_edge(drop_ref)?;
             Ok(())
@@ -563,7 +549,8 @@ mod tests {
         let (_, res) = crate::stage(&mut op, |batch, snapshot| {
             let new_start = batch.add_vertex(Point3::new(-3., 0., 0.), TOL)?;
             let old_end = batch.vertex(v1_end)?;
-            put_edge_on_range(snapshot, batch, e1, (-3., 5.), [new_start, old_end])?;
+            let geom = compute_extended_curve(snapshot, e1, (-3., 5.))?;
+            apply_edge_geometry(snapshot, batch, e1, &geom, [new_start, old_end])?;
             Ok(())
         })
         .expect("extending e1 succeeds");

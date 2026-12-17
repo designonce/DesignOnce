@@ -243,7 +243,9 @@ fn check_partial_fillet_chain(
                 (false, true) => (b, a),
                 _ => continue,
             };
-            if crate::blends::continues_fillet_chain(part, edge, removed_face, kept_face)? {
+            if crate::blends::continues_fillet_chain(part, edge, removed_face, kept_face)?
+                && !allows_kept_fillet_at_corner_patch(part, raw, edge, removed_face, kept_face)?
+            {
                 kept_chain_faces.insert(kept_face);
             }
         }
@@ -255,6 +257,86 @@ fn check_partial_fillet_chain(
         });
     }
     Ok(())
+}
+
+/// Whether `kept_face` may stay across smooth chain edge `edge` from `removed_face` when removing
+/// a corner patch alongside another fillet: `kept_face` is a cylinder meeting `removed_face`
+/// (a torus or sphere corner patch) at `kept_face`'s own end section, and another removed face of
+/// the same opening is a fillet outside `kept_face`'s own `fillet_chains` run.
+fn allows_kept_fillet_at_corner_patch(
+    part: &Part,
+    raw: &RawOpening,
+    edge: EdgeKey,
+    removed_face: FaceKey,
+    kept_face: FaceKey,
+) -> Result<bool, OpError> {
+    let Some(kept_fillet) = crate::blends::fillet_face(part, kept_face)? else {
+        return Ok(false);
+    };
+    if !matches!(
+        kept_fillet.kind,
+        crate::blends::FilletKind::Cylindrical { .. }
+    ) {
+        return Ok(false);
+    }
+    if !crate::blends::is_fillet_end(part, kept_face, kept_fillet.kind, edge)? {
+        return Ok(false);
+    }
+    let Some(removed_fillet) = crate::blends::fillet_face(part, removed_face)? else {
+        return Ok(false);
+    };
+    if !matches!(
+        removed_fillet.kind,
+        crate::blends::FilletKind::Toroidal { .. } | crate::blends::FilletKind::Spherical { .. }
+    ) {
+        return Ok(false);
+    }
+    let other_removed_fillets = raw
+        .removed
+        .iter()
+        .copied()
+        .filter(|&other| other != removed_face)
+        .filter_map(|other| {
+            crate::blends::fillet_face(part, other)
+                .map(|opt| opt.map(|_| other))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if other_removed_fillets.is_empty() {
+        return Ok(false);
+    }
+    let Some(own_run) = kept_fillet_own_run(part, kept_face)? else {
+        return Ok(false);
+    };
+    Ok(other_removed_fillets.iter().any(|f| !own_run.contains(f)))
+}
+
+/// Collects the edge-connected fillet component around `kept_face` and returns the face set of
+/// `kept_face`'s chain from [`crate::blends::fillet_chains`], or `None` if `kept_face` is not in
+/// any recognized chain.
+fn kept_fillet_own_run(
+    part: &Part,
+    kept_face: FaceKey,
+) -> Result<Option<BTreeSet<FaceKey>>, OpError> {
+    let mut seen = BTreeSet::from([kept_face]);
+    let mut queue = VecDeque::from([kept_face]);
+    let mut local_fillets = Vec::new();
+    while let Some(face_key) = queue.pop_front() {
+        let Some(ff) = crate::blends::fillet_face(part, face_key)? else {
+            continue;
+        };
+        local_fillets.push(ff);
+        for (_, other) in part.face(face_key)?.neighbors_by_edge()? {
+            if seen.insert(other) {
+                queue.push_back(other);
+            }
+        }
+    }
+    let (chains, _) = crate::blends::fillet_chains(part, &local_fillets);
+    Ok(chains
+        .into_iter()
+        .find(|chain| chain.faces.contains(&kept_face))
+        .map(|chain| chain.faces.into_iter().collect()))
 }
 
 /// Groups `removed` faces into edge-connected components, ordered by each component's lowest key.
