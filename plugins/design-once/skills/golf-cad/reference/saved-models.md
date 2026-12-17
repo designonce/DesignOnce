@@ -69,6 +69,13 @@ same entry and different `params`.
 - One-off size variant: `golf build bracket --param thickness=8 --out build/bracket-8mm`.
 - One-off builder: `golf build src/rib.py:build --model build/bracket --out build/rib-trial`.
 - One-off analysis: `golf analyse src/analysis/clearance.py:analyse --model build/machine`.
+- Private inspection:
+  `golf analyse --scratch src/probe.py:analyse --model build/machine --param limit=2`. A
+  `module:function` entry works too. Scratch returns a JSON-serialisable `Report.summary` or plain
+  dict and input fingerprints to the command only; it writes no report, manifest, output
+  registration or page activity. It requires an already built input and refuses `--out`, overlays
+  and private report values. Scratch is not a sandbox: the function can cause side effects. Do not
+  call publication APIs from it. Use an explicit entry, not a named target, for scratch inspections.
 
 A one-off entry runs on every call against the saved inputs, not their current source. If its
 destination overlaps a named output or a snapshot, choose a separate `--out`. A parameter override
@@ -77,6 +84,15 @@ always needs its own `--out`. It leaves the named target unchanged.
 An entry that exactly one target declares, with no `--model` or `--out`, selects that target:
 `golf build bracket:round_corners` builds `bracket-round`. If several targets declare the entry,
 such as `bracket:build` for `bracket` and `bracket-thick`, Golf asks for a target name.
+
+Use `golf report remove NAME` to retire a published named or one-off analysis from the catalog and
+page without removing its TOML declaration. It refuses unknown names and reports outside the
+project's report outputs. Run `golf analyse NAME` again to publish the configured report anew.
+
+If a report overlay exceeds 32 MiB, or all report overlays exceed 64 MiB, reduce or remove its
+geometry and rerun the analysis. Alternatively, run `golf report remove NAME` to retire the report.
+Then send the changed page again. A smaller `golf page send` alone does not change an oversized
+report overlay.
 
 Use `golf snapshot list` to see baselines and `golf snapshot remove <name>` to delete one. Add
 `--replace` to a capture command to update an existing baseline.

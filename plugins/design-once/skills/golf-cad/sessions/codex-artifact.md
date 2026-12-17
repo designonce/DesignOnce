@@ -7,6 +7,10 @@ homepage. Put an additional report in `pages/<name>/index.html` and link to it f
 `golf render` draws images here too, in golf's headless browser, for your own checks or a static
 file the user asked for; show geometry to the user on the Site.
 
+When a prepare or send reply contains `page`, follow the shared
+[upload procedure](claude-artifact.md#upload-sets) for its uploads and documents. Use the Site's own
+connection and delivery tools below, not Claude artifact tools.
+
 Prepare the Site with `golf site init .`. Connect the project's live process to its Worker. The Site
 receives new builds and reports on that connection. Deploy again after changes to authored HTML or
 JavaScript. For connection, static snapshots and readback, follow the

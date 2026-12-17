@@ -48,12 +48,18 @@ cached prerequisites out of page assets.
    requires a requested republish. Do not put secrets in posts: everyone with page access can read
    them. Handle artifact sends as directed by its session file.
 
-3. Check the page in its actual host before giving the link: model, evidence, slider stops and
-   segments, posted content, empty/error states and selection if present. If the stage fails, run
-   `golf live status`, repair or restart the stage, and follow the failure output. If the browser is
-   unavailable, say the rendered page was not checked; do not offer images in its place. A failed
-   artifact view can show prepared still images, but they do not prove that a 3D frame loaded. A
-   static HTTP server alone does not supply a live feed.
+3. After each structural publish, and again after several live model/report replacements, inspect
+   the *rendered page in the actual host* at the current URL: verify visible models, aligned
+   geometry, panel coverage, slider stops, empty/error states and selection. Confirm fresh
+   generation/catalog acknowledgement, but do not treat it as visual proof. If the host offers an
+   artifact preview, screenshot or browser/emulator tool, use it to inspect what is drawn; do not
+   send that image instead of the interactive page. If no page-view tool is available, say
+   explicitly that you could not inspect the rendered page and ask the user to confirm its
+   appearance. `golf render` draws a model, not the composed artifact page; `golf page prepare`
+   produces stills, not an emulated screenshot. If the stage fails, run `golf live status`, repair
+   or restart the stage, and follow the failure output. A failed artifact view can show prepared
+   still images, but they do not prove that a 3D frame loaded. A static HTTP server alone does not
+   supply a live feed.
 
 Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. For an
 artifact client that cannot load jsDelivr, use the bundled preparation instructions in the
