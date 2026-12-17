@@ -346,7 +346,11 @@ test('generation changes abort a pending piece load without presenting stale geo
     f.notify({ type: 'generation' });
     assert.equal(signal.aborted, true);
     pending.resolve('old.transfer');
-    await new Promise((resolve) => setTimeout(resolve, 0)); // The queued refresh uses a zero-delay timer.
+    // The queued refresh starts on a zero-delay timer and then awaits its loads, so a busy machine
+    // needs more turns than a fixed count: wait for its acknowledgement, with a limit.
+    const limit = Date.now() + 5000;
+    while (f.writes.at(-1)?.catalogId !== 'c2' && Date.now() < limit)
+      await new Promise((resolve) => setTimeout(resolve, 1));
     await tick();
     assert.equal(f.viewer.models.length, 0);
     assert.ok(

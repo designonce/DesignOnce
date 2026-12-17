@@ -172,7 +172,15 @@ if hits:
 
 ## What the page shows by itself
 
-The stage follows your commands; you do nothing to make them show:
+The stage follows your commands; you do nothing to make them show. The run card, history and phone
+sheet below appear by default only on golf-live's local page. On an artifact or Site, add
+`data-run-card` to `#stage` in `pages/index.html` only when the user asks for a run history. Do not
+add it for a comparison or review by default. On artifacts and Sites, comparisons use the revision
+slider; report other findings in chat. The stage does not list analysis reports there. For assembly
+reports, the slider aligns matched parts with reliable fits at every position, including changes in
+joint pose. Use the original models; do not upload repositioned copies. At **After**, parts stay
+aligned. Turn Compare off to see the after assembly in its own pose. Do not measure between moved
+parts mid-slide.
 
 - A run card at the top left, to the right of the assembly tree, says "Connected" until you run
   something, then shows the latest run: its command and script, such as "build drill" or "analyse
@@ -183,11 +191,11 @@ The stage follows your commands; you do nothing to make them show:
   count as one run, titled by the commands and then what the latest worked on, such as "contacts,
   render stand", until a script runs.
 - After the run the card keeps its results until the next run: a "Changes" toggle for a build that
-  changed parts (the changes, and the revision slider at the top centre), a button for each geometry
-  query an analysis script made, each command of a series as a button that shows it again, or the
-  error of a failed run. Last, it lists the targets the run builds in the order they build, each
-  queued, building, reused, built, failed or skipped, folded to one line unless the user opens the
-  list.
+  changed parts (the changes, and the revision slider at the top centre, or the bottom centre in a
+  narrow view), a button for each geometry query an analysis script made, each command of a series
+  as a button that shows it again, or the error of a failed run. Last, it lists the targets the run
+  builds in the order they build, each queued, building, reused, built, failed or skipped, folded to
+  one line unless the user opens the list.
 - The card's history button opens the history under it: each command you run, newest first. A folded
   row shows only the run's title. A `golf build` or `golf analyse` row shows the script's docstring,
   its target, time and outcome and the parts and queries it sent; opening it shows the error,
@@ -225,11 +233,12 @@ The stage follows your commands; you do nothing to make them show:
   faces.
 
 A page open as a build begins can be a local page or a page of the Site connected with
-`golf live site-connect`. A Site gets the rest as it happens. Only these two pages list each
-target's state while a build runs. A Claude artifact page changes only when you deliver
-`golf page send`, and then lists each run's targets as they ended, not their states while the build
-runs. `golf live post` sends data and files to custom pages under `pages/`; the stage does not show
-them.
+`golf live site-connect`. A Site gets the rest as it happens. The local page shows each target's
+state while a build runs; the Site shows it only with `data-run-card`. A Claude artifact page
+changes only when you deliver `golf page send`. Its feed records each run's targets as they ended,
+not their states while the build runs. The artifact stage shows that history only with
+`data-run-card` on `#stage`. `golf live post` sends data and files to custom pages under `pages/`;
+the stage does not show them.
 
 ## 3. Ask with a script
 

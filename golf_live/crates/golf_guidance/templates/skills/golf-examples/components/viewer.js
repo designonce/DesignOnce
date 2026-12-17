@@ -4,7 +4,7 @@
 import { createPresenter, createViewer } from '../cinema.js';
 import { boundedRendererReason, rendererFailureMessage, runtimeAcknowledgement, shareSelection } from './selection.js';
 import { createRevisions, revisionReport } from './revisions.js';
-import { assemblyComparisonReport, createAssemblyComparison } from './assembly-comparison.js';
+import { assemblyComparisonReport, createAssemblyComparison, oldComparison } from './assembly-comparison.js';
 
 const GEOMETRY_STALL_MS = 15000;
 const DRAW_WAIT_MS = 15000;
@@ -357,6 +357,13 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   let visible = {};
   let revisionView;
   let comparisonView;
+  // Only golf-live's own page has room for the comparison panel and the list of reports. On an
+  // artifact or a Site the revision slider presents a comparison, and the reports are not listed.
+  const local = feed.host === 'local';
+  const panelComparisons = comparisons && local;
+  const sliderComparisons = comparisons && revisions && !local;
+  /** Whether the slider, else the comparison panel, controls an overlay of a comparison report. */
+  const comparisonsShown = panelComparisons || sliderComparisons;
   // Report overlays loaded in this refresh that no controller has styled yet.
   const LOADING = 'report-overlays-loading';
   const unclaimed = new Set();
@@ -657,11 +664,11 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         if (drawn) {
           // The slider's display layers control helpers; a stored hide would hide active regions too.
           if (!revisions && revisionOverlays.has(name)) drawn.hidden = true;
-          if (!comparisons && comparisonOverlays.has(name)) drawn.hidden = true;
+          if (!comparisonsShown && comparisonOverlays.has(name)) drawn.hidden = true;
           loaded.set(name, { geometry: model.geometry, drawn });
           // Until the slider or comparison applies its own layers, a new overlay is not drawn. A
           // disabled controller's overlays are hidden for good above.
-          if ((revisions && revisionOverlays.has(name)) || (comparisons && comparisonOverlays.has(name))) {
+          if ((revisions && revisionOverlays.has(name)) || (comparisonsShown && comparisonOverlays.has(name))) {
             unclaimed.add(drawn);
             hideUnclaimed();
           }
@@ -711,8 +718,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
       presenterIdentity.catalogGeneration = feed.state.generation;
       sharing?.refresh?.();
       if (!revisions) for (const [name, item] of loaded) if (revisionOverlays.has(name)) item.drawn.hidden = true;
-      if (!comparisons) for (const [name, item] of loaded) if (comparisonOverlays.has(name)) item.drawn.hidden = true;
-      if (viewer && comparisons) {
+      if (!comparisonsShown) for (const [name, item] of loaded) if (comparisonOverlays.has(name)) item.drawn.hidden = true;
+      if (viewer && panelComparisons) {
         const findModel = (artifact) => {
           const item = loaded.get(JSON.stringify([artifact]));
           return item && item.geometry === latestCatalog.models?.[artifact]?.geometry ? item.drawn : undefined;
@@ -743,7 +750,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
           try { return item.drawn.node(occurrence); } catch { return undefined; }
         };
         if (!revisionView) {
-          revisionView = createRevisions({ viewer, stage, catalog, findOverlay, findSource });
+          revisionView = createRevisions({ viewer, stage, catalog, findOverlay, findSource,
+            comparisons: sliderComparisons, showUnavailable: !local });
           revisionView.onCommit(() => sharing?.refresh?.());
           for (const reason of suspendedFor) revisionView.setSuspended(reason, true);
           if (hiddenForPlayback) revisionView.setSuspended('playback', true);
@@ -786,8 +794,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         // The slider presents a revision report; its summary is not repeated here.
         // A presented comparison is shown by its own panel.
         const listed = reports.filter(([, report]) => !(viewer && revisions && revisionReport(report)) &&
-          !(viewer && comparisons && assemblyComparisonReport(report, catalog)));
-        if (listed.length) {
+          !(viewer && comparisons && (assemblyComparisonReport(report, catalog) || oldComparison(report))));
+        if (local && listed.length) {
           panel = document.createElement('aside');
           panel.className = 'golf-reports';
           for (const [name, report] of listed) {

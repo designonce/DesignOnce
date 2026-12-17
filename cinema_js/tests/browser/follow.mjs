@@ -857,6 +857,44 @@ export async function run(page) {
       slider.under === `${Math.round(slider.slider.bottom - slider.stage.top)}px`,
     `the slider compares before and after at the top centre: ${JSON.stringify(slider)}`,
   );
+  // Where the slider has no room right of the cards, it goes to the bottom centre at full width.
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 900, height: wide.height });
+  const narrowSlider = () =>
+    page.evaluate(() => {
+      const { left, right, top, bottom, width } = document
+        .querySelector('.golf-revisions')
+        .getBoundingClientRect();
+      const stage = document.querySelector('#stage').getBoundingClientRect();
+      return {
+        left,
+        right,
+        top,
+        bottom,
+        width,
+        stage: { width: stage.width, bottom: stage.bottom },
+      };
+    });
+  await page
+    .waitForFunction(
+      () => {
+        const box = document.querySelector('.golf-revisions').getBoundingClientRect();
+        const stage = document.querySelector('#stage').getBoundingClientRect();
+        return (
+          box.width >= 400 &&
+          Math.abs((box.left + box.right) / 2 - (stage.left + stage.right) / 2) < 2 &&
+          stage.bottom - box.bottom < 80
+        );
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(async () => {
+      throw new Error(
+        `the narrow slider is not at the bottom centre: ${JSON.stringify(await narrowSlider())}`,
+      );
+    });
+  await page.setViewportSize(wide);
   // While the changes show, the part the build left as it was, the pin, is hidden in the
   // assembly tree, where the user can show it again.
   const pinState = () =>
@@ -1637,7 +1675,11 @@ export async function run(page) {
     null,
     { timeout: 10000 },
   );
-  await page.waitForFunction(() => document.querySelectorAll('.golf-run-card-step').length === 2);
+  // Each command's finish reaches the card on its own: wait for both, not only for two steps.
+  await page.waitForFunction(() => {
+    const steps = [...document.querySelectorAll('.golf-run-card-step')];
+    return steps.length === 2 && steps.every((step) => step.dataset.state !== 'building');
+  });
   const grouped = await cards();
   check(
     grouped.name === 'contacts, features stand' &&

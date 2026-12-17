@@ -655,25 +655,34 @@ again only when they, the selection or the isolated target change, so a page may
 info on every refresh. `treechange` reports `{ state }`. Removing a model clears its targets.
 
 `viewer.setDisplayLayer(name, entries, { capture?: boolean })` replaces temporary per-model or
-per-node colour, outline, face opacity, edge opacity and hidden state; `null` clears it. Layers
-appear in captures by default; `{ capture: false }` omits a layer from captures, as the tree
-highlight does. Slider frames keep the default. The render port composes the layer with the authored
-styles for drawing and picking. It stores no handles and does not write authored styles or emit
-`modelvisibilitychange`. A cleared layer restores the user's visibility and appearance. Targets must
-be current handles, and disposed viewers reject writes. `viewer.revisionRegionState` returns a copy
-and `viewer.setRevisionRegion(region, on)` changes one badge. `viewer.revisionsShown` and
-`viewer.setRevisionsShown(on)` read and change the Compare toggle.
+per-node colour, outline, face opacity, edge opacity, hidden state and world placement (`transform`,
+16 numbers in column order, a rigid world move applied after the instance's own placement); `null`
+clears it. Layers appear in captures by default; `{ capture: false }` omits a layer from captures,
+as the tree highlight does. Slider frames keep the default. The render port composes the layer with
+the authored styles for drawing and picking. It stores no handles and does not write authored styles
+or emit `modelvisibilitychange`. A cleared layer restores the user's visibility and appearance.
+Targets must be current handles, and disposed viewers reject writes. `viewer.revisionRegionState`
+returns a copy and `viewer.setRevisionRegion(region, on)` changes one badge. `viewer.revisionsShown`
+and `viewer.setRevisionsShown(on)` read and change the Compare toggle.
 
-`viewer.revisions({ stops, pairs, position? })` shows the revision slider. Stops use source models
-or nodes; each pair gives `common`, `removed` and `added` region objects and its comparison method
-and totals. Region surfaces have no edges. The source edges fade across a pair; Added, Removed and
-Shared badges toggle their region surfaces. The slider hides every other shown model, at a stop and
-between stops. Its Compare toggle turns the comparison off: then the labels and track are hidden,
-the regions stay hidden and the user's visibility controls the other models.
-`controller.setPosition(position)` previews; `{ commit: true }` commits and emits `revisionschange`
-with `{ state, committed }`. `controller.setSuspended('playback' | 'presentation', on)` temporarily
-removes the slider masks. `controller.dispose()` or `viewer.revisions(null)` removes the slider
-without changing saved styles.
+`viewer.revisions({ stops, pairs, position?, moves? })` shows the revision slider. Stops use source
+models or nodes; each pair gives `common`, `removed` and `added` region objects and its comparison
+method and totals. A stop's `base?: { model, path }` sets its colour for all regions. Without
+`base`, each region uses its own instance's effective colour. `moves: [{ object, transform }]` draws
+an object moved in world space at every slider position while comparison is on and not suspended,
+including when it is a region. Transforms must be rigid placements. A Node move replaces its Model's
+move for that Node rather than composing with it. The initial camera fit uses moved bounds. Turn
+Compare off to see the objects in their own poses. The move layer changes only when comparison turns
+on or off, not on each drag frame. The slider replaces caller layers named `revisions` or
+`revision-moves`. Reference gizmos, attached references, inspect and combine use authored
+placements, not display-layer moves. Region surfaces have no edges. The source edges fade across a
+pair; Added, Removed and Shared badges toggle their region surfaces. The slider hides every other
+shown model, at a stop and between stops. Its Compare toggle turns the comparison off: then the
+labels and track are hidden, the regions stay hidden and the user's visibility controls the other
+models. `controller.setPosition(position)` previews; `{ commit: true }` commits and emits
+`revisionschange` with `{ state, committed }`.
+`controller.setSuspended('playback' | 'presentation', on)` temporarily removes the slider masks.
+`controller.dispose()` or `viewer.revisions(null)` removes the slider without changing saved styles.
 
 **Presentations.** `createPresenter(viewer, { model })` shows a live page's saved presentations:
 `await presenter.present(presentation, version, options)`. The options (`PresentOptions`):

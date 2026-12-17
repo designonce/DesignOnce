@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Public report summaries and the overlays that still match their input models.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -561,6 +562,8 @@ fn report_lock(folder: &Path) -> io::Result<super::ReadLock> {
     super::ReadLock::open(folder)
 }
 
+const MATRIX_ELEMENTS: usize = 16;
+
 // An assembly overlay may show either input in either context. Both sources must
 // still identify the same catalog entries, even when their geometry is identical.
 fn check_comparison(
@@ -572,8 +575,45 @@ fn check_comparison(
     let Some(comparison) = summary.and_then(|value| value.get("assembly_comparison")) else {
         return Ok(false);
     };
-    if comparison["schema"] != 1 {
-        return Err(io::Error::other("Unsupported assembly comparison"));
+    if comparison["schema"] == 1 {
+        return Err(io::Error::other(
+            "Assembly comparison made by an older golf; run golf analyse again",
+        ));
+    }
+    if comparison["schema"] != 2 {
+        return Err(io::Error::other("Unsupported assembly comparison schema"));
+    }
+    let placements = comparison["placements"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Invalid assembly comparison placements"))?;
+    let ids: BTreeSet<_> = placements
+        .iter()
+        .filter_map(|placement| placement.get("id").and_then(Value::as_str))
+        .collect();
+    for placement in placements {
+        let aligned_by = placement
+            .get("aligned_by")
+            .ok_or_else(|| io::Error::other("Invalid assembly comparison aligned_by"))?;
+        if !aligned_by.is_null() && !aligned_by.as_str().is_some_and(|id| ids.contains(id)) {
+            return Err(io::Error::other(
+                "Invalid assembly comparison aligned_by: expected null or a placement id",
+            ));
+        }
+        let transform = placement
+            .get("after_to_before")
+            .ok_or_else(|| io::Error::other("Invalid assembly comparison after_to_before"))?;
+        if !transform.is_null()
+            && !transform.as_array().is_some_and(|values| {
+                values.len() == MATRIX_ELEMENTS
+                    && values
+                        .iter()
+                        .all(|value| value.as_f64().is_some_and(f64::is_finite))
+            })
+        {
+            return Err(io::Error::other(
+                "Invalid assembly comparison after_to_before: expected null or 16 finite numbers",
+            ));
+        }
     }
     for side in ["before", "after"] {
         let source = &comparison[side];
@@ -778,7 +818,13 @@ mod revision_tests {
             command: String::new(),
         };
         let summary = json!({"assembly_comparison": {
-            "schema": 1,
+            "schema": 2,
+            "placements": [
+                {"id": "p0", "aligned_by": null,
+                 "after_to_before": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 3, 4, 1]},
+                {"id": "p1", "relationship": "added", "aligned_by": "p0",
+                 "after_to_before": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 3, 4, 1]}
+            ],
             "before": {"input":"a", "artifact":"old", "fingerprint":"hash"},
             "after": {"input":"b", "artifact":"new", "fingerprint":"hash"}
         }});
@@ -795,9 +841,84 @@ mod revision_tests {
                 assert!(check_comparison(Some(&bad), &provenance, &sources, root).is_err());
             }
         }
+        for aligned_by in [json!("missing"), json!(false), json!(3)] {
+            let mut bad = summary.clone();
+            bad["assembly_comparison"]["placements"][1]["aligned_by"] = aligned_by;
+            let error = check_comparison(Some(&bad), &provenance, &sources, root)
+                .expect_err("invalid alignment id must not be read");
+            assert!(error.to_string().contains("aligned_by"));
+        }
+        let mut bad = summary.clone();
+        bad["assembly_comparison"]["placements"][1]
+            .as_object_mut()
+            .expect("placement is an object")
+            .remove("aligned_by");
+        let error = check_comparison(Some(&bad), &provenance, &sources, root)
+            .expect_err("missing alignment id must not be read");
+        assert!(error.to_string().contains("aligned_by"));
         sources.insert("new".into(), sources["old"].clone());
         assert!(check_comparison(Some(&summary), &provenance, &sources, root).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn old_assembly_comparison_requires_a_new_analysis() {
+        let summary = json!({"assembly_comparison": {"schema": 1}});
+        let error = check_comparison(
+            Some(&summary),
+            &Inputs {
+                inputs: BTreeMap::new(),
+                input_paths: BTreeMap::new(),
+                command: String::new(),
+            },
+            &BTreeMap::new(),
+            Path::new("."),
+        )
+        .expect_err("schema 1 must not be read");
+        assert!(
+            error
+                .to_string()
+                .contains("made by an older golf; run golf analyse again")
+        );
+    }
+
+    #[test]
+    fn invalid_placement_transform_is_refused() {
+        let provenance = Inputs {
+            inputs: BTreeMap::new(),
+            input_paths: BTreeMap::new(),
+            command: String::new(),
+        };
+        let mut summary = json!({"assembly_comparison": {"schema": 2, "placements": [
+            {"id": "p0", "aligned_by": null, "after_to_before": null}
+        ]}});
+        for transform in [
+            json!([0, 1]),
+            json!(vec![false; 16]),
+            json!(vec![f64::NAN; 16]),
+        ] {
+            summary["assembly_comparison"]["placements"][0]["after_to_before"] = transform;
+            let error = check_comparison(
+                Some(&summary),
+                &provenance,
+                &BTreeMap::new(),
+                Path::new("."),
+            )
+            .expect_err("invalid matrix must not be read");
+            assert!(error.to_string().contains("after_to_before"));
+        }
+        summary["assembly_comparison"]["placements"][0]
+            .as_object_mut()
+            .expect("placement is an object")
+            .remove("after_to_before");
+        let error = check_comparison(
+            Some(&summary),
+            &provenance,
+            &BTreeMap::new(),
+            Path::new("."),
+        )
+        .expect_err("a missing matrix must not be read");
+        assert!(error.to_string().contains("after_to_before"));
     }
 
     use serde_json::json;

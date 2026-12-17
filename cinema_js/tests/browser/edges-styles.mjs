@@ -428,6 +428,68 @@ try {
   inspected.endScan();
   check(changed(plain, picture(inspected)).length === 0, 'the inspect scan left changed pixels');
 
+  // A translucent face blends over an edge behind it. An opaque face still hides that edge,
+  // while a nearer edge remains at full strength. The rear box's left edge is at x = -2 mm.
+  const back = IDENTITY.map((v, i) => (i === 12 ? 3 : i === 13 ? 40 : v));
+  const frontBox = IDENTITY.map((v, i) => (i === 12 ? 3 : i === 13 ? -40 : v));
+  const edgePicture = (opacity, placement, rearEdges, edgeOpacity = 1, wireframe = false) => {
+    const scene = sceneWith([0]);
+    scene.setInstances('m', 'box', [IDENTITY, placement]);
+    const near = {
+      ...base(),
+      face: { ...base().face, opacity },
+      edge: { ...base().edge, visible: false },
+    };
+    const far = {
+      ...base(),
+      face: { ...base().face, surface: wireframe ? 'wireframe' : 'shaded' },
+      edge: { ...base().edge, visible: rearEdges, strokeWidth: 3, opacity: edgeOpacity },
+    };
+    scene.styleInstances('m', 'box', [near, far]);
+    const pixels = picture(scene);
+    scene.dispose();
+    return pixels;
+  };
+  const contrast = (a, b, xs = [194, 195, 196]) =>
+    Math.max(...xs.map((x) => sum(a.px(x, 150)) - sum(b.px(x, 150))));
+  const rearBare = contrast(edgePicture(0, back, false), edgePicture(0, back, true));
+  const rearFaded = contrast(edgePicture(0.3, back, false), edgePicture(0.3, back, true));
+  const rearHidden = contrast(edgePicture(1, back, false), edgePicture(1, back, true));
+  check(
+    rearBare > 80 && rearFaded > rearBare * 0.5 && rearFaded < rearBare * 0.85,
+    `a 30%-opaque face should dim the edge behind it by about 30%: ${rearBare}, ${rearFaded}`,
+  );
+  check(rearHidden < 12, `an opaque face did not hide the edge: ${rearHidden}`);
+  // A partly faded edge goes through Three.js's transparent pass, unlike the opaque edge above.
+  const fadedBare = contrast(edgePicture(0, back, false), edgePicture(0, back, true, 0.7));
+  const fadedRear = contrast(edgePicture(0.3, back, false), edgePicture(0.3, back, true, 0.7));
+  check(
+    fadedBare > 50 && fadedRear > fadedBare * 0.55 && fadedRear < fadedBare * 0.78,
+    `translucent edge behind translucent face: ${fadedBare}, ${fadedRear}`,
+  );
+  const noNearEdge = edgePicture(0, frontBox, false, 1, true);
+  const nearEdge = edgePicture(0, frontBox, true, 1, true);
+  const frontX = [194, 195, 196].reduce((best, x) =>
+    sum(noNearEdge.px(x, 150)) - sum(nearEdge.px(x, 150)) >
+    sum(noNearEdge.px(best, 150)) - sum(nearEdge.px(best, 150))
+      ? x
+      : best,
+  );
+  const frontWithFace = edgePicture(0.3, frontBox, true, 1, true);
+  check(
+    contrast(noNearEdge, nearEdge) > 80 &&
+      nearEdge
+        .px(frontX, 150)
+        .every((value, channel) => Math.abs(value - frontWithFace.px(frontX, 150)[channel]) < 12),
+    `front edge faded: ${nearEdge.px(frontX, 150)}, ${frontWithFace.px(frontX, 150)}`,
+  );
+  const fadedFront = edgePicture(0, frontBox, true, 0.7, true).px(frontX, 150);
+  const fadedFrontWithFace = edgePicture(0.3, frontBox, true, 0.7, true).px(frontX, 150);
+  check(
+    fadedFront.every((value, channel) => Math.abs(value - fadedFrontWithFace[channel]) < 12),
+    `a faded edge in front of the face changed: ${fadedFront}, ${fadedFrontWithFace}`,
+  );
+
   // An underlay (`depthMode: 'underlay'`) shows only its nearest surface and the edges in front of
   // it, at its opacity over what is behind: not its back faces, not a part behind it, not their
   // edges. A second box 40 mm behind the first and 3 mm to its right has its left edge, x = -2 mm,

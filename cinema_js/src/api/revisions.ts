@@ -10,7 +10,8 @@ export interface RevisionStop {
   key: string;
   label: string;
   objects: readonly RevisionObject[];
-  base: { model: string; path: string };
+  /** Optional. Without it each region uses its own instance's effective colour. */
+  base?: { model: string; path: string };
 }
 export interface RevisionPair {
   common: readonly RevisionObject[];
@@ -28,10 +29,20 @@ export interface RevisionState {
   to: string;
   fraction: number;
 }
+/** An object the slider draws at `transform` (16 numbers in column order) times its placement. */
+export interface RevisionMove {
+  object: RevisionObject;
+  transform: readonly number[];
+}
 export interface RevisionOptions {
   stops: readonly RevisionStop[];
   pairs: readonly RevisionPair[];
   position?: number;
+  /**
+   * Objects drawn moved in world space while the comparison is shown and not suspended, such as a
+   * revision placed in another frame than the one its regions are in.
+   */
+  moves?: readonly RevisionMove[];
 }
 export interface RevisionController {
   readonly state: RevisionState;
@@ -167,54 +178,94 @@ export function revisionFrameEntries(
   suspended: boolean,
   instances: (model: string, path: string) => readonly { path: string; part?: string }[],
   target: (model: string, path: string) => RevisionObject,
-  baseColor: (base: RevisionStop['base']) => string,
+  baseColor: (base: { model: string; path: string }) => string,
 ): DisplayEntry[] {
   const frames = new Map<string, { model: string; path: string; style: DisplayEntry['style'] }>();
   for (const model of models)
     for (const node of instances(model, ''))
       frames.set(`${model}\u0000${node.path}`, { model, path: node.path, style: { hidden: true } });
-  const add = (objects: readonly RevisionObject[], frame: RevisionFrame) => {
+  const add = (
+    objects: readonly RevisionObject[],
+    frame: RevisionFrame | ((model: string, path: string) => RevisionFrame),
+  ) => {
     for (const object of objects) {
       const at = paths.get(object);
       if (!at) continue;
       for (const node of instances(at.model, at.path)) {
-        if (node.part !== undefined)
+        if (node.part !== undefined) {
+          const style = typeof frame === 'function' ? frame(at.model, node.path) : frame;
           frames.set(`${at.model}\u0000${node.path}`, {
             model: at.model,
             path: node.path,
             style: {
-              ...(frame.color !== undefined ? { color: frame.color } : {}),
-              ...(frame.faceOpacity !== undefined ? { faceOpacity: frame.faceOpacity } : {}),
-              ...(frame.edgeOpacity !== undefined ? { edgeOpacity: frame.edgeOpacity } : {}),
-              ...(frame.visible === false ? { hidden: true } : {}),
+              ...(style.color !== undefined ? { color: style.color } : {}),
+              ...(style.faceOpacity !== undefined ? { faceOpacity: style.faceOpacity } : {}),
+              ...(style.edgeOpacity !== undefined ? { edgeOpacity: style.edgeOpacity } : {}),
+              ...(style.visible === false ? { hidden: true } : {}),
             },
           });
+        }
       }
     }
   };
   if (suspended) frames.clear();
   else if (!shown) {
     frames.clear();
-    const sources = new Set(stops.flatMap((stop) => stop.objects));
+    // A region inside a stop's object, such as a part of a compared model, is that stop's own
+    // geometry and stays visible; only separate helper geometry is hidden.
+    const sources = stops.flatMap((stop) =>
+      stop.objects.flatMap((object) => paths.get(object) ?? []),
+    );
+    const inSource = (object: RevisionObject) => {
+      const at = paths.get(object);
+      return (
+        at !== undefined &&
+        sources.some(
+          (source) =>
+            source.model === at.model &&
+            (source.path === '' ||
+              at.path === source.path ||
+              at.path.startsWith(`${source.path}/`)),
+        )
+      );
+    };
     for (const pair of pairs)
       for (const region of ['common', 'removed', 'added'] as const)
         add(
-          pair[region].filter((object) => !sources.has(object)),
+          pair[region].filter((object) => !inSource(object)),
           { visible: false },
         );
   } else if (Number.isInteger(position)) add(stops[position].objects, { visible: true });
   else {
     const k = Math.floor(position);
     const pair = pairs[k];
-    const at = transitionFrames(
-      position - k,
-      baseColor(stops[k].base),
-      baseColor(stops[k + 1].base),
+    const priorBase = stops[k].base;
+    const latterBase = stops[k + 1].base;
+    const before = priorBase ? baseColor(priorBase) : undefined;
+    const after = latterBase ? baseColor(latterBase) : undefined;
+    const u = position - k;
+    const opacity = transitionFrames(u, before ?? '#000000', after ?? '#000000');
+    add(stops[k].objects, opacity.prior);
+    add(stops[k + 1].objects, opacity.latter);
+    // A region can be a stop's own part, as in an assembly comparison. Its surfaces follow the
+    // region, but it keeps edges: a shared part's stay, and a removed or added part's follow its
+    // stop's.
+    const stopEdges = new Map(
+      [...frames].flatMap(([key, { style }]) =>
+        style.hidden ? [] : [[key, style.edgeOpacity ?? 1] as const],
+      ),
     );
-    add(stops[k].objects, at.prior);
-    add(stops[k + 1].objects, at.latter);
     for (const region of ['common', 'removed', 'added'] as const)
-      if (regions[region]) add(pair[region], at[region]);
+      if (regions[region])
+        add(pair[region], (model, path) => {
+          const own =
+            before === undefined || after === undefined ? baseColor({ model, path }) : '#000000';
+          const frame = transitionFrames(u, before ?? own, after ?? own)[region];
+          const edges = stopEdges.get(`${model}\u0000${path}`);
+          return edges === undefined
+            ? frame
+            : { ...frame, edgeOpacity: region === 'common' ? 1 : edges };
+        });
   }
   return [...frames.values()].map(({ model, path, style }) => ({
     target: target(model, path),

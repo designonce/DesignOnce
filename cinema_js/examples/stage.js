@@ -190,25 +190,35 @@ function userHidden(instance) {
 // The page follows the agent: running builds, their parts, renders and queries. It never draws a
 // part the user hid in the assembly tree.
 const follow = createFollow({ feed, element: stage, userHidden });
-// The history floats over the view, beside the assembly tree; the status card opens it.
-const historyElement =
-  document.querySelector('#history') ??
-  Object.assign(document.createElement('aside'), { id: 'history' });
-stage.append(historyElement);
-const history = createHistory({
-  feed,
-  element: historyElement,
-  follow,
-  // While Follow agent is off, a row says which models its work would have cleared.
-  marks: [(row) => follow.asideMarks(row)],
-});
-// The status card over the assembly tree, and the card of the agent's latest run at the top centre.
-const cards = createRunCards({ feed, element: stage, history, follow });
-// On a phone, the cards, the history and the assembly tree go into a sheet at the bottom.
-const sheet = createPhoneSheet({ element: stage, cards, history });
+// The run card and the history are golf-live's: an artifact or a Site shows them only when its
+// page asks for them with `data-run-card` on the stage.
+const historyElement = document.querySelector('#history');
+let history;
+let cards;
+let sheet;
+if (feed.host === 'local' || stage.hasAttribute('data-run-card')) {
+  // The history floats over the view, beside the assembly tree; the status card opens it.
+  const element =
+    historyElement ?? Object.assign(document.createElement('aside'), { id: 'history' });
+  stage.append(element);
+  history = createHistory({
+    feed,
+    element,
+    follow,
+    // While Follow agent is off, a row says which models its work would have cleared.
+    marks: [(row) => follow.asideMarks(row)],
+  });
+  // The status card over the assembly tree, and the card of the agent's latest run at the top centre.
+  cards = createRunCards({ feed, element: stage, history, follow });
+  // On a phone, the cards, the history and the assembly tree go into a sheet at the bottom.
+  sheet = createPhoneSheet({ element: stage, cards, history });
+} else historyElement?.remove();
 
-/** Adds a function that gives the marks of a history row; gives a function that removes it. */
-export const addHistoryMarks = (marker) => history.addMarks(marker);
+/**
+ * Adds a function that gives the marks of a history row; gives a function that removes it. Without
+ * a history it does nothing.
+ */
+export const addHistoryMarks = (marker) => history?.addMarks(marker) ?? (() => {});
 // The assembly tree is the viewer's own, at the top left. The stage marks its rows with what the
 // agent changed and the models' states, and frames what the user selects in it. The follower lists
 // the parts a running build adds under their saved model.
@@ -272,7 +282,7 @@ function frameSelected({ state }) {
   if (target?.bounds()) void follow.moveCamera(() => viewer.camera.fit(target));
 }
 follow.onChange(() => {
-  history.redraw();
+  history?.redraw();
   markTree();
 });
 // The saved models the agent edits, and those out of date, from the files their builds read: the
@@ -281,7 +291,7 @@ const modelStates = createModelStates({
   feed,
   onChange: () => {
     markTree();
-    history.redraw();
+    history?.redraw();
   },
 });
 addHistoryMarks(modelStates.historyMarks);
@@ -316,7 +326,7 @@ const stop = openProjectViewer(stage, feed, {
     const models = JSON.stringify(visible);
     if (models === lastModels) return;
     lastModels = models;
-    history.presented();
+    history?.presented();
     markTree();
   },
 });
@@ -325,9 +335,9 @@ window.addEventListener(
   () => {
     stop();
     follow.dispose();
-    sheet.dispose();
-    cards.dispose();
-    history.dispose();
+    sheet?.dispose();
+    cards?.dispose();
+    history?.dispose();
     modelStates.dispose();
     if (marksFrame !== undefined) cancelAnimationFrame(marksFrame);
   },

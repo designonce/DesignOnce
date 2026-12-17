@@ -17,6 +17,7 @@ use pyo3::pyclass::PyTraverseError;
 use pyo3::pyclass::PyVisit;
 use pyo3::types::PyDict;
 use pyo3::types::PyFrozenSet;
+use pyo3::types::PyString;
 use pyo3::types::PyTuple;
 use serde::Deserialize;
 use serde::Serialize;
@@ -1017,14 +1018,15 @@ impl PartMatches {
         self.saved.check("validate", before, after).map(|_| ())
     }
 
-    /// The report of this comparison, with the detail of each of `details`.
-    #[pyo3(signature = (before, after, details = Vec::new(), *, inputs = (String::from("before"), String::from("after")), chord=None, angle=15.0, method=None))]
+    /// The report of this comparison. `details="changed"` selects changed fitted
+    /// one-to-one placements.
+    #[pyo3(signature = (before, after, details = None, *, inputs = (String::from("before"), String::from("after")), chord=None, angle=15.0, method=None))]
     #[allow(clippy::too_many_arguments)]
     fn report<'py>(
         slf: &Bound<'py, Self>,
         before: &Bound<'py, Assembly>,
         after: &Bound<'py, Assembly>,
-        details: Vec<Bound<'py, PlacementMatch>>,
+        details: Option<&Bound<'py, PyAny>>,
         inputs: (String, String),
         chord: Option<f64>,
         angle: f64,
@@ -1034,9 +1036,26 @@ impl PartMatches {
         let this = slf.get();
         crate::results::diff_options(chord, angle, method.clone()).map_err(error)?;
         this.saved.check("report", before, after)?;
-        for detail in &details {
-            this.own_row("report", detail.get())?;
-        }
+        let details = match details {
+            Some(value) if value.is_instance_of::<PyString>() => {
+                if value.extract::<&str>()? != "changed" {
+                    return Err(invalid(
+                        "report",
+                        "details must be placement matches or 'changed'",
+                    ));
+                }
+                value.clone()
+            }
+            value => {
+                let rows: Vec<Bound<'py, PlacementMatch>> = match value {
+                    Some(value) => value.extract()?,
+                    None => Vec::new(),
+                };
+                rows.iter()
+                    .try_for_each(|detail| this.own_row("report", detail.get()))?;
+                rows.into_pyobject(py)?.into_any()
+            }
+        };
         py.import("golf_live_worker.assembly_comparison")?
             .getattr("assembly_report")?
             .call1((slf, before, after, details, inputs, chord, angle, method))

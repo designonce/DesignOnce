@@ -14,6 +14,7 @@ import {
   REMOVED_COLOR,
   REMOVED_OPACITY,
   REMOVED_TINT,
+  revisionFrameEntries,
   SURFACE_FADE,
   transitionFrames,
 } from '../../src/api/revisions.ts';
@@ -327,6 +328,23 @@ test('revision stops retain source styles; intermediate frames fade regions with
   assert.equal(row(c.name).face.color, '#334455');
   assert.equal(row(c.name).face.visible, true);
   third.dispose();
+  shared.style({ color: '#112233' });
+  removed.style({ color: '#445566' });
+  added.style({ color: '#778899' });
+  const perRegion = viewer.revisions({
+    stops: options.stops.map(({ key, label, objects }) => ({ key, label, objects })),
+    pairs: options.pairs,
+    position: 0.1,
+  });
+  assert.equal(row(shared.name).face.color, '#112233');
+  assert.equal(
+    row(removed.name).face.color,
+    mixColor('#445566', REMOVED_COLOR, curveAt(REMOVED_TINT, 0.1)),
+  );
+  perRegion.setPosition(0.9);
+  port.tick(0);
+  assert.equal(row(added.name).face.color, '#778899');
+  perRegion.dispose();
   viewer.dispose();
 });
 
@@ -490,4 +508,200 @@ test('the transition curves hold their values at their points and never turn bac
       assert.ok(Math.abs(slope) < 1e-4, `slope ${slope} at ${u}`);
     }
   }
+});
+
+test('a slider move draws its object moved only while the comparison is shown', async () => {
+  const port = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
+  const bytes = golf.export_transfer(
+    new golf.Group('root').with_part(golf.Part.cuboid(10, 10, 10)),
+    0.1,
+    15,
+  );
+  const [a, b] = [await viewer.load(bytes), await viewer.load(bytes)];
+  const base = (model: typeof a) => ({
+    model: model.name,
+    path: viewer.nodes(model.name).find((n) => n.part !== undefined)?.path ?? '',
+  });
+  const placed = async () => {
+    port.tick(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    const calls = port.of('setStyles').filter((c) => c[0] === b.name);
+    return (calls.at(-1)?.[2] as InstanceStyle[])[0].matrix[12];
+  };
+  const at = await placed();
+  const shift = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 100, 0, 0, 1];
+  const options = {
+    stops: [
+      { key: 'a', label: 'A', objects: [a], base: base(a) },
+      { key: 'b', label: 'B', objects: [b], base: base(b) },
+    ],
+    pairs: [{ ...pair(), added: [b] }],
+    moves: [{ object: b, transform: shift }],
+  };
+  assert.throws(
+    () => viewer.revisions({ ...options, moves: [{ object: b, transform: [1] }] }),
+    /finite rigid 4×4 placement/,
+  );
+  assert.throws(
+    () =>
+      viewer.revisions({ ...options, moves: [{ object: b, transform: [2, ...shift.slice(1)] }] }),
+    /finite rigid 4×4 placement/,
+  );
+  const camera = viewer.camera as unknown as { fit: (...args: unknown[]) => void };
+  const fit = camera.fit;
+  camera.fit = () => {
+    throw new Error('fit failed');
+  };
+  assert.throws(() => viewer.revisions(options), /fit failed/);
+  assert.equal(await placed(), at, 'a failed fit clears the moves layer');
+  camera.fit = fit;
+  const slider = viewer.revisions(options);
+  assert.equal(await placed(), at + 100, 'the moved object is drawn moved');
+  assert.equal(b.bounds()?.min[0], (a.bounds()?.min[0] ?? 0) + 100, 'and measured where drawn');
+  slider.setPosition(0.5);
+  assert.equal(await placed(), at + 100, 'a region also stays moved during comparison');
+  slider.setPosition(1);
+  assert.equal(await placed(), at + 100);
+  viewer.setRevisionsShown(false);
+  assert.equal(await placed(), at, 'off, the object is back in its own place');
+  viewer.setRevisionsShown(true);
+  assert.equal(await placed(), at + 100);
+  slider.setSuspended('playback', true);
+  assert.equal(await placed(), at, 'suspended, the object is in its own place');
+  slider.setSuspended('playback', false);
+  assert.equal(await placed(), at + 100);
+  slider.dispose();
+  assert.equal(await placed(), at, 'disposal puts it back');
+  assert.equal(b.bounds()?.min[0], a.bounds()?.min[0]);
+  viewer.dispose();
+});
+
+test('node moves replace model moves at every stop and fit the moved bounds', async () => {
+  const port = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
+  const bytes = golf.export_transfer(
+    new golf.Group('root').with_part(golf.Part.cuboid(10, 10, 10)),
+    0.1,
+    15,
+  );
+  const a = await viewer.load(bytes);
+  const b = await viewer.load(bytes);
+  const node = b.node(
+    viewer.nodes(b.name).find((n) => n.part !== undefined)?.path ?? assert.fail('missing part'),
+  );
+  const original = node.bounds() ?? assert.fail('missing bounds');
+  const shift = (x: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1];
+  const camera = viewer.camera as unknown as {
+    fit: (target: { bounds: () => { min: number[]; max: number[] } }) => void;
+  };
+  const fit = camera.fit;
+  const fitted: { min: number[]; max: number[] }[] = [];
+  camera.fit = (target) => {
+    fitted.push(target.bounds());
+    fit.call(camera, target);
+  };
+  const options = {
+    stops: [
+      { key: 'a', label: 'A', objects: [a] },
+      { key: 'b', label: 'B', objects: [b] },
+    ],
+    pairs: [pair()],
+    position: 0,
+    moves: [
+      { object: b, transform: shift(100) },
+      { object: node, transform: shift(-100) },
+    ],
+  };
+  const placed = async () => {
+    port.tick(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    const calls = port.of('setStyles').filter((c) => c[0] === b.name);
+    return (calls.at(-1)?.[2] as InstanceStyle[])[0].matrix[12];
+  };
+  const at = await placed();
+  const slider = viewer.revisions(options);
+  assert.equal(fitted.length, 1);
+  assert.ok(fitted[0].min[0] <= original.min[0] - 100, 'fit includes the moved node');
+  assert.ok(fitted[0].max[0] >= original.max[0], 'fit includes the before model');
+  assert.equal(await placed(), at - 100, 'the node move applies at Before');
+  slider.setPosition(0.5);
+  assert.equal(
+    await placed(),
+    at - 100,
+    'the node move replaces, not composes with, the model move',
+  );
+  slider.setPosition(0.75);
+  assert.equal(await placed(), at - 100);
+  slider.setPosition(1);
+  assert.equal(await placed(), at - 100, 'the node move still applies at After');
+  slider.setPosition(0);
+  assert.equal(await placed(), at - 100, 'the node move also applies at Before');
+  viewer.setRevisionsShown(false);
+  assert.equal(await placed(), at);
+  viewer.setRevisionsShown(true);
+  assert.equal(await placed(), at - 100);
+  slider.setSuspended('playback', true);
+  assert.equal(await placed(), at);
+  slider.setSuspended('playback', false);
+  assert.equal(await placed(), at - 100);
+  slider.dispose();
+  assert.equal(await placed(), at);
+  viewer.dispose();
+});
+
+test('a region that is a stop part keeps its edges between stops', () => {
+  // As in an assembly comparison: the regions are the two stops' own parts.
+  const kept = { model: 'a', path: '/kept' };
+  const gone = { model: 'a', path: '/gone' };
+  const added = { model: 'b', path: '/new' };
+  const [a, b] = [{ model: 'a' }, { model: 'b' }] as never[];
+  const objects = new Map<unknown, { model: string; path: string }>([
+    [a, { model: 'a', path: '' }],
+    [b, { model: 'b', path: '' }],
+    [kept, kept],
+    [gone, gone],
+    [added, added],
+  ]);
+  const parts: Record<string, { path: string; part: string }[]> = {
+    a: [
+      { path: '/kept', part: 'p' },
+      { path: '/gone', part: 'p' },
+    ],
+    b: [{ path: '/new', part: 'p' }],
+  };
+  const frame = (position: number, shown: boolean) =>
+    revisionFrameEntries(
+      [
+        { key: 'a', label: 'A', objects: [a] },
+        { key: 'b', label: 'B', objects: [b] },
+      ],
+      [{ ...pair(), common: [kept as never], removed: [gone as never], added: [added as never] }],
+      position,
+      new Set(['a', 'b']),
+      objects as never,
+      { added: true, removed: true, common: true },
+      shown,
+      false,
+      (model, path) => parts[model].filter((n) => n.path.startsWith(path)),
+      (model, path) => ({ model, path }) as never,
+      () => '#808080',
+    );
+  const entries = frame(0.5, true);
+  const edges = (path: string) =>
+    entries.find((e) => (e.target as unknown as { path: string }).path === path)?.style
+      .edgeOpacity as number;
+  assert.equal(edges('/kept'), 1, 'a shared part keeps its edges');
+  assert.equal(edges('/gone'), curveAt(REMOVED_OPACITY, 0.5), 'removed edges fade with it');
+  assert.equal(edges('/new'), curveAt(ADDED_OPACITY, 0.5), 'added edges appear with it');
+  // With the comparison off, regions that are the models' own parts are ordinary geometry.
+  assert.deepEqual(frame(0.5, false), [], "comparison off hides none of the models' parts");
 });

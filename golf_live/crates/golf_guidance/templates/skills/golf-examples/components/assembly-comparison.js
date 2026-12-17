@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Presents an `assembly_comparison` report (schema 1) in the project viewer: an overview that
+// Presents an `assembly_comparison` report (schema 2) in the project viewer: an overview that
 // colours matched placements by status, and the material details the agent prepared for chosen
 // matches. Geometry is loaded by the project viewer; this file only changes display layers.
 
@@ -25,6 +25,9 @@ const ROLES = ['removed', 'added', 'common'];
 const SIDES = ['after', 'before'];
 const LAYER = 'assembly-comparison';
 const HELPERS = 'assembly-comparison-helpers';
+export const OLD_COMPARISON_MESSAGE = 'This assembly comparison was made by an older golf. Run golf analyse again.';
+export const oldComparison = (report) => Object.hasOwn(report?.summary ?? {}, 'assembly_comparison') &&
+  report.summary.assembly_comparison?.schema !== 2;
 
 const text = (value) => typeof value === 'string' && value.length > 0;
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
@@ -74,7 +77,7 @@ function validView(view) {
 export function assemblyComparisonReport(report, catalog) {
   if (report?.status !== 'complete' || report.error || report.stale_inputs?.length) return null;
   const meta = report.summary?.assembly_comparison;
-  if (meta?.schema !== 1 || !Number.isSafeInteger(meta.created_at)) return null;
+  if (meta?.schema !== 2 || !Number.isSafeInteger(meta.created_at)) return null;
   if (!validSide(meta.before) || !validSide(meta.after)) return null;
   for (const side of SIDES) {
     if (catalog?.models?.[meta[side].artifact]?.fingerprint !== meta[side].fingerprint) return null;
@@ -104,11 +107,16 @@ export function assemblyComparisonReport(report, catalog) {
   for (const placement of meta.placements) {
     if (!text(placement?.id) || placements.has(placement.id) ||
         !nullable(placement.before, occurrence) || !nullable(placement.after, occurrence) ||
+        !Object.hasOwn(placement, 'after_to_before') ||
+        !(placement.after_to_before === null ||
+          (Array.isArray(placement.after_to_before) && placement.after_to_before.length === 16 &&
+            placement.after_to_before.every(finite))) ||
         (placement.before == null && placement.after == null) ||
         !Array.isArray(placement.statuses) || !placement.statuses.length ||
         !placement.statuses.every((s) => STATUSES.includes(s)) ||
         !RELATIONSHIPS.includes(placement.relationship) ||
-        !nullable(placement.group, text) || !nullable(placement.detail, (d) => details.has(d)) ||
+        !nullable(placement.group, text) || !nullable(placement.aligned_by, text) ||
+        !nullable(placement.detail, (d) => details.has(d)) ||
         !nullable(placement.confirmed, (c) => typeof c === 'boolean') ||
         !nullable(placement.label, text) ||
         !nullable(placement.movement, (m) => finite(m.translation) && finite(m.rotation) &&
@@ -126,6 +134,128 @@ export function assemblyComparisonReport(report, catalog) {
       return null;
   }
   return meta;
+}
+
+/**
+ * The revision slider's stops and pair for a comparison that `assemblyComparisonReport` accepted,
+ * else null. The stops are the whole before and after models. Between them, unchanged placements
+ * are shared material when aligned and unchanged; changed placements use prepared before regions
+ * when aligned, or whole parts otherwise. Added placements with an inherited fit remain added
+ * regions, but their after leaves move into the before frame at every slider position.
+ * `findSource(artifact)` gives a drawn catalog model and `findOverlay(report, name)` a drawn overlay
+ * of report `name`. Returns
+ * `{ stops, pair, overlays, moves }`. The moves place aligned after occurrences in the before
+ * world while the comparison is shown; the frame move applies too when non-identity.
+ */
+export function comparisonRevision(name, meta, findSource, findOverlay) {
+  const models = { before: findSource(meta.before.artifact), after: findSource(meta.after.artifact) };
+  if (!models.before || !models.after) return null;
+  const resolved = new Map();
+  const leaves = (model, refs) => {
+    const out = [];
+    if (!resolved.has(model)) resolved.set(model, new Map());
+    const cache = resolved.get(model);
+    for (const ref of refs) {
+      const key = JSON.stringify([ref.root, ref.path]);
+      if (!cache.has(key)) {
+        try { cache.set(key, model.resolveOccurrence(ref)); } catch { return null; }
+      }
+      const found = cache.get(key);
+      if (!found?.length) return null;
+      for (const leaf of found) out.push(leaf);
+    }
+    return out;
+  };
+  const roles = { common: [], removed: [], added: [] };
+  const seen = { common: new Set(), removed: new Set(), added: new Set() };
+  const leafKey = (leaf) => `${leaf.model?.name ?? leaf.name}\u0000${leaf.path ?? ''}`;
+  const add = (role, leaves) => {
+    for (const leaf of leaves) {
+      const key = leafKey(leaf);
+      if (!seen[role].has(key)) {
+        seen[role].add(key);
+        roles[role].push(leaf);
+      }
+    }
+  };
+  const overlays = new Set();
+  const totals = { common: 0, removed: 0, added: 0, net: 0 };
+  let method = 'exact';
+  let deviation = null;
+  // A detail's regions are in the before frame. Only aligned placements can use them.
+  const placements = new Map(meta.placements.map((placement) => [placement.id, placement]));
+  const details = new Map(meta.details.map((detail) => [detail.id, detail]));
+  const drawn = new Set();
+  const covered = new Set();
+  for (const detail of meta.details) {
+    const view = detail.views?.before;
+    if (detail.status === 'failed' || !view?.overlay ||
+        !(view.regions.removed?.length || view.regions.added?.length) ||
+        !detail.placements.every((id) => placements.get(id)?.after_to_before)) continue;
+    const overlay = findOverlay(name, view.overlay);
+    if (!overlay) return null;
+    for (const role of ROLES) {
+      const regions = leaves(overlay, view.regions[role] ?? []);
+      if (!regions) return null;
+      add(role, regions);
+    }
+    overlays.add(view.overlay);
+    drawn.add(detail.id);
+    for (const key of Object.keys(totals)) totals[key] += detail.totals[key];
+    if (detail.status === 'mesh') {
+      method = 'mesh';
+      deviation = Math.max(deviation ?? 0, detail.deviation ?? 0);
+    }
+  }
+  const moves = [];
+  for (const placement of meta.placements) {
+    const before = placement.before ? leaves(models.before, [placement.before]) : [];
+    const after = placement.after ? leaves(models.after, [placement.after]) : [];
+    if (!before || !after) return null;
+    for (const leaf of before) covered.add(leafKey(leaf));
+    if (placement.after_to_before) for (const object of after)
+      moves.push({ object, transform: [...placement.after_to_before] });
+    if (placement.after_to_before && placement.detail && drawn.has(placement.detail)) continue;
+    const detail = details.get(placement.detail);
+    const noChange = detail?.status !== 'failed' && detail?.views?.before &&
+      !(detail.views.before.regions.removed?.length || detail.views.before.regions.added?.length);
+    if (placement.after_to_before &&
+        (noChange || placement.statuses.every((status) => status === 'unchanged')) &&
+        before.length && after.length)
+      add('common', before);
+    else {
+      add('removed', before);
+      add('added', after);
+    }
+  }
+  // Focused comparisons omit unexamined placements. Keep their before geometry solid.
+  models.before.traverse?.((node) => {
+    if (node.part && !covered.has(leafKey(node)))
+      add('common', [node]);
+  });
+  const stop = (side) => {
+    const model = models[side];
+    let part = false;
+    model.traverse?.((node) => { part ||= Boolean(node.part); });
+    if (!part) return null;
+    // No base colour: each part's regions keep that part's own colour through the transition.
+    return { key: side, label: meta[side].label, objects: [model] };
+  };
+  const stops = [stop('before'), stop('after')];
+  if (stops.includes(null)) return null;
+  // Assemblies with the same name are told apart by the side they are.
+  if (stops[0].label === stops[1].label) {
+    stops[0].label = 'Before';
+    stops[1].label = 'After';
+  }
+  const transform = meta.frame.after_to_before;
+  const identity = transform.every((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) < 1e-12);
+  return {
+    stops,
+    pair: { ...roles, method, fallback: null, deviation, ignored: 0, totals },
+    overlays,
+    moves: [...(!identity ? [{ object: models.after, transform: [...transform] }] : []), ...moves],
+  };
 }
 
 const other = (side) => (side === 'after' ? 'before' : 'after');
@@ -403,6 +533,13 @@ export function createAssemblyComparison({ viewer, stage, catalog, findModel, fi
     panel.hidden = !bound;
     if (!bound) return;
     for (const [key, element] of Object.entries(modeButtons)) element.setAttribute('aria-pressed', String(mode === key));
+    if (bound.error) {
+      const item = document.createElement('li');
+      item.dataset.kind = 'error';
+      item.textContent = bound.error;
+      notices.append(item);
+      return;
+    }
     const sameName = bound.meta.before.label === bound.meta.after.label;
     const sideLabel = (side) => sameName ? (side === 'before' ? 'Before' : 'After') : bound.meta[side].label;
     for (const [key, element] of Object.entries(contextButtons)) {
@@ -544,9 +681,11 @@ export function createAssemblyComparison({ viewer, stage, catalog, findModel, fi
     if (disposed) return;
     catalog = nextCatalog;
     const choices = Object.entries(catalog.reports ?? {})
-      .map(([name, report]) => ({ name, report, meta: assemblyComparisonReport(report, catalog) }))
-      .filter((choice) => choice.meta)
-      .sort((a, b) => b.meta.created_at - a.meta.created_at || b.name.localeCompare(a.name));
+      .map(([name, report]) => ({ name, report, meta: assemblyComparisonReport(report, catalog),
+        error: oldComparison(report) ? OLD_COMPARISON_MESSAGE : null }))
+      .filter((choice) => choice.meta || choice.error)
+      .sort((a, b) => (b.meta?.created_at ?? -Infinity) - (a.meta?.created_at ?? -Infinity) ||
+        b.name.localeCompare(a.name));
     picker.replaceChildren(...choices.map(({ name }) => new Option(name, name)));
     if (!choices.length) {
       bound = null;
@@ -559,7 +698,8 @@ export function createAssemblyComparison({ viewer, stage, catalog, findModel, fi
       }
       picker.value = selected;
       const choice = choices.find(({ name }) => name === selected);
-      bound = bind(choice.name, choice.report, choice.meta);
+      bound = choice.error ? { name: choice.name, error: choice.error } :
+        bind(choice.name, choice.report, choice.meta);
     }
     render();
     paint();

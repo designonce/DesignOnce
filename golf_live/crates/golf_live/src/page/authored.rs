@@ -671,8 +671,27 @@ pub(super) fn prepare(
     write_json(&out.join("publish.json"), &publish)?;
     crate::guidance::ensure_pages(&root)?;
     let send = super::send_with_full(&root, true, true, false, &|name| std::env::var(name).ok())?;
+    let mut warnings = stills["omitted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            format!(
+                "Still {}: {}",
+                item["id"].as_str().unwrap_or("unknown"),
+                item["reason"].as_str().unwrap_or("error")
+            )
+        })
+        .collect::<Vec<_>>();
+    warnings.extend(
+        send.as_ref()
+            .and_then(|page| page["warnings"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning.as_str().map(str::to_owned)),
+    );
     Ok(
         json!({"helpers":".golf/pages/","folder":out,"publish":publish,"profile":"claude-artifact","page":send,
-        "audience_check":super::prepare_audience(project)?,"warnings":stills["omitted"].as_array().into_iter().flatten().map(|item| format!("Still {}: {}", item["id"].as_str().unwrap_or("unknown"), item["reason"].as_str().unwrap_or("error"))).collect::<Vec<_>>(),"stills":stills}),
+        "audience_check":super::prepare_audience(project)?,"warnings":warnings,"stills":stills}),
     )
 }

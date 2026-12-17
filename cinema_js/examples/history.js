@@ -1147,6 +1147,9 @@ const TARGETS_OPEN_KEY = 'golf-live-run-targets';
 /** How many of a run's recorded queries its card gives a button; the history lists them all. */
 export const CARD_QUERIES = 8;
 
+/** The narrowest view with room for the slider (430px) right of the tree and the run card (592px). */
+const SLIDER_BESIDE_WIDTH = 592 + 430 + 12;
+
 // The run card's look. Right of the assembly tree, at the top left, the run card, with the history
 // under it while it is open. The top centre has the revision slider of a run's changes, while it
 // shows, and the agent's labels ("Agent Viewing Geometry") under it. On a narrow screen the run card
@@ -1205,13 +1208,16 @@ button.golf-run-card-step:hover { background: var(--h-hover); }
 #stage .golf-viewer-ui .golf-revisions { top: 12px; bottom: auto; left: max(592px, calc(50% - 215px)); transform: none; width: min(430px, calc(100% - 604px)); }
 #stage :is(.golf-scan-label, .golf-status-label) { left: max(50%, 807px) !important; }
 #stage:has(.golf-revisions) :is(.golf-scan-label, .golf-status-label) { top: calc(var(--golf-revisions-bottom, 96px) + 8px) !important; }
+/* Where the slider does not fit right of the two columns, it is at the bottom centre. */
+@media (max-width: ${SLIDER_BESIDE_WIDTH - 1}px) {
+  #stage:not([data-phone]) .golf-viewer-ui .golf-revisions { top: auto; bottom: 52px; left: 50%; transform: translateX(-50%); width: min(430px, calc(100% - 24px)); }
+  #stage:not([data-phone]):has(.golf-revisions) :is(.golf-scan-label, .golf-status-label) { left: 50% !important; top: auto !important; bottom: 140px; }
+}
 /* A page without the phone sheet (\`createPhoneSheet\`) stacks the cards on a narrow screen. */
 @media (max-width: ${NARROW_WIDTH}px) {
   #stage:not([data-phone]) .golf-run-card { left: 12px; right: 12px; width: auto; max-width: none; max-height: 35%; }
   #stage:not([data-phone]) .golf-viewer-ui .golf-assembly-tree { top: var(--golf-tree-top, 50px); }
-  #stage:not([data-phone]) .golf-viewer-ui .golf-revisions { top: auto; bottom: 52px; left: 50%; transform: translateX(-50%); width: min(430px, calc(100% - 24px)); }
   #stage:not([data-phone]) :is(.golf-scan-label, .golf-status-label) { left: 50% !important; top: auto !important; bottom: 56px; }
-  #stage:not([data-phone]):has(.golf-revisions) :is(.golf-scan-label, .golf-status-label) { bottom: 140px; }
 }
 .golf-run-strip { display: none; }
 `;

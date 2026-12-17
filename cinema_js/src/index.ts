@@ -92,6 +92,7 @@ export {
 } from './api/render-request.ts';
 export type {
   RevisionController,
+  RevisionMove,
   RevisionObject,
   RevisionOptions,
   RevisionPair,

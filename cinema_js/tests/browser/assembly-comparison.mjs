@@ -15,7 +15,8 @@ const check = (value, message) => {
 const tick = () =>
   new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const until = async (predicate, what) => {
-  for (let i = 0; i < 300; i++) {
+  const deadline = performance.now() + 20_000;
+  while (performance.now() < deadline) {
     if (predicate()) return;
     await tick();
   }
@@ -37,6 +38,7 @@ function comparison() {
   const placement = (id, label, before, after, statuses, extra = {}) => ({
     id,
     label,
+    after_to_before: before && after ? identity : null,
     before: before && refs.before[before],
     after: after && refs.after[after],
     statuses,
@@ -48,7 +50,7 @@ function comparison() {
     ...extra,
   });
   return {
-    schema: 1,
+    schema: 2,
     created_at: 20,
     before: { input: 'before', label: 'Rev A', artifact: 'before', fingerprint: 'a'.repeat(64) },
     after: { input: 'after', label: 'Rev B', artifact: 'after', fingerprint: 'b'.repeat(64) },
@@ -61,6 +63,7 @@ function comparison() {
     placements: [
       placement('p0', 'Housing', 'housing', 'housing', ['modified'], { detail: 'd0' }),
       placement('p1', 'Motor', 'motor', 'motor', ['moved'], {
+        after_to_before: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -10, 0, 0, 1],
         movement: { translation: 10, rotation: 0, orientation_uncertain: false },
       }),
       placement('p2', 'Cover', 'cover', null, ['removed']),
@@ -155,22 +158,30 @@ try {
       },
     },
   };
+  // golf-live's own page, the only host with the comparison panel: it reads the catalog from
+  // golf/project.json each second and loads geometry by URL, which this page answers itself.
+  let served = catalog;
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+    if (url.pathname === '/golf/project.json')
+      return Promise.resolve(Response.json(structuredClone(served)));
+    if (url.pathname === '/event') return Promise.resolve(Response.json({}));
+    if (url.pathname.endsWith('.golf-transfer')) geometryRequests.push(url.pathname);
+    return realFetch(input, init);
+  };
   const feed = {
-    host: 'artifact',
+    host: 'local',
     resourceBase: new URL('/', location.href),
-    state: { generation: 'first', catalog_id: 'one', catalog },
-    projectGeometry: async (path) => {
-      geometryRequests.push(path);
-      return new Uint8Array(files[path]);
-    },
+    url: (name) => new URL(name, location.href),
+    state: { generation: 'first', catalog_id: null },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
   };
   const publish = (next) => {
-    feed.state = { ...feed.state, catalog: next, catalog_id: `${Math.random()}` };
-    for (const listener of listeners) listener(feed, { type: 'snapshot' });
+    served = next;
   };
   const acknowledge = Object.assign(() => {}, { dispose() {} });
   stop = openProjectViewer(view, feed, {
@@ -456,6 +467,104 @@ try {
     'disposal clears both display layers',
   );
   check(view.dataset.comparison === undefined, 'disposal clears the stage state');
+  viewer.dispose();
+  viewer = null;
+
+  // On an artifact the same report has no panel and no report list: the revision slider goes
+  // from the before assembly to the after one. Here the after assembly's frame is 1 m along X of
+  // the before one's: the slider draws the after model moved into the before frame.
+  const shifted = structuredClone(catalog);
+  shifted.reports.clearance = {
+    status: 'complete',
+    error: null,
+    stale_inputs: [],
+    summary: { mm: 3 },
+    overlays: {},
+  };
+  shifted.reports.compare.summary.assembly_comparison.frame = {
+    after_to_before: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1000, 0, 0, 1],
+    source: 'transform',
+  };
+  view.replaceChildren();
+  viewer = createViewer(view, { kernel: 'worker', preloadKernel: false, selectOnClick: true });
+  stop = openProjectViewer(
+    view,
+    {
+      host: 'artifact',
+      resourceBase: new URL('/', location.href),
+      state: { generation: 'first', catalog_id: 'one', catalog: shifted },
+      projectGeometry: async (path) => new Uint8Array(files[path]),
+      subscribe: () => () => {},
+    },
+    { viewer, acknowledge, selection: () => ({ refresh() {}, dispose() {} }) },
+  );
+  await until(
+    () => view.querySelector('.golf-revisions input') && view.dataset.models === '2',
+    'the slider and catalog models on an artifact',
+  );
+  check(!view.querySelector('.golf-assembly-comparison'), 'an artifact has no comparison panel');
+  check(!document.querySelector('.golf-reports'), 'an artifact does not list the clearance report');
+  const slider = view.querySelector('.golf-revisions').textContent;
+  check(
+    slider.includes('Rev A') && slider.includes('Rev B'),
+    `the slider's stops are the two assemblies: ${slider}`,
+  );
+  // At the after stop the bracket, which only the after assembly has, is drawn and picked moved.
+  const afterModel = viewer.models[1].name;
+  await until(
+    () => pickDown(1000, 40)?.startsWith(`${afterModel}:`),
+    'the after model moved into the before frame',
+  );
+  check(pickDown(0, 40) === null, 'nothing is left where the after model was placed');
+  // Bounds are the geometry's own; picks see the comparison's moves. The motor is moved by -10 in x.
+  const motorLeaf = viewer.models[1].resolveOccurrence(refs.after.motor)[0];
+  const box = motorLeaf.bounds();
+  const centre = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2];
+  const motorKey = `${afterModel}:${motorLeaf.path}`;
+  const pickedMotor = (x) => pickDown(x, centre[1])?.startsWith(motorKey) ?? false;
+  check(pickedMotor(centre[0] - 10), 'the motor stays aligned at the After stop');
+  viewer.setRevisionsShown(false);
+  await until(() => pickedMotor(centre[0]), 'Compare off returns the motor to its own pose');
+  check(!viewer.revisionsShown, 'Compare is off on the artifact');
+  check(
+    [pickDown(0, 0), pickDown(60, 0)].every((hit) => !hit?.startsWith(`${viewer.models[2].name}:`)),
+    'no context or detail node from the overlay is visible with Compare off',
+  );
+  check(
+    viewer.models.length === 3 && viewer.models.slice(0, 2).every((model) => !model.hidden),
+    'the catalog models remain available',
+  );
+  stop();
+  stop = null;
+  viewer.dispose();
+  viewer = null;
+  view.replaceChildren();
+  const stale = structuredClone(shifted);
+  stale.reports.compare.stale_inputs = ['after'];
+  stale.reports.compare.command = 'golf analyse compare';
+  viewer = createViewer(view, { kernel: 'worker', preloadKernel: false });
+  stop = openProjectViewer(
+    view,
+    {
+      host: 'artifact',
+      resourceBase: new URL('/', location.href),
+      state: { generation: 'first', catalog_id: 'stale', catalog: stale },
+      projectGeometry: async (path) => new Uint8Array(files[path]),
+      subscribe: () => () => {},
+    },
+    { viewer, acknowledge, selection: () => ({ refresh() {}, dispose() {} }) },
+  );
+  await until(
+    () => view.dataset.models === '2' && view.querySelector('.golf-revision-notice'),
+    'the stale comparison notice on the artifact',
+  );
+  check(!view.querySelector('.golf-revisions'), 'a stale comparison has no slider');
+  check(
+    view.querySelector('.golf-revision-notice').textContent ===
+      'Comparison out of date: run golf analyse compare again',
+    'the notice names the rerun command',
+  );
+  check(!view.querySelector('.golf-reports'), 'the artifact has no report list');
   window.__result = { ok: true };
 } catch (error) {
   window.__result = { ok: false, error: String(error?.stack ?? error) };

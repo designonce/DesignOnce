@@ -33,8 +33,11 @@ class Report:
 
 
 def _check_comparison(comparison, inputs):
-    if not isinstance(comparison, dict) or comparison.get("schema") != 1:
-        raise ValueError("Unsupported assembly comparison")
+    schema = comparison.get("schema") if isinstance(comparison, dict) else None
+    if schema != 2:
+        if schema == 1:
+            raise ValueError("Assembly comparison schema 1 is no longer supported; expected schema 2")
+        raise ValueError(f"Unknown assembly comparison schema {schema!r}; expected schema 2")
     for side in ("before", "after"):
         source = comparison.get(side) or {}
         role = source.get("input")

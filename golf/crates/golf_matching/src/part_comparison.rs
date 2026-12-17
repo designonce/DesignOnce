@@ -1585,8 +1585,9 @@ impl Builder<'_> {
                 .all(|p| p.statuses.contains(&PlacementStatus::Moved))
         {
             issues.push(
-                "every matched placement moved; the assembly frames may differ, so supply a frame \
-                 transform or an anchor pair"
+                "every matched placement moved; the assembly origins or the poses of moving parts may \
+                 differ. For a different origin, supply a frame transform or an anchor pair; a \
+                 different pose needs no frame"
                     .to_owned(),
             );
         }

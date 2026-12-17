@@ -15,9 +15,9 @@ from unittest.mock import patch
 import golf_py as g
 
 from golf_live_worker.artifact import ModelArtifact, save_model
-from golf_live_worker.assembly_comparison import _Overlay, _selection, _view, assembly_report, bind_inputs
+from golf_live_worker.assembly_comparison import _Overlay, _matrix, _selection, _view, assembly_report, bind_inputs
 from golf_live_worker.project import Project, execute
-from golf_live_worker.report import read_report
+from golf_live_worker.report import _check_comparison, read_report
 
 
 def pair(width):
@@ -73,6 +73,7 @@ class AssemblyComparisonTests(unittest.TestCase):
         folder = self.run_analysis(False)
         report = read_report(folder, self.fingerprints)
         data = report["summary"]["assembly_comparison"]
+        self.assertEqual(data["schema"], 2)
         self.assertEqual(data["import"]["before"]["warnings"], ["NotPlaced"])
         self.assertEqual(len(data["placements"]), 2)
         self.assertEqual(len(data["details"]), 2)
@@ -133,6 +134,8 @@ class AssemblyComparisonTests(unittest.TestCase):
         with bind_inputs(self.displays, self.fingerprints, lambda: self.catalog):
             report = assembly_report(matches, **self.models, details=[], inputs=("before", "after"))
         data = report.summary["assembly_comparison"]
+        self.assertEqual([row["after_to_before"] for row in data["placements"]], [None, None])
+        self.assertEqual([row["aligned_by"] for row in data["placements"]], [None, None])
         for side, other, identifier, transform in (
             ("before", "after", "p1", frame),
             ("after", "before", "p0", frame.inverse()),
@@ -141,6 +144,172 @@ class AssemblyComparisonTests(unittest.TestCase):
             use = report.overlays["comparison"].geometry.resolve_occurrence(g.OccurrenceRef(**ref))
             source = next(self.models[other].iter_placed_parts())
             self.assertEqual(use.location.position(), (transform * source.location).position())
+
+    def test_moved_unchanged_part_maps_after_world_to_before_world(self):
+        before = pair(2)
+        after = pair(2)
+        after.placements[0].location = g.Location.translation(20, 0, 0) * after.placements[0].location
+        displays, models = {}, {}
+        for side, assembly in (("before", before), ("after", after)):
+            path = self.root / f"moved-{side}"
+            save_model(path, assembly, {})
+            models[side], displays[side] = ModelArtifact(path).load_with_display()
+        with bind_inputs(displays, self.fingerprints, lambda: self.catalog):
+            report = compare(**models, overview=True)
+        rows = report.summary["assembly_comparison"]["placements"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(report.summary["assembly_comparison"]["details"], [])
+        for row in rows:
+            transform = row["after_to_before"]
+            self.assertEqual(len(transform), 16)
+            old = displays["before"].resolve_occurrence(g.OccurrenceRef(**row["before"]))
+            new = displays["after"].resolve_occurrence(g.OccurrenceRef(**row["after"]))
+            correction = old.location * new.location.inverse()
+            for actual, expected in zip(transform, _matrix(correction), strict=True):
+                self.assertAlmostEqual(actual, expected, places=6)
+            aligned = correction * new.location
+            for point in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
+                for actual, expected in zip(aligned.point(point), old.location.point(point), strict=True):
+                    self.assertAlmostEqual(actual, expected, places=6)
+            vertex = new.part.vertices()[0].point(new.part)
+            for actual, expected in zip(
+                aligned.point(vertex),
+                old.location.point(old.part.vertices()[0].point(old.part)),
+                strict=True,
+            ):
+                self.assertAlmostEqual(actual, expected, places=6)
+
+    def test_added_part_uses_nearest_matched_placement_in_after_world(self):
+        before, after = pair(2), pair(2)
+        after.placements[0].location = g.Location.translation(20, 0, 0) * after.placements[0].location
+        after.placements[1].location = g.Location.translation(100, 0, 0) * after.placements[1].location
+        after.place(g.Part.cuboid(1, 2, 2), location=g.Location.translation(100, 55, 0))
+        displays, models = {}, {}
+        for side, assembly in (("before", before), ("after", after)):
+            path = self.root / f"added-{side}"
+            save_model(path, assembly, {})
+            models[side], displays[side] = ModelArtifact(path).load_with_display()
+        claims = g.PartAssignments()
+        claims.match_parts(
+            next(models["before"].iter_unique_parts()),
+            next(models["after"].iter_unique_parts()),
+            local=g.Location.IDENTITY,
+        )
+        matches = models["before"].compare_parts(models["after"], claims, automatic=False)
+        ref = list(models["after"].iter_placed_parts())[-1].occurrence_ref
+        added_row = SimpleNamespace(
+            row=100, before=(), after=(ref,), translation=None, statuses=["added"], confirmed=True, part=None
+        )
+        view = SimpleNamespace(
+            frame=matches.frame,
+            automatic=False,
+            complete=True,
+            issues=[],
+            work={},
+            before_import=None,
+            after_import=None,
+            placements=lambda: [*matches.placements(), added_row],
+            parts=list,
+            hypotheses=list,
+            unmatched=list,
+        )
+        with bind_inputs(displays, self.fingerprints, lambda: self.catalog):
+            report = assembly_report(view, **models, details=[], inputs=("before", "after"))
+        data = report.summary["assembly_comparison"]
+        matched = [row for row in data["placements"] if row["before"] and row["after"]]
+        added = [row for row in data["placements"] if row["relationship"] == "added"]
+        self.assertEqual(len(matched), 2)
+        self.assertEqual(len(added), 1)
+        self.assertEqual([row["aligned_by"] for row in matched], [None, None])
+        near = next(
+            row
+            for row in matched
+            if displays["after"].resolve_occurrence(g.OccurrenceRef(**row["after"])).location.position()[0] > 80
+        )
+        self.assertEqual(added[0]["aligned_by"], near["id"])
+        self.assertEqual(added[0]["after_to_before"], near["after_to_before"])
+        (ref,) = data["contexts"]["before"]["placements"][added[0]["id"]]
+        drawn = report.overlays["comparison"].geometry.resolve_occurrence(g.OccurrenceRef(**ref))
+        source = displays["after"].resolve_occurrence(g.OccurrenceRef(**added[0]["after"]))
+        expected = g.Location.translation(-100, 0, 0) * source.location
+        self.assertEqual(drawn.location.matrix(), expected.matrix())
+
+    def test_changed_details_only_select_changed_matched_parts(self):
+        displays, models = {}, {}
+        for side, widths in (("before", (2, 3)), ("after", (2, 4))):
+            assembly = g.Assembly(side)
+            for index, width in enumerate(widths):
+                assembly.place(g.Part.cuboid(width, 2, 2), location=g.Location.translation(index * 10, 0, 0))
+            path = self.root / f"mixed-{side}"
+            save_model(path, assembly, {})
+            models[side], displays[side] = ModelArtifact(path).load_with_display()
+        claims = g.PartAssignments()
+        for old, new in zip(models["before"].iter_unique_parts(), models["after"].iter_unique_parts(), strict=True):
+            claims.match_parts(old, new, local=g.Location.IDENTITY)
+        matches = models["before"].compare_parts(models["after"], claims, automatic=False)
+        with bind_inputs(displays, self.fingerprints, lambda: self.catalog):
+            report = matches.report(models["before"], models["after"], details="changed")
+            with self.assertRaisesRegex(g.InvalidArgumentError, "details must be placement matches or 'changed'"):
+                matches.report(models["before"], models["after"], details="other")
+        rows = report.summary["assembly_comparison"]["placements"]
+        self.assertEqual([row["detail"] is not None for row in rows], [False, True])
+        self.assertEqual(
+            [detail["placements"] for detail in report.summary["assembly_comparison"]["details"]], [[rows[1]["id"]]]
+        )
+
+    def test_uncertain_and_unfitted_placements_have_no_transform(self):
+        a, b = self.models.values()
+        claims = g.PartAssignments()
+        claims.match_parts(next(a.iter_unique_parts()), next(b.iter_unique_parts()), local=g.Location.IDENTITY)
+        matches = a.compare_parts(b, claims, automatic=False)
+        original = matches.placements()[0]
+        base = dict(
+            row=original.row,
+            before=original.before,
+            after=original.after,
+            statuses=original.statuses,
+            translation=original.translation,
+            angle=original.angle,
+            confirmed=original.confirmed,
+            local=original.local,
+            part=original.part,
+            orientation_uncertain=False,
+        )
+        cases = (
+            {"orientation_uncertain": True},
+            {"part": SimpleNamespace(row=original.part.row, reasons=[], underconstrained=True)},
+            {"local": None},
+            {"before": tuple(row.before[0] for row in matches.placements()), "group_transform": None},
+            {
+                "before": tuple(row.before[0] for row in matches.placements()),
+                "group_transform": g.Location.translation(17, 0, 0),
+            },
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                row = SimpleNamespace(**(base | changes))
+                view = SimpleNamespace(
+                    frame=matches.frame,
+                    automatic=False,
+                    complete=True,
+                    issues=[],
+                    work={},
+                    before_import=None,
+                    after_import=None,
+                    placements=lambda: [row],
+                    parts=list,
+                    hypotheses=list,
+                    unmatched=list,
+                )
+                with bind_inputs(self.displays, self.fingerprints, lambda: self.catalog):
+                    report = assembly_report(view, a, b, [], ("before", "after"))
+                transforms = [item["after_to_before"] for item in report.summary["assembly_comparison"]["placements"]]
+                expected = _matrix(changes["group_transform"]) if changes.get("group_transform") else None
+                self.assertEqual(transforms, [expected] * len(transforms))
+
+    def test_old_comparison_schema_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "schema 1 is no longer supported; expected schema 2"):
+            _check_comparison({"schema": 1}, {})
 
     def test_repaired_step_void_remains_a_warning_without_suggesting_data_loss(self):
         part = g.Part.cuboid(10, 10, 10)

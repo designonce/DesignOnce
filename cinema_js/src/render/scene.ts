@@ -2139,7 +2139,6 @@ export class Scene {
       }
       for (const [mesh, order] of lines) {
         const hidden = mesh === instance.hiddenEdges;
-        mesh.renderOrder = depth === 'normal' ? order : renderOrder(instance.render) + order / 10;
         const tube = mesh.material instanceof MeshBasicMaterial;
         const highlight = instance.highlights.find((h) => h.mesh === mesh);
         const opacity = alpha * (highlight ? highlight.opacity : fade);
@@ -2150,7 +2149,19 @@ export class Scene {
         }
         mesh.material.transparent =
           hidden || opacity < 1 || depth !== 'normal' || (tube && style.showThrough);
-        mesh.material.depthWrite = !hidden && opacity === 1;
+        // Faded edges also write depth. A face in front still blends over them; an edge in
+        // front stays strong instead of being blended over by the face behind it.
+        mesh.material.depthWrite =
+          !hidden &&
+          (opacity === 1 || (!highlight && depth === 'normal' && !(tube && style.showThrough)));
+        // Three.js draws transparent objects after opaque objects, regardless of renderOrder.
+        // Draw faded CAD edges before the see-through faces at order 0, not after them.
+        mesh.renderOrder =
+          depth === 'normal'
+            ? mesh.material.transparent && !hidden && !highlight && !(tube && style.showThrough)
+              ? -0.5
+              : order
+            : renderOrder(instance.render) + order / 10;
         // Only line edges have a faint hidden pass. Tubes draw once, through other parts when asked.
         mesh.material.depthTest = tube
           ? depth !== 'xray' && !style.showThrough

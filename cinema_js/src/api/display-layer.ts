@@ -11,6 +11,75 @@ export interface DisplayStyle {
   faceOpacity?: number;
   edgeOpacity?: number;
   hidden?: boolean;
+  /**
+   * A world placement, 16 numbers in column order, that moves the target while the layer is
+   * present: each instance is drawn and picked at `transform` times its own placement. Layers
+   * that move the same instance apply in the order they were first set.
+   */
+  transform?: readonly number[];
+}
+
+/**
+ * `matrix` moved by the transforms the layers give the instance at `path`: in each layer, the row
+ * at the path or its nearest ancestor applies, as for the other styles. `layers` are a model's
+ * rows by path, one map for each layer in order.
+ */
+export function layerMatrix(
+  layers: readonly ReadonlyMap<string, Readonly<DisplayStyle>>[],
+  path: string,
+  matrix: readonly number[],
+): readonly number[] {
+  let out = matrix;
+  for (const layer of layers) {
+    let at = path;
+    for (;;) {
+      const found = layer.get(at);
+      if (found) {
+        if (found.transform) out = multiplyMatrices(found.transform, out);
+        break;
+      }
+      if (!at) break;
+      at = at.slice(0, Math.max(0, at.lastIndexOf('/')));
+    }
+  }
+  return out;
+}
+
+/** True for a finite rigid world placement (no scale, shear or reflection). */
+export function rigidPlacement(matrix: readonly number[]): boolean {
+  if (!Array.isArray(matrix) || matrix.length !== 16 || !matrix.every(Number.isFinite))
+    return false;
+  const tolerance = 1e-6;
+  if (
+    [3, 7, 11].some((i) => Math.abs(matrix[i]) > tolerance) ||
+    Math.abs(matrix[15] - 1) > tolerance
+  )
+    return false;
+  const columns = [0, 4, 8].map((start) => matrix.slice(start, start + 3));
+  const dot = (a: readonly number[], b: readonly number[]) =>
+    a.reduce((sum, value, i) => sum + value * b[i], 0);
+  if (columns.some((column) => Math.abs(dot(column, column) - 1) > tolerance)) return false;
+  if (
+    Math.abs(dot(columns[0], columns[1])) > tolerance ||
+    Math.abs(dot(columns[0], columns[2])) > tolerance ||
+    Math.abs(dot(columns[1], columns[2])) > tolerance
+  )
+    return false;
+  const [a, b, c] = columns;
+  const determinant =
+    a[0] * (b[1] * c[2] - b[2] * c[1]) -
+    b[0] * (a[1] * c[2] - a[2] * c[1]) +
+    c[0] * (a[1] * b[2] - a[2] * b[1]);
+  return Math.abs(determinant - 1) <= tolerance;
+}
+
+/** The product `a · b` of two 4×4 matrices given as 16 numbers in column order. */
+export function multiplyMatrices(a: readonly number[], b: readonly number[]): number[] {
+  const out = new Array<number>(16).fill(0);
+  for (let column = 0; column < 4; column++)
+    for (let row = 0; row < 4; row++)
+      for (let k = 0; k < 4; k++) out[column * 4 + row] += a[k * 4 + row] * b[column * 4 + k];
+  return out;
 }
 
 /** A model or node and its temporary appearance. Layers do not change authored styles. */
@@ -47,6 +116,7 @@ export function displayStyles(
           for (const key of ['color', 'outline', 'faceOpacity', 'edgeOpacity'] as const)
             if (found[key] !== undefined) style = { ...style, [key]: found[key] };
           if (found.hidden === true) style = { ...style, hidden: true };
+          if (found.transform) style = { ...style, transform: found.transform };
           break;
         }
         if (!path) break;
@@ -59,6 +129,9 @@ export function displayStyles(
     const shown = !style.hidden;
     return {
       ...instance,
+      matrix: style.transform
+        ? [...layerMatrix(indexed, instance.path, instance.matrix)]
+        : instance.matrix,
       pickable: shown && faceOpacity > 0 ? instance.pickable : false,
       render:
         style.outline === undefined || instance.selectedOutline

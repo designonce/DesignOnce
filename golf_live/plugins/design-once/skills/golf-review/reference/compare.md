@@ -27,14 +27,10 @@ plate.target = plate.target.fork()
 
 ## Pick the inputs
 
-- Keep the supplied STEP assets and their separate raw import targets. If a comparison needs aligned
-  display geometry from *both* revisions, add separately named derived model targets with both raw
-  imports as `inputs`; align in their builder without changing either import. Show the derived
-  catalog targets at revision stops; the slider masks other catalog models while active. When
-  comparison is off, the raw imports remain in the assembly tree: hide those models in the viewer to
-  avoid doubled geometry, but do not delete the import targets. Do not add duplicate overlay
-  geometry for catalog stops. Keep the source names and transforms in the analysis. After the
-  initial stage, check identity and coordinate frames before choosing the parts for a Boolean.
+- Keep the supplied STEP assets and their separate raw import targets. Use those models for the
+  comparison. Do not build or upload aligned or repositioned copies for display: the assembly
+  comparison slider moves matched parts on the existing models. After the initial stage, check
+  identity and coordinate frames before choosing parts for a Boolean.
 - For alternatives, bind sibling builder targets or parameter variants to one named analysis.
 - For an accepted revision, capture the last publication with
   `golf snapshot bracket --as accepted-bracket`. Bind it as `before = "snapshot:accepted-bracket"`
@@ -43,9 +39,19 @@ plate.target = plate.target.fork()
   classes from the current environment. If a class rename breaks loading, use the matching source
   and runtime. With a compatible runtime, native inspection can still read the geometry.
 
-A whole-assembly slider across different joint poses is not supported yet. Use a derived aligned
-model target for the display, without changing the raw imports. Parts outside measured regions are
-not shown mid-slide. An assembly comparison report does not drive the revision slider.
+## Check the page report
+
+Run the comparison analysis last, after all other builds and analyses. Check `golf context` for
+empty `stale_inputs` and `status: complete` on its report before `golf page prepare` and
+`golf page send`. If either command warns, rerun the report's `command`, then prepare and send
+again. An out-of-date report shows a notice instead of the slider.
+
+On artifacts and Sites, an assembly comparison report drives the revision slider even across joint
+poses. At every slider position, it moves each matched after part with a reliable local fit onto its
+before counterpart. Added after parts follow the nearest matched part, using that part's transform,
+so they stay near the parts they attach to. At **After**, parts stay aligned. Turn Compare off to
+see the after assembly in its own pose. Do not build or upload repositioned copies of the models:
+they remain in the catalog as duplicates when comparison is off.
 
 For whole assemblies use [assembly comparison](#assembly-identity-and-movement). For a series of
 aligned part revisions, add a named analysis with `entry = "golf_live_worker.revisions:compare"`,
@@ -372,7 +378,7 @@ def analyse(before, after, selected_part=None):
     matches = a.compare_parts(
         b, before_import=before.evidence, after_import=after.evidence
     )
-    details = []
+    details = "changed"
     if selected_part is not None:
         details = [
             pair
@@ -387,11 +393,12 @@ def analyse(before, after, selected_part=None):
 
 1. Run `golf analyse arm-change`. Inspect the overview and import warnings. Read `matches.complete`,
    `matches.issues`, unmatched entries and `matches.work` before treating an addition or removal as
-   a finding. The local comparison panel counts every issue in a list that starts closed; request
-   details only for the parts the user asked about. Read `matches.parts()` for definitions and
-   `matches.placements()` for uses. One motor used six times can move six different ways. A moved
-   part can also change shape. A search limit or incomplete import leaves open questions. The
-   file-only CLI's `truncated_by` and limit flags do not apply to `compare_parts`.
+   a finding. The local comparison panel counts every issue in a list that starts closed. The recipe
+   prepares details for every matched part whose shape changed; use `selected_part` for a focused
+   detail. Read `matches.parts()` for definitions and `matches.placements()` for uses. One motor
+   used six times can move six different ways. A moved part can also change shape. A search limit or
+   incomplete import leaves open questions. The file-only CLI's `truncated_by` and limit flags do
+   not apply to `compare_parts`.
 2. Check the frame. Both assemblies start in the same world coordinates. If the origin changed,
    choose the physical datum the user regards as fixed (for a robot, usually the base). An unchanged
    shape can move. Check geometry and surrounding parts, not names or raw occurrence origins. The
@@ -400,7 +407,10 @@ def analyse(before, after, selected_part=None):
    established fixed pair. Check that `matches.frame.source` is `"anchor"`. The anchor pair's
    movement is zero by construction, so this confirms only that the anchor was used, not that the
    datum stayed fixed. Otherwise supply an independently established `frame=` mapping after into
-   before. Use a known local fit for a symmetric anchor. Joint motion still counts as movement.
+   before. The frame places unmatched parts and sets the overall view on artifacts and Sites; local
+   fits place matched parts separately. Use a known local fit for a symmetric anchor. Joint motion
+   still counts as movement. If every matched placement moved, check for different poses before
+   choosing a frame or anchor: a different pose needs neither.
 3. Inspect likely groups with `matches.hypotheses()`. Complementary face coverage supports a split.
    Spatial overlap alone can also indicate a remodel. Confirm the exact members before computing a
    grouped difference. Supply known decisions **before** the search on every rerun.
@@ -419,21 +429,37 @@ agree. For just the declared relationships pass `automatic=False`. With automati
 assigning one placement leaves its other instances available. See
 [the API](../../golf-cad/reference/api.md#assembly-comparison).
 
-4. Choose a matched part from the overview, put its before name in
+4. For one part's detail, put its before name from the overview in
    `[tool.golf.analyses.arm-change-detail]`'s `params`, and run `golf analyse arm-change-detail`.
    The analysis computes details for each matched placement of that part, and fails if there is
    none. Named analyses read parameters from `pyproject.toml`, not `--param`. Show the stage in both
-   contexts. **Overview** outlines potential groups in purple. Select one to inspect its members.
-   Switch between the two assembly names (or **Before** and **After**) to compare positions.
-   **Details** shows removed, common and added material for the placements you requested. Hiding a
-   source also hides its difference. Choose **Off** to return control to the revision slider.
+   contexts. On golf-live's local page, **Overview** outlines potential groups in purple. Select one
+   to inspect its members. Switch between the two assembly names (or **Before** and **After**) to
+   compare positions. **Details** shows removed, common and added material for the placements you
+   requested. Hiding a source also hides its difference. Choose **Off** to return control to the
+   revision slider.
 
-   An overview with no requested details runs no Booleans. The default `method="auto"` tries an
-   exact partition, then mesh on failure. Pass `method="exact"` to require exact results or
-   `method="mesh", chord=0.02` to request a mesh directly with a 0.02 mm chord. Report the actual
-   deviation and any skipped or failed regions. A missing detail does not imply zero change. A clean
-   split can have zero volume change. If either model changes, rerun the analysis before
-   interpreting the display.
+   On an artifact or Site, the slider uses the models already on the page, not copied models. Its
+   stops show the before and after assemblies. At every slider position, it moves each matched after
+   part onto its before counterpart when the report has a reliable `after_to_before` fit. Prepared
+   details show material regions. A placement with no counterpart or no reliable fit stays in the
+   assembly frame and appears as a whole part removed or added; this includes uncertain
+   orientations, under-constrained fits, missing local fits and split/merge groups without a group
+   transform. At **After**, matched after parts stay aligned. Turn Compare off to see them in their
+   own poses. Aligning each matched part hides changes in where it sits relative to its neighbours
+   (for example, a mounting plate shifted on a base). Tell the user when placements have
+   `status: moved` but unchanged shape. The transforms apply only while the comparison is shown. Do
+   not measure between moved parts mid-slide: that distance may exist in neither assembly. Use the
+   badges to show or hide regions and the Compare toggle to return to the model tree. Report
+   findings in chat; the page does not list analysis reports.
+
+   `assembly_comparison` schema 2 includes each placement's `after_to_before` transform (null
+   without a reliable fit). Schema 1 reports are refused; rerun `golf analyse arm-change`. The
+   default `method="auto"` tries an exact partition, then mesh on failure. Pass `method="exact"` to
+   require exact results or `method="mesh", chord=0.02` to request a mesh directly with a 0.02 mm
+   chord. Report the actual deviation and any skipped or failed regions. A missing detail does not
+   imply zero change. A clean split can have zero volume change. If either model changes, rerun the
+   analysis before interpreting the display.
 
 ### File-only comparison
 

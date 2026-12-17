@@ -39,7 +39,7 @@ const PIECE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OVERLAY_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum raw transfer-file bytes across all overlays in the published catalog.
 const MAX_TOTAL_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
-const INSTRUCTIONS: &str = "Use only this reply's uploads and documents; a newer prepare or send replaces this upload set. Upload each file in uploads, then replace @upload:<n> with the returned asset id in every document. Write documents in order, at most 50 per call (Claude Code batch body at most 1 MiB): Claude Code tools: ArtifactData {action:'batch', url, writes:[{op:'set', collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}]} (substitute ids in the JSON file first). Claude chat tools: mcp__claude-artifacts__db_write {slug, ops:[{op:'set', path:'<document.collection>/<document.id>', data:<document.content>}]} (substitute ids in content first). For an existing document supply if_version (Code) or ifVersion (chat). Never send unresolved placeholders.";
+const INSTRUCTIONS: &str = "Use only this reply's uploads and documents; a newer prepare or send replaces this upload set. Upload each file in uploads, then replace @upload:<n> with the returned asset id in every document. Write documents in order, at most 50 per call (Claude Code batch body at most 1 MiB): Claude Code tools: ArtifactData {action:'batch', url, writes:[{op:'set', collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}]} (substitute ids in the JSON file first). Claude chat tools: for large documents load the deferred mcp__claude-artifacts__db_write_files via ToolSearch and write the substituted JSON files; for small documents use mcp__claude-artifacts__db_write {slug, ops:[{op:'set', path:'<document.collection>/<document.id>', data:<document.content>}]} (substitute ids in content first). For an existing document supply if_version (Code) or ifVersion (chat). Never send unresolved placeholders.";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -938,6 +938,30 @@ fn send_with_full(
     send_with_full_locked(&project, full, &mut state, GEOMETRY_BUDGET)
 }
 
+fn report_warnings(catalog: Option<&Catalog>) -> io::Result<Vec<String>> {
+    let Some(catalog) = catalog else {
+        return Ok(Vec::new());
+    };
+    let value = serde_json::to_value(catalog)?;
+    Ok(value["reports"]
+        .as_object()
+        .into_iter()
+        .flat_map(|reports| reports.iter())
+        .filter(|(_, report)| {
+            report["status"] != "complete"
+                || report["stale_inputs"]
+                    .as_array()
+                    .is_some_and(|inputs| !inputs.is_empty())
+        })
+        .map(|(name, report)| {
+            let command = report["command"]
+                .as_str()
+                .map_or_else(|| format!("golf analyse {name}"), str::to_owned);
+            format!("Report {name} is out of date or incomplete; rerun `{command}` before showing its comparison slider.")
+        })
+        .collect())
+}
+
 fn send_with_full_locked(
     project: &Project,
     full: bool,
@@ -953,6 +977,7 @@ fn send_with_full_locked(
     }
     let read = live::headless::records_after(root, state.printed)?;
     let catalog = Catalog::read(root)?;
+    let warnings = report_warnings(catalog.as_ref())?;
     let catalog_id = catalog
         .as_ref()
         .map(crate::model_artifacts::Catalog::digest)
@@ -1159,7 +1184,7 @@ fn send_with_full_locked(
     );
     write_state(project, state)?;
     let reply = json!({"send_id":state.send_id,"upload_set":upload_set,"uploads":uploads,
-        "documents":documents,"do":INSTRUCTIONS});
+        "documents":documents,"do":INSTRUCTIONS,"warnings":warnings});
     *recorded = next_state;
     Ok(Some(reply))
 }
@@ -2036,6 +2061,7 @@ mod tests {
         assert!(instructions.contains("ArtifactData {action:'batch', url, writes:[{op:'set', collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}]}"));
         assert!(instructions.contains("mcp__claude-artifacts__db_write {slug, ops:[{op:'set', path:'<document.collection>/<document.id>', data:<document.content>}]}"));
         assert!(instructions.contains("at most 50 per call"));
+        assert!(instructions.contains("mcp__claude-artifacts__db_write_files"));
         let path = dir
             .path()
             .join(reply["uploads"][0]["path"].as_str().expect("upload path"));
@@ -2092,6 +2118,80 @@ mod tests {
         );
         assert!(reply["uploads"].as_array().expect("uploads").is_empty());
         assert!(send(root).expect("no new activity").is_none());
+    }
+
+    #[test]
+    fn prepare_and_send_warn_about_stale_or_incomplete_reports() {
+        let dir = project();
+        let root = dir.path();
+        homepage(root);
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='one'\n[tool.golf.models]\none='build/one'",
+        )
+        .expect("project config");
+        let current = model_fixture(root, "one", b"current");
+        let folder = root.join("build/reports/arm-change");
+        let generation_id = "a".repeat(32);
+        let generation = folder.join("generations").join(&generation_id);
+        fs::create_dir_all(&generation).expect("report generation");
+        fs::write(folder.join(".lock"), []).expect("report lock");
+        fs::write(generation.join("report.json"), b"{}").expect("report summary");
+        let command = "golf analyse arm-change";
+        let manifest = |status: &str, fingerprint: &str| {
+            json!({
+                "format":"golf-report","schema":1,"attempt":{"status":status},
+                "published":{"id":generation_id,"provenance":{
+                    "inputs":{"before":fingerprint},"input_paths":{"before":"build/one"},
+                    "command":command},"overlays":{}}
+            })
+        };
+        let write_report = |status, fingerprint: &str| {
+            fs::write(
+                folder.join("manifest.json"),
+                manifest(status, fingerprint).to_string(),
+            )
+            .expect("report manifest");
+        };
+        let warning = format!(
+            "Report arm-change is out of date or incomplete; rerun `{command}` before showing its comparison slider."
+        );
+        write_report("complete", &"0".repeat(64));
+        let sent = send(root).expect("send").expect("checkpoint");
+        assert_eq!(sent["warnings"], json!([warning]));
+        let assets = root.join("runtime-assets");
+        crate::runtime::test_assets(&assets);
+        let prepared = authored::prepare(
+            &Project::new(root),
+            &root.join("publish"),
+            "index.html",
+            &crate::runtime::Runtime::Bundled,
+            &assets,
+        )
+        .expect("prepare");
+        let report_warnings = prepared["warnings"]
+            .as_array()
+            .expect("prepare warnings")
+            .iter()
+            .filter(|message| {
+                message
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Report "))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(report_warnings, vec![&json!(warning)]);
+        assert_eq!(prepared["page"]["warnings"], json!([warning]));
+
+        write_report("running", &current);
+        assert_eq!(
+            send_full(root).expect("send").expect("checkpoint")["warnings"],
+            json!([warning])
+        );
+        write_report("complete", &current);
+        assert_eq!(
+            send_full(root).expect("send").expect("checkpoint")["warnings"],
+            json!([])
+        );
     }
 
     #[test]

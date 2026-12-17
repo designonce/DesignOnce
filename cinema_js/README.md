@@ -262,58 +262,70 @@ the format 5 record. Captures do not include the panel or its target outline.
 
 Temporary appearance: `viewer.setDisplayLayer(name, entries)` replaces a named layer, where each
 entry is
-`{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden? } }`. The
-optional third argument `{ capture: false }` excludes that layer from `viewer.capture()`; otherwise
-layers appear in captures. The tree highlight uses a non-capture layer, while slider frames appear
-in captures. `viewer.setDisplayLayer(name, null)` clears it. Opacities multiply the existing face
-and edge opacities separately; hiding affects drawing and picking. The layer belongs to the viewer
-and does not change `node.hidden`, styles or `modelvisibilitychange`. Layers stack in insertion
-order: later defined colours and opacities override earlier ones, while hides from any layer remain
-hidden. Clearing a layer restores the user's own appearance exactly. Targets must be current
-handles; writes after `viewer.dispose()` throw.
+`{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden?, transform? } }`.
+`transform` is a rigid world placement, 16 numbers in column order: the target is drawn and picked
+at `transform` times its own placement while the layer is present. It cannot scale, shear or
+reflect. The optional third argument `{ capture: false }` excludes that layer from
+`viewer.capture()`; otherwise layers appear in captures. The tree highlight uses a non-capture
+layer, while slider frames appear in captures. `viewer.setDisplayLayer(name, null)` clears it.
+Opacities multiply the existing face and edge opacities separately; hiding affects drawing and
+picking. The layer belongs to the viewer and does not change `node.hidden`, styles or
+`modelvisibilitychange`. Layers stack in insertion order: later defined colours and opacities
+override earlier ones, while hides from any layer remain hidden. Clearing a layer restores the
+user's own appearance exactly. Targets must be current handles; writes after `viewer.dispose()`
+throw.
 
-Revisions: `viewer.revisions({ stops, pairs, position? })` shows a built-in slider over adjacent
-revision pairs. Each stop has `{ key, label, objects: [modelOrNode], base: { model, path } }`:
-`objects` are the **original source models or occurrences**, not difference regions. Each pair
-provides `common`, `removed`, `added` object arrays (empty means empty), `method: 'exact' | 'mesh'`,
-`fallback`, `deviation`, `ignored` and `totals: { common, removed, added, net }` in mm³. `Model` and
-`Node`/`Instance` targets also work in packed offline bundles. The slider hides every model the
-viewer shows except what it draws: at a stop only that stop's source, between stops only the pair's
-two sources and regions. A model loaded later is hidden too. At each stop the source retains its own
-colours and edges. Between stops, `u` of the way from the earlier source to the later one, the
-regions are surfaces only and never draw edges. The common region turns from the earlier source's
-`viewer.effectiveBaseColor({ model, path })` to the later source's, at opacity 1. Removed material
-stays solid until `u = 0.2`, is at opacity 0.65 at the middle and is gone by `0.8`; it turns from
-the earlier base colour to red by `0.4`. Added material appears after `0.15`, is at 0.65 at the
-middle and is solid by `0.75`; it turns from green to the later base colour between `0.5` and `0.9`.
-Each curve eases between those points with smoothstep, so it has no corners (`REMOVED_OPACITY`,
-`REMOVED_TINT`, `ADDED_OPACITY` and `ADDED_TINT` in `src/api/revisions.ts`). The sources draw the
-edges: the earlier source's follow the removed opacity and the later source's the added opacity.
-Leaving a stop, its source's surfaces fade out over the regions for `u` in `[0, 0.05]`; the later
-source's surfaces fade in over `[0.95, 1]`, where the added material and the later edges are already
-whole, so a stop and its regions meet without a visible change. Moving back gives the same frames
-for the same `u`. Only drawn surfaces pick. The control has a node on the track for each stop, the
-current one filled, and the stop's label above it: the first label at the left end, the last at the
-right end and the others centred, shortened with an ellipsis (full name as a tooltip) where they
-would overlap. A click on a node or label goes to that stop, and a release within 8% of a pair from
-a stop snaps onto it. The range is the one keyboard control: arrows step 5% and land on each stop,
-PageUp and PageDown go to the next stop, and Home and End to the ends. The Added, Removed and Shared
-badges under the track turn the surfaces of that kind of region on and off (`aria-pressed`); the
-sources' edges and surface fades stay. The viewer keeps their state, in memory, across moves and new
-`viewer.revisions` calls. The Compare toggle at the right end of the badges turns the whole
-comparison off and on: off, the labels and track are hidden and the row of badges stays, the slider
-hides only the region objects that are no stop's source, and the user's own visibility controls
-every other model. `viewer.revisionsShown` reads that state and `viewer.setRevisionsShown(on)`
-changes it; the viewer keeps it across new `viewer.revisions` calls. The range's `aria-valuetext`
-gives the position. `controller.setPosition(position)` previews; `{ commit: true }` commits and
-emits `revisionschange` with `{ state: { position, from, to, fraction }, committed }`. Release, node
-and label clicks and keyboard moves commit automatically.
-`controller.setSuspended('playback' | 'presentation', on)` releases just revision masks until both
-independent reasons clear. The frames use the named `revisions` display layer rather than authored
-visibility. `viewer.revisionRegionState` returns a copy of the badge settings;
-`viewer.setRevisionRegion(region, on)` changes one. Call `controller.dispose()` or
-`viewer.revisions(null)` to remove the slider and revision styles without modifying authored styles.
-Only one slider may be active per viewer; a new call replaces the old one.
+Revisions: `viewer.revisions({ stops, pairs, position?, moves? })` shows a built-in slider over
+adjacent revision pairs. Each stop has
+`{ key, label, objects: [modelOrNode], base?: { model, path } }`: `objects` are the **original
+source models or occurrences**, not difference regions. Each pair provides `common`, `removed`,
+`added` object arrays (empty means empty), `method: 'exact' | 'mesh'`, `fallback`, `deviation`,
+`ignored` and `totals: { common, removed, added, net }` in mm³. `Model` and `Node`/`Instance`
+targets also work in packed offline bundles. The slider hides every model the viewer shows except
+what it draws: at a stop only that stop's source, between stops only the pair's two sources and
+regions. A model loaded later is hidden too. At each stop the source retains its own colours and
+edges. Between stops, `u` of the way from the earlier source to the later one, the regions are
+surfaces only and never draw edges. With `base`, the common region turns from the earlier source's
+`viewer.effectiveBaseColor({ model, path })` to the later source's, at opacity 1. Without `base`,
+each region uses its own instance's effective colour instead; its common colour stays unchanged.
+Removed material stays solid until `u = 0.2`, is at opacity 0.65 at the middle and is gone by `0.8`;
+it turns from the earlier base colour to red by `0.4`. Added material appears after `0.15`, is at
+0.65 at the middle and is solid by `0.75`; it turns from green to the later base colour between
+`0.5` and `0.9`. Each curve eases between those points with smoothstep, so it has no corners
+(`REMOVED_OPACITY`, `REMOVED_TINT`, `ADDED_OPACITY` and `ADDED_TINT` in `src/api/revisions.ts`). The
+sources draw the edges: the earlier source's follow the removed opacity and the later source's the
+added opacity. Leaving a stop, its source's surfaces fade out over the regions for `u` in
+`[0, 0.05]`; the later source's surfaces fade in over `[0.95, 1]`, where the added material and the
+later edges are already whole, so a stop and its regions meet without a visible change. Moving back
+gives the same frames for the same `u`. Only drawn surfaces pick. The control has a node on the
+track for each stop, the current one filled, and the stop's label above it: the first label at the
+left end, the last at the right end and the others centred, shortened with an ellipsis (full name as
+a tooltip) where they would overlap. A click on a node or label goes to that stop, and a release
+within 8% of a pair from a stop snaps onto it. The range is the one keyboard control: arrows step 5%
+and land on each stop, PageUp and PageDown go to the next stop, and Home and End to the ends. The
+Added, Removed and Shared badges under the track turn the surfaces of that kind of region on and off
+(`aria-pressed`); the sources' edges and surface fades stay. The viewer keeps their state, in
+memory, across moves and new `viewer.revisions` calls. The Compare toggle at the right end of the
+badges turns the whole comparison off and on: off, the labels and track are hidden and the row of
+badges stays, the slider hides only the region objects that are no stop's source, and the user's own
+visibility controls every other model. `viewer.revisionsShown` reads that state and
+`viewer.setRevisionsShown(on)` changes it; the viewer keeps it across new `viewer.revisions` calls.
+The range's `aria-valuetext` gives the position. `controller.setPosition(position)` previews;
+`{ commit: true }` commits and emits `revisionschange` with
+`{ state: { position, from, to, fraction }, committed }`. Release, node and label clicks and
+keyboard moves commit automatically. `controller.setSuspended('playback' | 'presentation', on)`
+releases just revision masks until both independent reasons clear. The frames use the named
+`revisions` display layer rather than authored visibility. `moves: [{ object, transform }]` draws an
+object at a rigid world placement at every slider position while the comparison is shown and not
+suspended, including when it is also a region. A Node move replaces its Model's move for that Node,
+rather than composing with it. The initial camera fit uses the moved bounds. Turn Compare off to see
+the objects in their own poses. The slider uses the `revisions` and `revision-moves` layer names and
+replaces a caller's layers with those names. Reference gizmos and attached references, inspect and
+combine use authored placements, not display-layer moves. `viewer.revisionRegionState` returns a
+copy of the badge settings; `viewer.setRevisionRegion(region, on)` changes one. Call
+`controller.dispose()` or `viewer.revisions(null)` to remove the slider and revision styles without
+modifying authored styles. Only one slider may be active per viewer; a new call replaces the old
+one.
 
 Difference and intersection leave both input parts and their editing streams unchanged.
 

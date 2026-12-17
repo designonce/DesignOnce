@@ -199,8 +199,9 @@ fn anchor_removes_a_rigid_displacement() {
     assert_eq!(
         by_default.issues,
         vec![
-            "every matched placement moved; the assembly frames may differ, so supply a frame \
-             transform or an anchor pair"
+            "every matched placement moved; the assembly origins or the poses of moving parts may \
+             differ. For a different origin, supply a frame transform or an anchor pair; a \
+             different pose needs no frame"
                 .to_owned()
         ]
     );

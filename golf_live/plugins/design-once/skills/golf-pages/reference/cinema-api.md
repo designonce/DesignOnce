@@ -78,17 +78,29 @@ changes. A Python `stable_id()` is not a display ID.
 | `node.hidden = true`                                                                                 | Hides this node and its descendants                                        |
 | `node.shown = true`                                                                                  | Draws it and all under it over any style, unless it is also `hidden`       |
 
-`viewer.setDisplayLayer(name, [{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden? } }], { capture?: boolean })`
-sets a temporary appearance. Layers appear in captures by default; `{ capture: false }` excludes
-one, as the tree highlight does. Clear it with `viewer.setDisplayLayer(name, null)`; it never
-changes node visibility or styles, and restoring the layer returns to the user's own appearance.
-Targets must be current handles. A style's `depthMode` draws a model or part `'overlay'` (over
-everything), `'xray'` (through everything) or `'underlay'` (under everything: only its nearest faces
-and the edges in front of them show, at its opacity, edges too, and every other model draws over it,
-as golf live's stage draws a part that is out of date). `viewer.revisionRegionState` is a copy of
-the slider's badge settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes
-one. `viewer.revisionsShown` is the slider's Compare toggle; `viewer.setRevisionsShown(on)` turns
-the comparison off, which leaves visibility to the tree, or on again.
+`viewer.setDisplayLayer(name, [{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden?, transform? } }], { capture?: boolean })`
+sets a temporary appearance. `transform`, 16 numbers in column order, moves the target in world
+space while the layer is present, for drawing and picking. It must be rigid: no scale, shear or
+reflection. Layers appear in captures by default; `{ capture: false }` excludes one, as the tree
+highlight does. Clear it with `viewer.setDisplayLayer(name, null)`; it never changes node visibility
+or styles, and restoring the layer returns to the user's own appearance. Targets must be current
+handles. A style's `depthMode` draws a model or part `'overlay'` (over everything), `'xray'`
+(through everything) or `'underlay'` (under everything: only its nearest faces and the edges in
+front of them show, at its opacity, edges too, and every other model draws over it, as golf live's
+stage draws a part that is out of date). `viewer.revisionRegionState` is a copy of the slider's
+badge settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes one.
+`viewer.revisionsShown` is the slider's Compare toggle; `viewer.setRevisionsShown(on)` turns the
+comparison off, which leaves visibility to the tree, or on again.
+
+`viewer.revisions({ stops, pairs, position?, moves? })` takes source objects at each stop. A stop's
+optional `base: { model, path }` supplies the colour for its regions. Without `base`, each region
+uses its own instance's effective colour. `moves: [{ object, transform }]` moves objects in world
+space at every slider position while comparison is shown and not suspended, including objects used
+as regions. A Node move replaces its Model's move for that Node, rather than composing with it. The
+initial camera fit uses moved bounds. Turn Compare off to see each object in its own pose. The
+slider replaces layers named `revisions` and `revision-moves`, so do not use those names for a
+caller's layers. Reference gizmos, attached references, inspect and combine use authored placements,
+not display-layer moves.
 
 The assembly tree appears by default, including report overlays under Reports. Its eyes hide a
 model, transfer group or occurrence; children of a hidden parent are dimmed, but only explicit hides

@@ -1173,11 +1173,58 @@ export async function run(page) {
   );
   const catalog = Buffer.from(
     JSON.stringify({
-      models: {},
+      models: {
+        stand: { geometry: `/golf/geometry/${sha}.golf-transfer`, fingerprint: 'stand-edited' },
+        bracket: { geometry: `/golf/geometry/${sha}.golf-transfer`, fingerprint: 'bracket-after' },
+      },
       reports: {
         cleared: {
+          status: 'complete',
+          error: null,
           summary: { message: 'x'.repeat(230000) },
           stale_inputs: [],
+          overlays: {},
+        },
+        revisions: {
+          status: 'complete',
+          error: null,
+          stale_inputs: [],
+          summary: {
+            revision_slider: {
+              schema: 1,
+              created_at: 20,
+              stops: [
+                {
+                  key: 'before',
+                  label: 'Restored before',
+                  input: 'before',
+                  source: { artifact: 'stand' },
+                  original: 'before',
+                },
+                {
+                  key: 'after',
+                  label: 'Restored after',
+                  input: 'after',
+                  source: { artifact: 'bracket' },
+                  original: 'after',
+                },
+              ],
+              pairs: [
+                {
+                  from: 'before',
+                  to: 'after',
+                  common: null,
+                  removed: null,
+                  added: null,
+                  method: 'exact',
+                  fallback: null,
+                  deviation: null,
+                  ignored: 0,
+                  totals: { common: 0, removed: 0, added: 0, net: 0 },
+                },
+              ],
+            },
+          },
           overlays: {},
         },
       },
@@ -1214,14 +1261,22 @@ export async function run(page) {
     },
     { digest: catalogDigest, bytes: catalog.length },
   );
-  await page.waitForFunction((digest) => window.catalogAck?.catalog_id === digest, catalogDigest);
-  check(
-    (await page.locator('.golf-reports summary').textContent()) === 'cleared',
-    'large catalog report restored',
+  await page.waitForFunction(
+    (digest) =>
+      window.catalogAck?.catalog_id === digest &&
+      window.catalogAck.loaded &&
+      document.querySelector('.golf-revisions input') &&
+      document.querySelector('#stage')?.dataset.models === '2',
+    catalogDigest,
   );
   check(
-    await page.evaluate(() => !window.catalogAck.loaded),
-    'empty catalog acknowledged after update',
+    (await page.locator('.golf-revisions').textContent()).includes('Restored before') &&
+      (await page.locator('.golf-revisions').textContent()).includes('Restored after'),
+    'the large catalog report was restored and shown in the slider',
+  );
+  check(
+    (await page.locator('.golf-reports').count()) === 0,
+    'an artifact does not list the restored ordinary report',
   );
   // A corrupt catalog, unlike a missing model transfer, fails before the viewer can load it.
   const repairedCatalog = Buffer.from(JSON.stringify({ models: {}, reports: {} }));
@@ -1423,11 +1478,15 @@ export async function run(page) {
     { sha, length: transfer.length },
   );
   await page.waitForFunction(() => window.catalogAck?.catalog_id === 'probe');
-  await page.waitForFunction(() => document.querySelectorAll('.golf-stills img').length === 3);
+  // An image element exists before its picture loads.
+  await page.waitForFunction(() => {
+    const images = [...document.querySelectorAll('.golf-stills img')];
+    return images.length === 3 && images.every((img) => img.complete && img.naturalWidth > 0);
+  });
   check(
     await page.evaluate(() =>
-      [...document.querySelectorAll('.golf-stills img')].every(
-        (img) => img.alt.includes('still image') && img.complete && img.naturalWidth > 0,
+      [...document.querySelectorAll('.golf-stills img')].every((img) =>
+        img.alt.includes('still image'),
       ),
     ),
     'failed artifact shows captioned model and revision still images',
@@ -3282,13 +3341,22 @@ body { background: #f2f4f6; }
     'the close button closes the history',
   );
 
-  // A Claude artifact whose viewer is signed out reads the snapshot published with it: the
-  // history shows its runs, with their saved counts, and says the page is not live.
+  // A Claude artifact whose viewer is signed out reads the snapshot published with it. The run
+  // card and the history are golf-live's: the artifact shows them only when its page asks with
+  // `data-run-card` on the stage. Then the history shows its runs, with their saved counts, and
+  // says the page is not live.
   const signedOut = new URL(projectUrl);
   signedOut.searchParams.set('signedOut', '1');
   await page.addInitScript(() => {
-    if (!new URL(location.href).searchParams.has('signedOut')) return;
+    const params = new URL(location.href).searchParams;
+    if (!params.has('signedOut')) return;
     window.claude = { use: async () => undefined };
+    if (!params.has('runCard')) return;
+    // The page's own markup, set before the stage's module runs.
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive')
+        document.querySelector('#stage')?.setAttribute('data-run-card', '');
+    });
   });
   const started = Date.now() / 1000 - 60;
   await page.route('**/state.json', (route) =>
@@ -3332,6 +3400,15 @@ body { background: #f2f4f6; }
   // On a phone the model fills the view: a strip at the top names the newest run, and a sheet at the
   // bottom holds the run card with its question and the history, under tabs.
   await page.setViewportSize({ width: 420, height: 800 });
+  await page.goto(signedOut.href);
+  await page.waitForFunction(() => document.querySelector('#stage canvas') !== null);
+  check(
+    (await page
+      .locator('.golf-run-card, .golf-run-strip, .golf-sheet, .golf-history, #history')
+      .count()) === 0,
+    'an artifact page that does not ask for them has no run card, history or sheet',
+  );
+  signedOut.searchParams.set('runCard', '1');
   await page.goto(signedOut.href);
   await page.waitForFunction(
     () =>

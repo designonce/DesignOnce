@@ -111,6 +111,12 @@ test('removed models leave no display rows for a later model with the same name'
   const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
   const first = await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate');
   viewer.setDisplayLayer('page', [{ target: first, style: { color: '#ff0000', hidden: true } }]);
+  viewer.setDisplayLayer('move', [
+    {
+      target: first,
+      style: { transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 100, 0, 0, 1] },
+    },
+  ]);
   await first.remove();
   assert.deepEqual(port.of('dropDisplayLayerRows').at(-1), [first.name]);
   const second = await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate');
@@ -118,6 +124,10 @@ test('removed models leave no display rows for a later model with the same name'
   const row = (port.of('setStyles').at(-1)?.[2] as InstanceStyle[])[0];
   assert.notEqual(row.face.color, '#ff0000');
   assert.equal(row.face.visible, true);
+  assert.ok(
+    (second.bounds()?.min[0] ?? Infinity) < 10,
+    'old move rows do not affect a reused name',
+  );
   viewer.dispose();
 });
 
@@ -167,4 +177,50 @@ test('stored visibility changes emit once per change, including without referenc
   assert.deepEqual(events.at(-1)?.paths, ['']);
   reference.remove();
   viewer.dispose();
+});
+
+test('a display layer transform moves the instance in world space until the layer clears', async () => {
+  const port = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
+  await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate');
+  const model = viewer.shownModel;
+  const row = () => (port.of('setStyles').at(-1)?.[2] as InstanceStyle[])[0];
+  const placed = row().matrix;
+  // A quarter turn about Z, then 10 mm along X: the world move is applied after the placement.
+  const turn = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1];
+  viewer.setDisplayLayer('frame', [{ target: model, style: { transform: turn } }]);
+  const moved = row().matrix;
+  const point = (m: readonly number[], [x, y, z]: number[]) =>
+    [0, 1, 2].map((i) => m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i]);
+  const local = [1, 0, 0];
+  const [wx, wy, wz] = point(placed, local);
+  assert.deepEqual(point(moved, local), point(turn, [wx, wy, wz]));
+  assert.equal(row().face.visible, true, 'a transform alone changes nothing else');
+  const step = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 20, 0, 1];
+  viewer.setDisplayLayer('later', [{ target: model, style: { transform: step } }]);
+  viewer.setDisplayLayer('frame', [{ target: model, style: { color: '#abcdef' } }]);
+  viewer.setDisplayLayer('frame', [{ target: model, style: { transform: turn } }]);
+  assert.deepEqual(point(row().matrix, local), point(step, point(turn, [wx, wy, wz])));
+  viewer.setDisplayLayer('later', null);
+  assert.throws(
+    () => viewer.setDisplayLayer('frame', [{ target: model, style: { transform: [1, 2, 3] } }]),
+    /finite rigid 4×4 placement/,
+  );
+  for (const transform of [
+    [1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], // scale
+    [1, 0, 0, 0, 0.1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], // shear
+    [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], // reflection
+    [1, 0, 0, 0.1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], // perspective
+    [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, Infinity, 0, 0, 1],
+  ])
+    assert.throws(
+      () => viewer.setDisplayLayer('frame', [{ target: model, style: { transform } }]),
+      /finite rigid 4×4 placement/,
+    );
+  viewer.setDisplayLayer('frame', null);
+  assert.deepEqual(row().matrix, placed);
 });

@@ -7,8 +7,10 @@ import { test } from 'node:test';
 import {
   assemblyComparisonReport,
   COMPARISON_COLOURS,
+  comparisonRevision,
   createAssemblyComparison,
 } from '../../examples/components/assembly-comparison.js';
+import { createRevisions } from '../../examples/components/revisions.js';
 
 class FakeElement {
   tag: string;
@@ -82,7 +84,7 @@ function model(name: string, occurrences: Record<string, number>) {
 
 function meta(overrides: any = {}) {
   return {
-    schema: 1,
+    schema: 2,
     created_at: 20,
     before: { input: 'so100', label: 'SO100', artifact: 'so100', fingerprint: 'f-before' },
     after: { input: 'so101', label: 'SO101', artifact: 'so101', fingerprint: 'f-after' },
@@ -99,6 +101,7 @@ function meta(overrides: any = {}) {
       // A motor drawn by two leaves (two bodies), moved and modified.
       {
         id: 'p0',
+        after_to_before: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1],
         before: ref('so100', 'motor'),
         after: ref('so101', 'motor'),
         statuses: ['moved', 'modified'],
@@ -110,6 +113,7 @@ function meta(overrides: any = {}) {
       },
       {
         id: 'p1',
+        after_to_before: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
         label: 'Base_08q',
         before: ref('so100', 'base'),
         after: ref('so101', 'base'),
@@ -122,6 +126,7 @@ function meta(overrides: any = {}) {
       },
       {
         id: 'p2',
+        after_to_before: null,
         before: ref('so100', 'horn'),
         after: null,
         statuses: ['removed'],
@@ -133,6 +138,7 @@ function meta(overrides: any = {}) {
       },
       {
         id: 'p3',
+        after_to_before: null,
         before: ref('so100', 'case'),
         after: ref('so101', 'case'),
         statuses: ['uncertain', 'moved'],
@@ -329,7 +335,22 @@ test('the report is presented only when complete, current and well formed', () =
   const catalog = catalogWith(meta());
   assert.ok(assemblyComparisonReport(catalog.reports.compare, catalog));
   const rejected: [string, any][] = [
-    ['future schema', { ...meta(), schema: 2 }],
+    ['old schema', { ...meta(), schema: 1 }],
+    ['future schema', { ...meta(), schema: 3 }],
+    [
+      'missing placement transform',
+      meta({ placements: [{ ...meta().placements[0], after_to_before: undefined }] }),
+    ],
+    [
+      'short placement transform',
+      meta({ placements: [{ ...meta().placements[0], after_to_before: [1] }] }),
+    ],
+    [
+      'nonfinite placement transform',
+      meta({
+        placements: [{ ...meta().placements[0], after_to_before: Array(16).fill(Infinity) }],
+      }),
+    ],
     ['unknown status', meta({ placements: [{ ...meta().placements[0], statuses: ['gone'] }] })],
     ['failed without error', meta({ details: [{ ...meta().details[1], error: null }] })],
     [
@@ -345,6 +366,11 @@ test('the report is presented only when complete, current and well formed', () =
       meta({ placements: [{ ...meta().placements[0], detail: 'd9' }] }),
     ],
     ['empty label', meta({ placements: [{ ...meta().placements[1], label: '' }] })],
+    [
+      'invalid alignment source',
+      meta({ placements: [{ ...meta().placements[0], aligned_by: 4 }] }),
+    ],
+    ['empty alignment source', meta({ placements: [{ ...meta().placements[0], aligned_by: '' }] })],
     [
       'non-boolean orientation',
       meta({
@@ -382,6 +408,119 @@ test('the report is presented only when complete, current and well formed', () =
   stale.reports.compare.stale_inputs = ['so101'];
   assert.equal(assemblyComparisonReport(stale.reports.compare, stale), null);
   assert.equal(assemblyComparisonReport(report(meta(), 'failed'), catalog), null);
+});
+
+test('schema 1 shows a clear error locally, but no slider or panel off-local', () => {
+  const old = catalogWith(meta({ schema: 1 }));
+  const { panel, component } = fixture(old);
+  assert.equal(
+    component.state.error,
+    'This assembly comparison was made by an older golf. Run golf analyse again.',
+  );
+  assert.match(
+    panel
+      .all()
+      .map((item) => item.textContent)
+      .join(' '),
+    /Run golf analyse again/,
+  );
+  const warnings: string[] = [];
+  const warn = console.warn;
+  console.warn = (message: string) => {
+    warnings.push(message);
+  };
+  try {
+    const stage = new FakeElement('div');
+    const slider = createRevisions({
+      viewer: {
+        on: () => () => {},
+        setDisplayLayer() {},
+        revisions() {
+          throw Error('old report');
+        },
+      } as any,
+      stage: stage as any,
+      catalog: old,
+      comparisons: true,
+      findSource: () => undefined,
+      findOverlay: () => undefined,
+    });
+    slider.update(old);
+    assert.equal(slider.state, null);
+    assert.equal(stage.children[0].hidden, true);
+    assert.equal(
+      stage.all().some((item) => item.className === 'golf-assembly-comparison'),
+      false,
+    );
+    assert.deepEqual(warnings, [
+      'This assembly comparison was made by an older golf. Run golf analyse again.',
+    ]);
+    slider.dispose();
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('hosted pages explain a stale or refused comparison without showing a slider', () => {
+  (globalThis as any).document = { createElement: (tag: string) => new FakeElement(tag) };
+  (globalThis as any).Option = class extends FakeElement {};
+  const stage = new FakeElement('div');
+  const catalog: any = catalogWith(sliderMeta());
+  catalog.reports.compare.stale_inputs = ['so101'];
+  catalog.reports.compare.command = 'golf analyse compare';
+  const slider = createRevisions({
+    viewer: {
+      on: () => () => {},
+      setDisplayLayer() {},
+      revisions() {
+        throw Error('stale');
+      },
+    } as any,
+    stage: stage as any,
+    catalog,
+    comparisons: true,
+    showUnavailable: true,
+    findSource: () => undefined,
+    findOverlay: () => undefined,
+  });
+  const notice = stage.all().find((item) => item.className === 'golf-revision-notice');
+  assert.equal(notice?.textContent, 'Comparison out of date: run golf analyse compare again');
+  assert.equal(notice?.hidden, false);
+  assert.equal(
+    stage.all().some((item) => item.className === 'golf-revisions'),
+    false,
+  );
+  assert.equal(slider.state, null);
+  catalog.reports.compare.stale_inputs = [];
+  catalog.reports.compare.summary.assembly_comparison.schema = 3;
+  slider.update(catalog);
+  assert.match(
+    notice?.textContent ?? '',
+    /Comparison could not be shown: unsupported or invalid report schema/,
+  );
+  catalog.reports.compare.error = 'Boolean failed\nextra details';
+  slider.update(catalog);
+  assert.equal(notice?.textContent, 'Comparison could not be shown: Boolean failed extra details');
+  catalog.reports.compare.error = null;
+  catalog.reports.compare.summary = { revision_slider: { schema: 1 } };
+  catalog.reports.compare.stale_inputs = ['so100'];
+  slider.update(catalog);
+  assert.equal(notice?.textContent, 'Comparison out of date: run golf analyse compare again');
+  slider.dispose();
+  assert.equal(notice?.removed, true);
+  // The local page keeps its existing behaviour: no notice.
+  const local = new FakeElement('div');
+  createRevisions({
+    viewer: { on: () => () => {}, setDisplayLayer() {} } as any,
+    stage: local as any,
+    catalog,
+    findSource: () => undefined,
+    findOverlay: () => undefined,
+  }).dispose();
+  assert.equal(
+    local.all().some((item) => item.className === 'golf-revision-notice'),
+    false,
+  );
 });
 
 test('the overview colours every leaf of each placement in the after assembly', () => {
@@ -737,4 +876,459 @@ test('in details a row selects the regions that replace its placement', () => {
     selected[1].map((leaf: any) => leaf.path),
     ['/motor/0', '/motor/1'],
   );
+});
+
+/** `meta()` with the motor's detail prepared in the before view too, as the slider draws it. */
+function sliderMeta() {
+  const summary = meta();
+  summary.details[0].views.before = {
+    overlay: 'shared',
+    regions: {
+      removed: [ref('shared', 'd0-removed')],
+      added: [ref('shared', 'd0-added')],
+      common: [],
+    },
+    replaces: [ref('so100', 'motor')],
+  };
+  return summary;
+}
+
+/** The drawn models of `fixture()`, each with parts for the slider. */
+function sliderModels() {
+  const models: Record<string, any> = {
+    so100: model('so100', { motor: 2, base: 1, horn: 1, case: 1 }),
+    so101: model('so101', { motor: 2, base: 1, case: 1 }),
+    shared: model('shared', { 'removed-horn': 1, 'd0-removed': 1, 'd0-added': 2 }),
+  };
+  const occurrences: Record<string, Record<string, number>> = {
+    so100: { motor: 2, base: 1, horn: 1, case: 1 },
+    so101: { motor: 2, base: 1, case: 1 },
+    shared: { 'removed-horn': 1, 'd0-removed': 1, 'd0-added': 2 },
+  };
+  for (const drawn of Object.values(models))
+    drawn.traverse = (callback: (node: any) => void) => {
+      for (const [path, count] of Object.entries(occurrences[drawn.name]))
+        for (let i = 0; i < count; i++) callback({ part: {}, model: drawn, path: `/${path}/${i}` });
+    };
+  return models;
+}
+
+const paths = (objects: any[]) => objects.map((o) => `${o.model.name}${o.path}`).sort();
+
+test('the slider goes from the before assembly to the after one through each placement', () => {
+  const models = sliderModels();
+  const built = comparisonRevision(
+    'compare',
+    sliderMeta(),
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.ok(built);
+  assert.deepEqual(
+    built.stops.map((stop: any) => [stop.key, stop.label, stop.objects[0].name]),
+    [
+      ['before', 'SO100', 'so100'],
+      ['after', 'SO101', 'so101'],
+    ],
+  );
+  // The aligned motor uses its before regions even though its statuses include moved.
+  assert.deepEqual(paths(built.pair.common), ['so100/base/0']);
+  assert.deepEqual(paths(built.pair.removed), [
+    'shared/d0-removed/0',
+    'so100/case/0',
+    'so100/horn/0',
+  ]);
+  assert.deepEqual(paths(built.pair.added), [
+    'shared/d0-added/0',
+    'shared/d0-added/1',
+    'so101/case/0',
+  ]);
+  assert.deepEqual(built.pair.totals, { common: 10, removed: 1, added: 2, net: 1 });
+  assert.deepEqual([...built.overlays], ['shared']);
+  assert.deepEqual(paths(built.moves.map((move: any) => move.object)), [
+    'so101/base/0',
+    'so101/motor/0',
+    'so101/motor/1',
+  ]);
+  assert.ok(built.moves.every((move: any) => !Object.hasOwn(move, 'betweenStops')));
+  // A compared model that is not drawn leaves nothing to slide between.
+  assert.equal(
+    comparisonRevision(
+      'compare',
+      sliderMeta(),
+      () => undefined,
+      () => undefined,
+    ),
+    null,
+  );
+});
+
+test('an added placement inherits alignment but remains added material', () => {
+  const summary = sliderMeta();
+  const transform = [...summary.placements[0].after_to_before];
+  summary.placements.push({
+    id: 'p4',
+    before: null,
+    after: ref('so101', 'bracket'),
+    after_to_before: transform,
+    aligned_by: 'p0',
+    statuses: ['added'],
+    relationship: 'added',
+    group: null,
+    movement: null,
+    reasons: [],
+    detail: null,
+  });
+  summary.placements[0].aligned_by = null;
+  const catalog = catalogWith(summary);
+  assert.ok(assemblyComparisonReport(catalog.reports.compare, catalog));
+  const models = sliderModels();
+  const resolve = models.so101.resolveOccurrence;
+  models.so101.resolveOccurrence = (reference: { root: string; path: string[] }) =>
+    reference.path[0] === 'bracket'
+      ? [0, 1].map((i) => ({ model: models.so101, path: `/bracket/${i}` }))
+      : resolve(reference);
+  const built = comparisonRevision(
+    'compare',
+    summary,
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.ok(built);
+  assert.deepEqual(paths(built.pair.added), [
+    'shared/d0-added/0',
+    'shared/d0-added/1',
+    'so101/bracket/0',
+    'so101/bracket/1',
+    'so101/case/0',
+  ]);
+  assert.deepEqual(
+    built.moves
+      .filter((move: any) => move.object.path?.startsWith('/bracket/'))
+      .map((move: any) => [move.object.path, move.transform]),
+    [
+      ['/bracket/0', transform],
+      ['/bracket/1', transform],
+    ],
+  );
+  assert.ok(built.moves.every((move: any) => !Object.hasOwn(move, 'betweenStops')));
+});
+
+test('unexamined before parts remain common, without duplicating covered leaves', () => {
+  const models = sliderModels();
+  const traverse = models.so100.traverse;
+  models.so100.traverse = (callback: (node: any) => void) => {
+    traverse(callback);
+    callback({ part: {}, model: models.so100, path: '/unexamined/0' });
+  };
+  const built = comparisonRevision(
+    'compare',
+    sliderMeta(),
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.deepEqual(paths(built?.pair.common ?? []), ['so100/base/0', 'so100/unexamined/0']);
+});
+
+test('aligned changed material without a detail uses whole parts, moved into place', () => {
+  const summary = sliderMeta();
+  summary.placements[0].detail = null;
+  summary.details = [];
+  const models = sliderModels();
+  const built = comparisonRevision(
+    'compare',
+    summary,
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.deepEqual(paths(built?.pair.removed ?? []), [
+    'so100/case/0',
+    'so100/horn/0',
+    'so100/motor/0',
+    'so100/motor/1',
+  ]);
+  assert.deepEqual(paths(built?.pair.added ?? []), [
+    'so101/case/0',
+    'so101/motor/0',
+    'so101/motor/1',
+  ]);
+  assert.deepEqual(paths(built?.moves.map((move: any) => move.object) ?? []), [
+    'so101/base/0',
+    'so101/motor/0',
+    'so101/motor/1',
+  ]);
+});
+
+test('a detail with no changed regions leaves its placement common', () => {
+  const summary = sliderMeta();
+  summary.placements[0].statuses = ['modified'];
+  summary.details[0].views.before = {
+    overlay: null,
+    regions: { common: [], removed: [], added: [] },
+    replaces: [ref('so100', 'motor')],
+  };
+  const models = sliderModels();
+  const built = comparisonRevision(
+    'compare',
+    summary,
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.deepEqual(paths(built?.pair.common ?? []), [
+    'so100/base/0',
+    'so100/motor/0',
+    'so100/motor/1',
+  ]);
+  assert.deepEqual(paths(built?.pair.removed ?? []), ['so100/case/0', 'so100/horn/0']);
+  assert.deepEqual(built?.overlays.size, 0);
+});
+
+test('a shared detail is not drawn if any placement lacks alignment', () => {
+  const summary = sliderMeta();
+  summary.details[0].placements.push('p1');
+  summary.placements[1].detail = 'd0';
+  summary.placements[1].after_to_before = null;
+  const models = sliderModels();
+  const built = comparisonRevision(
+    'compare',
+    summary,
+    (artifact: string) => models[artifact],
+    (_report: string, name: string) => models[name],
+  );
+  assert.deepEqual(paths(built?.pair.removed ?? []), [
+    'so100/base/0',
+    'so100/case/0',
+    'so100/horn/0',
+    'so100/motor/0',
+    'so100/motor/1',
+  ]);
+  assert.deepEqual(paths(built?.pair.added ?? []), [
+    'so101/base/0',
+    'so101/case/0',
+    'so101/motor/0',
+    'so101/motor/1',
+  ]);
+  assert.deepEqual([...(built?.overlays ?? [])], []);
+});
+
+test('revision helpers hide unused overlay nodes, but keep region nodes for Cinema', () => {
+  (globalThis as any).document = { createElement: (tag: string) => new FakeElement(tag) };
+  (globalThis as any).Option = class extends FakeElement {};
+  const models = sliderModels();
+  const layers = new Map<string, any[]>();
+  const slider = createRevisions({
+    viewer: {
+      on: () => () => {},
+      setDisplayLayer(name: string, rows: any[]) {
+        layers.set(name, rows);
+      },
+      revisions() {
+        return { state: { position: 1 }, setSuspended() {}, dispose() {} };
+      },
+    } as any,
+    stage: new FakeElement('div') as any,
+    catalog: catalogWith(sliderMeta()),
+    comparisons: true,
+    findSource: (artifact: string) => models[artifact],
+    findOverlay: (_report: string, name: string) => models[name],
+  });
+  const helperRows = layers.get('revision-helpers') ?? [];
+  assert.deepEqual(paths(helperRows.filter((row) => row.style.hidden).map((row) => row.target)), [
+    'shared/removed-horn/0',
+  ]);
+  assert.deepEqual(paths(helperRows.filter((row) => !row.style.hidden).map((row) => row.target)), [
+    'shared/d0-added/0',
+    'shared/d0-added/1',
+    'shared/d0-removed/0',
+  ]);
+  assert.equal(
+    helperRows.some((row) => row.target === models.shared),
+    false,
+  );
+  slider.dispose();
+});
+
+test('the revision slider presents a comparison only when asked to', () => {
+  (globalThis as any).document = { createElement: (tag: string) => new FakeElement(tag) };
+  (globalThis as any).Option = class extends FakeElement {};
+  const models = sliderModels();
+  const catalog = catalogWith(sliderMeta());
+  const shown: any[] = [];
+  const open = (comparisons: boolean) =>
+    createRevisions({
+      viewer: {
+        on: () => () => {},
+        setDisplayLayer() {},
+        revisions(options: any) {
+          shown.push(options);
+          return { state: { position: 1 }, setSuspended() {}, dispose() {} };
+        },
+      } as any,
+      stage: new FakeElement('div') as any,
+      catalog,
+      findSource: (artifact: string) => models[artifact],
+      findOverlay: (_report: string, name: string) => models[name],
+      comparisons,
+    });
+  open(false).dispose();
+  assert.equal(shown.length, 0);
+  open(true).dispose();
+  assert.deepEqual(
+    shown.map((options) => options.stops.map((stop: any) => stop.key)),
+    [['before', 'after']],
+  );
+});
+
+test('the picker orders revision and comparison reports and switches both ways', () => {
+  (globalThis as any).document = { createElement: (tag: string) => new FakeElement(tag) };
+  (globalThis as any).Option = class extends FakeElement {
+    constructor(text: string, value: string) {
+      super('option');
+      this.textContent = text;
+      this.value = value;
+    }
+  };
+  const models = sliderModels();
+  const catalog: any = catalogWith(sliderMeta());
+  catalog.reports.revision = {
+    status: 'complete',
+    error: null,
+    stale_inputs: [],
+    overlays: {},
+    summary: {
+      revision_slider: {
+        schema: 1,
+        created_at: 30,
+        stops: [
+          {
+            key: 'old',
+            label: 'Old',
+            input: 'before',
+            original: 'shared',
+            source: { artifact: 'so100' },
+          },
+          {
+            key: 'new',
+            label: 'New',
+            input: 'after',
+            original: 'shared',
+            source: { artifact: 'so101' },
+          },
+        ],
+        pairs: [
+          {
+            from: 'old',
+            to: 'new',
+            method: 'exact',
+            totals: { common: 0, removed: 0, added: 0, net: 0 },
+          },
+        ],
+      },
+    },
+  };
+  const stage = new FakeElement('div');
+  let resolved = 0;
+  const source = (artifact: string) => {
+    const found = models[artifact];
+    if (found && !found.counted) {
+      const original = found.resolveOccurrence;
+      found.resolveOccurrence = (reference: any) => {
+        resolved++;
+        return original(reference);
+      };
+      found.counted = true;
+    }
+    return found;
+  };
+  const shown: string[][] = [];
+  const component = createRevisions({
+    viewer: {
+      on: () => () => {},
+      setDisplayLayer() {},
+      revisions(options: any) {
+        shown.push(options.stops.map((stop: any) => stop.key));
+        return { state: { position: 1 }, setSuspended() {}, dispose() {} };
+      },
+    } as any,
+    stage: stage as any,
+    catalog,
+    findSource: source,
+    findOverlay: (_report: string, name: string) => models[name],
+    comparisons: true,
+  });
+  const picker = stage.children[0];
+  assert.deepEqual(
+    picker.options.map((option) => option.value),
+    ['revision', 'compare'],
+  );
+  assert.equal(component.state?.report, 'revision');
+  picker.value = 'compare';
+  picker.listeners.get('change')?.();
+  assert.equal(component.state?.report, 'compare');
+  const first = resolved;
+  assert.ok(first > 0);
+  component.update(catalog);
+  assert.equal(resolved, first, 'an unchanged catalog does not resolve placements again');
+  catalog.reports.compare.summary.assembly_comparison.created_at++;
+  component.update(catalog);
+  assert.ok(resolved > first, 'a new report generation rebuilds the roles');
+  picker.value = 'revision';
+  picker.listeners.get('change')?.();
+  assert.equal(component.state?.report, 'revision');
+  picker.value = 'compare';
+  picker.listeners.get('change')?.();
+  assert.equal(component.state?.report, 'compare');
+  assert.deepEqual(shown, [
+    ['old', 'new'],
+    ['before', 'after'],
+    ['before', 'after'],
+    ['old', 'new'],
+    ['before', 'after'],
+  ]);
+  component.dispose();
+});
+
+test('the slider asks Cinema to draw the after assembly in the before frame', () => {
+  (globalThis as any).document = { createElement: (tag: string) => new FakeElement(tag) };
+  (globalThis as any).Option = class extends FakeElement {};
+  const models = sliderModels();
+  const find = (artifact: string) => models[artifact];
+  const overlay = (_report: string, name: string) => models[name];
+  // The identity frame moves nothing.
+  assert.equal(comparisonRevision('compare', sliderMeta(), find, overlay)?.moves.length, 3);
+  const shifted = sliderMeta();
+  shifted.frame = {
+    after_to_before: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1],
+    source: 'transform',
+  };
+  const built = comparisonRevision('compare', shifted, find, overlay);
+  assert.ok(built);
+  assert.equal(built?.moves[0].object, models.so101);
+  assert.deepEqual(built?.moves[0].transform, shifted.frame.after_to_before);
+
+  const asked: any[] = [];
+  createRevisions({
+    viewer: {
+      on: () => () => {},
+      setDisplayLayer() {},
+      revisions(options: any) {
+        asked.push(options);
+        return { state: { position: 1 }, setSuspended() {}, dispose() {} };
+      },
+    } as any,
+    stage: new FakeElement('div') as any,
+    catalog: catalogWith(shifted),
+    findSource: find,
+    findOverlay: overlay,
+    comparisons: true,
+  }).dispose();
+  // Cinema moves the after model at every position while the comparison is shown.
+  assert.deepEqual(
+    asked[0].moves.map((move: any) => [move.object.path ?? '', move.transform]),
+    [
+      ['', shifted.frame.after_to_before],
+      ...built.moves.slice(1).map((move: any) => [move.object.path, move.transform]),
+    ],
+  );
+  assert.ok(asked[0].moves.every((move: any) => !Object.hasOwn(move, 'betweenStops')));
 });

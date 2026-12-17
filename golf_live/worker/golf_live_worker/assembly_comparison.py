@@ -166,7 +166,11 @@ def _detail(row, before, after, frame, uses, refs, overlay, cache, ids, options)
 
 
 def assembly_report(matches, before, after, details, inputs, chord=None, angle=15.0, method=None):
-    """Prepare overview and explicitly selected details for a Golf analysis report."""
+    """Prepare a report.
+
+    Added placements use the nearest transformed match by after-world box centre.
+    Ties use placement order. All other aligned_by values are null.
+    """
     bindings = _inputs.get()
     if not bindings:
         raise ValueError("Run this report with golf analyse and two saved assembly inputs")
@@ -176,7 +180,7 @@ def assembly_report(matches, before, after, details, inputs, chord=None, angle=1
     catalog = catalog_lookup()
     frame = matches.frame.transform
     summary = {
-        "schema": 1,
+        "schema": 2,
         "created_at": time.time_ns() // 1_000_000,
         "automatic": matches.automatic,
         "complete": matches.complete,
@@ -225,7 +229,10 @@ def assembly_report(matches, before, after, details, inputs, chord=None, angle=1
     overlay = _Overlay()
     options = dict(chord=chord, angle=angle, method=method)
     cache = {}
-    requested = {item.row for item in details}
+    matched, added = [], []
+    if details != "changed" and isinstance(details, str):
+        raise ValueError("details must be placement matches or 'changed'")
+    requested = None if details == "changed" else {item.row for item in details}
     for row in matches.placements():
         relationship = (
             "added"
@@ -237,6 +244,24 @@ def assembly_report(matches, before, after, details, inputs, chord=None, angle=1
             else "merge"
             if len(row.before) > 1
             else "one_to_one"
+        )
+        after_to_before = None
+        if row.before and row.after and not row.orientation_uncertain and not (row.part and row.part.underconstrained):
+            if relationship == "one_to_one" and row.local is not None:
+                old = uses["before"][row.before[0].path]
+                new = uses["after"][row.after[0].path]
+                after_to_before = old.location * row.local * new.location.inverse()
+            elif relationship in ("split", "merge"):
+                after_to_before = row.group_transform
+        selected = (
+            row.row in requested
+            if requested is not None
+            else (
+                relationship == "one_to_one"
+                and after_to_before is not None
+                and row.part is not None
+                and row.part.geometry == "changed"
+            )
         )
         ids = []
         movement = (
@@ -266,25 +291,43 @@ def assembly_report(matches, before, after, details, inputs, chord=None, angle=1
                     "group": f"g{row.row}" if relationship in ("split", "merge") else None,
                     "confirmed": row.confirmed,
                     "movement": movement,
+                    "after_to_before": _matrix(after_to_before) if after_to_before is not None else None,
+                    "aligned_by": None,
                     "reasons": list(row.part.reasons) if row.part else [],
-                    "detail": f"d{row.row}" if row.row in requested else None,
+                    "detail": f"d{row.row}" if selected else None,
                 }
             )
-            if not left or not right:
-                if left:
-                    side, use, transform = "after", uses["before"][left.path], frame.inverse()
-                else:
-                    side, use, transform = "before", uses["after"][right.path], frame
-                context = summary["contexts"][side]
+            if left and right and after_to_before is not None:
+                matched.append((identifier, use.location.point(use.part.bounding_box().centre()), after_to_before))
+            elif not left:
+                added.append((summary["placements"][-1], use))
+            elif not right:
+                context = summary["contexts"]["after"]
                 context["overlay"] = "comparison"
-                context["placements"][identifier] = [overlay.place(use.part, transform * use.location, use.bodies)]
-        if row.row in requested:
+                context["placements"][identifier] = [
+                    overlay.place(use.part, frame.inverse() * use.location, use.bodies)
+                ]
+        if selected:
             detail = _detail(row, before, after, frame, uses, refs, overlay, cache, ids, options)
             summary["details"].append(detail)
             if detail["error"]:
                 summary["issues"].append(f"{detail['id']}: {detail['error']}")
             if detail["status"] == "mesh":
                 summary["issues"].append(f"{detail['id']}: mesh approximation, deviation {detail['deviation']} mm")
+    context = summary["contexts"]["before"]
+    for placement, use in added:
+        identifier = placement["id"]
+        transform = frame
+        if matched:
+            centre = use.location.point(use.part.bounding_box().centre())
+            aligned_by, _, transform = min(
+                matched,
+                key=lambda item: sum((a - b) ** 2 for a, b in zip(centre, item[1], strict=True)),
+            )
+            placement["aligned_by"] = aligned_by
+            placement["after_to_before"] = _matrix(transform)
+        context["overlay"] = "comparison"
+        context["placements"][identifier] = [overlay.place(use.part, transform * use.location, use.bodies)]
     return Report({"assembly_comparison": summary}, overlay.finish(inputs[1]))
 
 

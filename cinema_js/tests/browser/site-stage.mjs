@@ -84,18 +84,13 @@ export async function run(page) {
       (await page.locator('#site-pages a').getAttribute('href')) === './2026-12-01-review/',
     'the Site lists its pages',
   );
-  // The history shows the run the Site's snapshot holds, with its outcome and docstring.
-  await page.waitForFunction(
-    () =>
-      document.querySelector('.golf-history-row .golf-history-line')?.textContent ===
-      'Analysed size · 2 s · Passed',
-  );
-  check(
-    (await page.locator('.golf-history-row .golf-history-about').textContent()) ===
-      'Measures the stand.',
-    'the run shows what its script does',
-  );
   await page.waitForFunction(() => document.querySelector('#stage canvas') !== null);
+  // The run card and the history are golf-live's: a Site stage shows neither, though its
+  // snapshot holds a run, unless the page asks for them.
+  check(
+    (await page.locator('.golf-run-card, .golf-run-strip, .golf-history, #history').count()) === 0,
+    'the Site stage has no run card or history',
+  );
   await page.waitForFunction(() => document.querySelector('#axis')?.checkVisibility() === false);
   check(page.__siteFixture.requested.includes('/state.json'), 'stage fetched the Site snapshot');
   check(

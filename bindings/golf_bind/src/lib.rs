@@ -251,7 +251,7 @@ pub const PY_STUB_HEADER: &str = r#"# Copyright (C) 2026 Admix Pty. Ltd.
 # oss/bindings/golf_bind/src: edit those, not this file.
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import ClassVar, overload
+from typing import ClassVar, Literal, overload
 
 def measure(selections: Sequence[MeasurementSelection | Face | Edge | Vertex], options: MeasurementOptions | None = None) -> MeasurementReport: ...
 
@@ -460,7 +460,8 @@ class PartMatches:
     def unmatched(self) -> list[Unmatched]: ...
     def validate(self, before: Assembly, after: Assembly) -> None:
         """Raises `RefreshRequiredError` where either assembly no longer holds what was compared."""
-    def report(self, before: Assembly, after: Assembly, details: Sequence[PlacementMatch] = (), *, inputs: tuple[str, str] = ("before", "after"), chord: float | None = None, angle: float = 15.0, method: str | None = None) -> object: ...
+    def report(self, before: Assembly, after: Assembly, details: Sequence[PlacementMatch] | Literal["changed"] = (), *, inputs: tuple[str, str] = ("before", "after"), chord: float | None = None, angle: float = 15.0, method: str | None = None) -> object:
+        """Returns a comparison report. "changed" includes changed fitted one-to-one placements."""
 
 class ComparisonFrame:
     @property

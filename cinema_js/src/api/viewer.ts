@@ -76,7 +76,13 @@ import {
   type PlaneDatum,
   type PointDatum,
 } from './datum.ts';
-import type { DisplayEntry, DisplayRow } from './display-layer.ts';
+import {
+  type DisplayEntry,
+  type DisplayRow,
+  type DisplayStyle,
+  layerMatrix,
+  rigidPlacement,
+} from './display-layer.ts';
 import {
   Events as EventList,
   type Events,
@@ -526,6 +532,8 @@ export class Viewer implements ModelHost, SectionHost {
   } | null = null;
   /** Counts the changes that can move the box of everything shown: see `bounds`. */
   private boundsVersion = 0;
+  /** The display layers' rows that move instances, by layer, for the bounds of what is drawn. */
+  private layerMoves = new Map<string, DisplayRow[]>();
   private boundsKept: { key: string; box: Box | null } | undefined;
   /** The tours added and not removed: removed with the viewer. */
   private readonly tours = new Set<Tour>();
@@ -2659,17 +2667,34 @@ export class Viewer implements ModelHost, SectionHost {
           )
         )
           throw invalid('display layer', 'opacity must be between 0 and 1');
+        if (style.transform !== undefined && !rigidPlacement(style.transform))
+          throw invalid('display layer', 'transform must be a finite rigid 4×4 placement');
         return {
           model: target instanceof Model ? target.name : target.model.name,
           path: target instanceof Node ? target.path : '',
           style: {
             ...style,
+            ...(style.transform !== undefined ? { transform: [...style.transform] } : {}),
             ...(style.outline !== undefined
               ? { outline: parseColor(style.outline, 'display layer outline', this.colorNames) }
               : {}),
           },
         };
       }) ?? null;
+    const moves = rows?.filter((row) => row.style.transform) ?? [];
+    const previous = this.layerMoves.get(name) ?? [];
+    if (
+      previous.length !== moves.length ||
+      moves.some(
+        (row, i) =>
+          row.model !== previous[i].model ||
+          row.path !== previous[i].path ||
+          row.style.transform?.some((value, j) => value !== previous[i].style.transform?.[j]),
+      )
+    )
+      this.boundsVersion += 1;
+    if (rows !== null) this.layerMoves.set(name, moves);
+    else this.layerMoves.delete(name);
     this.port.setDisplayLayer(name, rows, options.capture ?? true);
   }
 
@@ -2724,9 +2749,13 @@ export class Viewer implements ModelHost, SectionHost {
       options.pairs.some((p) => !['exact', 'mesh'].includes(p.method))
     )
       throw invalid('revisions', 'needs distinct stops, adjacent pairs and a finite position');
+    const moves = options.moves ?? [];
+    if (moves.some((move) => !rigidPlacement(move.transform)))
+      throw invalid('revisions', 'a move needs a finite rigid 4×4 placement');
     const all = [
       ...options.stops.flatMap((s) => s.objects),
       ...options.pairs.flatMap((p) => [...p.common, ...p.removed, ...p.added]),
+      ...moves.map((move) => move.object),
     ];
     const paths = new Map<RevisionObject, { model: string; path: string }>();
     for (const object of all) {
@@ -2745,12 +2774,14 @@ export class Viewer implements ModelHost, SectionHost {
       });
     }
     for (const stop of options.stops) {
-      this.effectiveBaseColor(stop.base);
+      const base = stop.base;
+      if (!base) continue;
+      this.effectiveBaseColor(base);
       const source = stop.objects.some((object) => {
         const at = paths.get(object);
         return (
-          at?.model === stop.base.model &&
-          (at.path === '' || stop.base.path === at.path || stop.base.path.startsWith(`${at.path}/`))
+          at?.model === base.model &&
+          (at.path === '' || base.path === at.path || base.path.startsWith(`${at.path}/`))
         );
       });
       if (!source)
@@ -2759,120 +2790,151 @@ export class Viewer implements ModelHost, SectionHost {
     this.revision?.dispose();
     const models = new Set([...paths.values()].map((p) => p.model));
     this.revisionModels = models;
-    // Fit the union while all original geometry is still visible, before any masks are applied.
-    const boxes = options.stops.flatMap((s) =>
-      s.objects.map((o) => o.bounds()).filter((b): b is Box => b !== null),
-    );
-    if (boxes.length)
-      this.camera.fit({
-        bounds: () => ({
-          min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as [
-            number,
-            number,
-            number,
-          ],
-          max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as [
-            number,
-            number,
-            number,
-          ],
-        }),
-      });
+    let disposedMoves = false;
+    let movesOn: boolean | null = null;
+    let control: RevisionControl | null = null;
     let position = Math.max(
       0,
       Math.min(options.stops.length - 1, options.position ?? options.stops.length - 1),
     );
-    let disposed = false;
-    let queued = false;
-    const suspended = new Set<string>();
-    const controlHost = this.element.querySelector?.<HTMLElement>('.golf-viewer-ui');
-    const control = controlHost
-      ? new RevisionControl(
-          controlHost,
-          options,
-          (at, commit) => controller.setPosition(at, { commit }),
-          this.revisionRegions,
-          (region, on) => {
-            this.setRevisionRegion(region, on);
-          },
-          this.revisionsOn,
-          (on) => this.setRevisionsShown(on),
-        )
-      : null;
-    const paint = () => {
-      if (disposed || this.disposed) return;
+    /** Update the move layer only when it is turned on or off. */
+    const placeMoves = (on: boolean) => {
+      if (!moves.length || disposedMoves || this.disposed || on === movesOn) return;
+      movesOn = on;
       this.setDisplayLayer(
-        'revisions',
-        revisionFrameEntries(
-          options.stops,
-          options.pairs,
-          position,
-          this.showing,
-          paths,
-          this.revisionRegions,
-          this.revisionsOn,
-          suspended.size > 0,
-          (model, path) => this.instanceIndex(model).paths.get(path) ?? [],
-          (model, path) => (path ? new Model(this, model).node(path) : new Model(this, model)),
-          (base) => this.effectiveBaseColor(base),
-        ),
+        'revision-moves',
+        on
+          ? moves.map((move) => ({ target: move.object, style: { transform: move.transform } }))
+          : null,
       );
     };
-    const queuePaint = () => {
-      if (queued) return;
-      queued = true;
-      this.port.animate(() => {
-        queued = false;
-        paint();
-        return false;
-      });
-    };
-    this.revisionQueuePaint = queuePaint;
-    this.revisionControl = control;
-    const controller: RevisionController = {
-      get state(): RevisionState {
-        return revisionState(options.stops, position);
-      },
-      setPosition: (at, settings) => {
-        if (disposed || this.disposed || !Number.isFinite(at))
-          throw invalid('position', 'needs a finite number on an active slider');
-        const next = Math.max(0, Math.min(options.stops.length - 1, at));
-        if (next === position && !settings?.commit) return;
-        position = next;
-        control?.update(controller.state);
-        queuePaint();
-        this.events.emit('revisionschange', {
-          state: controller.state,
-          committed: settings?.commit ?? false,
-        });
-      },
-      setSuspended: (reason, on) => {
-        if (disposed || this.disposed || (reason !== 'playback' && reason !== 'presentation'))
-          throw invalid(
-            'suspension',
-            'needs an active slider and a playback or presentation reason',
-          );
-        if (on) suspended.add(reason);
-        else suspended.delete(reason);
-        queuePaint();
-      },
-      dispose: () => {
-        if (disposed) return;
-        disposed = true;
-        control?.dispose();
-        if (this.revision === controller) {
-          this.revisionQueuePaint = null;
-          this.revisionControl = null;
+    try {
+      // Fit the stop objects where the comparison draws them.
+      const boxes: Box[] = [];
+      placeMoves(this.revisionsOn);
+      for (const stop of options.stops)
+        for (const object of stop.objects) {
+          const box = object.bounds();
+          if (box && [...box.min, ...box.max].every(Number.isFinite)) boxes.push(box);
         }
-        if (!this.disposed) this.setDisplayLayer('revisions', null);
-        this.revisionModels = new Set();
-        if (this.revision === controller) this.revision = null;
-      },
-    };
-    this.revision = controller;
-    control?.update(controller.state);
-    paint();
-    return controller;
+      if (boxes.length) {
+        const min = [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as [
+          number,
+          number,
+          number,
+        ];
+        const max = [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as [
+          number,
+          number,
+          number,
+        ];
+        if (max.every((value, i) => Number.isFinite(value - min[i])))
+          this.camera.fit({ bounds: () => ({ min, max }) });
+      }
+      let disposed = false;
+      let queued = false;
+      const suspended = new Set<string>();
+      const controlHost = this.element.querySelector?.<HTMLElement>('.golf-viewer-ui');
+      control = controlHost
+        ? new RevisionControl(
+            controlHost,
+            options,
+            (at, commit) => controller.setPosition(at, { commit }),
+            this.revisionRegions,
+            (region, on) => {
+              this.setRevisionRegion(region, on);
+            },
+            this.revisionsOn,
+            (on) => this.setRevisionsShown(on),
+          )
+        : null;
+      const paint = () => {
+        if (disposed || this.disposed) return;
+        this.setDisplayLayer(
+          'revisions',
+          revisionFrameEntries(
+            options.stops,
+            options.pairs,
+            position,
+            this.showing,
+            paths,
+            this.revisionRegions,
+            this.revisionsOn,
+            suspended.size > 0,
+            (model, path) => this.instanceIndex(model).paths.get(path) ?? [],
+            (model, path) => (path ? new Model(this, model).node(path) : new Model(this, model)),
+            (base) => this.effectiveBaseColor(base),
+          ),
+        );
+        placeMoves(this.revisionsOn && suspended.size === 0);
+      };
+      const queuePaint = () => {
+        if (queued) return;
+        queued = true;
+        this.port.animate(() => {
+          queued = false;
+          paint();
+          return false;
+        });
+      };
+      this.revisionQueuePaint = queuePaint;
+      this.revisionControl = control;
+      const controller: RevisionController = {
+        get state(): RevisionState {
+          return revisionState(options.stops, position);
+        },
+        setPosition: (at, settings) => {
+          if (disposed || this.disposed || !Number.isFinite(at))
+            throw invalid('position', 'needs a finite number on an active slider');
+          const next = Math.max(0, Math.min(options.stops.length - 1, at));
+          if (next === position && !settings?.commit) return;
+          position = next;
+          control?.update(controller.state);
+          queuePaint();
+          this.events.emit('revisionschange', {
+            state: controller.state,
+            committed: settings?.commit ?? false,
+          });
+        },
+        setSuspended: (reason, on) => {
+          if (disposed || this.disposed || (reason !== 'playback' && reason !== 'presentation'))
+            throw invalid(
+              'suspension',
+              'needs an active slider and a playback or presentation reason',
+            );
+          if (on) suspended.add(reason);
+          else suspended.delete(reason);
+          queuePaint();
+        },
+        dispose: () => {
+          if (disposed) return;
+          disposed = true;
+          control?.dispose();
+          if (this.revision === controller) {
+            this.revisionQueuePaint = null;
+            this.revisionControl = null;
+          }
+          if (!this.disposed) this.setDisplayLayer('revisions', null);
+          placeMoves(false);
+          disposedMoves = true;
+          this.revisionModels = new Set();
+          if (this.revision === controller) this.revision = null;
+        },
+      };
+      this.revision = controller;
+      control?.update(controller.state);
+      paint();
+      return controller;
+    } catch (error) {
+      control?.dispose();
+      this.setDisplayLayer('revision-moves', null);
+      this.setDisplayLayer('revisions', null);
+      this.revision = null;
+      this.revisionQueuePaint = null;
+      this.revisionControl = null;
+      this.revisionModels = new Set();
+      throw error;
+    }
   }
 
   /**
@@ -3518,6 +3580,13 @@ export class Viewer implements ModelHost, SectionHost {
     }
     this.bodies.delete(model);
     this.port.dropDisplayLayerRows(model);
+    for (const [name, rows] of this.layerMoves) {
+      const kept = rows.filter((row) => row.model !== model);
+      if (kept.length !== rows.length) {
+        this.layerMoves.set(name, kept);
+        this.boundsVersion += 1;
+      }
+    }
     this.showing.delete(model);
     this.treeState.remove(model);
     if (this.revisionModels.has(model)) this.revision?.dispose();
@@ -3989,6 +4058,15 @@ export class Viewer implements ModelHost, SectionHost {
       if (only !== null && only !== model) {
         continue;
       }
+      // Instances a display layer moves are measured where they are drawn.
+      const layers = [...this.layerMoves.values()]
+        .filter((rows) => rows.length)
+        .map(
+          (rows) =>
+            new Map<string, Readonly<DisplayStyle>>(
+              rows.filter((row) => row.model === model).map((row) => [row.path, row.style]),
+            ),
+        );
       for (const node of this.nodes(model)) {
         if (node.kind !== 'instance' || !node.part) {
           continue;
@@ -4013,23 +4091,25 @@ export class Viewer implements ModelHost, SectionHost {
         if (!visible && !(wanted instanceof Node || wanted instanceof Selection)) {
           continue;
         }
-        const m = moved(
+        const matrix = moved(
           node.partToWorld ?? node.location ?? IDENTITY,
           position,
           rotation,
           node.bodyToPart,
         );
+        const m = layers.length ? layerMatrix(layers, node.path, matrix) : matrix;
         for (let c = 0; c < 8; c += 1) {
           const p = [0, 1, 2].map((k) => ((c >> k) & 1 ? body.bounds.max[k] : body.bounds.min[k]));
           for (let k = 0; k < 3; k += 1) {
             const v = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
+            if (!Number.isFinite(v)) continue;
             min[k] = Math.min(min[k], v);
             max[k] = Math.max(max[k], v);
           }
         }
       }
     }
-    return Number.isFinite(min[0])
+    return [...min, ...max].every(Number.isFinite)
       ? { min: min as [number, number, number], max: max as [number, number, number] }
       : null;
   }
