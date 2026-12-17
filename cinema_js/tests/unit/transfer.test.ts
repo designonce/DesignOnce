@@ -18,10 +18,12 @@ import {
   asId,
   asTransform,
   faceIdentity,
+  fileLocalPartRevision,
   idText,
   instanceColours,
   instances,
   isTransfer,
+  joinTransfer,
   modelEvents,
   readTransfer,
   type TransferFace,
@@ -586,7 +588,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 21) =>
+const fileBytes = (value: unknown, version = 22) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -651,7 +653,7 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 21);
+  assert.equal(snapshot[8], 22);
   const regular = model(golf.export_transfer(group, 0.1, 15));
   const saved = model(snapshot);
   const geometry = (file: TransferModel) =>
@@ -663,20 +665,39 @@ test('a saved model draws the same occurrences as its ordinary export', () => {
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20, 21]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 22]) {
+  for (const version of [0, 1, 23]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 21$`),
+      new RegExp(`version ${version}; this viewer reads version 22$`),
     );
   }
+  const emptyIndex = readTransfer(fileBytes(['index', [[], [], null, emptyAssembly]]));
+  assert.equal(emptyIndex.kind, 'index');
+  if (emptyIndex.kind === 'index') assert.deepEqual(emptyIndex.index.parts, []);
+  const fileLocalOwn = [['0'.repeat(48), '0000000000000001', '0000000000000001'], [], [], null];
+  const emptyPart = readTransfer(
+    fileBytes(['part', [[], [], [], [], [], null, null, fileLocalOwn, [], [], [], null], null]),
+  );
+  assert.equal(emptyPart.kind, 'part');
+  assert.throws(
+    () =>
+      readTransfer(
+        fileBytes([
+          'part',
+          [[], [], [], [], [], null, null, ownershipRow(), [], [], [], null],
+          null,
+        ]),
+      ),
+    /file-local row 1/,
+  );
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
   // The final field carries the shared assembly definitions and display roots.
   const record = [[], [], null, emptyAssembly, [], [], [[], [], occurrenceId, '']];
@@ -2500,6 +2521,183 @@ test('restoreOwnStyles with the styles set puts back only what still has them', 
     face.style({ color: '#123456' });
     restoreOwnStyles(saved, { color: '#2f74e0', opacity: 1 });
     assert.deepEqual([face.style()?.color, face.style()?.opacity], ['#123456', 0.5]);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+function loadSplitFixture() {
+  const raw = JSON.parse(
+    readFileSync(new URL('../data/split-fixture.json', import.meta.url), 'utf8'),
+  ) as { whole: string; index: string; parts: Record<string, string> };
+  const fromB64 = (text: string) => new Uint8Array(Buffer.from(text, 'base64'));
+  const parts = new Map<string, Uint8Array>(
+    Object.entries(raw.parts).map(([sha, text]) => [sha, fromB64(text)]),
+  );
+  return { whole: fromB64(raw.whole), index: fromB64(raw.index), parts };
+}
+
+test('TypeScript joinTransfer matches whole readTransfer on Rust split fixture and validates errors', async () => {
+  const { whole, index, parts } = loadSplitFixture();
+  const wholeFile = readTransfer(whole);
+  assert.equal(wholeFile.kind, 'model');
+  const indexFile = readTransfer(index);
+  assert.equal(indexFile.kind, 'index');
+  // The fixture has 3 part rows (plate, pin_a, pin_b) where pin_a and pin_b share one SHA-256.
+  assert.equal(indexFile.index.parts.length, 3);
+  assert.equal(parts.size, 2);
+  assert.equal(indexFile.index.parts[1].sha256, indexFile.index.parts[2].sha256);
+
+  const joinedFromMap = await joinTransfer(indexFile.index, parts);
+  assert.deepEqual(joinedFromMap, wholeFile.model);
+  const joinedFromRecord = await joinTransfer(indexFile.index, Object.fromEntries(parts));
+  assert.deepEqual(joinedFromRecord, wholeFile.model);
+  assert.notEqual(joinedFromMap.source.parts[1], joinedFromMap.source.parts[2]);
+  assert.equal(joinedFromMap.source.parts[0].ownership.part, fileLocalPartRevision(1));
+  assert.equal(joinedFromMap.source.parts[1].ownership.part, fileLocalPartRevision(2));
+  assert.equal(joinedFromMap.source.parts[2].ownership.part, fileLocalPartRevision(3));
+  assert.equal(joinedFromMap.source.scriptSlots?.length, 3);
+
+  const [firstSha] = [...parts.keys()];
+  const firstPart = parts.get(firstSha);
+  assert.ok(firstPart);
+  const missing = new Map(parts);
+  missing.delete(firstSha);
+  await assert.rejects(() => joinTransfer(indexFile.index, missing), /missing part/);
+
+  const wrongSize = new Map(parts);
+  wrongSize.set(firstSha, firstPart.subarray(0, 10));
+  await assert.rejects(() => joinTransfer(indexFile.index, wrongSize), /size does not match/);
+
+  const corrupted = new Uint8Array(firstPart);
+  corrupted[corrupted.length - 1] ^= 0xff;
+  const wrongDigest = new Map(parts);
+  wrongDigest.set(firstSha, corrupted);
+  await assert.rejects(() => joinTransfer(indexFile.index, wrongDigest), /SHA-256 does not match/);
+
+  // Non-part transfer bytes with matching SHA and size are refused.
+  const wholeDigest = (await import('node:crypto'))
+    .createHash('sha256')
+    .update(whole)
+    .digest('hex');
+  const fakeIndex = {
+    ...indexFile.index,
+    parts: [{ sha256: wholeDigest, size: whole.byteLength }],
+    tree: { ...indexFile.index.tree, leaves: [] },
+    scriptUses: undefined,
+    layout: undefined,
+  };
+  await assert.rejects(
+    () => joinTransfer(fakeIndex, new Map([[wholeDigest, whole]])),
+    /is not a part file/,
+  );
+});
+
+test('Viewer.load fetches each distinct split part once, supports kernel inspect, retries and changes', async () => {
+  const { whole, index, parts } = loadSplitFixture();
+  const { viewer, loads, crash } = await transferViewer(false);
+  try {
+    // Loading an index without a part source or loading a bare part file is refused.
+    await assert.rejects(() => viewer.load(index), /provide a parts loader/);
+    const [samplePart] = parts.values();
+    await assert.rejects(() => viewer.load(samplePart), /part file; load its model index/);
+
+    const fetched: string[] = [];
+    let progressCalls = 0;
+    const loaded = await viewer.load(index, {
+      parts: async (sha, { signal, progress }) => {
+        assert.ok(signal instanceof AbortSignal);
+        fetched.push(sha);
+        progress?.();
+        const bytes = parts.get(sha);
+        assert.ok(bytes, `unexpected sha ${sha}`);
+        return bytes;
+      },
+      progress: () => {
+        progressCalls += 1;
+      },
+    });
+    // 3 part rows, 2 distinct SHAs -> fetched once per distinct SHA.
+    assert.equal(fetched.length, 2);
+    assert.equal(new Set(fetched).size, 2);
+    assert.equal(progressCalls, 2);
+
+    const wholeLoaded = await viewer.load(whole);
+    assert.deepEqual(loaded.bounds(), wholeLoaded.bounds());
+    assert.equal(loaded.children.length, 4);
+    await wholeLoaded.remove();
+
+    // Kernel measurement joins the index + parts in the worker via golf_js join_transfer.
+    const pinB = loaded.find('pin_b') as import('../../src/api/model.ts').Instance;
+    assert.ok(pinB);
+    const beforeInspect = await viewer.inspect(pinB.faces([pinB.faceIds[0]]));
+    assert.ok(Object.keys(beforeInspect.values).length > 0);
+    assert.deepEqual(loads, [0]);
+
+    // Build an authored occurrence change moving pin_b from x=30 to x=45 and apply it to the split model.
+    const [, wholeRecord] = decodeFile(whole);
+    const wholeParts = wholeRecord[0] as unknown[][];
+    const wholeAssembly = wholeRecord[3] as [unknown, unknown[][], unknown[][], unknown[]];
+    const wholeUses = wholeRecord[4] as unknown[][];
+    const wholeLayout = wholeRecord[6] as [unknown[], unknown[][], string, string];
+    const partVersions = wholeParts.map((part) => (part[7] as unknown[])[0]);
+    const rootNode = wholeAssembly[1][0];
+    const rootOccId = rootNode[5] as string;
+    const oldLeaf = wholeAssembly[2][3];
+    const movedPlacement = [
+      [45, 0, 0],
+      [0, 0, 0, 1],
+    ];
+    const newLeaf = oldLeaf.map((v, i) => (i === 4 ? movedPlacement : v));
+    const newUses = wholeUses.map((use, i) =>
+      i === 3 ? use.map((v, j) => (j === 6 ? movedPlacement : v)) : use,
+    );
+    const newLayout = [
+      wholeLayout[0],
+      wholeLayout[1].map((row, i) =>
+        i === 3 ? row.map((v, j) => (j === 1 ? movedPlacement : v)) : row,
+      ),
+      wholeLayout[2],
+      wholeLayout[3],
+    ];
+    const occurrenceChange = fileBytes([
+      'change',
+      [
+        [],
+        null,
+        [
+          rootOccId,
+          partVersions,
+          partVersions,
+          [],
+          [[oldLeaf, newLeaf]],
+          [],
+          [],
+          [
+            [wholeLayout, wholeUses],
+            [newLayout, newUses],
+          ],
+        ],
+      ],
+    ]);
+
+    await loaded.applyChange(occurrenceChange);
+    const movedPinB = loaded.find('pin_b') as import('../../src/api/model.ts').Instance;
+    const movedBox = movedPinB.bounds();
+    assert.ok(
+      movedBox && Math.abs((movedBox.min[0] + movedBox.max[0]) / 2 - 45) < 0.2,
+      `pin_b moved to x=45: ${JSON.stringify(movedBox)}`,
+    );
+
+    // Kernel replays join_transfer + apply_transfer_change, including after worker loss.
+    const afterInspect = await viewer.inspect(movedPinB.faces([movedPinB.faceIds[0]]));
+    assert.ok(Object.keys(afterInspect.values).length > 0);
+    assert.deepEqual(loads, [0, 1]);
+
+    crash();
+    const recoveredInspect = await viewer.inspect(movedPinB.faces([movedPinB.faceIds[0]]));
+    assert.ok(Object.keys(recoveredInspect.values).length > 0);
+    assert.deepEqual(loads, [0, 1, 1]);
   } finally {
     viewer.dispose();
   }

@@ -106,12 +106,15 @@ impl RequestSlots {
 /// What a request gets: a whole reply, or a call's lines.
 enum Answer {
     Whole(&'static str, Vec<u8>),
-    File(fs::File),
+    File(fs::File, &'static str),
     Call(super::call::Request),
     /// The id of a call whose lines the caller asks for again.
     Lookup(String),
     Events(Option<u64>, Permit),
 }
+
+const CACHE_NO_STORE: &str = "no-store";
+const CACHE_IMMUTABLE: &str = "private, max-age=31536000, immutable";
 
 /// The port and token of the project's last live page, kept so a page left open reaches a restarted
 /// server, and so other `golf` processes reach it.
@@ -914,12 +917,12 @@ fn serve(
             stream.set_write_timeout(Some(STREAM_WRITE_TIMEOUT))?;
             return stream_events(&mut stream, live, cursor, KEEPALIVE);
         }
-        Ok(Answer::File(file)) => {
+        Ok(Answer::File(file, cache_control)) => {
             let length = file.metadata()?.len();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {length}\r\n\
-                 Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+                 Connection: close\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\n\
                  Referrer-Policy: no-referrer\r\nContent-Security-Policy: {PAGE_CSP}\r\n\r\n"
             )?;
             io::copy(&mut file.take(length), &mut stream)?;
@@ -1297,7 +1300,9 @@ fn request(
         }
         let catalog =
             catalog.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No Golf project"))?;
-        return catalog.geometry(path).map(Answer::File);
+        return catalog
+            .geometry(path)
+            .map(|file| Answer::File(file, CACHE_NO_STORE));
     }
     if path == "state" {
         return Ok(Answer::Whole(
@@ -1309,9 +1314,9 @@ fn request(
         if !crate::page::valid_sha(sha) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "unknown file"));
         }
-        let file = stored_file(&live.project.out(), sha)
+        let file = stored_file(&live.project, sha)
             .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "unknown file"))?;
-        return Ok(Answer::File(fs::File::open(file)?));
+        return Ok(Answer::File(fs::File::open(file)?, CACHE_IMMUTABLE));
     }
     if path == "files" {
         return Err(io::Error::new(io::ErrorKind::NotFound, "unknown file"));
@@ -1392,10 +1397,12 @@ fn invalid_parse(e: std::num::ParseIntError) -> io::Error {
     invalid(e.to_string())
 }
 
-/// The file `sha` in the live page's folder `out`: a posted file, else a placed part's transfer.
-pub(crate) fn stored_file(out: &Path, sha: &str) -> io::Result<PathBuf> {
-    confined(out, &format!("files/{sha}"))
-        .or_else(|_| confined(out, &format!("{}/{sha}", super::PARTS)))
+/// The file `sha` in the project: a posted file, a placed part's transfer, or a page file.
+pub(crate) fn stored_file(project: &crate::project::Project, sha: &str) -> io::Result<PathBuf> {
+    let out = project.out();
+    confined(&out, &format!("files/{sha}"))
+        .or_else(|_| confined(&out, &format!("{}/{sha}", super::PARTS)))
+        .or_else(|_| confined(&crate::model_artifacts::page_files_dir(&project.root), sha))
 }
 
 pub(crate) fn confined(root: &Path, relative: &str) -> io::Result<PathBuf> {
@@ -1713,7 +1720,8 @@ mod tests {
         )
         .expect("file route");
         match answer {
-            Answer::File(file) => {
+            Answer::File(file, cache_control) => {
+                assert_eq!(cache_control, CACHE_IMMUTABLE);
                 assert_eq!(file.metadata().expect("file size").len(), 64 * 1024 * 1024);
             }
             _ => panic!("large file route must stream"),

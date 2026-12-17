@@ -88,6 +88,84 @@ pub fn import_assembly(bytes: &[u8]) -> Result<Assembly, JsValue> {
         .map_err(crate::__js::error)
 }
 
+/// Joins an encoded split model index and its part files into whole model transfer bytes.
+#[wasm_bindgen]
+pub fn join_transfer(
+    index: &[u8],
+    #[wasm_bindgen(
+        unchecked_param_type = "ReadonlyMap<string, Uint8Array> | Record<string, Uint8Array>"
+    )]
+    parts: &JsValue,
+) -> Result<Vec<u8>, JsValue> {
+    let io_error = |error: golf::transfer::Error| {
+        crate::__js::error(api::ModelError::new(
+            api::ErrorKind::Io,
+            "join_transfer",
+            error.to_string(),
+        ))
+    };
+    let invalid = |message: &str| {
+        crate::__js::error(api::ModelError::new(
+            api::ErrorKind::InvalidArgument,
+            "join_transfer",
+            message,
+        ))
+    };
+    let file = golf::transfer::File::from_bytes(index).map_err(io_error)?;
+    let golf::transfer::File::Index { index } = file else {
+        return Err(invalid("expected a split model index transfer"));
+    };
+    let map = parts.dyn_ref::<js_sys::Map>();
+    let is_record = map.is_none()
+        && parts.is_object()
+        && !parts.is_null()
+        && !Array::is_array(parts)
+        && !parts.is_instance_of::<js_sys::Uint8Array>();
+    if map.is_none() && !is_record {
+        return Err(invalid(
+            "parts must be a Map or plain object mapping SHA-256 hex to Uint8Array",
+        ));
+    }
+    let mut lookup_error: Option<JsValue> = None;
+    let joined = golf::transfer::join(&index, |sha| {
+        let key = JsValue::from_str(sha);
+        let value = if let Some(map) = map {
+            if !map.has(&key) {
+                return None;
+            }
+            map.get(&key)
+        } else {
+            let obj = parts.unchecked_ref::<Object>();
+            if Object::get_own_property_descriptor(obj, &key).is_undefined() {
+                return None;
+            }
+            match Reflect::get(parts, &key) {
+                Ok(value) => value,
+                Err(err) => {
+                    lookup_error = Some(err);
+                    return None;
+                }
+            }
+        };
+        match value.dyn_into::<js_sys::Uint8Array>() {
+            Ok(bytes) => Some(bytes.to_vec()),
+            Err(_) => {
+                lookup_error = Some(invalid("part value must be a Uint8Array"));
+                None
+            }
+        }
+    });
+    if let Some(err) = lookup_error {
+        return Err(err);
+    }
+    let model = joined.map_err(io_error)?;
+    golf::transfer::File::Model {
+        model: Box::new(model),
+    }
+    .to_bytes()
+    .map_err(io_error)
+}
+
 /// The thread candidates of a placement, in its definition's coordinates.
 #[wasm_bindgen]
 pub struct PlacedThreadReport {

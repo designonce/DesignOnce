@@ -35,6 +35,8 @@ export type LoadPayload = {
   model: string;
   name: string;
   bytes: Uint8Array;
+  /** Part files by 64-hex SHA-256 when `bytes` is a split model index. */
+  parts?: ReadonlyMap<string, Uint8Array> | Readonly<Record<string, Uint8Array>>;
   /** Transfer change files to apply to a transfer file first, in order. */
   changes?: Uint8Array[];
 };
@@ -49,11 +51,12 @@ export function registerLoad(host: KernelHost): void {
 
 function load(
   host: KernelHost,
-  { model, name, bytes: given, changes = [] }: LoadPayload,
+  { model, name, bytes: given, parts: partFiles, changes = [] }: LoadPayload,
 ): LoadResult {
+  const joined = partFiles !== undefined ? host.golf.join_transfer(given, partFiles) : given;
   const bytes = changes.reduce(
     (file, change) => host.golf.apply_transfer_change(file, change),
-    given,
+    joined,
   );
   const base = name.replace(/^.*\//, '').replace(/\.[^.]*$/, '');
   let parts: Array<[string | undefined, GolfPart]>;

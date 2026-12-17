@@ -909,7 +909,9 @@ files = ["assets/plate.step"]
                 manifest["build_record"][key] = value.clone();
             }
         }
-        write(
+        // A rebuild's manifest often keeps its size (same-length hashes), so give it a new stamp:
+        // two writes within one tick of a coarse file system clock would otherwise look the same.
+        edit(
             root,
             &format!("build/{name}/manifest.json"),
             &manifest.to_string(),

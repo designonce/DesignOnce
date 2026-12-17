@@ -22,22 +22,22 @@ window.addEventListener('pagehide', () => {
 ```
 
 Give the stage an explicit height. The project viewer follows the catalog and loads each named model
-in its authored placement. On golf-live's local page, it lists analysis reports with their summaries
-and changed inputs. Artifacts and Sites show comparisons in the revision slider, not a report list;
-report other findings in chat. A complete, current revision report adds Cinema's slider; the local
-page then omits that report from its list. Pass `{ revisions: false }` as the third argument to
-suppress the slider. Multiple reports get a picker (newest publication first). The slider names each
-revision above its node on the track; a click on a node or a label moves to that revision. Its
-Added, Removed and Shared badges turn the surfaces of each kind of region on and off for that
-viewer; read the settings from `viewer.revisionRegionState` and change one with
-`viewer.setRevisionRegion(region, on)`. The slider draws through
-`viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default; pass
-`{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer with
-`viewer.setDisplayLayer(name, null)`. At a stop the slider shows only that revision, and between
-stops only the pair's revisions and regions: it masks every other model with that temporary layer,
-not in the user's model state. Inactive report helpers use a separate temporary layer. The Compare
-toggle at the right end of the badges turns the comparison off: the slider disappears and the badges
-stay, the regions stay hidden and the tree controls which models show. Read it from
+(including split `.golf-index` models on every host) in its authored placement. On golf-live's local
+page, it lists analysis reports with their summaries and changed inputs. Artifacts and Sites show
+comparisons in the revision slider, not a report list; report other findings in chat. A complete,
+current revision report adds Cinema's slider; the local page then omits that report from its list.
+Pass `{ revisions: false }` as the third argument to suppress the slider. Multiple reports get a
+picker (newest publication first). The slider names each revision above its node on the track; a
+click on a node or a label moves to that revision. Its Added, Removed and Shared badges turn the
+surfaces of each kind of region on and off for that viewer; read the settings from
+`viewer.revisionRegionState` and change one with `viewer.setRevisionRegion(region, on)`. The slider
+draws through `viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default;
+pass `{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer
+with `viewer.setDisplayLayer(name, null)`. At a stop the slider shows only that revision, and
+between stops only the pair's revisions and regions: it masks every other model with that temporary
+layer, not in the user's model state. Inactive report helpers use a separate temporary layer. The
+Compare toggle at the right end of the badges turns the comparison off: the slider disappears and
+the badges stay, the regions stay hidden and the tree controls which models show. Read it from
 `viewer.revisionsShown` and change it with `viewer.setRevisionsShown(on)`. A model loaded again
 after a build keeps the model and node hides of the one it replaces, by path. The badge state is not
 part of the selection record. The two-argument helper also starts selection sharing and stage
@@ -110,13 +110,14 @@ prepared still images there as fixed images. For a Site failure, tell the user i
 Avoid concurrent presentations when updates arrive during model loading; dispose on a generation
 change. For selection, dispose its handle **before** the viewer.
 
-| Feed API                     | Meaning                                                                                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`                                  |
-| `feed.status`                | `kind`: `connecting`, `live`, `catching-up`, `not-live`, `signed-out`; `missing` flags a gap; `snapshotMadeAt` is milliseconds when known |
-| `feed.projectGeometry(path)` | Loads public geometry from the hosted project catalog                                                                                     |
-| `feed.subscribe(fn)`         | Calls `fn(feed, change)` on updates; returns an unsubscribe function                                                                      |
-| `feed.close()`               | Stops polling/subscriptions; call on teardown                                                                                             |
+| Feed API                     | Meaning                                                                                                                                                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`                                                                                                   |
+| `feed.status`                | `kind`: `connecting`, `live`, `catching-up`, `not-live`, `signed-out`; `missing` flags a gap; `snapshotMadeAt` is milliseconds when known                                                                  |
+| `feed.projectGeometry(path)` | Loads public geometry (`.golf-index` or overlay) from the hosted project catalog                                                                                                                           |
+| `feed.partBlob(sha, opts?)`  | Loads a part file by SHA-256 (accepting `{ signal, progress }`), cached across generations and models; pass `parts: (sha, opts) => feed.partBlob(sha, opts)` when calling `viewer.load` on a `.golf-index` |
+| `feed.subscribe(fn)`         | Calls `fn(feed, change)` on updates; returns an unsubscribe function                                                                                                                                       |
+| `feed.close()`               | Stops polling/subscriptions; call on teardown                                                                                                                                                              |
 
 - Read a named post with `feed.state.posts.get(name)?.value`. Use
   `printf '%s\n' '{"finding":"Check this bore"}' | golf live post findings` or run

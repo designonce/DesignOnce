@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import runpy
 import signal
 import shutil
 import struct
@@ -261,10 +262,43 @@ class CommandLine(InitializedProject):
         model = catalog["models"][built["artifact"]]
         self.assertEqual(model["fingerprint"], built["fingerprint"])
         geometry = deployed / model["geometry"].lstrip("/")
-        self.assertEqual(geometry.stem, built["fingerprint"])
-        exported, code = self.project.cli("export", "transfer", golf=GOLF_LIVE_BUILT)
-        self.assertEqual(code, 0, exported)
-        self.assertEqual(geometry.read_bytes(), Path(exported["file"]).read_bytes())
+        self.assertEqual(geometry.name, f"{built['fingerprint']}.golf-index")
+        # Clearing .golf/page-files/ and running verify_feed with no server running generates them via golf page files.
+        shutil.rmtree(root / ".golf/page-files", ignore_errors=True)
+        _, code = self.project.cli(
+            "page",
+            "prepare",
+            "--out",
+            "verify-prep",
+            golf=GOLF_LIVE_BUILT,
+            env={"GOLF_LIVE_ASSETS": str(DIST / "live")},
+        )
+        self.assertEqual(code, 0)
+        verify_mod = runpy.run_path(str(root / ".golf/pages/verify_feed.py"))
+        fp, index_sha, part_shas = verify_mod["local_page_files"](
+            built["artifact"], project=root, golf_command=[GOLF_LIVE_BUILT, "--project", str(root)]
+        )
+        self.assertEqual(fp, built["fingerprint"])
+        self.assertTrue(part_shas)
+        self.assertEqual(geometry.read_bytes(), (root / ".golf/page-files" / index_sha).read_bytes())
+        for part_sha in part_shas:
+            self.assertEqual(
+                (deployed / "files" / part_sha).read_bytes(),
+                (root / ".golf/page-files" / part_sha).read_bytes(),
+            )
+        manifest = json.loads((Path(built["model"]) / "manifest.json").read_text())
+
+        def read_deployed(path):
+            target = deployed / path.lstrip("/")
+            if not target.is_file():
+                raise KeyError(path)
+            return target.read_bytes()
+
+        verify_mod["verify"](read_deployed, None, True, built["artifact"], manifest, index_sha, part_shas)
+        missing_part = deployed / "files" / part_shas[0]
+        missing_part.unlink()
+        with self.assertRaisesRegex(ValueError, "missing hosted part"):
+            verify_mod["verify"](read_deployed, None, True, built["artifact"], manifest, index_sha, part_shas)
         self.assertFalse(list(deployed.rglob("*.pickle")))
 
     def test_page_prepare_maps_authored_files_and_checkpoints_saved_geometry(self):
@@ -998,6 +1032,17 @@ class CommandLine(InitializedProject):
         built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
         self.assertEqual(code, 0, built)
         self.assertFalse(list(Path(built["model"]).rglob("*.golf-transfer")))
+        self.assertFalse(list(Path(built["model"]).rglob("*.golf-index")))
+        self.assertFalse((self.project.root / ".golf/page-files").exists())
+        page_files, code = self.project.cli("page", "files", built["artifact"], golf=GOLF_LIVE_BUILT)
+        self.assertEqual(code, 0, page_files)
+        self.assertEqual(page_files["fingerprint"], built["fingerprint"])
+        self.assertTrue((self.project.root / ".golf/page-files" / page_files["index"]).is_file())
+        self.assertTrue(page_files["parts"])
+        for part_sha in page_files["parts"]:
+            self.assertTrue((self.project.root / ".golf/page-files" / part_sha).is_file())
+        self.assertFalse(list(Path(built["model"]).rglob("*.golf-transfer")))
+        self.assertFalse(list(Path(built["model"]).rglob("*.golf-index")))
         transfer, code = self.project.cli("export", "transfer", golf=GOLF_LIVE_BUILT)
         self.assertEqual(code, 0, transfer)
         data = Path(transfer["file"]).read_bytes()
@@ -1013,9 +1058,6 @@ class CommandLine(InitializedProject):
         other, code = self.project.cli("build", "other.py:build", "--out", "build/other", golf=GOLF_LIVE_BUILT)
         self.assertEqual(code, 0, other)
         self.assertNotEqual(built["fingerprint"], other["fingerprint"])
-        expected, code = self.project.cli("export", "transfer", golf=GOLF_LIVE_BUILT)
-        self.assertEqual(code, 0, expected)
-        expected_bytes = Path(expected["file"]).read_bytes()
 
         env = {**os.environ, "GOLF_LIVE_ASSETS": str(DIST / "live")}
         with subprocess.Popen(
@@ -1038,14 +1080,31 @@ class CommandLine(InitializedProject):
                 with urllib.request.urlopen(stage + "golf/project.json", timeout=5) as response:
                     catalog = json.load(response)
                 paths = {model["fingerprint"]: model["geometry"].lstrip("/") for model in catalog["models"].values()}
+                self.assertTrue(paths[built["fingerprint"]].endswith(".golf-index"))
 
                 def fetch(build):
                     with urllib.request.urlopen(stage + paths[build["fingerprint"]], timeout=10) as response:
                         return response.read()
 
-                self.assertNotEqual(fetch(other), expected_bytes)
-                self.assertEqual(fetch(built), expected_bytes)
-                self.assertEqual(fetch(built), expected_bytes)
+                other_index = fetch(other)
+                built_index = fetch(built)
+                self.assertNotEqual(other_index, built_index)
+                self.assertEqual(fetch(built), built_index)
+
+                # Running `golf page files` after the server created the entry reuses it with no new files.
+                page_files_dir = root / ".golf/page-files"
+                before_files = {p: p.stat().st_mtime_ns for p in page_files_dir.rglob("*") if p.is_file()}
+                cli_files, code = self.project.cli("page", "files", built["artifact"], golf=GOLF_LIVE_BUILT)
+                self.assertEqual(code, 0, cli_files)
+                after_files = {p: p.stat().st_mtime_ns for p in page_files_dir.rglob("*") if p.is_file()}
+                self.assertEqual(before_files, after_files)
+                self.assertEqual(hashlib.sha256(built_index).hexdigest(), cli_files["index"])
+                for part_sha in cli_files["parts"]:
+                    with urllib.request.urlopen(stage + f"files/{part_sha}", timeout=10) as response:
+                        self.assertEqual(response.headers.get("Cache-Control"), "private, max-age=31536000, immutable")
+                        part_bytes = response.read()
+                    self.assertEqual(hashlib.sha256(part_bytes).hexdigest(), part_sha)
+                    self.assertEqual(part_bytes, (page_files_dir / part_sha).read_bytes())
             finally:
                 stop_run(process)
 

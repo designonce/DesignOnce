@@ -189,6 +189,15 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
     return response.json();
   };
+  const loadPart = (sha, signal, progress) => {
+    if (typeof feed.partBlob === 'function') return feed.partBlob(sha, { signal, progress });
+    return fetch(new URL(`files/${sha}`, feed.resourceBase), { signal }).then(async (response) => {
+      if (!response.ok) throw new Error(`Part blob: HTTP ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      progress?.();
+      return bytes;
+    });
+  };
   const stop = showProject(stage, read, (path, signal, progress) => fromFeed() ? feed.projectGeometry(path, signal, progress) :
     fetch(new URL(path.replace(/^\//, ''), feed.resourceBase), { signal }).then(async (response) => {
       if (!response.ok) throw new Error(`Project geometry: HTTP ${response.status}`);
@@ -196,7 +205,7 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
       progress();
       return bytes;
     }), {
-    feed, viewer, selection, visibility, suspension, revisions, comparisons, follow, timing, poll: feed.host === 'local', report,
+    feed, loadPart, viewer, selection, visibility, suspension, revisions, comparisons, follow, timing, poll: feed.host === 'local', report,
     subscribe: (refresh, failure) => feed.subscribe?.((_, change) => {
       if (change.type === 'error' && change.source === 'catalog' && feed.host === 'artifact') failure(change.error);
       else if (change.type !== 'error' && fromFeed()) refresh(change.type === 'state_changed');
@@ -237,7 +246,7 @@ function keepHidden(previous, next, playback) {
 }
 
 /** Show published project geometry in its authored placement and follow completed builds. */
-function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, comparisons, poll, report, follow, timing }) {
+function showProject(stage, readCatalog, loadGeometry, { feed, loadPart, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, comparisons, poll, report, follow, timing }) {
   const clock = timing.clock ?? DEFAULT_CLOCK;
   const stallMs = timing.stallMs ?? GEOMETRY_STALL_MS;
   const drawMs = timing.drawMs ?? DRAW_WAIT_MS;
@@ -525,17 +534,28 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
             { once: true });
         });
         progress();
+        const usedParts = new Set();
+        const partSource = loadPart
+          ? (sha, partOptions = {}) => {
+            usedParts.add(sha);
+            return loadPart(sha, partOptions.signal ?? controller.signal, partOptions.progress ?? progress);
+          }
+          : undefined;
         const work = (async () => {
           const bytes = await loadGeometry(path, controller.signal, progress);
           if (!live() || expired) return null;
           progress(); // Fetch/decode finished; wait separately for the renderer's load step.
-          const drawn = await viewer.load(bytes);
+          const drawn = await viewer.load(bytes, {
+            ...(partSource ? { parts: partSource } : {}),
+            signal: controller.signal,
+            progress,
+          });
           if (!live() || expired) {
             await drawn.remove();
             return null;
           }
           progress();
-          return drawn;
+          return { drawn, parts: usedParts };
         })();
         try {
           return await Promise.race([work, aborted, stalled]);
@@ -560,8 +580,11 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         const previous = loaded.get(name);
         if (previous?.geometry === model.geometry && viewer.models?.some((item) => item.tokenValue === previous.drawn.tokenValue)) continue;
         let drawn;
+        let parts;
         try {
-          drawn = await loadModel(model.geometry, name);
+          const result = await loadModel(model.geometry, name);
+          drawn = result?.drawn;
+          parts = result?.parts;
         } catch (error) {
           if (current(identity)) {
             if (!loadError) {
@@ -594,7 +617,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
           // The slider's display layers control helpers; a stored hide would hide active regions too.
           if (!revisions && revisionOverlays.has(name)) drawn.hidden = true;
           if (!comparisonsShown && comparisonOverlays.has(name)) drawn.hidden = true;
-          loaded.set(name, { geometry: model.geometry, drawn });
+          loaded.set(name, { geometry: model.geometry, drawn, parts: parts ?? new Set() });
+          if (parts?.size) feed.rememberIndexParts?.(model.geometry, parts);
           // Until the slider or comparison applies its own layers, a new overlay is not drawn. A
           // disabled controller's overlays are hidden for good above.
           if ((revisions && revisionOverlays.has(name)) || (comparisonsShown && comparisonOverlays.has(name))) {
@@ -612,6 +636,13 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         loaded.delete(name);
       }
       if (stopped || feed.state.generation !== startedGeneration) return;
+      if (!loadError) {
+        const shownParts = new Set();
+        for (const item of loaded.values()) {
+          for (const sha of item.parts ?? []) shownParts.add(sha);
+        }
+        feed.prunePartCache?.(shownParts, catalog);
+      }
       if (first && loaded.size) viewer.camera.fit();
       identities.clear();
       treeIdentities.clear();

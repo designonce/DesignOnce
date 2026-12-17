@@ -27,6 +27,10 @@ const [plate] = model.findAll('bodyB');
 if (!plate) throw new Error('Expected a placed body named bodyB');
 ```
 
+`openProjectViewer` loads split `.golf-index` models on every host. A custom page calling
+`viewer.load` directly on a `.golf-index` path passes
+`{ parts: (sha, opts) => feed.partBlob(sha, opts) }` (with optional `signal` and `progress`).
+
 Model files supply part, body and face colours. Page styles override them; `style(null)` restores
 file colours. Use `createViewer(element, { modelColours: false })` to draw files in grey instead.
 

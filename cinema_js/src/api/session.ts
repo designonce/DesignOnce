@@ -130,6 +130,8 @@ export class Session {
     {
       name: string;
       bytes: Uint8Array;
+      /** Part files by 64-hex SHA-256 when `bytes` is a split transfer index. */
+      parts?: Map<string, Uint8Array>;
       changes: Uint8Array[];
       file: TransferModel;
       display: TransferModel['display'];

@@ -3678,6 +3678,72 @@ body { background: #f2f4f6; }
       `${scenario} overlay did not acknowledge ready`,
     );
   }
+  // Real Rust-emitted packed checkpoint: two .golf-index models and their shared part in one pack.
+  // Across both model loads the page must make exactly one /_blob/ request.
+  const packedFixture = await (
+    await page.request.get(new URL('/packed-stage-fixture.json', projectUrl).href)
+  ).json();
+  const packedBlobRequests = [];
+  const servePackedBlob = (route) => {
+    const url = route.request().url();
+    const id = url.split('/_blob/')[1];
+    if (Object.hasOwn(packedFixture.blobs, id)) {
+      packedBlobRequests.push(url);
+      return route.fulfill({ body: packedFixture.blobs[id] });
+    }
+    return route.continue();
+  };
+  await page.route('**/_blob/*', servePackedBlob);
+  const packedUrl = new URL(artifactUrl);
+  packedUrl.searchParams.set('packedFixture', '1');
+  await page.route(packedUrl.href, projectPage);
+  await page.goto(packedUrl.href);
+  await page.waitForFunction(() => Boolean(window.receiveCatalog));
+  const packedCatalogId = packedFixture.document.records.at(-1).data.catalog_id;
+  await page.evaluate((doc) => {
+    window.receiveCatalog({ docs: [{ id: 'packed-checkpoint', data: () => doc }] });
+  }, packedFixture.document);
+  await page.waitForFunction(
+    (expectedId) =>
+      window.catalogAck?.catalog_id === expectedId &&
+      window.catalogAck?.renderer?.status === 'ready',
+    packedCatalogId,
+    { timeout: 30000 },
+  );
+  const packedResult = await page.evaluate(async () => {
+    const models = Object.keys(window.catalogAck?.models ?? {}).sort();
+    const drawn = window.__viewer?.models ?? [];
+    const assembly = drawn.find((m) => m.children.length >= 2) ?? drawn[0];
+    let faceTarget;
+    assembly?.traverse?.((node) => {
+      if (!faceTarget && node.faceIds?.length) faceTarget = node;
+    });
+    const inspected = faceTarget
+      ? await window.__viewer.inspect(faceTarget.faces([faceTarget.faceIds[0]]))
+      : null;
+    return {
+      models,
+      drawnCount: drawn.length,
+      measuredKeys: Object.keys(inspected?.values ?? {}),
+    };
+  });
+  check(
+    JSON.stringify(packedResult.models) === JSON.stringify(['assembly', 'part']),
+    `both packed split models are acknowledged: ${JSON.stringify(packedResult)}`,
+  );
+  check(
+    packedResult.drawnCount === 2,
+    `both packed split models are drawn: ${packedResult.drawnCount}`,
+  );
+  check(
+    packedBlobRequests.length === 1 && packedBlobRequests[0].endsWith('/_blob/fx0000'),
+    `expected 1 /_blob/ request across both split model loads, got ${JSON.stringify(packedBlobRequests)}`,
+  );
+  check(
+    packedResult.measuredKeys.length > 0,
+    `kernel inspects a face on a packed split assembly: ${JSON.stringify(packedResult)}`,
+  );
+  await page.unroute('**/_blob/*', servePackedBlob);
   await page.evaluate(() => {
     window.__result = { ok: true };
   });

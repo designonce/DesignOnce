@@ -787,6 +787,34 @@ impl GroupTransferOccurrences {
     }
 }
 
+/// A view transfer split into an encoded index file and its distinct encoded part files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitTransfer {
+    /// The encoded [`File::Index`](golf_transfer::File::Index) bytes.
+    pub index: Vec<u8>,
+    /// Each distinct [`File::Part`](golf_transfer::File::Part) file as `(sha256, bytes)` in
+    /// first-seen row order, where `sha256` is the 64-digit lowercase hex SHA-256 digest of
+    /// `bytes`.
+    pub parts: Vec<(String, Vec<u8>)>,
+}
+
+fn split_transfer_file(file: golf_transfer::File) -> Result<SplitTransfer> {
+    let golf_transfer::File::Model { model } = file else {
+        return Err(ModelError::new(
+            ErrorKind::Failed,
+            "export_transfer",
+            "expected a model transfer",
+        ));
+    };
+    let (index, parts) = golf_transfer::split(*model).map_err(transfer_export_error)?;
+    let index = golf_transfer::File::Index {
+        index: Box::new(index),
+    }
+    .to_bytes()
+    .map_err(transfer_export_error)?;
+    Ok(SplitTransfer { index, parts })
+}
+
 impl crate::RestoredGroup {
     /// Writes a transfer file of the group for viewing to `output`, as
     /// [`export_transfer_snapshot`] writes one, with the parts numbered from 1 in the file's order.
@@ -811,6 +839,23 @@ impl crate::RestoredGroup {
             )?)?
             .write_to(output)
             .map_err(transfer_export_error)
+    }
+
+    /// Writes a split view transfer of the group using the same identity rules and mesh options as
+    /// [`write_view_transfer`](Self::write_view_transfer).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`export_transfer`], and [`Failed`](ErrorKind::Failed) where the transfer
+    /// cannot be written.
+    pub fn split_view_transfer(&self, chord: f64, angle: f64) -> Result<SplitTransfer> {
+        split_transfer_file(self.occurrences.bind(group_transfer_file(
+            self,
+            chord,
+            angle,
+            None,
+            TransferIdentity::View,
+        )?)?)
     }
 }
 
@@ -1726,5 +1771,168 @@ impl crate::AssemblyModel {
         )?
         .write_to(output)
         .map_err(transfer_export_error)
+    }
+
+    /// Writes a split view transfer of the assembly using the same identity rules and mesh options
+    /// as [`write_view_transfer`](Self::write_view_transfer).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the layout is not valid, and
+    /// [`Failed`](ErrorKind::Failed) where the transfer cannot be written.
+    pub fn split_view_transfer(&self, chord: f64, angle: f64) -> Result<SplitTransfer> {
+        let (assembly, uses, layout) = self.native()?;
+        split_transfer_file(transfer_file(
+            &assembly,
+            uses,
+            Some(layout),
+            chord,
+            angle,
+            None,
+            TransferIdentity::View,
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use golf_transfer::AssemblyLayout;
+    use golf_transfer::Definition;
+    use golf_transfer::File;
+    use golf_transfer::PlacementRecord;
+    use golf_transfer::geometry::Transform;
+
+    use crate::AssemblyModel;
+    use crate::Group;
+    use crate::Location;
+    use crate::Member;
+    use crate::Part;
+
+    fn placement(target: Definition, location: Location, name: Option<&str>) -> PlacementRecord {
+        PlacementRecord {
+            occurrence_id: Default::default(),
+            target,
+            location: Transform::from_kernel(location.pose()),
+            name: name.map(str::to_owned),
+            colour: None,
+            bodies: None,
+        }
+    }
+
+    #[test]
+    fn assembly_split_view_transfer_joins_to_write_view_transfer() {
+        let plate = Arc::new(Part::cuboid(20., 15., 4., None).expect("plate"));
+        let pin_a = Arc::new(Part::cylinder(2., 8., None).expect("pin a"));
+        let pin_b = Arc::new(Part::cylinder(2., 8., None).expect("pin b"));
+        let model = AssemblyModel {
+            parts: vec![plate.clone(), pin_a, pin_b],
+            layout: AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "rig".into(),
+                assemblies: Vec::new(),
+                roots: vec![
+                    placement(Definition::Part(0), Location::IDENTITY, Some("plate")),
+                    placement(
+                        Definition::Part(1),
+                        Location::translation(10., 0., 0.).expect("x10"),
+                        Some("pin_a"),
+                    ),
+                    placement(
+                        Definition::Part(1),
+                        Location::translation(20., 0., 0.).expect("x20"),
+                        Some("pin_a_2"),
+                    ),
+                    placement(
+                        Definition::Part(2),
+                        Location::translation(30., 0., 0.).expect("x30"),
+                        Some("pin_b"),
+                    ),
+                ],
+            },
+        };
+
+        let mut whole = Vec::new();
+        model
+            .write_view_transfer(&mut whole, 0.1, 15.)
+            .expect("whole view transfer");
+        let split = model
+            .split_view_transfer(0.1, 15.)
+            .expect("split view transfer");
+        assert_eq!(split.parts.len(), 2, "pin_a and pin_b share one part file");
+
+        let File::Index { index } = File::from_bytes(&split.index).expect("decode index") else {
+            panic!("split_view_transfer writes File::Index");
+        };
+        assert_eq!(index.parts.len(), 3);
+        assert_eq!(index.parts[1].sha256, index.parts[2].sha256);
+
+        let by_sha: HashMap<String, Vec<u8>> = split.parts.iter().cloned().collect();
+        let joined = golf_transfer::join(&index, |sha| by_sha.get(sha)).expect("join");
+        let joined_bytes = File::Model {
+            model: Box::new(joined),
+        }
+        .to_bytes()
+        .expect("encode joined");
+        assert_eq!(joined_bytes, whole);
+
+        // The plate written as its own model gives the same part file bytes.
+        let standalone = AssemblyModel {
+            parts: vec![plate],
+            layout: AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "plate".into(),
+                assemblies: Vec::new(),
+                roots: vec![placement(
+                    Definition::Part(0),
+                    Location::IDENTITY,
+                    Some("plate"),
+                )],
+            },
+        };
+        let standalone_split = standalone
+            .split_view_transfer(0.1, 15.)
+            .expect("standalone split");
+        assert_eq!(standalone_split.parts.len(), 1);
+        assert_eq!(standalone_split.parts[0], split.parts[0]);
+    }
+
+    #[test]
+    fn restored_group_split_view_transfer_joins_to_write_view_transfer() {
+        let block = Arc::new(Part::cuboid(3., 4., 5., None).expect("block"));
+        let pin = Arc::new(Part::cylinder(1., 4., None).expect("pin"));
+        let group = Group {
+            name: "stand".into(),
+            members: vec![
+                Member::Part(block.clone()),
+                Member::Group(Group {
+                    name: "sub".into(),
+                    members: vec![Member::Part(block), Member::Part(pin)],
+                }),
+            ],
+        };
+        let pickle = group.pickle_bytes().expect("pickle");
+        let restored = Group::from_pickle_bytes(&pickle).expect("restore");
+
+        let mut whole = Vec::new();
+        restored
+            .write_view_transfer(&mut whole, 0.1, 15.)
+            .expect("whole transfer");
+        let split = restored
+            .split_view_transfer(0.1, 15.)
+            .expect("split transfer");
+        let File::Index { index } = File::from_bytes(&split.index).expect("decode index") else {
+            panic!("split_view_transfer writes File::Index");
+        };
+        let by_sha: HashMap<String, Vec<u8>> = split.parts.into_iter().collect();
+        let joined = golf_transfer::join(&index, |sha| by_sha.get(sha)).expect("join");
+        let joined_bytes = File::Model {
+            model: Box::new(joined),
+        }
+        .to_bytes()
+        .expect("encode joined");
+        assert_eq!(joined_bytes, whole);
     }
 }

@@ -339,6 +339,10 @@ class Feed {
     this.status = { kind: 'connecting', missing: false };
     this.listeners = new Set();
     this.blobs = { models: new Map(), extras: new Map(), files: new Map(), project: new Map() };
+    this.packs = new Map();
+    this.partCache = new Map();
+    this.packFetches = new Map();
+    this.catalogIndexParts = new Map();
     this.fileLoads = new Set();
     this.closed = false;
     this.cursor = 0;
@@ -378,6 +382,46 @@ class Feed {
   register(data) {
     if (data.kind === 'project_geometry') {
       this.blobs.project.set(data.path, data);
+      this.notify({ type: 'blob_registered', data });
+      return;
+    }
+    if (data.kind === 'pack') {
+      if (
+        !digestPattern.test(data.sha256) ||
+        !Number.isSafeInteger(data.bytes) ||
+        data.bytes < 0 ||
+        !Array.isArray(data.members)
+      ) {
+        return;
+      }
+      const existing = this.packs.get(data.sha256);
+      const members = existing ? existing.members : new Map();
+      const pack = { ...(existing ?? {}), ...data, members };
+      for (const row of data.members) {
+        if (
+          !Array.isArray(row) ||
+          row.length !== 3 ||
+          !digestPattern.test(row[0]) ||
+          !Number.isSafeInteger(row[1]) ||
+          row[1] < 0 ||
+          !Number.isSafeInteger(row[2]) ||
+          row[2] < 0 ||
+          row[1] + row[2] > data.bytes
+        ) {
+          continue;
+        }
+        const [sha256, offset, length] = row;
+        members.set(sha256, { sha256, offset, length });
+        this.blobs.files.set(sha256, {
+          kind: 'pack_member',
+          sha256,
+          bytes: length,
+          pack,
+          offset,
+          length,
+        });
+      }
+      this.packs.set(data.sha256, pack);
       this.notify({ type: 'blob_registered', data });
       return;
     }
@@ -423,7 +467,144 @@ class Feed {
   cancelFileLoads() {
     for (const controller of this.fileLoads) controller.abort();
     this.fileLoads.clear();
+    for (const state of this.packFetches.values()) {
+      state.controller.abort(new Error('Geometry load cancelled'));
+    }
+    this.packFetches.clear();
     this.blobs.files.clear();
+    this.packs.clear();
+  }
+  /** Records the part SHAs referenced by a loaded model index at `path`, for cache retention. */
+  rememberIndexParts(path, shas) {
+    if (typeof path !== 'string') return;
+    this.catalogIndexParts.set(path, new Set(shas));
+  }
+  /**
+   * Drops cached part bytes that are not in the current generation's `blobs.files`, not in an
+   * index loaded earlier that is still in the catalog, and not listed in `keep` (SHAs used by a
+   * model still shown).
+   */
+  prunePartCache(keep = [], catalog = null) {
+    const retained = new Set(keep);
+    for (const sha of this.blobs.files.keys()) retained.add(sha);
+    for (const item of this.state.parts_shown ?? []) {
+      if (digestPattern.test(item?.blob)) retained.add(item.blob);
+    }
+    for (const item of this.state.part_changes ?? []) {
+      if (digestPattern.test(item?.blob)) retained.add(item.blob);
+    }
+    const catalogPaths = new Set();
+    // The local page and a saved Site read their catalog themselves and pass it; on an artifact
+    // and a live Site the catalog is in the feed state.
+    const activeCatalog = catalog ?? this.state.catalog;
+    if (activeCatalog) {
+      for (const model of Object.values(activeCatalog.models ?? {})) {
+        if (typeof model?.geometry === 'string') catalogPaths.add(model.geometry);
+      }
+      for (const report of Object.values(activeCatalog.reports ?? {})) {
+        for (const overlay of Object.values(report?.overlays ?? {})) {
+          if (typeof overlay?.geometry === 'string') catalogPaths.add(overlay.geometry);
+        }
+      }
+    }
+    for (const path of catalogPaths) {
+      const projectEntry = this.blobs.project.get(path);
+      if (projectEntry?.sha256) retained.add(projectEntry.sha256);
+      const siteDigest = this.state.project_files?.[path];
+      if (siteDigest) retained.add(siteDigest);
+      const known = this.catalogIndexParts.get(path);
+      if (known) for (const sha of known) retained.add(sha);
+    }
+    for (const path of [...this.catalogIndexParts.keys()]) {
+      if (!catalogPaths.has(path)) this.catalogIndexParts.delete(path);
+    }
+    for (const sha of [...this.partCache.keys()]) {
+      if (!retained.has(sha)) this.partCache.delete(sha);
+    }
+  }
+  /**
+   * Fetches and decodes one artifact pack once across concurrent callers, verifying the pack
+   * SHA-256 and each registered member's SHA-256 and caching every registered member.
+   */
+  async fetchPack(pack, signal, progress) {
+    if (signal?.aborted) throw new Error('Geometry load cancelled');
+    let state = this.packFetches.get(pack.sha256);
+    if (!state) {
+      const controller = new AbortController();
+      const progressListeners = new Set();
+      state = { controller, callers: 0, progressListeners, promise: null };
+      this.packFetches.set(pack.sha256, state);
+      state.promise = (async () => {
+        try {
+          const packBytes = await artifactAsset(pack, 'Part pack', controller.signal, () => {
+            for (const listener of state.progressListeners) listener();
+          });
+          // Slice into tight per-member buffers so the full pack buffer can be collected.
+          for (const member of pack.members.values()) {
+            const slice = packBytes.slice(member.offset, member.offset + member.length);
+            await checked(
+              slice,
+              { bytes: member.length, sha256: member.sha256 },
+              `Part ${member.sha256}`,
+            );
+            this.partCache.set(member.sha256, slice);
+          }
+        } finally {
+          if (this.packFetches.get(pack.sha256) === state) {
+            this.packFetches.delete(pack.sha256);
+          }
+        }
+      })();
+      state.promise.catch(() => {});
+    }
+    state.callers += 1;
+    const onProgress = progress ? () => progress() : null;
+    if (onProgress) state.progressListeners.add(onProgress);
+    let done = false;
+    const finish = (abortIfEmpty) => {
+      if (done) return;
+      done = true;
+      if (onProgress) state.progressListeners.delete(onProgress);
+      state.callers -= 1;
+      if (abortIfEmpty && state.callers === 0) {
+        if (this.packFetches.get(pack.sha256) === state) {
+          this.packFetches.delete(pack.sha256);
+        }
+        state.controller.abort(new Error('Geometry load cancelled'));
+      }
+    };
+    if (!signal) {
+      try {
+        await state.promise;
+      } finally {
+        finish(false);
+      }
+      return;
+    }
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        finish(true);
+        reject(new Error('Geometry load cancelled'));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      state.promise.then(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          finish(false);
+          if (signal.aborted) reject(new Error('Geometry load cancelled'));
+          else resolve();
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort);
+          finish(false);
+          reject(signal.aborted ? new Error('Geometry load cancelled') : error);
+        },
+      );
+    });
   }
   async file(name, version) {
     const key = postKey(name, version);
@@ -471,30 +652,89 @@ class Feed {
   async projectGeometry(path, signal, progress) {
     if (this.host === 'site') {
       const digest = this.state.project_files?.[path];
-      if (!digestPattern.test(digest)) throw new Error('Missing Site geometry registration');
-      return siteAsset(this.url(`api/blobs/${digest}`), digest, signal, progress);
+      if (!this.siteSaved && !digestPattern.test(digest))
+        throw new Error('Missing Site geometry registration');
+      const expected = digestPattern.test(digest) ? digest : undefined;
+      if (expected) {
+        const cached = this.partCache.get(expected);
+        if (cached) {
+          if (signal?.aborted) throw new Error('Geometry load cancelled');
+          progress?.();
+          return cached;
+        }
+      }
+      const bytes = await siteAsset(
+        this.siteSaved
+          ? new URL(path.replace(/^\//, ''), this.resourceBase)
+          : this.url(`api/blobs/${expected}`),
+        expected,
+        signal,
+        progress,
+      );
+      if (expected) this.partCache.set(expected, bytes);
+      return bytes;
     }
-    return artifactAsset(this.blobs.project.get(path), 'Project geometry', signal, progress);
+    const entry = this.blobs.project.get(path);
+    if (!entry)
+      throw new Error('This project geometry is not available: its blob registration is missing.');
+    if (entry.asset === undefined && entry.assets === undefined && entry.pieces === undefined) {
+      if (
+        !digestPattern.test(entry.sha256) ||
+        !Number.isSafeInteger(entry.bytes) ||
+        entry.bytes < 0
+      )
+        throw new Error('This project geometry is not available: its asset has no valid checksum.');
+      const bytes = await this.partBlob(entry.sha256, { signal, progress });
+      return checked(bytes, entry, 'Project geometry');
+    }
+    return artifactAsset(entry, 'Project geometry', signal, progress);
   }
-  /** The transfer file of a part a running build showed (a `part_shown` record's `blob`). */
-  async partBlob(sha256) {
+  /**
+   * One content-addressed part or index file by SHA-256: from `blobs.files` (whole asset or pack
+   * member) on an artifact, `api/blobs/<sha>` on a live Site, or `files/<sha>` on a local server
+   * or saved Site.
+   */
+  async partBlob(sha256, options = {}) {
+    const { signal, progress } = options ?? {};
     if (!digestPattern.test(sha256)) throw new Error('Part blob has no valid SHA-256.');
+    if (signal?.aborted) throw new Error('Geometry load cancelled');
+    const cached = this.partCache.get(sha256);
+    if (cached) {
+      progress?.();
+      return cached;
+    }
     if (this.host === 'artifact') {
       const entry = this.blobs.files.get(sha256);
       if (!entry) throw new Error(`Part blob ${sha256} is missing.`);
-      return artifactAsset(entry, 'Part');
+      if (entry.pack) {
+        await this.fetchPack(entry.pack, signal, progress);
+        const bytes = this.partCache.get(sha256);
+        if (!bytes) throw new Error(`Part blob ${sha256} is missing from pack.`);
+        return bytes;
+      }
+      const bytes = await artifactAsset(entry, 'Part', signal, progress);
+      this.partCache.set(sha256, bytes);
+      return bytes;
     }
-    if (this.host === 'site')
-      return siteAsset(
+    if (this.host === 'site') {
+      const bytes = await siteAsset(
         this.siteSaved
           ? new URL(partBlobPath(sha256), this.resourceBase)
           : this.url(`api/blobs/${sha256}`),
         sha256,
+        signal,
+        progress,
       );
-    const response = await fetch(this.url(partBlobPath(sha256)));
+      this.partCache.set(sha256, bytes);
+      return bytes;
+    }
+    const response = await fetch(this.url(partBlobPath(sha256)), { signal });
     if (!response.ok) throw new Error(`Part blob returned HTTP ${response.status}.`);
     const bytes = new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) throw new Error('Geometry load cancelled');
     if ((await sha256Of(bytes)) !== sha256) throw new Error('Part blob SHA-256 does not match.');
+    progress?.();
+    this.partCache.set(sha256, bytes);
     return bytes;
   }
   async model(version) {
@@ -908,6 +1148,8 @@ class Feed {
   close() {
     this.closed = true;
     this.cancelFileLoads();
+    this.partCache.clear();
+    this.catalogIndexParts.clear();
     this.stream?.close();
     this.clock.clearTimeout(this.timer);
     if (typeof this.unsubscribe === 'function') this.unsubscribe();

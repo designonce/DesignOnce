@@ -25,7 +25,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 21;
+export const TRANSFER_VERSION = 22;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -159,8 +159,20 @@ export type TransferChange = {
   }>;
   record?: { made: string[]; changed: string[]; removed: string[] } | null;
 };
+export type TransferPartRef = { sha256: string; size: number };
+export type TransferPartSlots = [number[], number[], number[]];
+export type TransferIndex = {
+  parts: TransferPartRef[];
+  warnings: string[];
+  display: DisplayRecord | null;
+  tree: OwnedModel['tree'];
+  scriptUses?: OwnedModel['scriptUses'];
+  layout?: OwnedModel['layout'];
+};
 export type TransferFile =
   | { kind: 'model'; model: TransferModel }
+  | { kind: 'index'; index: TransferIndex }
+  | { kind: 'part'; part: TransferPart; slots: TransferPartSlots | null }
   | { kind: 'change'; change: TransferChange };
 
 /** Whether the bytes start as a transfer file does. */
@@ -202,6 +214,55 @@ const indices = (value: unknown): Uint32Array => {
 /** A part version: its build, part and version as 48, 16 and 16 hex digits, joined by dots. */
 export type PartRevision = string;
 const REVISION_DIGITS = [48, 16, 16];
+const FILE_LOCAL_BUILD = '0'.repeat(48);
+const FILE_LOCAL_VERSION = '0000000000000001';
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+
+/** The file-local part revision for a one-based row number, matching `PartRevision::file_local`. */
+export function fileLocalPartRevision(rowIndex: number): PartRevision {
+  if (!Number.isSafeInteger(rowIndex) || rowIndex < 1) {
+    throw invalid('transfer', 'file-local part row must be a positive integer');
+  }
+  return `${FILE_LOCAL_BUILD}.${rowIndex.toString(16).padStart(16, '0')}.${FILE_LOCAL_VERSION}`;
+}
+
+function parseFileLocalRow(revision: PartRevision): number | null {
+  const [build, part, version] = revision.split('.');
+  if (build !== FILE_LOCAL_BUILD || version !== FILE_LOCAL_VERSION) return null;
+  const value = Number.parseInt(part, 16);
+  if (!Number.isSafeInteger(value) || value < 1) return null;
+  return value;
+}
+
+function readPartSlots(value: unknown): TransferPartSlots {
+  const tables = row(value, 'part slot rows', 3, 3);
+  return tables.map((table) =>
+    row(table, 'part slot table').map((entry) => {
+      if (
+        typeof entry !== 'number' ||
+        !Number.isInteger(entry) ||
+        entry < 0 ||
+        entry > 0xffffffff
+      ) {
+        throw invalid('transfer', 'invalid part slot generation');
+      }
+      return entry;
+    }),
+  ) as TransferPartSlots;
+}
+
+function readModelScriptSlots(
+  value: unknown,
+  partCount: number,
+  hasScriptUses: boolean,
+): TransferPartSlots[] | undefined {
+  if (value === null || value === undefined) return undefined;
+  const slots = row(value, 'script slots').map(readPartSlots);
+  if (!hasScriptUses || slots.length !== partCount) {
+    throw invalid('transfer', 'script slots require script uses and one row per part');
+  }
+  return slots;
+}
 export function asOccurrenceId(value: unknown): string {
   if (
     typeof value !== 'string' ||
@@ -414,19 +475,188 @@ const asDisplay = (value: unknown): DisplayRecord | null => {
 };
 /** A model: its parts, warnings, display, assembly, the script's part uses and slot generations. */
 const asModel = (value: unknown): TransferModel => {
-  const [parts, warnings, display, assembly, scriptUses, , layout] = row(value, 'a model', 7, 4);
+  const [parts, warnings, display, assembly, scriptUses, scriptSlots, layout] = row(
+    value,
+    'a model',
+    7,
+    4,
+  );
   const definitions = rows(parts, asBody);
+  const uses = readScriptUses(scriptUses);
+  const slots = readModelScriptSlots(scriptSlots, definitions.length, uses !== undefined);
   return project(
     {
       parts: definitions,
       layout: readLayout(layout, definitions.length),
       tree: readAssembly(assembly),
-      scriptUses: readScriptUses(scriptUses),
+      scriptUses: uses,
+      ...(slots !== undefined ? { scriptSlots: slots } : {}),
     },
     asDisplay(display),
     rows(warnings, (w) => String(w)),
   );
 };
+
+/** A split model index: its part references, warnings, display, assembly, script uses and layout. */
+const asIndex = (value: unknown): TransferIndex => {
+  const [parts, warnings, display, assembly, scriptUses, layout] = row(
+    value,
+    'a model index',
+    6,
+    4,
+  );
+  const sizes = new Map<string, number>();
+  const partRefs = row(parts, 'index parts').map((entry): TransferPartRef => {
+    const [sha256, size] = row(entry, 'a part reference', 2, 2);
+    if (typeof sha256 !== 'string' || !DIGEST_PATTERN.test(sha256)) {
+      throw invalid('transfer', 'part reference SHA-256 is not 64 lowercase hex digits');
+    }
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      throw invalid('transfer', 'part reference size is not a non-negative integer');
+    }
+    const existing = sizes.get(sha256);
+    if (existing !== undefined && existing !== size) {
+      throw invalid('transfer', `part ${sha256} size differs across index rows`);
+    }
+    sizes.set(sha256, size);
+    return { sha256, size };
+  });
+  const tree = readAssembly(assembly);
+  const uses = readScriptUses(scriptUses);
+  const parsedLayout = readLayout(layout, partRefs.length);
+  const validRow = (part: PartRevision) => {
+    const n = parseFileLocalRow(part);
+    return n !== null && n <= partRefs.length;
+  };
+  if (!tree.leaves.every((leaf) => validRow(leaf.part))) {
+    throw invalid('transfer', 'index leaf references a missing part row');
+  }
+  if (uses && !uses.every((use) => validRow(use.part))) {
+    throw invalid('transfer', 'index script use references a missing part row');
+  }
+  if (parsedLayout) {
+    if (tree.retired.size > 0) {
+      throw invalid('transfer', 'native leaf history in an authored index');
+    }
+    if (uses === undefined) {
+      throw invalid('transfer', 'index layout requires script uses');
+    }
+  }
+  return {
+    parts: partRefs,
+    warnings: rows(warnings, (w) => String(w)),
+    display: asDisplay(display),
+    tree,
+    scriptUses: uses,
+    layout: parsedLayout,
+  };
+};
+
+/** One part file of a split model, with `ownership.part` set to file-local row 1 and its slot row. */
+const asPartFile = (file: Row): { part: TransferPart; slots: TransferPartSlots | null } => {
+  const [, rawPart, rawSlots] = row(file, 'a part file', 3, 2);
+  const part = asBody(rawPart);
+  if (part.ownership.part !== fileLocalPartRevision(1)) {
+    throw invalid('transfer', 'part file ownership must be file-local row 1');
+  }
+  const slots = rawSlots === null || rawSlots === undefined ? null : readPartSlots(rawSlots);
+  return { part, slots };
+};
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const input =
+    bytes.buffer instanceof ArrayBuffer
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new Uint8Array(bytes);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Joins a split model `Index` and its encoded `File::Part` files (by 64-hex SHA-256 digest) into a
+ * `TransferModel`, matching Rust's `golf_transfer::join`.
+ */
+export async function joinTransfer(
+  index: TransferIndex,
+  partBytes: ReadonlyMap<string, Uint8Array> | Readonly<Record<string, Uint8Array>>,
+): Promise<TransferModel> {
+  const lookup = (sha: string): Uint8Array | undefined => {
+    if (partBytes instanceof Map) return partBytes.get(sha);
+    const record = partBytes as Readonly<Record<string, Uint8Array>>;
+    return Object.hasOwn(record, sha) ? record[sha] : undefined;
+  };
+  const decoded = new Map<
+    string,
+    { size: number; part: TransferPart; slots: TransferPartSlots | null }
+  >();
+  const parts: TransferPart[] = [];
+  const rowSlots: Array<TransferPartSlots | null> = [];
+  for (let i = 0; i < index.parts.length; i += 1) {
+    const entry = index.parts[i];
+    let cached = decoded.get(entry.sha256);
+    if (!cached) {
+      const raw = lookup(entry.sha256);
+      if (!(raw instanceof Uint8Array)) {
+        throw invalid('transfer', `missing part ${entry.sha256}`);
+      }
+      if (raw.byteLength !== entry.size) {
+        throw invalid(
+          'transfer',
+          `part ${entry.sha256} size does not match (expected ${entry.size}, got ${raw.byteLength})`,
+        );
+      }
+      const actual = await sha256Hex(raw);
+      if (actual !== entry.sha256) {
+        throw invalid('transfer', `part ${entry.sha256} SHA-256 does not match`);
+      }
+      const file = readTransfer(raw);
+      if (file.kind !== 'part') {
+        throw invalid('transfer', `part ${entry.sha256} is not a part file`);
+      }
+      cached = { size: raw.byteLength, part: file.part, slots: file.slots };
+      decoded.set(entry.sha256, cached);
+    } else if (cached.size !== entry.size) {
+      throw invalid(
+        'transfer',
+        `part ${entry.sha256} size does not match (expected ${entry.size}, got ${cached.size})`,
+      );
+    }
+    // Rows with the same SHA-256 share cached read-only part tables (vertices, edges, faces,
+    // marks, threads); only the top-level part object and `ownership` are copied per row.
+    parts.push({
+      ...cached.part,
+      ownership: {
+        ...cached.part.ownership,
+        part: fileLocalPartRevision(i + 1),
+      },
+    });
+    rowSlots.push(cached.slots);
+  }
+  let scriptSlots: TransferPartSlots[] | undefined;
+  if (index.parts.length === 0) {
+    scriptSlots = index.scriptUses !== undefined ? [] : undefined;
+  } else if (rowSlots.every((slot): slot is TransferPartSlots => slot !== null)) {
+    if (index.scriptUses === undefined) {
+      throw invalid('transfer', 'part slots require script uses');
+    }
+    scriptSlots = rowSlots.map((slot) => [[...slot[0]], [...slot[1]], [...slot[2]]]);
+  } else if (rowSlots.every((slot) => slot === null)) {
+    scriptSlots = undefined;
+  } else {
+    throw invalid('transfer', 'part files disagree on whether slot rows are present');
+  }
+  return project(
+    {
+      parts,
+      layout: index.layout,
+      tree: index.tree,
+      scriptUses: index.scriptUses,
+      ...(scriptSlots !== undefined ? { scriptSlots } : {}),
+    },
+    index.display,
+    [...index.warnings],
+  );
+}
 const asOccurrences = (value: unknown): OccurrenceChange | null => {
   if (value == null) return null;
   const [root, sourceParts, targetParts, added, leaves, nodes, steps, authoring] = row(
@@ -496,9 +726,11 @@ export function readTransfer(bytes: Uint8Array): TransferFile {
   }
   const file = decode(bytes.subarray(10));
   if (Array.isArray(file) && file[0] === 'model') return { kind: 'model', model: asModel(file[1]) };
+  if (Array.isArray(file) && file[0] === 'index') return { kind: 'index', index: asIndex(file[1]) };
+  if (Array.isArray(file) && file[0] === 'part') return { kind: 'part', ...asPartFile(file) };
   if (Array.isArray(file) && file[0] === 'change')
     return { kind: 'change', change: asChange(file[1]) };
-  throw invalid('transfer', 'neither a model nor a change');
+  throw invalid('transfer', 'unknown transfer file kind');
 }
 
 /** An id as scripts and `inspect` write it, such as `Face(3v1)`. */

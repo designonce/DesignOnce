@@ -93,7 +93,7 @@ fn through_bytes(model: Model) -> std::result::Result<Box<Model>, Box<dyn std::e
     .to_bytes()?;
     match File::from_bytes(&bytes)? {
         File::Model { model } => Ok(model),
-        File::Change { .. } => Err("not a model".into()),
+        _ => Err("not a model".into()),
     }
 }
 

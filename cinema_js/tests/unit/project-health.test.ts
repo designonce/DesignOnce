@@ -3,8 +3,10 @@
 
 // biome-ignore-all lint/suspicious/noExplicitAny: these are deliberately small browser fakes.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { mock, test } from 'node:test';
+import { openFeed } from '../../examples/golf-feed.js';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import type { InstanceStyle } from '../../src/api/port.ts';
 import type { RevisionController } from '../../src/api/revisions.ts';
@@ -811,5 +813,284 @@ test('the tree leaves out revision slider overlays but lists other report overla
   } finally {
     (globalThis as any).document = oldDocument;
     f.stop();
+  }
+});
+
+test('showProject passes part source with signal and progress, cancels on revision switch, and retries failures', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    {
+      models: { stand: { geometry: '/golf/models/rev1.golf-index', fingerprint: '1'.repeat(64) } },
+      reports: {},
+    },
+    { timing: { clock, stallMs: 1000, drawMs: 1000 } },
+  );
+  const partA = 'a'.repeat(64);
+  const partB = 'b'.repeat(64);
+  let activePartSignal: AbortSignal | undefined;
+  let activePartProgress: (() => void) | undefined;
+  let partAttempt = 0;
+  const firstPart = deferred();
+  const secondPart = deferred();
+  const pruned: Set<string>[] = [];
+  f.feed.partBlob = (
+    sha: string,
+    options: { signal?: AbortSignal; progress?: () => void } = {},
+  ) => {
+    partAttempt += 1;
+    activePartSignal = options.signal;
+    activePartProgress = options.progress;
+    if (sha === partA) return firstPart.promise;
+    return secondPart.promise;
+  };
+  f.feed.prunePartCache = (keep: Set<string>) => pruned.push(new Set(keep));
+  f.viewer.load = async (path: string, options: any) => {
+    const sha = path.includes('rev1') ? partA : partB;
+    await options.parts(sha, { signal: options.signal, progress: options.progress });
+    const model = {
+      name: path,
+      tokenValue: path,
+      remove: async () => {
+        f.viewer.models = f.viewer.models.filter((item: any) => item !== model);
+      },
+    };
+    f.viewer.models.push(model);
+    return model;
+  };
+  try {
+    await tick();
+    assert.equal(partAttempt, 1);
+    assert.ok(activePartSignal instanceof AbortSignal);
+    assert.equal(activePartSignal.aborted, false);
+    // Piece progress resets the stall timer during a slow part download.
+    clock.advance(800);
+    activePartProgress?.();
+    clock.advance(800);
+    assert.equal(activePartSignal.aborted, false, 'part progress prevents stall timeout');
+
+    // Switching revisions during the shared part download cancels it and loads the new revision.
+    const oldSignal = activePartSignal;
+    f.feed.state.catalog_id = 'c2';
+    f.feed.state.catalog = {
+      models: { stand: { geometry: '/golf/models/rev2.golf-index', fingerprint: '2'.repeat(64) } },
+      reports: {},
+    };
+    f.notify({ type: 'state_changed' });
+    const waitFor = async (predicate: () => boolean) => {
+      const limit = Date.now() + 5000;
+      while (!predicate() && Date.now() < limit)
+        await new Promise((resolve) => setTimeout(resolve, 1));
+    };
+    await waitFor(() => partAttempt === 2);
+    assert.equal(oldSignal.aborted, true, 'revision switch aborts the previous part fetch');
+    assert.equal(partAttempt, 2);
+    secondPart.resolve(new Uint8Array([1]));
+    await waitFor(
+      () => f.writes.at(-1)?.catalogId === 'c2' && f.writes.at(-1)?.renderer.status === 'ready',
+    );
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+    assert.equal(f.writes.at(-1)?.catalogId, 'c2');
+    assert.ok(pruned.at(-1)?.has(partB));
+
+    // A failed part fetch reports failure and can be retried cleanly on a subsequent refresh.
+    let failOnce = true;
+    f.feed.partBlob = async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('HTTP 503');
+      }
+      return new Uint8Array([2]);
+    };
+    f.feed.state.catalog_id = 'c3';
+    f.feed.state.catalog = {
+      models: { stand: { geometry: '/golf/models/rev3.golf-index', fingerprint: '3'.repeat(64) } },
+      reports: {},
+    };
+    f.notify({ type: 'state_changed' });
+    await waitFor(
+      () => f.writes.at(-1)?.catalogId === 'c3' && f.writes.at(-1)?.renderer.status === 'failed',
+    );
+    assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
+    f.notify({ type: 'state_changed' });
+    await waitFor(
+      () => f.writes.at(-1)?.catalogId === 'c3' && f.writes.at(-1)?.renderer.status === 'ready',
+    );
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+    assert.equal(f.writes.at(-1)?.catalogId, 'c3');
+  } finally {
+    f.stop();
+  }
+});
+
+test('separate-catalog hosts retain parts across target switches and drop removed models', async () => {
+  const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  const partA = new Uint8Array([1, 2, 3, 4]);
+  const partB = new Uint8Array([5, 6, 7, 8]);
+  const shaA = sha(partA);
+  const shaB = sha(partB);
+  const geomA = `/golf/models/${'a'.repeat(64)}.golf-index`;
+  const geomB = `/golf/models/${'b'.repeat(64)}.golf-index`;
+
+  for (const host of ['local', 'site'] as const) {
+    const oldFetch = globalThis.fetch;
+    const oldEventSource = (globalThis as any).EventSource;
+    const oldWindow = (globalThis as any).window;
+    const oldDocument = (globalThis as any).document;
+    let active = 'a';
+    let catalog: any = {
+      models: {
+        a: { geometry: geomA, fingerprint: 'a'.repeat(64) },
+        b: { geometry: geomB, fingerprint: 'b'.repeat(64) },
+      },
+      reports: {},
+    };
+    const partFetches = new Map<string, number>();
+    let triggerRefresh!: () => void;
+    let feed: any;
+    let stop: (() => void) | undefined;
+    try {
+      (globalThis as any).window = globalThis;
+      (globalThis as any).document = {
+        createElement: () => ({ textContent: '', append() {}, remove() {}, replaceChildren() {} }),
+      };
+      (globalThis as any).EventSource = class {
+        addEventListener() {}
+        close() {}
+      };
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/display')) return new Response('{}', { status: 200 });
+        if (url.endsWith('/state')) {
+          return new Response(JSON.stringify({ activities: [], progress_id: 1 }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/events?')) return new Response('unavailable', { status: 503 });
+        if (url.endsWith('/state.json')) {
+          return new Response(JSON.stringify({ activities: [], progress_id: 1 }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/golf/project.json')) {
+          return new Response(JSON.stringify(catalog), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.endsWith(geomA)) return new Response(new Uint8Array([10]));
+        if (url.endsWith(geomB)) return new Response(new Uint8Array([20]));
+        if (url.endsWith(`/files/${shaA}`)) {
+          partFetches.set(shaA, (partFetches.get(shaA) ?? 0) + 1);
+          return new Response(partA);
+        }
+        if (url.endsWith(`/files/${shaB}`)) {
+          partFetches.set(shaB, (partFetches.get(shaB) ?? 0) + 1);
+          return new Response(partB);
+        }
+        return new Response('missing', { status: 404 });
+      };
+      feed = await openFeed({ host, base: 'https://example.test/' });
+      assert.equal(feed.state.catalog, undefined, `${host} host uses separate catalog`);
+      const events: Record<string, (event: any) => void> = {};
+      const viewer: any = {
+        models: [],
+        on(name: string, listener: any) {
+          events[name] = listener;
+          return () => {
+            if (events[name] === listener) delete events[name];
+          };
+        },
+        camera: { fit() {} },
+        redraw() {
+          setImmediate(() => events.draw?.({ error: null }));
+        },
+        async load(bytes: Uint8Array, options: any) {
+          const partSha = bytes[0] === 10 ? shaA : shaB;
+          const got = await options.parts(partSha, {
+            signal: options.signal,
+            progress: options.progress,
+          });
+          assert.deepEqual(got, partSha === shaA ? partA : partB);
+          const model = {
+            name: partSha,
+            tokenValue: partSha,
+            remove: async () => {
+              viewer.models = viewer.models.filter((item: any) => item !== model);
+            },
+          };
+          viewer.models.push(model);
+          return model;
+        },
+      };
+      const stage: any = {
+        id: 'stage',
+        dataset: {},
+        removeAttribute() {},
+        after() {},
+        append() {},
+      };
+      const follow = {
+        connect(_ensure: any, refresh: () => void) {
+          triggerRefresh = refresh;
+        },
+        attach() {},
+        shows: (entry: string) => entry === active,
+        retire: () => false,
+        presented() {},
+      };
+      const waitFor = async (predicate: () => boolean) => {
+        const limit = Date.now() + 5000;
+        while (!predicate() && Date.now() < limit) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        assert.ok(predicate(), 'timed out waiting for viewer refresh');
+      };
+      stop = openProjectViewer(stage, feed, {
+        viewer,
+        follow,
+        revisions: false,
+        comparisons: false,
+        selection: () => ({ refresh() {}, dispose() {} }),
+        timing: { stallMs: 1000, drawMs: 1000 },
+      });
+
+      // Load A: fetches partA once.
+      await waitFor(() => viewer.models.some((m: any) => m.name === shaA));
+      assert.equal(partFetches.get(shaA), 1, `${host}: A fetched once`);
+
+      // Switch to B: fetches partB once, keeps partA cached because A stays in the catalog.
+      active = 'b';
+      triggerRefresh();
+      await waitFor(() => viewer.models.length === 1 && viewer.models[0].name === shaB);
+      assert.equal(partFetches.get(shaB), 1, `${host}: B fetched once`);
+      assert.equal(feed.partCache.has(shaA), true, `${host}: A stays cached while in catalog`);
+
+      // Switch back to A: reuses cached partA with no extra fetch.
+      active = 'a';
+      triggerRefresh();
+      await waitFor(() => viewer.models.length === 1 && viewer.models[0].name === shaA);
+      assert.equal(partFetches.get(shaA), 1, `${host}: A -> B -> A fetches A once`);
+
+      // Remove A from the catalog and show B: A's part is dropped.
+      active = 'b';
+      catalog = {
+        models: { b: { geometry: geomB, fingerprint: 'b'.repeat(64) } },
+        reports: {},
+      };
+      triggerRefresh();
+      await waitFor(
+        () =>
+          viewer.models.length === 1 && viewer.models[0].name === shaB && !feed.partCache.has(shaA),
+      );
+      assert.equal(feed.partCache.has(shaA), false, `${host}: A dropped after leaving catalog`);
+      assert.equal(feed.partCache.has(shaB), true, `${host}: B remains cached`);
+    } finally {
+      stop?.();
+      feed?.close();
+      globalThis.fetch = oldFetch;
+      (globalThis as any).EventSource = oldEventSource;
+      (globalThis as any).window = oldWindow;
+      (globalThis as any).document = oldDocument;
+    }
   }
 });

@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-const [packageDir, referencePath, borrowDir, panicDir] = process.argv.slice(2);
+const [packageDir, referencePath, borrowDir, panicDir, splitFixturePath] = process.argv.slice(2);
 const require = createRequire(import.meta.url);
 const g = require(join(packageDir, "golf_js.js"));
 
@@ -878,6 +878,75 @@ for (const [what, make] of [
   if (sliver.complete() || issues.length !== 2 || issues.some((i) => i.code() !== "sliver" || i.faces().length === 0)) {
     failures.push(`a sliver gave ${JSON.stringify(issues.map((i) => [i.code(), i.side(), i.faces().stable_ids()]))}`);
   }
+}
+
+// join_transfer joins a split model index and its part files (as Map or Record) into whole Model
+// bytes identical to write_view_transfer, and refuses missing/corrupted parts or invalid arguments.
+{
+  const fixture = JSON.parse(readFileSync(splitFixturePath, "utf8"));
+  const fromBase64 = (text) => new Uint8Array(Buffer.from(text, "base64"));
+  const whole = fromBase64(fixture.whole);
+  const index = fromBase64(fixture.index);
+  const partsRecord = Object.fromEntries(
+    Object.entries(fixture.parts).map(([sha, text]) => [sha, fromBase64(text)]),
+  );
+  const partsMap = new Map(Object.entries(partsRecord));
+  const nullProto = Object.assign(Object.create(null), partsRecord);
+  const bytesEqual = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+  for (const [label, parts] of [
+    ["Map", partsMap],
+    ["Record", partsRecord],
+    ["null-prototype Record", nullProto],
+  ]) {
+    const joined = g.join_transfer(index, parts);
+    if (!bytesEqual(joined, whole)) {
+      failures.push(`join_transfer(${label}) bytes differ from write_view_transfer`);
+    }
+    const imported = g.import_transfer(joined);
+    try {
+      const importedParts = imported.fork_parts();
+      if (importedParts.length !== 4) {
+        failures.push(`join_transfer(${label}) imported ${importedParts.length} parts, expected 4`);
+      }
+      for (const p of importedParts) p.free();
+    } finally {
+      imported.free();
+    }
+    const assembly = g.import_assembly(joined);
+    try {
+      const placed = assembly.iter_placed_parts();
+      if (placed.length !== 4) {
+        failures.push(`join_transfer(${label}) placed ${placed.length} parts, expected 4`);
+      }
+      for (const p of placed) p.free();
+    } finally {
+      assembly.free();
+    }
+  }
+
+  const shas = Object.keys(partsRecord);
+  const expectError = (label, fn, expectedKind) => {
+    try {
+      fn();
+      failures.push(`join_transfer(${label}) succeeded unexpectedly`);
+    } catch (error) {
+      if (error.kind !== expectedKind) {
+        failures.push(`join_transfer(${label}) threw kind ${error.kind}, expected ${expectedKind}: ${error.message}`);
+      }
+    }
+  };
+  const missing = new Map(partsMap);
+  missing.delete(shas[0]);
+  expectError("missing part", () => g.join_transfer(index, missing), "Io");
+
+  const corrupted = new Uint8Array(partsRecord[shas[0]]);
+  corrupted[corrupted.length - 1] ^= 0xff;
+  expectError("digest mismatch", () => g.join_transfer(index, { ...partsRecord, [shas[0]]: corrupted }), "Io");
+
+  expectError("non-index transfer", () => g.join_transfer(whole, partsMap), "InvalidArgument");
+  expectError("invalid parts container", () => g.join_transfer(index, null), "InvalidArgument");
+  expectError("non-Uint8Array entry", () => g.join_transfer(index, { ...partsRecord, [shas[0]]: "bad" }), "InvalidArgument");
 }
 
 for (const f of failures) console.log(f);

@@ -7,19 +7,24 @@ use std::io::Write;
 use crate::Error;
 use crate::File;
 use crate::Part;
+use crate::PartRevision;
 use crate::RecordError;
+use crate::SplitError;
 use crate::TreeError;
 
 /// Any schema change increments this: records are written as arrays of their fields in order.
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 const MAGIC: &[u8; 8] = b"GOLFTRNS";
 const HEADER: usize = MAGIC.len() + size_of::<u16>();
 
 impl File {
-    /// The parts the file holds: a model's parts, or a change's added records and added parts.
+    /// The parts the file holds: a model's parts, a part file's part, or a change's added records
+    /// and added parts.
     fn parts(&self) -> Vec<&Part> {
         match self {
             File::Model { model } => model.parts.iter().collect(),
+            File::Index { .. } => Vec::new(),
+            File::Part { part, .. } => vec![part.as_ref()],
             File::Change { change } => change
                 .parts
                 .iter()
@@ -36,7 +41,7 @@ impl File {
 
     /// Refuses a body whose bounding shell is open, a wire or a point: such a shell belongs to a
     /// sheet or wireframe. Refuses a model's slot table without script uses, or without one entry
-    /// per part.
+    /// per part. Refuses an index or part file that breaks a split-format rule.
     fn check_tables(&self) -> Result<(), Error> {
         let open_body = |part: &&Part| {
             part.ownership.bodies.iter().any(|body| {
@@ -46,14 +51,30 @@ impl File {
         if self.parts().iter().any(open_body) {
             return Err(Error::Records(RecordError::OpenBody));
         }
-        if let File::Model { model } = self
-            && let Some(slots) = &model.script_slots
-            && (model.script_uses.is_none() || slots.len() != model.parts.len())
-        {
-            return Err(Error::Tree(TreeError::ScriptSlots));
-        }
-        if let File::Model { model } = self {
-            model.validate_layout()?;
+        match self {
+            File::Model { model } => {
+                if let Some(slots) = &model.script_slots
+                    && (model.script_uses.is_none() || slots.len() != model.parts.len())
+                {
+                    return Err(Error::Tree(TreeError::ScriptSlots));
+                }
+                model.validate_layout()?;
+            }
+            File::Index { index } => index.check_tables()?,
+            File::Part { part, .. } => {
+                if part.ownership.part != PartRevision::file_local(1) {
+                    return Err(Error::Split(SplitError::PartRevision));
+                }
+                if part
+                    .ownership
+                    .product
+                    .as_deref()
+                    .is_some_and(|chosen| !part.ownership.is_chosen(chosen))
+                {
+                    return Err(Error::Records(RecordError::ChosenOwner));
+                }
+            }
+            File::Change { .. } => {}
         }
         Ok(())
     }
@@ -78,6 +99,8 @@ impl File {
     ///   open, a wire or a point.
     /// - [`TreeError::ScriptSlots`] when a model's
     ///   [`script_slots`](crate::Model::script_slots) has no script uses or not one row per part.
+    /// - [`SplitError`] when an [`Index`](crate::Index) or [`File::Part`] breaks a split-format
+    ///   rule.
     /// - The errors of [`Model::validate_layout`](crate::Model::validate_layout).
     /// - [`Error::Encode`] or [`Error::Write`] when encoding or writing fails.
     pub fn write_to(&self, output: &mut impl Write) -> Result<(), Error> {

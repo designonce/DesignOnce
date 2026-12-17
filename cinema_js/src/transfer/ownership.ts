@@ -165,6 +165,7 @@ export type OwnedModel = {
   parts: TransferPart[];
   tree: Assembly;
   scriptUses?: ScriptUse[];
+  scriptSlots?: [number[], number[], number[]][];
   layout?: AssemblyLayout;
 };
 export function readScriptUses(value: unknown): ScriptUse[] | undefined {

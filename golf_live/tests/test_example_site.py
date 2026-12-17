@@ -96,15 +96,16 @@ class SiteTest(unittest.TestCase):
 
     def test_hosted_feed_matches_activity_and_model_across_pages(self):
         verify = runpy.run_path(os.environ["GOLF_VERIFY_FEED"])["verify"]
-        model = self.project / "model.golf-transfer"
-        model.write_bytes(b"native CAD")
-        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        index_bytes = b"native CAD index"
+        part_bytes = b"native CAD part"
+        index_sha = hashlib.sha256(index_bytes).hexdigest()
+        part_sha = hashlib.sha256(part_bytes).hexdigest()
         fingerprint = hashlib.sha256(b"saved stand").hexdigest()
-        geometry = f"/golf/models/{fingerprint}.golf-transfer"
+        geometry = f"/golf/models/{fingerprint}.golf-index"
         manifest = {"fingerprint": fingerprint, "payloads": {"python": fingerprint}}
         catalog = {"models": {"stand": {"fingerprint": fingerprint, "geometry": geometry}}}
         checkpoint = json.dumps(
-            {"activities": [{"about": "unique probe"}], "catalog": catalog, "project_files": {geometry: digest}}
+            {"activities": [{"about": "unique probe"}], "catalog": catalog, "project_files": {geometry: index_sha}}
         ).encode()
         checkpoint_id = hashlib.sha256(checkpoint).hexdigest()
         events = {
@@ -122,21 +123,38 @@ class SiteTest(unittest.TestCase):
                 }
             ),
             "/api/blobs/" + checkpoint_id: checkpoint,
-            "/api/blobs/" + digest: model.read_bytes(),
+            "/api/blobs/" + index_sha: index_bytes,
+            "/api/blobs/" + part_sha: part_bytes,
             "/state.json": checkpoint,
             "/golf/project.json": json.dumps(catalog).encode(),
-            geometry: model.read_bytes(),
+            geometry: index_bytes,
+            "/files/" + part_sha: part_bytes,
         }
         for snapshot in (True, False):
-            verify(events.__getitem__, "unique probe", snapshot, "stand", manifest, digest)
+            verify(events.__getitem__, "unique probe", snapshot, "stand", manifest, index_sha, [part_sha])
             with self.assertRaisesRegex(ValueError, "has not received"):
                 verify(events.__getitem__, "stale probe", snapshot, None, None)
+        # Missing hosted part fails on both snapshot and live Site.
+        saved_part = events.pop("/files/" + part_sha)
+        with self.assertRaisesRegex(ValueError, "missing hosted part"):
+            verify(events.__getitem__, None, True, "stand", manifest, index_sha, [part_sha])
+        events["/files/" + part_sha] = saved_part
+        live_part = events.pop("/api/blobs/" + part_sha)
+        with self.assertRaisesRegex(ValueError, "missing hosted part"):
+            verify(events.__getitem__, None, False, "stand", manifest, index_sha, [part_sha])
+        events["/api/blobs/" + part_sha] = live_part
+        # Corrupt part bytes fail.
+        events["/files/" + part_sha] = b"corrupt part"
+        with self.assertRaisesRegex(ValueError, "different part bytes"):
+            verify(events.__getitem__, None, True, "stand", manifest, index_sha, [part_sha])
+        events["/files/" + part_sha] = part_bytes
+
         events["/golf/project.json"] = json.dumps({"models": {}})
         with self.assertRaisesRegex(ValueError, "matching saved model fingerprint"):
-            verify(events.__getitem__, None, True, "stand", manifest, digest)
-        events["/api/blobs/" + digest] = b"wrong revision"
+            verify(events.__getitem__, None, True, "stand", manifest, index_sha, [part_sha])
+        events["/api/blobs/" + index_sha] = b"wrong revision"
         with self.assertRaisesRegex(ValueError, "different model bytes"):
-            verify(events.__getitem__, None, False, "stand", manifest, digest)
+            verify(events.__getitem__, None, False, "stand", manifest, index_sha, [part_sha])
 
     def test_private_https_readback_direct_and_through_proxy(self):
         helper = runpy.run_path(os.environ["GOLF_VERIFY_FEED"])
@@ -165,22 +183,25 @@ class SiteTest(unittest.TestCase):
         )
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
-        model = self.project / "model.golf-transfer"
-        model.write_bytes(b"native model\n")
-        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        index_bytes = b"native model index\n"
+        part_bytes = b"native model part\n"
+        index_sha = hashlib.sha256(index_bytes).hexdigest()
+        part_sha = hashlib.sha256(part_bytes).hexdigest()
         fingerprint = hashlib.sha256(b"saved stand").hexdigest()
-        geometry = f"/golf/models/{fingerprint}.golf-transfer"
+        geometry = f"/golf/models/{fingerprint}.golf-index"
         manifest = {"fingerprint": fingerprint, "payloads": {"python": fingerprint}}
         catalog = {"models": {"stand": {"fingerprint": fingerprint, "geometry": geometry}}}
-        state = {"activities": [{"about": "probe"}], "catalog": catalog, "project_files": {geometry: digest}}
+        state = {"activities": [{"about": "probe"}], "catalog": catalog, "project_files": {geometry: index_sha}}
         resources = {
             "/api/events?from=latest_snapshot": json.dumps(
                 {"events": [{"type": "state_changed", "data": state}], "has_more": False}
             ).encode(),
-            "/api/blobs/" + digest: model.read_bytes(),
+            "/api/blobs/" + index_sha: index_bytes,
+            "/api/blobs/" + part_sha: part_bytes,
             "/state.json": json.dumps(state).encode(),
             "/golf/project.json": json.dumps(catalog).encode(),
-            geometry: model.read_bytes(),
+            geometry: index_bytes,
+            "/files/" + part_sha: part_bytes,
         }
         requests, tunnels = [], []
 
@@ -242,7 +263,7 @@ class SiteTest(unittest.TestCase):
                     requests.clear()
                     tunnels.clear()
                     for snapshot in [False, True]:
-                        helper["verify"](get, "probe", snapshot, "stand", manifest, digest)
+                        helper["verify"](get, "probe", snapshot, "stand", manifest, index_sha, [part_sha])
                     with self.assertRaisesRegex(ValueError, "HTTP 302"):
                         get("/redirect")
                     self.assertEqual(requests, [(p, "Bearer test-token") for p in [*resources, "/redirect"]])

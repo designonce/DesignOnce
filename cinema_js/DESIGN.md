@@ -284,7 +284,7 @@ can call `show` again: each call replaces the last one with that name, in the or
 | Object       | What it is                                                                     | Made by                                                                                                                                 |
 | ------------ | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `Viewer`     | One canvas, its camera, controls and tools.                                    | `createViewer(element, options)`                                                                                                        |
-| `Model`      | One golf model.                                                                | `viewer.show(part, name, options)`, `viewer.load(source)`, `viewer.run(script, options)`, `viewer.add(model)`                           |
+| `Model`      | One golf model.                                                                | `viewer.show(part, name, options)`, `viewer.load(source, options)`, `viewer.run(script, options)`, `viewer.add(model)`                  |
 | `Script`     | A golf script running in the viewer's kernel.                                  | `viewer.run(script, { name, args })`; then one method for each function the script exports, and `script.model`                          |
 | `Node`       | A group in a model's tree.                                                     | `model.find(name)`, `model.children`                                                                                                    |
 | `Instance`   | One placed part.                                                               | `model.find(name)`, `model.findAll(name)`, `model.instance(path)`, `model.instancesOf(part)`                                            |
@@ -433,8 +433,12 @@ can call `show` again: each call replaces the last one with that name, in the or
 
 - `load` reads STEP and STL files with golf's importers, and OBJ files with Three.js's, without golf
   (section 7.2). Other formats can be drawn through `viewer.three` (section 5.8). `load` also reads
-  golf transfer files (`.golf-transfer`), drawn from their meshes without the kernel until a kernel
-  request such as `inspect`.
+  golf transfer files (`.golf-transfer` whole models and `.golf-index` split models), drawn from
+  their meshes without the kernel until a kernel request such as `inspect`. For a split model index,
+  pass `{ parts: (sha, { signal, progress }) => Promise<Uint8Array>, signal?, progress? }`; each
+  distinct part SHA-256 is fetched once, verified against its digest and size, and joined on the
+  main thread for drawing and in the kernel worker with `join_transfer` before any change replay or
+  import.
 
 ### 5.4 Styles: one call, or properties
 

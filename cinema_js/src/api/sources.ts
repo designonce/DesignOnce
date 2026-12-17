@@ -21,13 +21,14 @@ const B64 = '.b64.txt';
 /** The bytes of a source and its file name. A name ending `.b64.txt` is base64 text. */
 export async function readSource(
   source: string | URL | ArrayBuffer | Uint8Array | Blob,
+  signal?: AbortSignal,
 ): Promise<{ name: string; bytes: Uint8Array }> {
   let name: string;
   let bytes: Uint8Array;
   if (typeof source === 'string' || source instanceof URL) {
     const url = String(source);
     name = decodeURIComponent(url.replace(/[?#].*$/, '').replace(/^.*\//, ''));
-    const response = await fetch(url);
+    const response = await fetch(url, signal ? { signal } : undefined);
     if (!response.ok) {
       throw invalid('source', `${url} answered ${response.status}`);
     }

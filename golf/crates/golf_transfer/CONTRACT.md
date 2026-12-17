@@ -1,6 +1,19 @@
 # \<!-- Copyright (C) 2026 Admix Pty. Ltd. contract
 
-- A file is a model (`File::Model`) or a change (`File::Change`).
+- A file is a whole model (`File::Model`), a split model index (`File::Index`), one part of a split
+  model (`File::Part`), or a change (`File::Change`).
+- `File::Index` holds the model's warnings, display, assembly tree, script uses and layout, with
+  `parts` replaced by `[sha256, size]` rows (`PartRef`) in row order; the same SHA-256 may appear in
+  several rows. Each leaf and script use names its part row by `PartRevision::file_local(row + 1)`.
+- `File::Part` holds one `Part` with `ownership.part` set to `PartRevision::file_local(1)` and an
+  optional `slots` row matching `Model::script_slots`. A part file's encoded bytes depend only on
+  the part and the mesh options, for one writer version. No field inside `Part` holds a `PartKey`,
+  `OccurrenceId` or build id.
+- `split` turns a `Model` into an `Index` and its distinct encoded `File::Part` files in first-seen
+  row order. `join` rebuilds a `Model` from an `Index` and part file bytes by SHA-256, copying a
+  shared part per row, setting `ownership.part = PartRevision::file_local(row + 1)`, rebuilding
+  `script_slots` in row order, and refusing a missing part, a SHA-256 or size mismatch, a non-part
+  file, or mixed `slots` presence with `Error::Split`.
 - `Model::from_assembly(&assembly, &Options)` writes the parts, the node tree with placements and
   colours, and each part once however many leaves use it. A part has tables of curves, surfaces,
   vertices, edges and faces, and an ownership table: its bodies, then its sheets and wireframes
@@ -116,18 +129,20 @@
   its root and the ordered placement identities along its path. Multiple owner leaves of one placed
   part share that occurrence. An authored layout and its expanded tree agree on placement
   identities. Native and authored changes keep the same root identity.
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 21, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 22, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 21 only. Versions 2 to 20 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 22 only. Versions 2 to 21 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose
-  bounding shell is open, a wire or a point, and a model whose `script_slots` has no script uses or
-  not one row per part.
+  bounding shell is open, a wire or a point, a model whose `script_slots` has no script uses or not
+  one row per part, a `File::Part` whose `ownership.part` is not `PartRevision::file_local(1)`, and
+  a `File::Index` with a malformed SHA-256 digest, conflicting sizes for one digest, or a leaf or
+  script use naming a row outside `1..=parts.len()`.
 - Export refuses an offset surface that needs more patches than the reader's default patch budget
   (`Error::Unsupported`). Reading refuses a revolution whose `extent_scale` is not the one its
   profile gives (`ValueError::RevolutionScale`).

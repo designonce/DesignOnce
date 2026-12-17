@@ -1197,8 +1197,10 @@ attribution. Repeated materialisations have distinct histories.
   named by the groups' names. A part is named by its name, or else `part<i>` by its place among its
   group's members.
 - `RestoredGroup::write_view_transfer` and `AssemblyModel::write_view_transfer` write public
-  transfers with part revision IDs local to the file. Restoring a saved assembly in another process
-  of the same build preserves its transfer bytes, including occurrence identities.
+  transfers with part revision IDs local to the file; `split_view_transfer` on both writes the same
+  view transfer split into an encoded `File::Index` and its distinct `File::Part` files. Restoring a
+  saved assembly in another process of the same build preserves its transfer bytes, including
+  occurrence identities.
 - `AssemblyTransferImport::read` keeps shared part definitions and returns rows pairing each literal
   file ID with a handle in the imported definition. Multiple rows can share a file ID.
 - An occurrence reference holds a root identity and the durable placement IDs along its path. Python

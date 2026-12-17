@@ -658,6 +658,28 @@ fn upload_blob(base_url: &str, creds: &Credentials, path: &Path) -> Result<Strin
     )
 }
 
+const MAX_OPEN_SITE_BLOBS: usize = 32;
+
+fn open_site_page_blob(
+    path: &Path,
+    catalog_root: Option<&Path>,
+    model_name: Option<&str>,
+) -> Result<fs::File, PushError> {
+    match fs::File::open(path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let (Some(root), Some(name)) = (catalog_root, model_name) {
+                // Make the model's page files again (a prune may have removed this one); report
+                // that failure rather than the second `NotFound`.
+                crate::model_artifacts::page_files(root, Some(Path::new(name)))
+                    .map_err(PushError::local)?;
+            }
+            fs::File::open(path).map_err(PushError::local)
+        }
+        Err(error) => Err(PushError::local(error)),
+    }
+}
+
 fn upload_open_blob(
     base_url: &str,
     creds: &Credentials,
@@ -850,7 +872,7 @@ impl WorkerState {
                 eprintln!("Golf live Site: post file {expected} exceeds the Site's 1 GiB limit");
                 continue;
             }
-            let path = match http::stored_file(&live.project.out(), &expected) {
+            let path = match http::stored_file(&live.project, &expected) {
                 Ok(path) => path,
                 Err(error) => {
                     eprintln!("Golf live Site: post file {expected} unavailable: {error}");
@@ -1000,18 +1022,20 @@ impl WorkerState {
                 }
             }
         }
-        let mut pending = BTreeMap::new();
+        let mut pending_blobs: BTreeMap<String, (std::path::PathBuf, Option<String>)> =
+            BTreeMap::new();
+        let mut pending_urls = BTreeMap::new();
+        let mut model_urls = Vec::new();
         let mut files = BTreeMap::new();
+        let mut catalog_root = None;
         let catalog = if let Some(catalog) = catalog.filter(|_| snapshot.is_some()) {
+            catalog_root = Some(catalog.root().to_path_buf());
             for (url, asset) in catalog.assets() {
                 if let Some(digest) = self.project_files.get(url) {
                     files.insert(url.to_owned(), digest.clone());
                     continue;
                 }
-                if pending.contains_key(url) {
-                    continue;
-                }
-                let asset = asset.open(MAX_FILE_BYTES).map_err(|error| {
+                let map_open_error = |error: io::Error| {
                     if error.kind() == io::ErrorKind::FileTooLarge {
                         PushError::new(
                             "payload_too_large",
@@ -1021,19 +1045,66 @@ impl WorkerState {
                     } else {
                         PushError::local(error)
                     }
-                })?;
-                pending.insert(url.to_owned(), asset);
+                };
+                if let Some(page_files) = asset.page_files(MAX_FILE_BYTES) {
+                    let page_files = page_files.map_err(map_open_error)?;
+                    let model_name = asset.model_name().map(str::to_owned);
+                    for blob in page_files
+                        .parts
+                        .iter()
+                        .chain(std::iter::once(&page_files.index))
+                    {
+                        if !self.uploaded_files.contains(&blob.sha256)
+                            && !pending_blobs.contains_key(&blob.sha256)
+                        {
+                            let path = crate::model_artifacts::page_file_path(
+                                catalog.root(),
+                                &blob.sha256,
+                            );
+                            pending_blobs.insert(blob.sha256.clone(), (path, model_name.clone()));
+                        }
+                    }
+                    model_urls.push((url.to_owned(), page_files.index.sha256));
+                    continue;
+                }
+                if pending_urls.contains_key(url) {
+                    continue;
+                }
+                let asset = asset.open(MAX_FILE_BYTES).map_err(map_open_error)?;
+                pending_urls.insert(url.to_owned(), asset);
             }
             Some(json!(catalog))
         } else {
             None
         };
-        // Open handles keep this generation readable after its paths are reclaimed.
         // All report and model locks have been released before any network request.
         self.upload_assets(live, creds, base_url, assets)?;
         if let Some(mut data) = snapshot {
             if let Some(catalog) = catalog {
-                for (url, asset) in pending {
+                let pending_blobs: Vec<_> = pending_blobs.into_iter().collect();
+                for batch in pending_blobs.chunks(MAX_OPEN_SITE_BLOBS) {
+                    let mut opened = Vec::with_capacity(batch.len());
+                    for (expected, (path, model_name)) in batch {
+                        let file = open_site_page_blob(
+                            path,
+                            catalog_root.as_deref(),
+                            model_name.as_deref(),
+                        )?;
+                        opened.push((expected.as_str(), file));
+                    }
+                    for (expected, file) in opened {
+                        let digest = upload_open_blob(base_url, creds, file)?;
+                        crate::model_artifacts::check_public_digest(Some(expected), &digest)
+                            .map_err(PushError::local)?;
+                        self.uploaded_files.insert(expected.to_owned());
+                        self.blobs_uploaded += 1;
+                    }
+                }
+                for (url, digest) in model_urls {
+                    self.project_files.insert(url.clone(), digest.clone());
+                    files.insert(url, digest);
+                }
+                for (url, asset) in pending_urls {
                     let digest = upload_open_blob(base_url, creds, asset.file)?;
                     crate::model_artifacts::check_public_digest(asset.sha256.as_deref(), &digest)
                         .map_err(PushError::local)?;
@@ -1657,7 +1728,8 @@ mod tests {
             (&first, &first_fingerprint, &first_manifest),
         ] {
             fs::write(&manifest, manifest_bytes).expect("publish fixture manifest");
-            let digest = sha256_hex(&fixture::expected_transfer(group));
+            let split = fixture::expected_split(group);
+            let digest = sha256_hex(&split.index);
             assert!(
                 worker
                     .push_step(&live, &creds, &site.url())
@@ -1673,13 +1745,93 @@ mod tests {
             let url = latest["catalog"]["models"]["stand"]["geometry"]
                 .as_str()
                 .expect("geometry URL");
-            assert_eq!(url, format!("/golf/models/{fingerprint}.golf-transfer"));
+            assert_eq!(url, format!("/golf/models/{fingerprint}.golf-index"));
             assert_eq!(latest["project_files"][url], digest);
         }
         let events = site.events();
         assert_eq!(events.len(), 4);
         assert_ne!(events[1]["id"], events[3]["id"]);
-        assert_eq!(worker.blobs_uploaded, 2);
+        // First build uploads 1 part + 1 index; second reuses the shared part and uploads 1 index.
+        assert_eq!(worker.blobs_uploaded, 3);
+    }
+
+    #[test]
+    fn first_push_of_more_parts_than_open_bound_succeeds_and_recovers_removed_blob() {
+        use crate::model_artifacts::fixture;
+
+        let folder = tempfile::tempdir().expect("project");
+        let root = folder.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='many'\n[tool.golf.models]\nmany='build/many'\nreal='build/real'\n",
+        )
+        .expect("configuration");
+        let many_dir = root.join("build/many");
+        let real_dir = root.join("build/real");
+        let real_group = fixture::box_group("real");
+        let _real_fp = fixture::save(&real_dir, &real_group, b"real-model");
+        let real_split = fixture::expected_split(&real_group);
+        let real_part_sha = real_split.parts[0].0.clone();
+        let real_index_sha = sha256_hex(&real_split.index);
+        let target_sha = std::cmp::max(real_part_sha, real_index_sha);
+        let target_path = crate::model_artifacts::page_file_path(root, &target_sha);
+
+        // Build more synthetic parts than MAX_OPEN_SITE_BLOBS, with at least MAX_OPEN_SITE_BLOBS
+        // sorting before `target_sha` so `target_sha` is opened in a later batch.
+        let many_fp = fixture::save(&many_dir, &fixture::box_group("many"), b"many-model");
+        let many_idx = b"many-index-bytes".to_vec();
+        let mut parts = Vec::new();
+        let mut before_target = usize::from(sha256_hex(&many_idx) < target_sha);
+        let mut seed = 0_u32;
+        while parts.len() < MAX_OPEN_SITE_BLOBS + 8 || before_target < MAX_OPEN_SITE_BLOBS {
+            let bytes = format!("synthetic-site-part-{seed:06}").into_bytes();
+            let digest = sha256_hex(&bytes);
+            seed += 1;
+            if before_target < MAX_OPEN_SITE_BLOBS && digest >= target_sha {
+                continue;
+            }
+            if digest < target_sha {
+                before_target += 1;
+            }
+            parts.push(bytes);
+        }
+        let part_refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let many_entry = fixture::write_synthetic_page_files(root, &many_fp, &many_idx, &part_refs);
+
+        // Remove `target_path` during the first blob upload to simulate a concurrent prune before
+        // batch 2 opens it; the push must regenerate it via `page_files` and succeed.
+        let mut removed_once = false;
+        let target_to_remove = target_path.clone();
+        let site = MockSite::new(move |request| {
+            if !removed_once && request.route.starts_with("PUT /api/blobs/") {
+                removed_once = true;
+                let _ = fs::remove_file(&target_to_remove);
+            }
+            200
+        });
+        let live = Live::new(crate::project::Project::new(root));
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(None, ConnectInput::default(), None).expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("push across multiple open batches")
+        );
+        // many: parts.len() + 1 index; real: 1 part + 1 index.
+        let expected_blobs = parts.len() + 3;
+        assert!(expected_blobs > MAX_OPEN_SITE_BLOBS);
+        assert_eq!(worker.blobs_uploaded, expected_blobs as u64);
+        assert!(
+            target_path.is_file(),
+            "removed blob recreated via page_files"
+        );
+        let events = site.events();
+        let latest = &events.last().expect("checkpoint")["data"];
+        let many_url = format!("/golf/models/{many_fp}.golf-index");
+        assert_eq!(latest["project_files"][&many_url], many_entry.index.sha256);
     }
 
     #[test]

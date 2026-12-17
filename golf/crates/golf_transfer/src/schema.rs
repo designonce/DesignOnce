@@ -14,7 +14,8 @@ use crate::geometry::Transform;
 use crate::snapshot::snapshot_enum;
 use crate::snapshot::snapshot_record;
 
-/// A transfer file: a whole model, or a change from one model to the next.
+/// A transfer file: a whole model, a split model index, one part of a split model, or a change
+/// from one model to the next.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum File {
@@ -23,11 +24,57 @@ pub enum File {
         /// The model.
         model: Box<Model>,
     },
+    /// A split model whose parts live in separate [`File::Part`] files named by SHA-256 digest.
+    Index {
+        /// The model index.
+        index: Box<Index>,
+    },
+    /// One part of a split model, with `ownership.part` set to
+    /// [`PartRevision::file_local(1)`](PartRevision::file_local).
+    Part {
+        /// The part.
+        part: Box<Part>,
+        /// The part's vacant slot generations, matching one row of [`Model::script_slots`].
+        #[serde(default)]
+        slots: Option<[Vec<u32>; 3]>,
+    },
     /// A change to apply to a model read before, with [`Model::apply`].
     Change {
         /// The change.
         change: Box<Change>,
     },
+}
+
+/// One part row of an [`Index`], naming its [`File::Part`] file by SHA-256 digest and byte length.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PartRef {
+    /// The SHA-256 digest of the encoded [`File::Part`] bytes, as 64 lowercase hex digits.
+    pub sha256: String,
+    /// The byte length of the encoded [`File::Part`] file.
+    pub size: u64,
+}
+
+/// A split model index: the assembly tree, layout, script uses, display and warnings, with its
+/// parts referenced by [`PartRef`] in row order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Index {
+    /// The part files in row order. The same SHA-256 may appear in several rows.
+    pub parts: Vec<PartRef>,
+    /// What could not be written, such as a face that did not mesh.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// How a viewer draws the model, where the writer chose: styles of parts, a view, sections and
+    /// framing.
+    #[serde(default)]
+    pub display: Option<Box<Display>>,
+    /// The tree of nodes and leaves that places the parts.
+    pub assembly: Assembly,
+    /// Each use of a whole part by a script, including uses of a part with no bodies.
+    #[serde(default)]
+    pub script_uses: Option<Vec<ScriptUse>>,
+    /// The script's assembly definitions, which the [`assembly`](Self::assembly) tree expands.
+    #[serde(default)]
+    pub layout: Option<crate::AssemblyLayout>,
 }
 
 /// Parts and the assembly tree that places them: what a viewer draws, and what

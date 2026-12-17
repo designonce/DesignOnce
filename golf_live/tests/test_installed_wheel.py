@@ -142,8 +142,14 @@ def check_live_page(url, opened, project, cli):
     public = catalog["models"][catalog["default"]]
     manifest = json.loads((project / "build/stand/manifest.json").read_bytes())
     assert public["fingerprint"] == manifest["fingerprint"]
+    assert public["geometry"].endswith(".golf-index"), public
     geometry = get(public["geometry"])
-    assert geometry == Path(cli("export", "transfer")["file"]).read_bytes()
+    page_files = cli("page", "files", catalog["default"])
+    assert page_files["fingerprint"] == manifest["fingerprint"]
+    assert hashlib.sha256(geometry).hexdigest() == page_files["index"]
+    assert page_files["parts"]
+    for part_sha in page_files["parts"]:
+        assert hashlib.sha256(get(f"files/{part_sha}")).hexdigest() == part_sha
     report = catalog["reports"]["marker/analyse"]
     assert report["summary"] == {"volume": 30} and not report["stale_inputs"]
     assert get(report["overlays"]["marker"]["geometry"])
@@ -765,12 +771,17 @@ with _locked(folder, shared=True):
     hosted = json.loads((site / "golf/project.json").read_bytes())
     assert hosted == json.loads(run([binary, "context"], cwd=project, env=env))["catalog"]
     transfer = hosted["models"][hosted["default"]]["geometry"].lstrip("/")
-    assert Path(transfer).stem == built["fingerprint"]
+    assert Path(transfer).name == f"{built['fingerprint']}.golf-index"
+    page_files = json.loads(run([binary, "page", "files", hosted["default"]], cwd=project, env=env))
+    assert page_files["fingerprint"] == built["fingerprint"]
+    assert (site / transfer).read_bytes() == (project / ".golf/page-files" / page_files["index"]).read_bytes()
+    assert page_files["parts"]
+    for part_sha in page_files["parts"]:
+        assert (site / "files" / part_sha).read_bytes() == (project / ".golf/page-files" / part_sha).read_bytes()
     exported = json.loads(
         run([binary, "export", "transfer", "--out", "build/exports/expected.golf-transfer"], cwd=project, env=env)
     )
     assert exported["fingerprint"] == built["fingerprint"]
-    assert (site / transfer).read_bytes() == Path(exported["file"]).read_bytes()
     assert not list(site.rglob("*.pickle"))
     (site / "index.html").write_text("separately edited site home")
     refused = subprocess.run([binary, "site", "init", project], cwd=project, env=env, capture_output=True)
@@ -883,11 +894,13 @@ with _locked(folder, shared=True):
     records = read_records(write_step)
     checkpoint = next(r["data"] for r in records if r["type"] == "state_changed")
     assert checkpoint["catalog"]["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
-    blob = next(
+    pack = next(r["data"] for r in records if r["type"] == "blob_registered" and r["data"]["kind"] == "pack")
+    assert pack["asset"] == "init0000"
+    assert hashlib.sha256(uploaded[0]).hexdigest() == pack["sha256"]
+    geom = next(
         r["data"] for r in records if r["type"] == "blob_registered" and r["data"]["kind"] == "project_geometry"
     )
-    assert blob["asset"] == "init0000"
-    assert hashlib.sha256(uploaded[0]).hexdigest() == blob["sha256"]
+    assert any(member[0] == geom["sha256"] for member in pack["members"]), (geom, pack)
     expected = page("status")["acknowledgement"]
     assert expected["catalog_id"] == checkpoint["catalog_id"]
     assert expected["models"] == {

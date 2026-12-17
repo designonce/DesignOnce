@@ -103,6 +103,27 @@ genrule(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+# Writes a whole view transfer and its split form (index + parts) as JSON for join_transfer tests.
+rust_binary(
+    name = "split_fixture",
+    srcs = ["test/split_fixture.rs"],
+    crate_root = "test/split_fixture.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf:golf",
+        "third_party//rust:base64",
+        "third_party//rust:serde_json",
+    ],
+)
+
+genrule(
+    name = "split_fixture-json",
+    out = "split_fixture.json",
+    cmd = "$(exe :split_fixture) $OUT",
+    visibility = ["oss//cinema_js:"],
+)
+
 # The fixtures of the OCCT comparisons through golf_js in Node, against build123d's results.
 sh_test(
     name = "test-fixtures",
@@ -112,6 +133,7 @@ sh_test(
         "$(location oss//golf/comparisons:reference.json)",
         "$(location :borrow_fixture-node)",
         "$(location :panic_fixture-node)",
+        "$(location :split_fixture-json)",
     ],
     resources = ["test/fixtures.mjs"],
     default_target_platform = "oss//build/platforms:wasm32",

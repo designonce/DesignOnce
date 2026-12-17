@@ -484,6 +484,44 @@ try {
       );
     }
   }
+  // A split transfer model written by Rust: two rows share one part SHA-256, fetched once, drawn
+  // with the same bounds as the whole file, and measured through the kernel worker's join_transfer.
+  const splitFixture = await (await fetch('split_fixture.json')).json();
+  const decodeBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  const splitIndex = decodeBase64(splitFixture.index);
+  const splitWhole = decodeBase64(splitFixture.whole);
+  const splitParts = new Map(
+    Object.entries(splitFixture.parts).map(([sha, text]) => [sha, decodeBase64(text)]),
+  );
+  const fetchedShas = [];
+  const splitModel = await viewer.load(splitIndex, {
+    parts: async (sha) => {
+      fetchedShas.push(sha);
+      return splitParts.get(sha);
+    },
+  });
+  check(
+    fetchedShas.length === 2 && new Set(fetchedShas).size === 2,
+    `each distinct split part is fetched once: ${JSON.stringify(fetchedShas)}`,
+  );
+  check(
+    splitModel.children.length === 4,
+    `split model has 4 instances: ${splitModel.children.length}`,
+  );
+  const wholeRef = await viewer.load(splitWhole);
+  check(
+    JSON.stringify(splitModel.bounds()) === JSON.stringify(wholeRef.bounds()),
+    `split bounds match whole bounds: ${JSON.stringify(splitModel.bounds())} vs ${JSON.stringify(wholeRef.bounds())}`,
+  );
+  await wholeRef.remove();
+  const splitPin = splitModel.find('pin_b');
+  check(Boolean(splitPin?.faceIds?.length), 'split model exposes pin_b faces');
+  const splitMeasure = await viewer.inspect(splitPin.faces([splitPin.faceIds[0]]));
+  check(
+    Object.keys(splitMeasure.values).length > 0,
+    `kernel measures a face on the split assembly: ${JSON.stringify(splitMeasure.values)}`,
+  );
+  await splitModel.remove();
   window.__result = { ok: true };
 } catch (error) {
   window.__result = { ok: false, error: String(error?.stack ?? error) };

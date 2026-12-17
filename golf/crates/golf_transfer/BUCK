@@ -24,6 +24,7 @@ rust_library(
         "third_party//rust:nalgebra",
         "third_party//rust:rmp-serde",
         "third_party//rust:serde",
+        "third_party//rust:sha2",
         "third_party//rust:thiserror",
     ],
     test_data = glob(["tests/contract/occurrences/*.golf"]),

@@ -24,6 +24,7 @@ use crate::live;
 use crate::live::harness::Env;
 use crate::model_artifacts::Catalog;
 use crate::model_artifacts::PublicFile;
+use crate::model_artifacts::page_file_path;
 use crate::project::ArtifactPage;
 use crate::project::Audience;
 use crate::project::Project;
@@ -51,6 +52,14 @@ const MAX_ASSET_FILES: u64 = 5_000;
 const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
 /// Space for each piece's checksum, length and host asset ID.
 const PIECE_REGISTRATION_BYTES: usize = 1024;
+/// Estimated compact JSON bytes per member entry `["<sha>",offset,length],` in a pack record.
+const PACK_MEMBER_REGISTRATION_BYTES: usize = 100;
+/// Fixed JSON overhead for a pack `blob_registered` record wrapper.
+const PACK_RECORD_OVERHEAD_BYTES: usize = 400;
+/// Pack registration record size budget (about 1,500 members per pack, within `DOCUMENT_LIMIT`).
+const PACK_RECORD_BUDGET_BYTES: usize = 150_000;
+/// Transfer format version supported by pages prepared with this Golf build.
+const PAGE_FORMAT: u16 = golf::transfer::VERSION;
 const UPLOAD_LIMIT: usize = 16_000_000;
 const PIECE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum raw transfer-file bytes for one published overlay (before base64 piece splitting).
@@ -110,6 +119,11 @@ pub(crate) enum Command {
     },
     /// Shows the recorded page and unsent progress.
     Status,
+    /// Lists the index and part file digests of a saved model, creating them on first need.
+    Files {
+        /// Configured model name or saved model folder. Defaults to the configured default model.
+        model: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -181,37 +195,27 @@ impl MappedAsset {
         }
     }
 
-    fn piece_count(&self) -> usize {
+    fn raw_bytes(&self) -> u64 {
         match self {
-            Self::Single { .. } => 1,
-            Self::Split { pieces, .. } => pieces.len(),
-        }
-    }
-
-    fn usage(&self) -> (u64, u64) {
-        match self {
-            Self::Single { bytes, asset } if !asset.is_empty() => (1, encoded_bytes(*bytes)),
-            Self::Single { .. } => (0, 0),
-            Self::Split { pieces, .. } => pieces
-                .iter()
-                .filter(|piece| piece.asset.as_deref().is_some_and(|id| !id.is_empty()))
-                .fold((0, 0), |(files, total), piece| {
-                    (files + 1, total + encoded_bytes(piece.bytes as u64))
-                }),
+            Self::Single { bytes, .. } | Self::Split { bytes, .. } => *bytes,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct KnownTransfer {
+struct PackRecord {
+    #[serde(flatten)]
+    asset: MappedAsset,
     sha256: String,
-    bytes: u64,
+    members: Vec<(String, u64, u64)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     artifact_page: Option<ArtifactPage>,
+    #[serde(default)]
+    page_format: Option<u16>,
     #[serde(default)]
     slug: Option<String>,
     #[serde(default)]
@@ -231,7 +235,9 @@ struct State {
     #[serde(default)]
     assets: BTreeMap<String, MappedAsset>,
     #[serde(default)]
-    transfers: BTreeMap<String, KnownTransfer>,
+    packs: BTreeMap<String, PackRecord>,
+    #[serde(default)]
+    files: BTreeMap<String, String>,
     #[serde(default)]
     completed: Option<String>,
     /// The write step that the `completed` operation ended in, with its `send_id`, so a repeated
@@ -248,10 +254,27 @@ struct CompletedWrite {
 
 impl State {
     fn asset_usage(&self) -> (u64, u64) {
-        self.assets
+        let mut seen: BTreeMap<&str, u64> = BTreeMap::new();
+        for mapped in self
+            .assets
             .values()
-            .map(MappedAsset::usage)
-            .fold((0, 0), |(files, bytes), (f, b)| (files + f, bytes + b))
+            .chain(self.packs.values().map(|pack| &pack.asset))
+        {
+            match mapped {
+                MappedAsset::Single { bytes, asset } if !asset.is_empty() => {
+                    seen.entry(asset.as_str()).or_insert(encoded_bytes(*bytes));
+                }
+                MappedAsset::Single { .. } => {}
+                MappedAsset::Split { pieces, .. } => {
+                    for piece in pieces {
+                        if let Some(id) = piece.asset.as_deref().filter(|id| !id.is_empty()) {
+                            seen.entry(id).or_insert(encoded_bytes(piece.bytes as u64));
+                        }
+                    }
+                }
+            }
+        }
+        (seen.len() as u64, seen.values().sum())
     }
 
     fn target_slug(&self) -> io::Result<&str> {
@@ -263,13 +286,47 @@ impl State {
     }
 
     fn has_mapped_asset_id(&self, opaque_id: &str) -> bool {
-        self.assets.values().any(|mapped| match mapped {
-            MappedAsset::Single { asset, .. } => asset == opaque_id,
-            MappedAsset::Split { pieces, .. } => pieces
-                .iter()
-                .any(|piece| piece.asset.as_deref() == Some(opaque_id)),
-        })
+        self.assets
+            .values()
+            .chain(self.packs.values().map(|pack| &pack.asset))
+            .any(|mapped| match mapped {
+                MappedAsset::Single { asset, .. } => asset == opaque_id,
+                MappedAsset::Split { pieces, .. } => pieces
+                    .iter()
+                    .any(|piece| piece.asset.as_deref() == Some(opaque_id)),
+            })
     }
+
+    fn mapped_pack_member(
+        &self,
+        member_sha: &str,
+        expected_bytes: u64,
+        piece_bytes: usize,
+    ) -> Option<(&str, &PackRecord, u64)> {
+        let pack_sha = self.files.get(member_sha)?;
+        let pack = self.packs.get(pack_sha)?;
+        if !pack.asset.is_complete(pack.asset.raw_bytes(), piece_bytes) {
+            return None;
+        }
+        let (_, offset, _) = pack
+            .members
+            .iter()
+            .find(|(sha, _, len)| sha == member_sha && *len == expected_bytes)?;
+        Some((pack_sha.as_str(), pack, *offset))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PendingRole {
+    Pack,
+    Overlay,
+    Catalog,
+    File,
+}
+
+fn default_pending_role() -> PendingRole {
+    PendingRole::File
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,11 +340,27 @@ struct Pending {
     files: BTreeMap<String, PendingFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     splits: BTreeMap<String, PendingSplit>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    packs: BTreeMap<String, PendingPack>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct PendingPack {
+    bytes: u64,
+    members: Vec<(String, u64, u64)>,
+    #[serde(default)]
+    indexes: usize,
+    #[serde(default)]
+    parts: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct PendingFile {
     key: String,
+    #[serde(default)]
+    pack: bool,
+    #[serde(default = "default_pending_role")]
+    role: PendingRole,
     piece: Option<usize>,
     bytes: u64,
     #[serde(default)]
@@ -310,12 +383,6 @@ struct PieceSpec {
 
 fn encoded_bytes(raw: u64) -> u64 {
     raw.div_ceil(3) * 4
-}
-
-fn transfer_version() -> String {
-    crate::source_version()
-        .or_else(|| crate::build_id::own().map(str::to_owned))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
 fn session(env: Env) -> Option<String> {
@@ -447,6 +514,7 @@ fn lock(project: &Project) -> io::Result<fs::File> {
 fn new_state(env: Env) -> State {
     State {
         artifact_page: None,
+        page_format: Some(PAGE_FORMAT),
         slug: None,
         title: None,
         generation: crate::live::http::random_hex(8),
@@ -458,7 +526,8 @@ fn new_state(env: Env) -> State {
         session: session(env),
         assets_url: None,
         assets: BTreeMap::new(),
-        transfers: BTreeMap::new(),
+        packs: BTreeMap::new(),
+        files: BTreeMap::new(),
         completed: None,
         completed_write: None,
     }
@@ -534,6 +603,17 @@ pub(crate) fn record_guarded_env(
         .as_ref()
         .and_then(|state| state.artifact_page.as_ref())
         .is_some_and(|page| page.url == options.url);
+    if reused_url
+        && existing
+            .as_ref()
+            .and_then(|state| state.page_format)
+            .is_none_or(|version| version < PAGE_FORMAT)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "republish the stage (`golf page prepare`, then publish to the same URL)",
+        ));
+    }
 
     let (mut state, keep_state) = match existing {
         Some(state) if reused_url && owner.is_some() && state.session == owner => (state, true),
@@ -547,7 +627,18 @@ pub(crate) fn record_guarded_env(
                     .or_else(|| prev.artifact_page.as_ref().map(|page| page.url.as_str()));
                 if prev_assets_url == Some(options.url) {
                     fresh.assets = prev.assets;
+                    fresh.packs = prev.packs;
+                    fresh.files = prev.files;
                     fresh.assets_url = Some(options.url.to_owned());
+                }
+                if prev
+                    .artifact_page
+                    .as_ref()
+                    .is_some_and(|page| page.url == options.url)
+                {
+                    fresh.page_format = prev.page_format;
+                } else if prev.artifact_page.is_none() {
+                    fresh.page_format = prev.page_format.or(Some(PAGE_FORMAT));
                 }
             }
             (fresh, false)
@@ -643,13 +734,35 @@ pub(crate) fn prepare(
     } else {
         crate::runtime::Runtime::installed().map_err(io::Error::other)?
     };
-    authored::prepare(
+    let reply = authored::prepare(
         project,
         out,
         entry.unwrap_or("index.html"),
         &runtime,
         &runtime.assets()?,
-    )
+    )?;
+    let _lock = lock(project)?;
+    let mut state = match read_state(project)? {
+        Some(state) => state,
+        None => new_state(&|name| std::env::var(name).ok()),
+    };
+    state.page_format = Some(PAGE_FORMAT);
+    write_state(project, &state)?;
+    Ok(reply)
+}
+
+pub(crate) fn files(project: &Project, model: Option<&Path>) -> io::Result<Value> {
+    let entry =
+        crate::model_artifacts::page_files(&project.root, model).map_err(io::Error::other)?;
+    Ok(json!({
+        "fingerprint": entry.fingerprint,
+        "index": entry.index.sha256,
+        "parts": entry
+            .parts
+            .into_iter()
+            .map(|part| part.sha256)
+            .collect::<Vec<_>>(),
+    }))
 }
 
 pub(crate) fn status(project: &Project) -> io::Result<Value> {
@@ -657,7 +770,7 @@ pub(crate) fn status(project: &Project) -> io::Result<Value> {
         .as_ref()
         .map(Catalog::digest)
         .transpose()?;
-    if recorded_page(project)?.is_none() && !state_path(project).exists() {
+    if recorded_page(project)?.is_none() {
         let records = live::headless::records_after(&project.root, 0)?;
         return Ok(json!({
             "artifact_page": null,
@@ -818,18 +931,34 @@ const UPLOAD_LIMITS: Limits = Limits {
 #[derive(Clone, Copy)]
 struct GeometryBudget {
     upload: Limits,
-    pieces: usize,
+    /// Maximum estimated JSON bytes for a single registration record (must fit in one document).
+    record_bytes: usize,
+    /// Maximum estimated JSON bytes for a pack registration record when closing packs.
+    pack_record_bytes: usize,
 }
 
 const GEOMETRY_BUDGET: GeometryBudget = GeometryBudget {
     upload: UPLOAD_LIMITS,
-    pieces: (DOCUMENT_LIMIT - DOCUMENT_MARGIN) / PIECE_REGISTRATION_BYTES,
+    record_bytes: DOCUMENT_LIMIT - DOCUMENT_MARGIN,
+    pack_record_bytes: PACK_RECORD_BUDGET_BYTES,
 };
+
+fn pack_record_estimated_bytes(member_count: usize, pieces: usize) -> usize {
+    let piece_bytes = if pieces > 1 {
+        pieces.saturating_mul(PIECE_REGISTRATION_BYTES)
+    } else {
+        0
+    };
+    PACK_RECORD_OVERHEAD_BYTES
+        .saturating_add(member_count.saturating_mul(PACK_MEMBER_REGISTRATION_BYTES))
+        .saturating_add(piece_bytes)
+}
 
 #[derive(Default)]
 struct NeededUploads {
     files: BTreeMap<String, PendingFile>,
     splits: BTreeMap<String, PendingSplit>,
+    packs: BTreeMap<String, PendingPack>,
 }
 
 impl NeededUploads {
@@ -838,25 +967,81 @@ impl NeededUploads {
     }
 }
 
-enum PlannedGeometry<'a> {
-    Mapped {
-        path: &'a str,
-        raw_sha: String,
-        mapped: MappedAsset,
-    },
-    Opened {
-        path: &'a str,
-        asset: PublicFile,
-        bytes: u64,
-        transfer_key: Option<String>,
-    },
+struct PlannedModel<'a> {
+    path: &'a str,
+    index_sha: String,
+    index_bytes: u64,
+}
+
+struct PackInput {
+    sha256: String,
+    bytes: u64,
+    path: PathBuf,
+    is_index: bool,
+}
+
+struct PlannedOverlay<'a> {
+    path: &'a str,
+    asset: PublicFile,
+    bytes: u64,
+}
+
+struct PlannedGeometry<'a> {
+    models: Vec<PlannedModel<'a>>,
+    used_packs: BTreeMap<String, Vec<(String, u64, u64)>>,
+    new_packs: Vec<Vec<PackInput>>,
+    overlays: Vec<PlannedOverlay<'a>>,
+}
+
+fn pack_items(items: Vec<PackInput>, budget: GeometryBudget) -> io::Result<Vec<Vec<PackInput>>> {
+    let ceiling = budget.upload.ceiling as u64;
+    let piece_size = budget.upload.piece_size() as u64;
+    let max_pack_record = budget.pack_record_bytes.min(budget.record_bytes);
+    let mut packs = Vec::new();
+    let mut current = Vec::new();
+    let mut current_bytes = 0_u64;
+    for item in items {
+        let pieces = if item.bytes <= ceiling {
+            1
+        } else {
+            item.bytes.div_ceil(piece_size) as usize
+        };
+        if pack_record_estimated_bytes(1, pieces) > budget.record_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("Page file {} exceeds the artifact send budget", item.sha256),
+            ));
+        }
+        if item.bytes > ceiling {
+            if !current.is_empty() {
+                packs.push(std::mem::take(&mut current));
+                current_bytes = 0;
+            }
+            packs.push(vec![item]);
+            continue;
+        }
+        let next_count = current.len() + 1;
+        if !current.is_empty()
+            && (current_bytes + item.bytes > ceiling
+                || pack_record_estimated_bytes(next_count, 1) > max_pack_record)
+        {
+            packs.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current_bytes += item.bytes;
+        current.push(item);
+    }
+    if !current.is_empty() {
+        packs.push(current);
+    }
+    Ok(packs)
 }
 
 fn plan_geometry<'a>(
     catalog: &'a Catalog,
     state: &State,
-    GeometryBudget { upload, mut pieces }: GeometryBudget,
-) -> io::Result<Vec<PlannedGeometry<'a>>> {
+    budget: GeometryBudget,
+) -> io::Result<PlannedGeometry<'a>> {
     let mut total_overlay_bytes = 0_u64;
     for (report, overlay, file) in catalog.overlay_files() {
         let bytes = fs::metadata(file)?.len();
@@ -878,12 +1063,82 @@ fn plan_geometry<'a>(
             ));
         }
     }
-    let version = transfer_version();
-    let piece_size = upload.piece_size();
+    let piece_size = budget.upload.piece_size();
+    let max_pack_pieces = budget
+        .record_bytes
+        .saturating_sub(PACK_RECORD_OVERHEAD_BYTES + PACK_MEMBER_REGISTRATION_BYTES)
+        / PIECE_REGISTRATION_BYTES;
+    let max_model_file_bytes =
+        (max_pack_pieces.saturating_mul(piece_size)).max(budget.upload.ceiling) as u64;
     let mut registered = BTreeSet::new();
-    let mut plan = Vec::new();
+    let mut seen_blobs = BTreeSet::new();
+    let mut models = Vec::new();
+    let mut used_packs: BTreeMap<String, Vec<(String, u64, u64)>> = BTreeMap::new();
+    let mut unmapped = Vec::new();
+    let mut overlays = Vec::new();
     for (path, asset) in catalog.assets() {
         if !registered.insert(path) {
+            continue;
+        }
+        let too_large = || {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("Project geometry {path} exceeds the artifact send budget"),
+            )
+        };
+        if let Some(page_files) = asset.page_files(max_model_file_bytes) {
+            if pack_record_estimated_bytes(1, 1) > budget.record_bytes {
+                return Err(too_large());
+            }
+            let page_files = page_files.map_err(|error| {
+                if error.kind() == io::ErrorKind::FileTooLarge {
+                    too_large()
+                } else {
+                    error
+                }
+            })?;
+            let pointer = blob(
+                state,
+                json!({
+                    "kind": "project_geometry",
+                    "path": path,
+                    "sha256": page_files.index.sha256,
+                    "bytes": page_files.index.bytes,
+                }),
+                usize::MAX,
+                state.send_id + 1,
+            );
+            if serde_json::to_vec(&[pointer])?.len() > budget.record_bytes {
+                return Err(too_large());
+            }
+            models.push(PlannedModel {
+                path,
+                index_sha: page_files.index.sha256.clone(),
+                index_bytes: page_files.index.bytes,
+            });
+            for (item, is_index) in std::iter::once((&page_files.index, true))
+                .chain(page_files.parts.iter().map(|part| (part, false)))
+            {
+                if !seen_blobs.insert(item.sha256.clone()) {
+                    continue;
+                }
+                if let Some((pack_sha, _, offset)) =
+                    state.mapped_pack_member(&item.sha256, item.bytes, piece_size)
+                {
+                    used_packs.entry(pack_sha.to_owned()).or_default().push((
+                        item.sha256.clone(),
+                        offset,
+                        item.bytes,
+                    ));
+                } else {
+                    unmapped.push(PackInput {
+                        sha256: item.sha256.clone(),
+                        bytes: item.bytes,
+                        path: page_file_path(catalog.root(), &item.sha256),
+                        is_index,
+                    });
+                }
+            }
             continue;
         }
         let header = blob(
@@ -900,40 +1155,14 @@ fn plan_geometry<'a>(
             usize::MAX,
             state.send_id + 1,
         );
-        let available =
-            DOCUMENT_LIMIT.saturating_sub(serde_json::to_vec(&[header])?.len() + DOCUMENT_MARGIN);
-        let allowed = pieces.min(available / PIECE_REGISTRATION_BYTES);
-        let too_large = || {
-            io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                format!("Project geometry {path} exceeds the artifact send budget"),
-            )
-        };
+        let available = budget
+            .record_bytes
+            .saturating_sub(serde_json::to_vec(&[header])?.len());
+        let allowed = available / PIECE_REGISTRATION_BYTES;
         if allowed == 0 {
             return Err(too_large());
         }
-        let transfer_key = asset
-            .model_fingerprint()
-            .map(|fingerprint| format!("{fingerprint}:{version}"));
-        if let Some(key) = &transfer_key
-            && let Some(known) = state.transfers.get(key)
-            && let Some(mapped) = state.assets.get(&known.sha256)
-            && mapped.is_complete(known.bytes, piece_size)
-        {
-            asset.check_payload_exists()?;
-            let needed = mapped.piece_count();
-            if needed > allowed {
-                return Err(too_large());
-            }
-            pieces -= needed;
-            plan.push(PlannedGeometry::Mapped {
-                path,
-                raw_sha: known.sha256.clone(),
-                mapped: mapped.clone(),
-            });
-            continue;
-        }
-        let max_bytes = (allowed * piece_size).max(upload.ceiling) as u64;
+        let max_bytes = (allowed.saturating_mul(piece_size)).max(budget.upload.ceiling) as u64;
         let opened = asset.open(max_bytes).map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 too_large()
@@ -945,19 +1174,74 @@ fn plan_geometry<'a>(
         if bytes > max_bytes {
             return Err(too_large());
         }
-        pieces -= if bytes <= upload.ceiling as u64 {
-            1
-        } else {
-            bytes.div_ceil(piece_size as u64) as usize
-        };
-        plan.push(PlannedGeometry::Opened {
+        overlays.push(PlannedOverlay {
             path,
             asset: opened,
             bytes,
-            transfer_key,
         });
     }
-    Ok(plan)
+    for (pack_sha, members) in &mut used_packs {
+        members.sort_by_key(|(_, offset, _)| *offset);
+        let pieces = match &state.packs[pack_sha].asset {
+            MappedAsset::Single { .. } => 1,
+            MappedAsset::Split { pieces, .. } => pieces.len(),
+        };
+        if pack_record_estimated_bytes(members.len(), pieces) > budget.record_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("Pack {pack_sha} registration exceeds the artifact send budget"),
+            ));
+        }
+    }
+    let new_packs = pack_items(unmapped, budget)?;
+    Ok(PlannedGeometry {
+        models,
+        used_packs,
+        new_packs,
+        overlays,
+    })
+}
+
+fn pack_blob_data(
+    pack_sha: &str,
+    mapped: &MappedAsset,
+    members: &[(String, u64, u64)],
+) -> io::Result<Value> {
+    let data = match mapped {
+        MappedAsset::Single { bytes, asset } => json!({
+            "kind": "pack",
+            "encoding": "base64",
+            "asset": asset,
+            "bytes": bytes,
+            "sha256": pack_sha,
+            "members": members,
+        }),
+        MappedAsset::Split { bytes, pieces, .. } => {
+            let assets = pieces
+                .iter()
+                .map(|piece| {
+                    piece
+                        .asset
+                        .clone()
+                        .ok_or_else(|| io::Error::other("split pack has an unmapped piece"))
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            let piece_meta = pieces
+                .iter()
+                .map(|piece| json!({ "bytes": piece.bytes, "sha256": piece.sha256 }))
+                .collect::<Vec<_>>();
+            json!({
+                "kind": "pack",
+                "encoding": "base64",
+                "bytes": bytes,
+                "sha256": pack_sha,
+                "assets": assets,
+                "pieces": piece_meta,
+                "members": members,
+            })
+        }
+    };
+    Ok(data)
 }
 
 fn blob_data_from_mapped(
@@ -1058,15 +1342,25 @@ fn write_or_reuse_base64(
     Ok((text_sha, len, path_str))
 }
 
+struct StageTarget<'a> {
+    sha: &'a str,
+    bytes: u64,
+    pack: bool,
+    role: PendingRole,
+}
+
 fn stage_reader(
     uploads_abs: &Path,
-    state: &State,
-    raw_sha: &str,
-    total: u64,
+    existing: Option<&MappedAsset>,
+    target: StageTarget<'_>,
     mut reader: impl Read,
     limits: Limits,
     needed: &mut NeededUploads,
 ) -> io::Result<()> {
+    let raw_sha = target.sha;
+    let total = target.bytes;
+    let pack = target.pack;
+    let role = target.role;
     let piece_size = limits.piece_size();
     let split = total > limits.ceiling as u64;
     if !split {
@@ -1076,6 +1370,8 @@ fn stage_reader(
             write_or_reuse_base64(uploads_abs, &format!("{raw_sha}.b64.txt"), &raw)?;
         needed.files.entry(text_sha).or_insert_with(|| PendingFile {
             key: raw_sha.to_owned(),
+            pack,
+            role,
             piece: None,
             bytes: b64_len,
             raw_bytes: total,
@@ -1084,7 +1380,7 @@ fn stage_reader(
         return Ok(());
     }
 
-    let existing_pieces = match state.assets.get(raw_sha) {
+    let existing_pieces = match existing {
         Some(MappedAsset::Split {
             bytes,
             piece_bytes,
@@ -1126,13 +1422,24 @@ fn stage_reader(
         if !already_mapped {
             let filename = format!("{raw_sha}.part{index:04}.b64.txt");
             let (text_sha, b64_len, path) = write_or_reuse_base64(uploads_abs, &filename, &chunk)?;
-            needed.files.entry(text_sha).or_insert_with(|| PendingFile {
-                key: raw_sha.to_owned(),
-                piece: Some(index),
-                bytes: b64_len,
-                raw_bytes: total,
-                path,
-            });
+            match needed.files.entry(text_sha) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(PendingFile {
+                        key: raw_sha.to_owned(),
+                        pack,
+                        role,
+                        piece: Some(index),
+                        bytes: b64_len,
+                        raw_bytes: total,
+                        path,
+                    });
+                }
+                std::collections::btree_map::Entry::Occupied(existing) => {
+                    if existing.get().path != path {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
         }
         index += 1;
         if remaining == 0 {
@@ -1148,6 +1455,89 @@ fn stage_reader(
             pieces: specs,
         });
     Ok(())
+}
+
+fn stage_pack(
+    uploads_abs: &Path,
+    state: &State,
+    items: &[PackInput],
+    limits: Limits,
+    needed: &mut NeededUploads,
+) -> io::Result<()> {
+    let indexes = items.iter().filter(|item| item.is_index).count();
+    let parts = items.len() - indexes;
+    if let [single] = items
+        && single.bytes > limits.ceiling as u64
+    {
+        let mut file = fs::File::open(&single.path)?;
+        let (actual_sha, actual_bytes) = hash_file_stream(&mut file, Some(single.bytes))?;
+        crate::model_artifacts::check_public_digest(Some(&single.sha256), &actual_sha)?;
+        file.rewind()?;
+        needed
+            .packs
+            .entry(single.sha256.clone())
+            .or_insert_with(|| PendingPack {
+                bytes: actual_bytes,
+                members: vec![(single.sha256.clone(), 0, actual_bytes)],
+                indexes,
+                parts,
+            });
+        let existing = state.packs.get(&single.sha256).map(|pack| &pack.asset);
+        return stage_reader(
+            uploads_abs,
+            existing,
+            StageTarget {
+                sha: &single.sha256,
+                bytes: actual_bytes,
+                pack: true,
+                role: PendingRole::Pack,
+            },
+            file,
+            limits,
+            needed,
+        );
+    }
+    let total_bytes: u64 = items.iter().map(|item| item.bytes).sum();
+    let mut joined = Vec::with_capacity(total_bytes as usize);
+    let mut members = Vec::with_capacity(items.len());
+    for item in items {
+        let offset = joined.len() as u64;
+        let bytes = fs::read(&item.path)?;
+        if bytes.len() as u64 != item.bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Page file size changed during artifact publication",
+            ));
+        }
+        let actual = live::site_push::sha256_hex(&bytes);
+        crate::model_artifacts::check_public_digest(Some(&item.sha256), &actual)?;
+        joined.extend_from_slice(&bytes);
+        members.push((item.sha256.clone(), offset, item.bytes));
+    }
+    let pack_sha = live::site_push::sha256_hex(&joined);
+    needed
+        .packs
+        .entry(pack_sha.clone())
+        .or_insert_with(|| PendingPack {
+            bytes: total_bytes,
+            members,
+            indexes,
+            parts,
+        });
+    let existing = state.packs.get(&pack_sha).map(|pack| &pack.asset);
+    stage_reader(
+        uploads_abs,
+        existing,
+        StageTarget {
+            sha: &pack_sha,
+            bytes: total_bytes,
+            pack: true,
+            role: PendingRole::Pack,
+        },
+        joined.as_slice(),
+        limits,
+        needed,
+    )
 }
 
 fn blob(state: &State, data: Value, index: usize, send_id: u64) -> Value {
@@ -1233,9 +1623,13 @@ impl AssetCollector<'_> {
             };
             stage_reader(
                 self.uploads_abs,
-                self.state,
-                sha,
-                *expected_bytes,
+                self.state.assets.get(sha),
+                StageTarget {
+                    sha,
+                    bytes: *expected_bytes,
+                    pack: false,
+                    role: PendingRole::File,
+                },
                 source,
                 self.limits,
                 &mut self.needed,
@@ -1473,17 +1867,127 @@ fn build_write_calls(
     Ok(calls)
 }
 
+fn plural(count: usize, singular: &str, plural_word: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural_word}")
+    }
+}
+
+fn format_upload_counts(
+    parts: usize,
+    indexes: usize,
+    overlays: usize,
+    catalogs: usize,
+    other_files: usize,
+) -> Vec<String> {
+    let mut items = Vec::new();
+    if parts > 0 {
+        items.push(plural(parts, "new part", "new parts"));
+    }
+    if indexes > 0 {
+        items.push(plural(indexes, "model index", "model indexes"));
+    }
+    if overlays > 0 {
+        items.push(plural(overlays, "overlay", "overlays"));
+    }
+    if catalogs > 0 {
+        items.push(plural(catalogs, "project catalog", "project catalogs"));
+    }
+    if other_files > 0 {
+        items.push(plural(other_files, "file", "files"));
+    }
+    items
+}
+
+fn describe_upload_batch<'a>(
+    batch: &[&'a PendingFile],
+    packs: &BTreeMap<String, PendingPack>,
+    earlier_packs: &mut BTreeSet<&'a str>,
+    earlier_files: &mut BTreeSet<(u8, &'a str)>,
+) -> String {
+    let mut batch_packs = BTreeSet::new();
+    let mut continued_packs = BTreeSet::new();
+    let mut batch_files = BTreeSet::new();
+    let mut continued_files = BTreeSet::new();
+    let mut parts = 0_usize;
+    let mut indexes = 0_usize;
+    let mut overlays = 0_usize;
+    let mut catalogs = 0_usize;
+    let mut other_files = 0_usize;
+    let mut continued_parts = 0_usize;
+    let mut continued_indexes = 0_usize;
+    let mut continued_overlays = 0_usize;
+    let mut continued_catalogs = 0_usize;
+    let mut continued_other_files = 0_usize;
+    for file in batch {
+        if file.pack {
+            let key = file.key.as_str();
+            if earlier_packs.contains(key) {
+                if continued_packs.insert(key)
+                    && let Some(pack) = packs.get(&file.key)
+                {
+                    continued_parts += pack.parts;
+                    continued_indexes += pack.indexes;
+                }
+            } else if batch_packs.insert(key)
+                && let Some(pack) = packs.get(&file.key)
+            {
+                parts += pack.parts;
+                indexes += pack.indexes;
+            }
+        } else {
+            let key = (file.role as u8, file.key.as_str());
+            if earlier_files.contains(&key) {
+                if continued_files.insert(key) {
+                    match file.role {
+                        PendingRole::Overlay => continued_overlays += 1,
+                        PendingRole::Catalog => continued_catalogs += 1,
+                        PendingRole::Pack | PendingRole::File => continued_other_files += 1,
+                    }
+                }
+            } else if batch_files.insert(key) {
+                match file.role {
+                    PendingRole::Overlay => overlays += 1,
+                    PendingRole::Catalog => catalogs += 1,
+                    PendingRole::Pack | PendingRole::File => other_files += 1,
+                }
+            }
+        }
+    }
+    earlier_packs.extend(batch_packs);
+    earlier_files.extend(batch_files);
+    let mut items = format_upload_counts(parts, indexes, overlays, catalogs, other_files);
+    let continued = format_upload_counts(
+        continued_parts,
+        continued_indexes,
+        continued_overlays,
+        continued_catalogs,
+        continued_other_files,
+    );
+    if !continued.is_empty() {
+        items.push(format!("part of {}", continued.join(", ")));
+    }
+    if items.is_empty() {
+        plural(batch.len(), "file", "files")
+    } else {
+        items.join(", ")
+    }
+}
+
 fn build_upload_calls(
     page: &ArtifactPage,
     slug: &str,
     title: Option<&str>,
     pending_id: &str,
     files: &BTreeMap<String, PendingFile>,
+    packs: &BTreeMap<String, PendingPack>,
 ) -> io::Result<Vec<Value>> {
     let mut sorted: Vec<&PendingFile> = files.values().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut batches: Vec<Vec<Value>> = Vec::new();
-    let mut current: Vec<Value> = Vec::new();
+    let mut batches: Vec<Vec<&PendingFile>> = Vec::new();
+    let mut current: Vec<&PendingFile> = Vec::new();
     let mut current_bytes = 0_u64;
     for file in sorted {
         if file.bytes > MAX_UPLOAD_FILE_BYTES {
@@ -1502,10 +2006,7 @@ fn build_upload_calls(
             batches.push(std::mem::take(&mut current));
             current_bytes = 0;
         }
-        current.push(json!({
-            "name": UPLOAD_NAME,
-            "path": file.path,
-        }));
+        current.push(file);
         current_bytes += file.bytes;
     }
     if !current.is_empty() {
@@ -1523,12 +2024,25 @@ fn build_upload_calls(
     } else {
         None
     };
+    let mut earlier_packs = BTreeSet::new();
+    let mut earlier_files = BTreeSet::new();
     let calls = batches
         .into_iter()
         .map(|batch| {
+            let about =
+                describe_upload_batch(&batch, packs, &mut earlier_packs, &mut earlier_files);
+            let files_json: Vec<Value> = batch
+                .into_iter()
+                .map(|file| {
+                    json!({
+                        "name": UPLOAD_NAME,
+                        "path": file.path,
+                    })
+                })
+                .collect();
             let mut input = json!({
                 "slug": slug,
-                "files": batch,
+                "files": files_json,
             });
             if let Some(shared_live) = page.audience.shared_live() {
                 input["shared_live"] = json!(shared_live);
@@ -1538,6 +2052,7 @@ fn build_upload_calls(
             }
             json!({
                 "tool": "upload_asset",
+                "about": about,
                 "input": input,
                 "then": then,
             })
@@ -1558,6 +2073,7 @@ fn upload_reply(state: &State, pending: &Pending) -> io::Result<Value> {
         state.title.as_deref(),
         &pending.id,
         &pending.files,
+        &pending.packs,
     )?;
     Ok(json!({
         "next": "upload",
@@ -1675,6 +2191,7 @@ fn send_guarded_env(
         clear_pending_and_uploads(&project)?;
         let mut fresh = new_state(env);
         fresh.artifact_page = state.artifact_page;
+        fresh.page_format = state.page_format;
         fresh.slug = state.slug;
         fresh.title = state.title;
         fresh.session = state.session;
@@ -1728,6 +2245,15 @@ fn send_with_full_locked(
         .artifact_page
         .clone()
         .ok_or_else(|| io::Error::other("no artifact page is recorded"))?;
+    if state
+        .page_format
+        .is_none_or(|version| version < PAGE_FORMAT)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "republish the stage (`golf page prepare`, then publish to the same URL)",
+        ));
+    }
     let open_pending = read_pending(project)?
         .filter(|pending| pending.generation == state.generation && pending.url == page.url);
     // The changes of the builds since the last send go with it.
@@ -1772,64 +2298,77 @@ fn send_with_full_locked(
             if include_files {
                 // Plan and check every overlay and geometry budget before staging any upload file.
                 let planned = plan_geometry(catalog, state, budget)?;
-                for item in planned {
-                    match item {
-                        PlannedGeometry::Mapped {
-                            path,
-                            raw_sha,
-                            mapped,
-                        } => push_project_geometry_blob(
+                for (pack_sha, members) in planned.used_packs {
+                    let pack = state
+                        .packs
+                        .get(&pack_sha)
+                        .ok_or_else(|| io::Error::other("missing mapped pack record"))?;
+                    let data = pack_blob_data(&pack_sha, &pack.asset, &members)?;
+                    let record = blob(state, data, records.len(), next_send_id);
+                    if !fits(&record)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::FileTooLarge,
+                            "Pack registration exceeds the artifact document limit",
+                        ));
+                    }
+                    records.push(record);
+                }
+                for pack_items in &planned.new_packs {
+                    stage_pack(&uploads_abs, state, pack_items, budget.upload, &mut needed)?;
+                }
+                for model in planned.models {
+                    let record = blob(
+                        state,
+                        json!({
+                            "kind": "project_geometry",
+                            "path": model.path,
+                            "sha256": model.index_sha,
+                            "bytes": model.index_bytes,
+                        }),
+                        records.len(),
+                        next_send_id,
+                    );
+                    if !fits(&record)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::FileTooLarge,
+                            "Project geometry registration exceeds the artifact document limit",
+                        ));
+                    }
+                    records.push(record);
+                }
+                for mut overlay in planned.overlays {
+                    let (raw_sha, total) =
+                        hash_file_stream(&mut overlay.asset.file, Some(overlay.bytes))?;
+                    crate::model_artifacts::check_public_digest(
+                        overlay.asset.sha256.as_deref(),
+                        &raw_sha,
+                    )?;
+                    if let Some(mapped) = state.assets.get(&raw_sha)
+                        && mapped.is_complete(total, piece_size)
+                    {
+                        push_project_geometry_blob(
                             state,
-                            path,
+                            overlay.path,
                             &raw_sha,
-                            &mapped,
+                            mapped,
                             next_send_id,
                             &mut records,
-                        )?,
-                        PlannedGeometry::Opened {
-                            path,
-                            mut asset,
-                            bytes,
-                            transfer_key,
-                        } => {
-                            let (raw_sha, total) = hash_file_stream(&mut asset.file, Some(bytes))?;
-                            crate::model_artifacts::check_public_digest(
-                                asset.sha256.as_deref(),
-                                &raw_sha,
-                            )?;
-                            if let Some(key) = transfer_key {
-                                state.transfers.insert(
-                                    key,
-                                    KnownTransfer {
-                                        sha256: raw_sha.clone(),
-                                        bytes: total,
-                                    },
-                                );
-                            }
-                            if let Some(mapped) = state.assets.get(&raw_sha)
-                                && mapped.is_complete(total, piece_size)
-                            {
-                                push_project_geometry_blob(
-                                    state,
-                                    path,
-                                    &raw_sha,
-                                    mapped,
-                                    next_send_id,
-                                    &mut records,
-                                )?;
-                            } else {
-                                asset.file.rewind()?;
-                                stage_reader(
-                                    &uploads_abs,
-                                    state,
-                                    &raw_sha,
-                                    total,
-                                    asset.file,
-                                    budget.upload,
-                                    &mut needed,
-                                )?;
-                            }
-                        }
+                        )?;
+                    } else {
+                        overlay.asset.file.rewind()?;
+                        stage_reader(
+                            &uploads_abs,
+                            state.assets.get(&raw_sha),
+                            StageTarget {
+                                sha: &raw_sha,
+                                bytes: total,
+                                pack: false,
+                                role: PendingRole::Overlay,
+                            },
+                            overlay.asset.file,
+                            budget.upload,
+                            &mut needed,
+                        )?;
                     }
                 }
             }
@@ -1859,9 +2398,13 @@ fn send_with_full_locked(
                 } else {
                     stage_reader(
                         &uploads_abs,
-                        state,
-                        &raw_sha,
-                        total,
+                        state.assets.get(&raw_sha),
+                        StageTarget {
+                            sha: &raw_sha,
+                            bytes: total,
+                            pack: false,
+                            role: PendingRole::Catalog,
+                        },
                         catalog_bytes.as_slice(),
                         budget.upload,
                         &mut needed,
@@ -1960,6 +2503,7 @@ fn send_with_full_locked(
             full,
             files: needed.files,
             splits: needed.splits,
+            packs: needed.packs,
         };
         let mut reply = upload_reply(state, &pending)?;
         reply["warnings"] = json!(warnings);
@@ -2294,9 +2838,44 @@ fn deliver_with_budget(
             continue;
         };
         matched_shas.insert(sha256);
-        match entry.piece {
+        let piece_size = budget.upload.piece_size();
+        let split_target_sha = match entry.piece {
             None => {
-                if !matches!(
+                if entry.pack {
+                    let pack_spec = pending.packs.get(&entry.key).cloned().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("missing pack layout for {}", entry.key),
+                        )
+                    })?;
+                    if !state
+                        .packs
+                        .get(&entry.key)
+                        .is_some_and(|pack| pack.asset.is_complete(pack_spec.bytes, piece_size))
+                    {
+                        state.packs.insert(
+                            entry.key.clone(),
+                            PackRecord {
+                                asset: MappedAsset::Single {
+                                    bytes: pack_spec.bytes,
+                                    asset: opaque_id.clone(),
+                                },
+                                sha256: entry.key.clone(),
+                                members: pack_spec.members.clone(),
+                            },
+                        );
+                        for (member_sha, _, member_len) in &pack_spec.members {
+                            if state
+                                .mapped_pack_member(member_sha, *member_len, piece_size)
+                                .is_none()
+                            {
+                                state.files.insert(member_sha.clone(), entry.key.clone());
+                            }
+                        }
+                        mapped += 1;
+                    }
+                    pending.packs.remove(&entry.key);
+                } else if !matches!(
                     state.assets.get(&entry.key),
                     Some(MappedAsset::Single { .. })
                 ) {
@@ -2304,21 +2883,27 @@ fn deliver_with_budget(
                         entry.key.clone(),
                         MappedAsset::Single {
                             bytes: entry.raw_bytes,
-                            asset: opaque_id,
+                            asset: opaque_id.clone(),
                         },
                     );
                     mapped += 1;
                 }
+                entry.key.clone()
             }
             Some(piece_index) => {
+                if entry.pack && !pending.packs.contains_key(&entry.key) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("missing pack layout for {}", entry.key),
+                    ));
+                }
                 let spec = pending.splits.get(&entry.key).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("missing split layout for {}", entry.key),
                     )
                 })?;
-                let target_sha = spec
-                    .pieces
+                spec.pieces
                     .get(piece_index)
                     .ok_or_else(|| {
                         io::Error::new(
@@ -2327,9 +2912,85 @@ fn deliver_with_budget(
                         )
                     })?
                     .sha256
-                    .clone();
+                    .clone()
+            }
+        };
+        // Staging deduplicates identical upload files across split packs and split assets, so a
+        // delivered piece fills every pending split that expects this raw piece SHA-256.
+        let matching_splits: Vec<String> = pending
+            .splits
+            .iter()
+            .filter(|(_, spec)| {
+                spec.pieces
+                    .iter()
+                    .any(|piece| piece.sha256 == split_target_sha)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut filled_split = false;
+        for split_key in matching_splits {
+            let Some(spec) = pending.splits.get(&split_key) else {
+                continue;
+            };
+            if let Some(pack_spec) = pending.packs.get(&split_key).cloned() {
                 let needs_init = !matches!(
-                    state.assets.get(&entry.key),
+                    state.packs.get(&split_key).map(|pack| &pack.asset),
+                    Some(MappedAsset::Split { bytes, piece_bytes, pieces })
+                        if *bytes == spec.total_bytes
+                            && *piece_bytes == spec.piece_bytes
+                            && pieces.len() == spec.pieces.len()
+                );
+                if needs_init {
+                    let pieces = spec
+                        .pieces
+                        .iter()
+                        .map(|piece| MappedPiece {
+                            asset: None,
+                            bytes: piece.bytes,
+                            sha256: piece.sha256.clone(),
+                        })
+                        .collect();
+                    state.packs.insert(
+                        split_key.clone(),
+                        PackRecord {
+                            asset: MappedAsset::Split {
+                                bytes: spec.total_bytes,
+                                piece_bytes: spec.piece_bytes,
+                                pieces,
+                            },
+                            sha256: split_key.clone(),
+                            members: pack_spec.members.clone(),
+                        },
+                    );
+                }
+                let mut complete = false;
+                if let Some(pack) = state.packs.get_mut(&split_key) {
+                    if let MappedAsset::Split { pieces, .. } = &mut pack.asset {
+                        for piece in pieces.iter_mut() {
+                            if piece.sha256 == split_target_sha && piece.asset.is_none() {
+                                piece.asset = Some(opaque_id.clone());
+                                filled_split = true;
+                            }
+                        }
+                    }
+                    complete = pack.asset.is_complete(spec.total_bytes, spec.piece_bytes);
+                }
+                if complete {
+                    let split_piece_bytes = spec.piece_bytes;
+                    for (member_sha, _, member_len) in &pack_spec.members {
+                        if state
+                            .mapped_pack_member(member_sha, *member_len, split_piece_bytes)
+                            .is_none()
+                        {
+                            state.files.insert(member_sha.clone(), split_key.clone());
+                        }
+                    }
+                    pending.packs.remove(&split_key);
+                    pending.splits.remove(&split_key);
+                }
+            } else {
+                let needs_init = !matches!(
+                    state.assets.get(&split_key),
                     Some(MappedAsset::Split { bytes, piece_bytes, pieces })
                         if *bytes == spec.total_bytes
                             && *piece_bytes == spec.piece_bytes
@@ -2346,7 +3007,7 @@ fn deliver_with_budget(
                         })
                         .collect();
                     state.assets.insert(
-                        entry.key.clone(),
+                        split_key.clone(),
                         MappedAsset::Split {
                             bytes: spec.total_bytes,
                             piece_bytes: spec.piece_bytes,
@@ -2354,19 +3015,18 @@ fn deliver_with_budget(
                         },
                     );
                 }
-                if let Some(MappedAsset::Split { pieces, .. }) = state.assets.get_mut(&entry.key) {
-                    let mut filled = false;
+                if let Some(MappedAsset::Split { pieces, .. }) = state.assets.get_mut(&split_key) {
                     for piece in pieces.iter_mut() {
-                        if piece.sha256 == target_sha && piece.asset.is_none() {
+                        if piece.sha256 == split_target_sha && piece.asset.is_none() {
                             piece.asset = Some(opaque_id.clone());
-                            filled = true;
+                            filled_split = true;
                         }
-                    }
-                    if filled {
-                        mapped += 1;
                     }
                 }
             }
+        }
+        if entry.piece.is_some() && filled_split {
+            mapped += 1;
         }
         to_delete.push(PathBuf::from(&entry.path));
     }
@@ -2565,13 +3225,6 @@ mod tests {
         )
     }
 
-    fn published_model(root: &Path, name: &str) -> Vec<u8> {
-        let path = Path::new("build").join(name);
-        let model =
-            crate::model_artifacts::SavedModel::read(root, Some(&path)).expect("saved snapshot");
-        crate::model_artifacts::public_transfer(&model.group).expect("transfer")
-    }
-
     fn run(root: &Path, revision: u32) {
         fs::write(
             root.join("pyproject.toml"),
@@ -2766,12 +3419,15 @@ mod tests {
             url: "https://claude.ai/artifact/x".to_owned(),
             audience: Audience::Private,
         };
+        let empty_packs = BTreeMap::new();
         let files = (0..28)
             .map(|i| {
                 (
                     format!("{i:064x}"),
                     PendingFile {
                         key: format!("{i:064x}"),
+                        pack: false,
+                        role: PendingRole::File,
                         piece: None,
                         bytes: 1024,
                         raw_bytes: 768,
@@ -2780,7 +3436,7 @@ mod tests {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let calls = build_upload_calls(&page, "slug-1", None, "pend1234", &files)
+        let calls = build_upload_calls(&page, "slug-1", None, "pend1234", &files, &empty_packs)
             .expect("28 uploads split");
         assert_eq!(calls.len(), 2);
         assert_eq!(
@@ -2802,6 +3458,8 @@ mod tests {
                     format!("{i:064x}"),
                     PendingFile {
                         key: format!("{i:064x}"),
+                        pack: false,
+                        role: PendingRole::File,
                         piece: None,
                         bytes: 15 * 1024 * 1024,
                         raw_bytes: 11 * 1024 * 1024,
@@ -2811,7 +3469,8 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
         let big_calls =
-            build_upload_calls(&page, "slug-1", None, "pendbig", &big_files).expect("64 MiB split");
+            build_upload_calls(&page, "slug-1", None, "pendbig", &big_files, &empty_packs)
+                .expect("64 MiB split");
         assert_eq!(big_calls.len(), 2);
         assert_eq!(
             big_calls[0]["input"]["files"].as_array().map(Vec::len),
@@ -2864,10 +3523,13 @@ mod tests {
     #[test]
     fn shared_live_and_artifact_title_follow_audience() {
         let docs = vec![("d1".to_owned(), PathBuf::from("/abs/d1.json"), 64)];
+        let empty_packs = BTreeMap::new();
         let files = BTreeMap::from([(
             "0".repeat(64),
             PendingFile {
                 key: "1".repeat(64),
+                pack: false,
+                role: PendingRole::File,
                 piece: None,
                 bytes: 16,
                 raw_bytes: 12,
@@ -2887,8 +3549,8 @@ mod tests {
             };
             let writes =
                 build_write_calls(&page, "slug-1", "0123456789abcdef", 1, &docs).expect("writes");
-            let uploads =
-                build_upload_calls(&page, "slug-1", title, "p1", &files).expect("uploads");
+            let uploads = build_upload_calls(&page, "slug-1", title, "p1", &files, &empty_packs)
+                .expect("uploads");
             assert_eq!(
                 writes[0]["input"]
                     .get("shared_live")
@@ -2998,6 +3660,8 @@ mod tests {
             text_sha.to_owned(),
             PendingFile {
                 key: raw_sha.clone(),
+                pack: false,
+                role: PendingRole::File,
                 piece: None,
                 bytes: expected_len,
                 raw_bytes: 5,
@@ -3279,44 +3943,44 @@ mod tests {
             "[tool.golf]\ndefault='one'\n[tool.golf.models]\none='build/one'\ntwo='build/two'\n",
         )
         .expect("config");
-        // Two catalog models with identical geometry, plus a posted file with the exact same transfer bytes.
-        model_fixture(root, "one", b"a");
-        model_fixture(root, "two", b"b");
-        // Make both build groups have identical geometry by naming them identically.
+        // Two catalog models with identical geometry share one index and one part in one pack,
+        // plus two posted files with identical bytes upload only once.
         let group = crate::model_artifacts::fixture::box_group("same");
         crate::model_artifacts::fixture::save(&root.join("build/one"), &group, b"a");
         crate::model_artifacts::fixture::save(&root.join("build/two"), &group, b"b");
-        let transfer = published_model(root, "one");
-        assert_eq!(transfer, published_model(root, "two"));
         let copy = root.join("copy.bin");
-        fs::write(&copy, &transfer).expect("copy");
-        post(root, "same_copy", false, "", Some(&copy)).expect("post copy");
+        fs::write(&copy, b"duplicate-post-bytes").expect("copy");
+        post(root, "copy_a", false, "", Some(&copy)).expect("post copy a");
+        post(root, "copy_b", false, "", Some(&copy)).expect("post copy b");
 
         let step = send_with_session(root).expect("send").expect("upload step");
+        // One pack for both identical models + one whole file for both identical posts.
+        assert_eq!(upload_files_from_page(&step).len(), 2);
         assert_eq!(
-            upload_files_from_page(&step).len(),
-            1,
-            "identical bytes across two models and a post upload only once"
+            step["upload"][0]["about"],
+            "1 new part, 1 model index, 1 file"
         );
         let write = deliver_all(root, &step, "shared");
         let blobs: Vec<_> = write_records(&write)
             .into_iter()
             .filter(|r| r["type"] == "blob_registered")
             .collect();
-        // Two project_geometry registrations + one file registration, all sharing one asset id.
-        assert_eq!(blobs.len(), 3);
+        // 1 pack + 2 project_geometry pointers + 1 file registration (deduped across posts).
+        assert_eq!(blobs.len(), 4);
         assert_eq!(
-            blobs
-                .iter()
-                .filter(|r| r["data"]["kind"] == "project_geometry")
-                .count(),
-            2
+            blobs.iter().filter(|r| r["data"]["kind"] == "pack").count(),
+            1
         );
+        let geom: Vec<_> = blobs
+            .iter()
+            .filter(|r| r["data"]["kind"] == "project_geometry")
+            .collect();
+        assert_eq!(geom.len(), 2);
+        assert_eq!(geom[0]["data"]["sha256"], geom[1]["data"]["sha256"]);
         assert_eq!(
             blobs.iter().filter(|r| r["data"]["kind"] == "file").count(),
             1
         );
-        assert!(blobs.iter().all(|r| r["data"]["asset"] == "shared0000"));
 
         // A second full send uploads nothing and returns next: write directly.
         let full = send_full_with_session(root)
@@ -3327,12 +3991,7 @@ mod tests {
             .into_iter()
             .filter(|r| r["type"] == "blob_registered")
             .collect();
-        assert_eq!(full_blobs.len(), 3);
-        assert!(
-            full_blobs
-                .iter()
-                .all(|r| r["data"]["asset"] == "shared0000")
-        );
+        assert_eq!(full_blobs.len(), 4);
     }
 
     #[test]
@@ -3350,7 +4009,7 @@ mod tests {
                 ceiling: 6,
                 piece: 4,
             },
-            pieces: 10,
+            ..GEOMETRY_BUDGET
         };
         let mut state = read_state(&proj).expect("read").expect("state");
         let step = send_with_full_locked(&proj, false, &mut state, small_budget)
@@ -3417,7 +4076,7 @@ mod tests {
                 ceiling: 6,
                 piece: 5,
             },
-            pieces: 10,
+            ..GEOMETRY_BUDGET
         };
         let mut state = read_state(&proj).expect("read").expect("state");
         let reuploaded = send_with_full_locked(&proj, true, &mut state, other_budget)
@@ -4338,13 +4997,12 @@ mod tests {
             false,
             &mut state,
             GeometryBudget {
-                pieces: 1,
+                record_bytes: 100,
                 ..GEOMETRY_BUDGET
             },
         )
-        .expect_err("only one geometry upload fits");
+        .expect_err("registration exceeds tiny document budget");
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-        assert!(error.to_string().contains(&variant), "{error}");
         assert!(!pending_path(&proj).exists());
         assert_eq!(fs::read(state_path(&proj)).expect("saved state"), previous);
 
@@ -4352,6 +5010,7 @@ mod tests {
             .expect("retry")
             .expect("upload variant");
         assert_eq!(upload_files_from_page(&retry).len(), 1);
+        let _ = variant;
     }
 
     #[test]
@@ -4690,17 +5349,20 @@ mod tests {
             url: "https://claude.ai/artifact/x".to_owned(),
             audience: Audience::Private,
         };
+        let empty_packs = BTreeMap::new();
         let files = BTreeMap::from([(
             "0".repeat(64),
             PendingFile {
                 key: "1".repeat(64),
+                pack: false,
+                role: PendingRole::File,
                 piece: None,
                 bytes: MAX_UPLOAD_FILE_BYTES + 1,
                 raw_bytes: 25 * 1024 * 1024,
                 path: "/abs/uploads/huge.b64.txt".to_owned(),
             },
         )]);
-        let err = build_upload_calls(&page, "slug-1", None, "pendhuge", &files)
+        let err = build_upload_calls(&page, "slug-1", None, "pendhuge", &files, &empty_packs)
             .expect_err("file over 32 MiB must fail");
         assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
     }
@@ -4743,5 +5405,919 @@ mod tests {
         .expect("trimmed record");
         assert_eq!(rec["slug"], "00000000-0000-4000-8000-0000000000bb");
         assert_eq!(rec["title"], "Stand review");
+    }
+
+    fn assembly_group(
+        assembly_name: &str,
+        parts: Vec<std::sync::Arc<golf::modelling_api::Part>>,
+    ) -> golf::modelling_api::AssemblyModel {
+        let children = (0..parts.len())
+            .map(|i| golf::transfer::PlacementRecord {
+                occurrence_id: Default::default(),
+                target: golf::transfer::Definition::Part(i),
+                name: None,
+                colour: None,
+                location: Default::default(),
+                bodies: None,
+            })
+            .collect();
+        golf::modelling_api::AssemblyModel {
+            parts,
+            layout: golf::transfer::AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
+                assemblies: vec![golf::transfer::AssemblyDefinition {
+                    occurrence_id: Default::default(),
+                    name: assembly_name.into(),
+                    children,
+                }],
+                roots: vec![golf::transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
+                    target: golf::transfer::Definition::Assembly(0),
+                    name: None,
+                    colour: None,
+                    location: Default::default(),
+                    bodies: None,
+                }],
+            },
+        }
+    }
+
+    fn synthetic_part(seed: usize, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0_u8; len];
+        let tag = (seed as u64).to_le_bytes();
+        for (index, chunk) in bytes.chunks_mut(8).enumerate() {
+            let mixed =
+                ((seed as u64).wrapping_mul(6364136223846793005) ^ (index as u64)).to_le_bytes();
+            let copy = chunk.len().min(tag.len());
+            chunk[..copy].copy_from_slice(&mixed[..copy]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn packing_populates_state_packs_files_and_counts_usage_once_per_asset() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        run(root, 1);
+
+        let step = send_with_session(root).expect("send").expect("upload");
+        assert_eq!(step["next"], "upload");
+        assert_eq!(step["upload"].as_array().map(Vec::len), Some(1));
+        assert_eq!(step["upload"][0]["about"], "1 new part, 1 model index");
+
+        let write = deliver_all(root, &step, "pk");
+        assert_eq!(write["next"], "write");
+        let state = read_state(&proj).expect("read state").expect("state");
+        assert_eq!(state.packs.len(), 1);
+        assert_eq!(state.files.len(), 2);
+        let (pack_sha, pack) = state.packs.iter().next().expect("one pack");
+        assert_eq!(pack.members.len(), 2);
+        assert!(state.files.values().all(|sha| sha == pack_sha));
+        // One physical asset covers both members; usage counts it once.
+        let (count, bytes) = state.asset_usage();
+        assert_eq!(count, 1);
+        assert_eq!(bytes, encoded_bytes(pack.asset.raw_bytes()));
+    }
+
+    #[test]
+    fn pending_packs_delivered_across_two_calls_with_restart_do_not_reupload_first_pack() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"two-packs");
+        let p0 = synthetic_part(1, 200);
+        let p1 = synthetic_part(2, 200);
+        let idx = synthetic_part(3, 120);
+        let _entry = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp,
+            &idx,
+            &[&p0, &p1],
+        );
+
+        let budget = GeometryBudget {
+            upload: Limits {
+                ceiling: 300,
+                piece: 300,
+            },
+            ..GEOMETRY_BUDGET
+        };
+        let mut state = read_state(&proj).expect("state").expect("present");
+        let step1 = send_with_full_locked(&proj, true, &mut state, budget)
+            .expect("send")
+            .expect("upload");
+        let pending_id = pending_id_from_upload(&step1);
+        let paths = upload_files_from_page(&step1);
+        // idx (120) + p0 (200) > 300 -> pack 1 has [idx], pack 2 has [p0], pack 3 has [p1].
+        assert_eq!(paths.len(), 3);
+
+        // Deliver only the first pack, then simulate a process restart by calling send again.
+        let reply1 = fake_upload_reply(&paths[..1], "p1");
+        let partial = deliver_with_budget(&proj, &pending_id, &reply1, &session_env, budget)
+            .expect("partial deliver");
+        assert_eq!(partial["mapped"], 1);
+        assert_eq!(partial["unmapped"], 2);
+        assert!(!paths[0].exists(), "delivered pack file deleted");
+        let mid_state = read_state(&proj).expect("mid state").expect("present");
+        assert_eq!(mid_state.packs.len(), 1);
+        assert_eq!(mid_state.files.len(), 1);
+
+        // Process restart: fresh state read from disk, send_with_full_locked asks only for remaining packs.
+        let mut restarted = read_state(&proj).expect("restart state").expect("present");
+        let after_restart = send_with_full_locked(&proj, false, &mut restarted, budget)
+            .expect("restarted send")
+            .expect("remaining uploads");
+        assert_eq!(after_restart["next"], "upload");
+        assert_eq!(pending_id_from_upload(&after_restart), pending_id);
+        let remaining_paths = upload_files_from_page(&after_restart);
+        assert_eq!(remaining_paths.len(), 2);
+        assert!(!remaining_paths.contains(&paths[0]));
+
+        let write = deliver_all_with_env(root, &after_restart, "p2", &session_env, budget);
+        assert_eq!(write["next"], "write");
+        let final_state = read_state(&proj).expect("final state").expect("present");
+        assert_eq!(final_state.packs.len(), 3);
+        assert_eq!(final_state.files.len(), 3);
+    }
+
+    #[test]
+    fn re_record_same_url_keeps_packs_and_files_and_new_url_or_reupload_clears_them() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        run(root, 1);
+
+        let first = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/same",
+                slug: Some("slug-same"),
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: false,
+            },
+            &no_session_env,
+        )
+        .expect("first record");
+        let write1 =
+            deliver_all_with_env(root, &first["page"], "g1", &no_session_env, GEOMETRY_BUDGET);
+        assert_eq!(write1["next"], "write");
+        let state1 = read_state(&proj).expect("state1").expect("present");
+        assert_eq!(state1.packs.len(), 1);
+        assert_eq!(state1.files.len(), 2);
+
+        // Re-record same URL in a new generation: keeps packs and files, emits full checkpoint directly.
+        let second = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/same",
+                slug: Some("slug-same"),
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: false,
+            },
+            &session_env,
+        )
+        .expect("second record");
+        assert_ne!(second["generation"], first["generation"]);
+        assert_eq!(second["page"]["next"], "write");
+        let state2 = read_state(&proj).expect("state2").expect("present");
+        assert_eq!(state2.packs, state1.packs);
+        assert_eq!(state2.files, state1.files);
+
+        // --reupload clears packs and files.
+        let reupload = send_guarded_env(root, true, true, false, &session_env)
+            .expect("reupload")
+            .expect("upload");
+        assert_eq!(reupload["next"], "upload");
+        let after_reupload = read_state(&proj).expect("after reupload").expect("present");
+        assert!(after_reupload.packs.is_empty());
+        assert!(after_reupload.files.is_empty());
+        deliver_all(root, &reupload, "g2");
+
+        // Recording a new URL clears packs and files.
+        let moved = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/other",
+                slug: Some("slug-other"),
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: false,
+            },
+            &session_env,
+        )
+        .expect("new url");
+        assert_eq!(moved["page"]["next"], "upload");
+        let after_move = read_state(&proj).expect("after move").expect("present");
+        assert!(after_move.packs.is_empty());
+        assert!(after_move.files.is_empty());
+    }
+
+    #[test]
+    fn thirteen_mb_file_splits_into_pieces_and_sixty_mb_send_uses_two_upload_calls() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+
+        // 13 MB single part exceeds 12 MB ceiling -> pack of one split into 2 pieces (8 MiB + remainder).
+        let fp13 = model_fixture(root, "stand", b"13mb");
+        let idx13 = synthetic_part(0, 128);
+        let big13 = synthetic_part(1, 13 * 1024 * 1024);
+        crate::model_artifacts::fixture::write_synthetic_page_files(root, &fp13, &idx13, &[&big13]);
+        let step13 = send_with_session(root).expect("send 13mb").expect("upload");
+        // Pack 1: [idx13] (1 file); Pack 2: [big13] split into 2 pieces (2 files). All fit in 1 call (< 64 MiB).
+        assert_eq!(step13["upload"].as_array().map(Vec::len), Some(1));
+        assert_eq!(upload_files_from_page(&step13).len(), 3);
+        let write13 = deliver_all(root, &step13, "big13");
+        let pack_records: Vec<_> = write_records(&write13)
+            .into_iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .collect();
+        assert_eq!(pack_records.len(), 2);
+        let split_pack = pack_records
+            .iter()
+            .find(|r| r["data"].get("pieces").is_some())
+            .expect("13 MB split pack");
+        assert_eq!(split_pack["data"]["bytes"], 13 * 1024 * 1024);
+        assert_eq!(
+            split_pack["data"]["pieces"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            split_pack["data"]["assets"].as_array().map(Vec::len),
+            Some(2)
+        );
+
+        // 60 MB send: index (128 B) + 11,999,872 B part + 4 x 12,000,000 B parts = 60,000,000 raw
+        // bytes -> exactly 5 packs of 12,000,000 raw bytes (16,000,000 base64 each) -> 2 calls (4 + 1).
+        let dir60 = project();
+        let root60 = dir60.path();
+        recorded(root60);
+        crate::model_artifacts::fixture::configure(root60);
+        let fp60 = model_fixture(root60, "stand", b"60mb");
+        let idx60 = synthetic_part(0, 128);
+        let mut parts60 = vec![synthetic_part(1, 12_000_000 - idx60.len())];
+        parts60.extend((2..=5).map(|i| synthetic_part(i, 12_000_000)));
+        let refs60: Vec<&[u8]> = parts60.iter().map(Vec::as_slice).collect();
+        crate::model_artifacts::fixture::write_synthetic_page_files(root60, &fp60, &idx60, &refs60);
+        let step60 = send_with_session(root60)
+            .expect("send 60mb")
+            .expect("upload");
+        let calls = step60["upload"].as_array().expect("upload calls");
+        assert_eq!(calls.len(), 2, "60 MB raw (80 MB base64) takes 2 calls");
+        assert_eq!(calls[0]["input"]["files"].as_array().map(Vec::len), Some(4));
+        assert_eq!(calls[1]["input"]["files"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn many_one_kb_parts_split_into_multiple_packs_that_fit_one_document_each() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"many-1kb");
+        let idx = synthetic_part(0, 128);
+        // 3,500 parts + 1 index = 3,501 members.
+        // At PACK_RECORD_BUDGET_BYTES = 150,000, overhead = 400, 100 bytes/member -> 1,496 members/pack.
+        // ceil(3501 / 1496) = 3 packs (1496 + 1496 + 509).
+        let parts: Vec<Vec<u8>> = (1..=3500).map(|i| synthetic_part(i, 1024)).collect();
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        crate::model_artifacts::fixture::write_synthetic_page_files(root, &fp, &idx, &refs);
+
+        let step = send_with_session(root).expect("send").expect("upload");
+        assert_eq!(step["upload"].as_array().map(Vec::len), Some(1));
+        assert_eq!(step["upload"][0]["about"], "3500 new parts, 1 model index");
+        assert_eq!(upload_files_from_page(&step).len(), 3);
+
+        let write = deliver_all(root, &step, "k");
+        assert_eq!(write["next"], "write");
+        let docs = write_documents(&write);
+        for (_, doc) in &docs {
+            assert!(serde_json::to_vec(doc).expect("doc JSON").len() <= DOCUMENT_LIMIT);
+        }
+        let pack_records: Vec<_> = write_records(&write)
+            .into_iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .collect();
+        assert_eq!(pack_records.len(), 3);
+        let member_counts: Vec<usize> = pack_records
+            .iter()
+            .map(|r| r["data"]["members"].as_array().expect("members").len())
+            .collect();
+        assert_eq!(member_counts.iter().sum::<usize>(), 3501);
+        assert!(member_counts.iter().all(|&count| count <= 1496));
+    }
+
+    #[test]
+    fn dropped_member_before_kept_part_slices_at_true_offset_without_reupload() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+
+        let fp1 = model_fixture(root, "stand", b"rev1");
+        let idx1 = synthetic_part(10, 120);
+        let dropped = synthetic_part(11, 500);
+        let kept = synthetic_part(12, 800);
+        let entry1 = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp1,
+            &idx1,
+            &[&dropped, &kept],
+        );
+        let kept_sha = entry1.parts[1].sha256.clone();
+
+        let step1 = send_with_session(root).expect("send 1").expect("upload 1");
+        let paths1 = upload_files_from_page(&step1);
+        assert_eq!(paths1.len(), 1);
+        let pack1_raw = base64::engine::general_purpose::STANDARD
+            .decode(fs::read_to_string(&paths1[0]).expect("pack1 b64"))
+            .expect("decode pack1");
+        let write1 = deliver_all(root, &step1, "r1");
+        assert_eq!(write1["next"], "write");
+
+        // Rebuild drops `dropped` (which sat before `kept` in pack 1) and keeps `kept`.
+        let fp2 = model_fixture(root, "stand", b"rev2");
+        let idx2 = synthetic_part(20, 140);
+        let _entry2 = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp2,
+            &idx2,
+            &[&kept],
+        );
+        let step2 = send_with_session(root).expect("send 2").expect("upload 2");
+        // Only the new index uploads; `kept` is already in pack 1.
+        assert_eq!(step2["upload"][0]["about"], "1 model index");
+        assert_eq!(upload_files_from_page(&step2).len(), 1);
+        let write2 = deliver_all(root, &step2, "r2");
+        assert_eq!(write2["next"], "write");
+
+        // Opening on checkpoint 2 alone with an empty cache: pack 1 lists ONLY `kept` at its true offset.
+        let records2 = write_records(&write2);
+        let old_pack = records2
+            .iter()
+            .find(|r| {
+                r["type"] == "blob_registered"
+                    && r["data"]["kind"] == "pack"
+                    && r["data"]["asset"] == "r10000"
+            })
+            .expect("old pack re-registered in checkpoint 2");
+        let members = old_pack["data"]["members"].as_array().expect("members");
+        assert_eq!(members.len(), 1, "dropped member omitted from checkpoint");
+        assert_eq!(members[0][0], kept_sha);
+        let offset = members[0][1].as_u64().expect("offset") as usize;
+        let length = members[0][2].as_u64().expect("length") as usize;
+        assert_eq!(offset, idx1.len() + dropped.len());
+        assert_eq!(length, kept.len());
+        let sliced = &pack1_raw[offset..offset + length];
+        assert_eq!(sliced, kept.as_slice());
+        assert_eq!(live::site_push::sha256_hex(sliced), kept_sha);
+    }
+
+    #[test]
+    fn split_pack_across_two_deliveries_with_restart_asks_only_for_missing_pieces() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"split-pack");
+        let idx = synthetic_part(1, 50);
+        let big = synthetic_part(2, 500);
+        let entry =
+            crate::model_artifacts::fixture::write_synthetic_page_files(root, &fp, &idx, &[&big]);
+        let big_sha = entry.parts[0].sha256.clone();
+
+        let budget = GeometryBudget {
+            upload: Limits {
+                ceiling: 200,
+                piece: 200,
+            },
+            ..GEOMETRY_BUDGET
+        };
+        let mut state = read_state(&proj).expect("state").expect("present");
+        let step1 = send_with_full_locked(&proj, true, &mut state, budget)
+            .expect("send")
+            .expect("upload");
+        let pending_id = pending_id_from_upload(&step1);
+        let paths = upload_files_from_page(&step1);
+        // idx (1 whole pack) + big (3 pieces: 200, 200, 100) = 4 upload files.
+        assert_eq!(paths.len(), 4);
+        let piece_paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".part"))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(piece_paths.len(), 3);
+
+        // Deliver only piece 0 of the split pack.
+        let reply0 = fake_upload_reply(&piece_paths[..1], "sp0");
+        let partial = deliver_with_budget(&proj, &pending_id, &reply0, &session_env, budget)
+            .expect("deliver piece 0");
+        assert_eq!(partial["mapped"], 1);
+        assert_eq!(partial["unmapped"], 3);
+
+        // Piece 0 counts against asset usage immediately, but `big` is NOT in state.files yet.
+        let mid = read_state(&proj).expect("mid state").expect("present");
+        assert_eq!(mid.asset_usage().0, 1);
+        assert!(!mid.files.contains_key(&big_sha));
+
+        // Simulate a process restart before delivering remaining pieces.
+        let mut restarted = read_state(&proj).expect("restarted").expect("present");
+        let step2 = send_with_full_locked(&proj, false, &mut restarted, budget)
+            .expect("restarted send")
+            .expect("remaining");
+        let remaining_paths = upload_files_from_page(&step2);
+        // Piece 0 is NOT asked for again; only idx + pieces 1 and 2 remain (3 files).
+        assert_eq!(remaining_paths.len(), 3);
+        assert!(!remaining_paths.contains(&piece_paths[0]));
+
+        let write = deliver_all_with_env(root, &step2, "sp1", &session_env, budget);
+        assert_eq!(write["next"], "write");
+        let final_state = read_state(&proj).expect("final state").expect("present");
+        assert!(final_state.files.contains_key(&big_sha));
+        // 1 index pack + 3 pieces of split pack = 4 physical assets.
+        assert_eq!(final_state.asset_usage().0, 4);
+        let split_reg = write_records(&write)
+            .into_iter()
+            .find(|r| {
+                r["type"] == "blob_registered"
+                    && r["data"]["kind"] == "pack"
+                    && r["data"]["sha256"] == big_sha
+            })
+            .expect("split pack registration");
+        assert_eq!(
+            split_reg["data"]["assets"].as_array().map(Vec::len),
+            Some(3)
+        );
+        assert_eq!(split_reg["data"]["members"], json!([[big_sha, 0, 500]]));
+    }
+
+    #[test]
+    fn two_thousand_part_checkpoint_fits_in_one_db_write_files_call() {
+        // Depends on:
+        // - ~1,500 members per pack record (PACK_RECORD_BUDGET_BYTES = 150,000 at 100 bytes/member,
+        //   fitting inside DOCUMENT_LIMIT = 200,000);
+        // - ~10,000 part registrations per db_write_files call (MAX_WRITE_BYTES = 960 KiB,
+        //   MAX_WRITE_FILES = 50);
+        // - four full packs per upload_asset call (4 x 16,000,000 <= MAX_UPLOAD_BYTES = 64 MiB).
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"2000-parts");
+        let idx = synthetic_part(0, 256);
+        let parts: Vec<Vec<u8>> = (1..=2000).map(|i| synthetic_part(i, 512)).collect();
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        crate::model_artifacts::fixture::write_synthetic_page_files(root, &fp, &idx, &refs);
+
+        let step = send_with_session(root).expect("send 2000").expect("upload");
+        assert_eq!(step["upload"].as_array().map(Vec::len), Some(1));
+        assert_eq!(upload_files_from_page(&step).len(), 2);
+        let write = deliver_all(root, &step, "p2k");
+        assert_eq!(write["next"], "write");
+        assert_eq!(
+            write["write"].as_array().map(Vec::len),
+            Some(1),
+            "2000-part checkpoint fits in one db_write_files call"
+        );
+    }
+
+    #[test]
+    fn shared_part_uploads_once_across_targets_and_unchanged_rebuild_uploads_only_index() {
+        use std::sync::Arc;
+
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='asm_a'\n[tool.golf.models]\npart_a='build/part_a'\nasm_a='build/asm_a'\nasm_b='build/asm_b'\n",
+        )
+        .expect("config");
+        let make_part = |name: &str, x: f64| {
+            let mut p = golf::modelling_api::Part::cuboid(x, 2., 3., None).expect("cuboid");
+            p.set_name(name).expect("name");
+            Arc::new(p)
+        };
+        let shared = make_part("shared", 1.);
+        let extra_a = make_part("extra_a", 4.);
+        let extra_b = make_part("extra_b", 5.);
+
+        crate::model_artifacts::fixture::save(
+            &root.join("build/part_a"),
+            &assembly_group("part_a", vec![shared.clone()]),
+            b"build-1",
+        );
+        crate::model_artifacts::fixture::save(
+            &root.join("build/asm_a"),
+            &assembly_group("asm_a", vec![shared.clone(), extra_a.clone()]),
+            b"build-1",
+        );
+        crate::model_artifacts::fixture::save(
+            &root.join("build/asm_b"),
+            &assembly_group("asm_b", vec![shared.clone(), extra_b.clone()]),
+            b"build-1",
+        );
+
+        let step1 = send_with_session(root).expect("send 1").expect("upload 1");
+        // 3 distinct parts (shared once + extra_a + extra_b) + 3 model indexes = 6 members in 1 pack.
+        assert_eq!(step1["upload"][0]["about"], "3 new parts, 3 model indexes");
+        assert_eq!(upload_files_from_page(&step1).len(), 1);
+        let write1 = deliver_all(root, &step1, "e1");
+        assert_eq!(write1["next"], "write");
+
+        // Rebuild all three targets with unchanged geometry (different private metadata -> new fingerprints).
+        // Zero parts upload; only the 3 new model indexes (Wait: same layout + same parts -> same index bytes!
+        // Use distinct assembly layout names to mimic changed occurrence IDs on rebuild).
+        let shared2 = make_part("shared", 1.);
+        let extra_a2 = make_part("extra_a", 4.);
+        let extra_b2 = make_part("extra_b", 5.);
+        crate::model_artifacts::fixture::save(
+            &root.join("build/part_a"),
+            &assembly_group("part_a_rev2", vec![shared2.clone()]),
+            b"build-2",
+        );
+        crate::model_artifacts::fixture::save(
+            &root.join("build/asm_a"),
+            &assembly_group("asm_a_rev2", vec![shared2.clone(), extra_a2.clone()]),
+            b"build-2",
+        );
+        crate::model_artifacts::fixture::save(
+            &root.join("build/asm_b"),
+            &assembly_group("asm_b_rev2", vec![shared2.clone(), extra_b2.clone()]),
+            b"build-2",
+        );
+        let step2 = send_with_session(root).expect("send 2").expect("upload 2");
+        assert_eq!(step2["upload"][0]["about"], "3 model indexes");
+        deliver_all(root, &step2, "e2");
+
+        // Change only `extra_a` -> uploads only 1 new part (`extra_a`) + 1 new index (`asm_a`).
+        let extra_a_changed = make_part("extra_a", 9.);
+        crate::model_artifacts::fixture::save(
+            &root.join("build/asm_a"),
+            &assembly_group("asm_a_rev3", vec![shared2, extra_a_changed]),
+            b"build-3",
+        );
+        let step3 = send_with_session(root).expect("send 3").expect("upload 3");
+        assert_eq!(step3["upload"][0]["about"], "1 new part, 1 model index");
+        deliver_all(root, &step3, "e3");
+    }
+
+    #[test]
+    fn send_refuses_recorded_page_with_missing_or_older_page_format() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        run(root, 1);
+        let _ = recorded(root);
+
+        // Remove page_format from state.json (simulating a PR 1 page).
+        let path = state_path(&proj);
+        let mut raw: Value =
+            serde_json::from_slice(&fs::read(&path).expect("state")).expect("JSON");
+        raw.as_object_mut().expect("obj").remove("page_format");
+        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write old state");
+
+        let err = send_with_session(root).expect_err("missing page_format refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string().contains(
+                "republish the stage (`golf page prepare`, then publish to the same URL)"
+            ),
+            "{err}"
+        );
+
+        // Older page_format (21) is also refused.
+        raw["page_format"] = json!(PAGE_FORMAT - 1);
+        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v21 state");
+        let err_old = send_with_session(root).expect_err("older page_format refused");
+        assert_eq!(err_old.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err_old.to_string().contains(
+                "republish the stage (`golf page prepare`, then publish to the same URL)"
+            ),
+            "{err_old}"
+        );
+
+        // Re-recording the same old URL without prepare keeps the old format, refuses, and leaves
+        // state.json untouched (including from another session).
+        let state_before = fs::read(&path).expect("state before refused re-record");
+        let err_rerecord = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/x",
+                slug: None,
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: false,
+            },
+            &session_env,
+        )
+        .expect_err("re-record without prepare still refused");
+        assert!(
+            err_rerecord.to_string().contains(
+                "republish the stage (`golf page prepare`, then publish to the same URL)"
+            )
+        );
+        assert_eq!(
+            fs::read(&path).expect("state after same-session refused re-record"),
+            state_before
+        );
+
+        let other_session_env =
+            |name: &str| (name == "GOLF_PAGE_SESSION_ID").then(|| "other-session".to_owned());
+        let err_other_session = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/x",
+                slug: None,
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: true,
+            },
+            &other_session_env,
+        )
+        .expect_err("re-record from another session without prepare refused");
+        assert!(
+            err_other_session.to_string().contains(
+                "republish the stage (`golf page prepare`, then publish to the same URL)"
+            )
+        );
+        assert_eq!(
+            fs::read(&path).expect("state after other-session refused re-record"),
+            state_before
+        );
+
+        // Updating page_format (as `golf page prepare` does) allows the send to proceed.
+        raw["page_format"] = json!(PAGE_FORMAT);
+        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v22 state");
+        let ok = send_with_session(root)
+            .expect("send after update")
+            .expect("upload");
+        assert_eq!(ok["next"], "upload");
+    }
+
+    #[test]
+    fn two_split_packs_sharing_first_piece_complete_and_count_shared_asset_once() {
+        let piece_size = GEOMETRY_BUDGET.upload.piece_size();
+        let prefix = synthetic_part(10, piece_size);
+        let mut part_a = prefix.clone();
+        part_a.extend_from_slice(&synthetic_part(11, 5 * 1024 * 1024));
+        let mut part_b = prefix;
+        part_b.extend_from_slice(&synthetic_part(12, 5 * 1024 * 1024));
+        assert!(part_a.len() > GEOMETRY_BUDGET.upload.ceiling);
+        assert!(part_b.len() > GEOMETRY_BUDGET.upload.ceiling);
+        let idx = synthetic_part(13, 128);
+
+        // Pass 1: deliver all staged files at once.
+        let dir1 = project();
+        let root1 = dir1.path();
+        let proj1 = Project::new(root1);
+        recorded(root1);
+        crate::model_artifacts::fixture::configure(root1);
+        let fp1 = model_fixture(root1, "stand", b"shared-split-all");
+        let entry1 = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root1,
+            &fp1,
+            &idx,
+            &[&part_a, &part_b],
+        );
+        let sha_a = entry1.parts[0].sha256.clone();
+        let sha_b = entry1.parts[1].sha256.clone();
+
+        let step1 = send_with_session(root1).expect("send 1").expect("upload");
+        // 1 index pack + 1 shared piece 0 + 2 distinct tails = 4 upload files.
+        let paths1 = upload_files_from_page(&step1);
+        assert_eq!(paths1.len(), 4);
+        let write1 = deliver_all(root1, &step1, "sh1");
+        assert_eq!(write1["next"], "write");
+        let state1 = read_state(&proj1).expect("state 1").expect("present");
+        assert!(state1.files.contains_key(&sha_a));
+        assert!(state1.files.contains_key(&sha_b));
+        assert_eq!(state1.asset_usage().0, 4);
+        let pack_regs1: Vec<_> = write_records(&write1)
+            .into_iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .collect();
+        let reg_a1 = pack_regs1
+            .iter()
+            .find(|r| r["data"]["sha256"] == sha_a)
+            .expect("pack A registration");
+        let reg_b1 = pack_regs1
+            .iter()
+            .find(|r| r["data"]["sha256"] == sha_b)
+            .expect("pack B registration");
+        assert_eq!(reg_a1["data"]["assets"][0], reg_b1["data"]["assets"][0]);
+        assert_ne!(reg_a1["data"]["assets"][1], reg_b1["data"]["assets"][1]);
+
+        // Pass 2: deliver only the shared first piece, restart, then deliver the remaining files.
+        let dir2 = project();
+        let root2 = dir2.path();
+        let proj2 = Project::new(root2);
+        recorded(root2);
+        crate::model_artifacts::fixture::configure(root2);
+        let fp2 = model_fixture(root2, "stand", b"shared-split-restart");
+        crate::model_artifacts::fixture::write_synthetic_page_files(
+            root2,
+            &fp2,
+            &idx,
+            &[&part_a, &part_b],
+        );
+        let step2 = send_with_session(root2).expect("send 2").expect("upload");
+        let pending_id = pending_id_from_upload(&step2);
+        let paths2 = upload_files_from_page(&step2);
+        assert_eq!(paths2.len(), 4);
+        let shared_piece_path = paths2
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".part0000.b64.txt"))
+            })
+            .expect("shared piece 0 path")
+            .clone();
+        let reply0 = fake_upload_reply(std::slice::from_ref(&shared_piece_path), "sh2p0");
+        let partial =
+            deliver_with_budget(&proj2, &pending_id, &reply0, &session_env, GEOMETRY_BUDGET)
+                .expect("deliver shared piece 0");
+        assert_eq!(partial["mapped"], 1);
+        assert_eq!(partial["unmapped"], 3);
+        let mid = read_state(&proj2).expect("mid state").expect("present");
+        assert_eq!(mid.asset_usage().0, 1);
+        assert!(!mid.files.contains_key(&sha_a));
+        assert!(!mid.files.contains_key(&sha_b));
+
+        // Simulate a process restart before delivering the remaining pieces.
+        let mut restarted = read_state(&proj2).expect("restarted").expect("present");
+        let step2_rest = send_with_full_locked(&proj2, false, &mut restarted, GEOMETRY_BUDGET)
+            .expect("restarted send")
+            .expect("remaining upload");
+        let remaining_paths = upload_files_from_page(&step2_rest);
+        assert_eq!(remaining_paths.len(), 3);
+        assert!(!remaining_paths.contains(&shared_piece_path));
+        let write2 = deliver_all(root2, &step2_rest, "sh2rest");
+        assert_eq!(write2["next"], "write");
+        let state2 = read_state(&proj2).expect("state 2").expect("present");
+        assert!(state2.files.contains_key(&sha_a));
+        assert!(state2.files.contains_key(&sha_b));
+        assert_eq!(state2.asset_usage().0, 4);
+        let pack_regs2: Vec<_> = write_records(&write2)
+            .into_iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .collect();
+        let reg_a2 = pack_regs2
+            .iter()
+            .find(|r| r["data"]["sha256"] == sha_a)
+            .expect("pack A registration after restart");
+        let reg_b2 = pack_regs2
+            .iter()
+            .find(|r| r["data"]["sha256"] == sha_b)
+            .expect("pack B registration after restart");
+        assert_eq!(reg_a2["data"]["assets"][0], "sh2p00000");
+        assert_eq!(reg_b2["data"]["assets"][0], "sh2p00000");
+        assert_ne!(reg_a2["data"]["assets"][1], reg_b2["data"]["assets"][1]);
+    }
+
+    #[test]
+    fn describe_upload_batch_counts_split_pack_once_across_calls() {
+        let page = ArtifactPage {
+            url: "https://claude.ai/artifact/x".to_owned(),
+            audience: Audience::Private,
+        };
+        let pack_key = "a".repeat(64);
+        let index_key = "b".repeat(64);
+        let mut packs = BTreeMap::new();
+        packs.insert(
+            pack_key.clone(),
+            PendingPack {
+                bytes: 50_000_000,
+                members: vec![(pack_key.clone(), 0, 50_000_000)],
+                indexes: 0,
+                parts: 1,
+            },
+        );
+        packs.insert(
+            index_key.clone(),
+            PendingPack {
+                bytes: 1_000,
+                members: vec![(index_key.clone(), 0, 1_000)],
+                indexes: 1,
+                parts: 0,
+            },
+        );
+        let mut files = BTreeMap::new();
+        // 7 pieces of 11 MiB base64 exceed the 64 MiB per-call limit -> 5 pieces in call 1, 2 in call 2.
+        for piece in 0..7_usize {
+            files.insert(
+                format!("{piece:064}"),
+                PendingFile {
+                    key: pack_key.clone(),
+                    pack: true,
+                    role: PendingRole::Pack,
+                    piece: Some(piece),
+                    bytes: 11 * 1024 * 1024,
+                    raw_bytes: 50_000_000,
+                    path: format!("/tmp/p.{piece:04}.b64.txt"),
+                },
+            );
+        }
+        files.insert(
+            "f".repeat(64),
+            PendingFile {
+                key: index_key,
+                pack: true,
+                role: PendingRole::Pack,
+                piece: None,
+                bytes: 1_400,
+                raw_bytes: 1_000,
+                path: "/tmp/z.idx.b64.txt".to_owned(),
+            },
+        );
+        let calls = build_upload_calls(&page, "slug", None, "p1", &files, &packs)
+            .expect("build upload calls");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["about"], "1 new part");
+        assert_eq!(calls[1]["about"], "1 model index, part of 1 new part");
+    }
+
+    #[test]
+    fn packed_checkpoint_fixture_for_cinema_js_stage_c() {
+        use std::sync::Arc;
+
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='assembly'\n[tool.golf.models]\npart='build/part'\nassembly='build/assembly'\n",
+        )
+        .expect("config");
+        let mut shared = golf::modelling_api::Part::cuboid(10., 20., 30., None).expect("shared");
+        shared.set_name("plate").expect("name plate");
+        let shared = Arc::new(shared);
+        let mut extra = golf::modelling_api::Part::cuboid(5., 5., 12., None).expect("extra");
+        extra.set_name("peg").expect("name peg");
+        let extra = Arc::new(extra);
+
+        crate::model_artifacts::fixture::save(
+            &root.join("build/part"),
+            &assembly_group("part", vec![shared.clone()]),
+            b"fixture-part",
+        );
+        crate::model_artifacts::fixture::save(
+            &root.join("build/assembly"),
+            &assembly_group("assembly", vec![shared, extra]),
+            b"fixture-assembly",
+        );
+
+        let step = send_with_session(root).expect("send").expect("upload");
+        let upload_paths = upload_files_from_page(&step);
+        assert_eq!(upload_paths.len(), 1);
+        let pack_b64 = fs::read_to_string(&upload_paths[0]).expect("pack b64");
+        let write = deliver_all(root, &step, "fx");
+        assert_eq!(write["next"], "write");
+        let docs = write_documents(&write);
+        assert_eq!(docs.len(), 1);
+        let records = write_records(&write);
+        let pack_record = records
+            .iter()
+            .find(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .expect("pack record");
+        let geom_records: Vec<_> = records
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "project_geometry")
+            .collect();
+        assert_eq!(geom_records.len(), 2);
+        assert_eq!(
+            pack_record["data"]["members"].as_array().map(Vec::len),
+            Some(4)
+        );
+        if let Ok(out) = std::env::var("GOLF_PACKED_FIXTURE_OUTPUT") {
+            let fixture = json!({
+                "blobs": {
+                    pack_record["data"]["asset"].as_str().expect("asset id"): pack_b64,
+                },
+                "document": docs[0].1,
+            });
+            fs::write(out, serde_json::to_string_pretty(&fixture).expect("json"))
+                .expect("write packed fixture");
+        }
     }
 }

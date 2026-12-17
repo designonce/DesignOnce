@@ -55,6 +55,7 @@ import {
   idText,
   instanceColours,
   isTransfer,
+  joinTransfer,
   markLines,
   modelEvents,
   readTransfer,
@@ -152,6 +153,27 @@ const SHOWN = 'shown';
 
 /** A hit as the API gives it. */
 export type ViewerHit = Omit<Hit, 'point'> & { point: Vec3; occurrenceRef?: OccurrenceRef };
+
+/** Options passed to `PartSource` when `Viewer.load` fetches a split transfer's parts. */
+export type LoadPartOptions = {
+  /** Cancelled when the model load is cancelled or another part fetch fails. */
+  signal?: AbortSignal;
+  /** Called as part bytes make progress. */
+  progress?: () => void;
+};
+
+/** Loads one encoded part file by its 64-digit lowercase hex SHA-256 digest. */
+export type PartSource = (sha256: string, options: LoadPartOptions) => Promise<Uint8Array>;
+
+/** Options for `Viewer.load`. */
+export type LoadOptions = {
+  /** Fetches each distinct part file referenced by a split transfer index (`.golf-index`). */
+  parts?: PartSource;
+  /** Cancels the load and any in-flight part fetches. */
+  signal?: AbortSignal;
+  /** Called as part fetches make progress. */
+  progress?: () => void;
+};
 
 /** What a viewer can be made with besides its options: a session and a drawing layer. */
 export type ViewerParts = {
@@ -1287,32 +1309,113 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   /**
-   * Loads a STEP, STL, OBJ or transfer file: a URL, bytes, or a `Blob`. A transfer file is drawn from
-   * its meshes; by default the kernel then reads it in the background.
+   * Loads a STEP, STL, OBJ or transfer file (`.golf-transfer` or `.golf-index`): a URL, bytes, or
+   * a `Blob`. A transfer file is drawn from its meshes; by default the kernel then reads it in the
+   * background. For a split transfer index (`.golf-index`), pass `options.parts` to fetch each
+   * distinct part file by SHA-256.
    */
-  async load(source: string | URL | ArrayBuffer | Uint8Array | Blob): Promise<Model> {
+  async load(
+    source: string | URL | ArrayBuffer | Uint8Array | Blob,
+    options?: LoadOptions,
+  ): Promise<Model> {
     this.check();
-    const { name, bytes } = await readSource(source);
-    const stem = name.replace(/\.[^.]*$/, '') || 'model';
-    let model = stem;
-    for (let n = 2; this.session.models.has(model) || this.showing.has(model); n += 1) {
-      model = `${stem}-${n}`;
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('Load cancelled');
     }
+    const { name, bytes } = await readSource(source, signal);
+    this.check();
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('Load cancelled');
+    }
+    const stem = name.replace(/\.[^.]*$/, '') || 'model';
+    const allocateName = () => {
+      let model = stem;
+      for (let n = 2; this.session.models.has(model) || this.showing.has(model); n += 1) {
+        model = `${stem}-${n}`;
+      }
+      return model;
+    };
     if (isTransfer(bytes)) {
       const file = readTransfer(bytes);
-      if (file.kind !== 'model') {
+      if (file.kind === 'change') {
         throw invalid('load', `${name} is a change; give it to model.applyChange`);
       }
+      if (file.kind === 'part') {
+        throw invalid('load', `${name} is a part file; load its model index instead`);
+      }
+      let transferModel: TransferModel;
+      let partBytes: Map<string, Uint8Array> | undefined;
+      if (file.kind === 'model') {
+        transferModel = file.model;
+      } else {
+        const distinct: string[] = [];
+        const seen = new Set<string>();
+        for (const entry of file.index.parts) {
+          if (!seen.has(entry.sha256)) {
+            seen.add(entry.sha256);
+            distinct.push(entry.sha256);
+          }
+        }
+        partBytes = new Map<string, Uint8Array>();
+        if (distinct.length > 0) {
+          const partSource = options?.parts;
+          if (typeof partSource !== 'function') {
+            throw invalid('load', `${name} is a split model index; provide a parts loader`);
+          }
+          const controller = new AbortController();
+          const onAbort = () => controller.abort(signal?.reason ?? new Error('Load cancelled'));
+          if (signal) {
+            if (signal.aborted) {
+              throw signal.reason ?? new Error('Load cancelled');
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+          try {
+            const fetched = await Promise.all(
+              distinct.map(async (sha): Promise<[string, Uint8Array]> => {
+                const raw = await partSource(sha, {
+                  signal: controller.signal,
+                  progress: options?.progress,
+                });
+                if (!(raw instanceof Uint8Array)) {
+                  throw invalid('load', `part loader for ${sha} did not return a Uint8Array`);
+                }
+                return [sha, raw];
+              }),
+            );
+            for (const [sha, raw] of fetched) {
+              partBytes.set(sha, raw);
+            }
+          } catch (error) {
+            if (!controller.signal.aborted) controller.abort(error);
+            throw error;
+          } finally {
+            signal?.removeEventListener('abort', onAbort);
+          }
+          this.check();
+          if (signal?.aborted) {
+            throw signal.reason ?? new Error('Load cancelled');
+          }
+        }
+        transferModel = await joinTransfer(file.index, partBytes);
+        this.check();
+        if (signal?.aborted) {
+          throw signal.reason ?? new Error('Load cancelled');
+        }
+      }
+      const model = allocateName();
       this.showing.add(model);
-      const { nodes, bodies, instances } = modelEvents(model, file.model);
+      const { nodes, bodies, instances } = modelEvents(model, transferModel);
       this.session.transfers.set(model, {
         name,
         bytes,
+        ...(partBytes ? { parts: partBytes } : {}),
         changes: [],
-        file: file.model,
-        display: file.model.display,
+        file: transferModel,
+        display: transferModel.display,
         instances,
-        colours: instanceColours(file.model, instances),
+        colours: instanceColours(transferModel, instances),
       });
       this.session.accept({ v: 1, kind: 'tree', payload: { model, nodes } });
       for (const body of bodies) {
@@ -1329,8 +1432,9 @@ export class Viewer implements ModelHost, SectionHost {
               message: `${model}: the kernel could not read the file: ${error.message}`,
             });
         });
-      return new Model(this, model, file.model.display ?? null);
+      return new Model(this, model, transferModel.display ?? null);
     }
+    const model = allocateName();
     if (isObj(name, bytes)) {
       if (!objReader) {
         throw new ViewerError(
@@ -3468,7 +3572,7 @@ export class Viewer implements ModelHost, SectionHost {
   private sendTransfer(model: string): Promise<void> {
     const entry = this.session.transfers.get(model);
     if (!entry) return Promise.resolve();
-    const { name, bytes } = entry;
+    const { name, bytes, parts } = entry;
     const after = entry.read?.catch(() => undefined) ?? Promise.resolve();
     const read = after.then(async () => {
       const done = this.session.expectTransferTree(model);
@@ -3477,6 +3581,7 @@ export class Viewer implements ModelHost, SectionHost {
           model,
           name,
           bytes,
+          ...(parts ? { parts } : {}),
           changes: [...entry.changes],
         });
       } finally {

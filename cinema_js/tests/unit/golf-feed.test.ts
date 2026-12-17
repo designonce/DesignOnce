@@ -1842,3 +1842,299 @@ test('model_state keeps the latest state of each model that is not current', asy
     (globalThis as any).EventSource = oldEventSource;
   }
 });
+
+test('artifact packed fixture fetches its pack once and caches every member across models', async () => {
+  const { readFileSync } = await import('node:fs');
+  const fixture = JSON.parse(
+    readFileSync(new URL('../fixtures/packed-stage-fixture.json', import.meta.url), 'utf8'),
+  ) as {
+    blobs: Record<string, string>;
+    document: { generation: string; order: string; records: any[] };
+  };
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  let notify: any;
+  const blobUrls: string[] = [];
+  try {
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({
+          orderBy: () => ({
+            onSnapshot: (fn: any) => {
+              notify = fn;
+              return () => {};
+            },
+          }),
+        }),
+      }),
+    };
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      blobUrls.push(url);
+      const id = url.split('/_blob/')[1];
+      const body = fixture.blobs[id];
+      if (!body) return new Response('missing', { status: 404 });
+      return new Response(body);
+    };
+    const feed = await openFeed({ host: 'artifact' });
+    await wait(() => Boolean(notify));
+    notify({ docs: [{ id: 'checkpoint', data: () => fixture.document }] });
+    await wait(() => Boolean((feed.state as any).catalog));
+    const catalog = (feed.state as any).catalog;
+    const asmPath = catalog.models.assembly.geometry;
+    const partPath = catalog.models.part.geometry;
+    const asmIndex = await feed.projectGeometry(asmPath);
+    const partIndex = await feed.projectGeometry(partPath);
+    assert.ok(asmIndex.length > 0 && partIndex.length > 0);
+    // Fetch every member registered in blobs.files through partBlob too.
+    for (const shaKey of (feed as any).blobs.files.keys()) {
+      const bytes = await (feed as any).partBlob(shaKey);
+      assert.equal(sha(bytes), shaKey);
+    }
+    assert.deepEqual(blobUrls, ['/_blob/fx0000'], 'one pack fetch serves both indexes and parts');
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('shared pack fetch coalesces callers, aborts only when all cancel, and removes failed fetches', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  const partA = new Uint8Array([1, 2, 3, 4]);
+  const partB = new Uint8Array([5, 6, 7, 8, 9]);
+  const packBytes = new Uint8Array([...partA, ...partB]);
+  const shaA = sha(partA);
+  const shaB = sha(partB);
+  const packSha = sha(packBytes);
+  const packRecord = {
+    kind: 'pack',
+    asset: 'pack-1',
+    encoding: 'base64',
+    bytes: packBytes.length,
+    sha256: packSha,
+    members: [
+      [shaA, 0, partA.length],
+      [shaB, partA.length, partB.length],
+    ],
+  };
+  try {
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({ orderBy: () => ({ onSnapshot: () => () => {} }) }),
+      }),
+    };
+    const feed = await openFeed({ host: 'artifact' });
+    (feed as any).register(packRecord);
+
+    // 1. Two callers share one fetch: aborting caller 1 keeps the fetch alive for caller 2.
+    let fetchCount = 0;
+    let packSignal: AbortSignal | undefined;
+    let releaseFetch!: () => void;
+    globalThis.fetch = async (_input, init) => {
+      fetchCount += 1;
+      packSignal = init?.signal as AbortSignal | undefined;
+      await new Promise<void>((resolve, reject) => {
+        releaseFetch = resolve;
+        packSignal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+      return new Response(Buffer.from(packBytes).toString('base64'));
+    };
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    let sharedProgressCalls = 0;
+    const sharedProgress = () => {
+      sharedProgressCalls += 1;
+    };
+    const req1 = (feed as any).partBlob(shaA, { signal: c1.signal, progress: sharedProgress });
+    const req2 = (feed as any).partBlob(shaB, { signal: c2.signal, progress: sharedProgress });
+    assert.equal(fetchCount, 1);
+    c1.abort();
+    await assert.rejects(req1, /cancelled/);
+    assert.equal(packSignal?.aborted, false, 'second caller keeps the shared pack fetch alive');
+    releaseFetch();
+    assert.deepEqual(await req2, partB);
+    assert.equal(
+      sharedProgressCalls,
+      1,
+      'aborting one caller keeps shared progress callback for remaining caller',
+    );
+    // Both members are now cached: caller 1 retrying shaA needs no fetch.
+    assert.deepEqual(await (feed as any).partBlob(shaA), partA);
+    assert.equal(fetchCount, 1);
+
+    // 2. When ALL callers abort, the shared pack fetch aborts and is removed so a retry succeeds.
+    (feed as any).partCache.clear();
+    let secondSignal: AbortSignal | undefined;
+    globalThis.fetch = async (_input, init) => {
+      fetchCount += 1;
+      secondSignal = init?.signal as AbortSignal | undefined;
+      if (fetchCount === 2) {
+        return await new Promise<Response>((_, reject) => {
+          secondSignal?.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+      }
+      return new Response(Buffer.from(packBytes).toString('base64'));
+    };
+    const a1 = new AbortController();
+    const a2 = new AbortController();
+    const r1 = (feed as any).partBlob(shaA, { signal: a1.signal });
+    const r2 = (feed as any).partBlob(shaB, { signal: a2.signal });
+    a1.abort();
+    assert.equal(secondSignal?.aborted, false);
+    a2.abort();
+    await assert.rejects(r1, /cancelled/);
+    await assert.rejects(r2, /cancelled/);
+    assert.equal(secondSignal?.aborted, true, 'last caller aborting aborts the shared fetch');
+    assert.deepEqual(await (feed as any).partBlob(shaA), partA);
+    assert.equal(fetchCount, 3, 'retry starts a fresh fetch');
+
+    // 3. A failed pack fetch is removed so a retry succeeds.
+    (feed as any).partCache.clear();
+    let failNext = true;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      if (failNext) {
+        failNext = false;
+        return new Response('boom', { status: 500 });
+      }
+      return new Response(Buffer.from(packBytes).toString('base64'));
+    };
+    await assert.rejects((feed as any).partBlob(shaA), /HTTP 500/);
+    assert.deepEqual(await (feed as any).partBlob(shaA), partA);
+    assert.equal(fetchCount, 5);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('split pack checks pieces and reports progress; part cache survives generation and drops unused SHAs', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  const partKeep = new Uint8Array([10, 11, 12]);
+  const partDrop = new Uint8Array([20, 21, 22, 23]);
+  const partShown = new Uint8Array([30, 31]);
+  const packBytes = new Uint8Array([...partKeep, ...partDrop, ...partShown]);
+  const piece0 = packBytes.subarray(0, 4);
+  const piece1 = packBytes.subarray(4);
+  const shaKeep = sha(partKeep);
+  const shaDrop = sha(partDrop);
+  const shaShown = sha(partShown);
+  const pieceBlobs: Record<string, Uint8Array> = { p0: piece0, p1: piece1 };
+  let fetches = 0;
+  try {
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({ orderBy: () => ({ onSnapshot: () => () => {} }) }),
+      }),
+    };
+    globalThis.fetch = async (input) => {
+      fetches += 1;
+      const id = String(input).split('/_blob/')[1];
+      return new Response(Buffer.from(pieceBlobs[id]).toString('base64'));
+    };
+    const feed = await openFeed({ host: 'artifact' });
+    (feed as any).register({
+      kind: 'pack',
+      assets: ['p0', 'p1'],
+      pieces: [
+        { bytes: piece0.length, sha256: sha(piece0) },
+        { bytes: piece1.length, sha256: sha(piece1) },
+      ],
+      encoding: 'base64',
+      bytes: packBytes.length,
+      sha256: sha(packBytes),
+      members: [
+        [shaKeep, 0, partKeep.length],
+        [shaDrop, partKeep.length, partDrop.length],
+        [shaShown, partKeep.length + partDrop.length, partShown.length],
+      ],
+    });
+    let progressCount = 0;
+    assert.deepEqual(
+      await (feed as any).partBlob(shaKeep, {
+        progress: () => {
+          progressCount += 1;
+        },
+      }),
+      partKeep,
+    );
+    assert.equal(progressCount, 2, 'progress fires once per piece');
+    assert.equal(fetches, 2);
+
+    // New generation keeps cached parts across resetGeneration until prunePartCache runs.
+    (feed as any).resetGeneration('gen-2');
+    assert.equal((feed as any).blobs.files.size, 0);
+    assert.equal((feed as any).partCache.size, 3);
+    assert.deepEqual(await (feed as any).partBlob(shaKeep), partKeep);
+    assert.equal(fetches, 2, 'cached part reused across generation without fetching');
+
+    // Generation 2 keeps shaKeep via blobs.files and shaShown via shown-model retention, dropping shaDrop.
+    (feed as any).register({
+      kind: 'pack',
+      asset: 'pack-g2',
+      encoding: 'base64',
+      bytes: partKeep.length,
+      sha256: shaKeep,
+      members: [[shaKeep, 0, partKeep.length]],
+    });
+    (feed as any).prunePartCache([shaShown]);
+    assert.equal((feed as any).partCache.has(shaKeep), true);
+    assert.equal((feed as any).partCache.has(shaShown), true);
+    assert.equal((feed as any).partCache.has(shaDrop), false, 'unused SHA is dropped');
+
+    // A part change's file stays cached while its record is kept.
+    (feed as any).state.part_changes = [{ change: 'changed', blob: shaShown }];
+    (feed as any).prunePartCache([]);
+    assert.equal((feed as any).partCache.has(shaShown), true, 'part change file is kept');
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('saved Site serves index and parts from static paths without /api/blobs/', async () => {
+  const oldFetch = globalThis.fetch;
+  const indexBytes = new Uint8Array([1, 2, 3, 4]);
+  const partBytes = new Uint8Array([5, 6, 7]);
+  const indexSha = sha(indexBytes);
+  const partSha = sha(partBytes);
+  const geometry = `/golf/models/${'a'.repeat(64)}.golf-index`;
+  const urls: string[] = [];
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('/api/blobs/')) return new Response('unavailable', { status: 404 });
+      if (url.includes('/api/events?')) return new Response('unavailable', { status: 503 });
+      if (url.endsWith('/state.json')) {
+        return json({
+          activities: [],
+          progress_id: 1,
+          catalog: { models: { stand: { fingerprint: 'a'.repeat(64), geometry } }, reports: {} },
+          project_files: { [geometry]: indexSha },
+        });
+      }
+      if (url.endsWith(geometry)) return new Response(indexBytes);
+      if (url.endsWith(`/files/${partSha}`)) return new Response(partBytes);
+      return new Response('missing', { status: 404 });
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    try {
+      assert.deepEqual(await feed.projectGeometry(geometry), indexBytes);
+      assert.deepEqual(await (feed as any).partBlob(partSha), partBytes);
+      assert.ok(!urls.some((u) => u.includes('/api/blobs/')));
+      assert.ok(urls.some((u) => u.endsWith(`/files/${partSha}`)));
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});

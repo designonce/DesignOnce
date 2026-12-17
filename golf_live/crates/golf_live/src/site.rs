@@ -1003,6 +1003,48 @@ fn stage_snapshot(
             if owned.contains_key(name) {
                 continue;
             }
+            let copy_verified = |src: &Path,
+                                 rel: &str,
+                                 expected: &str,
+                                 owned: &mut BTreeMap<String, String>|
+             -> Result<(), SiteError> {
+                let dest = destination(assets_root, Path::new(rel))?;
+                let parent = dest.parent().ok_or_else(|| conflict(&dest))?;
+                fs::create_dir_all(parent)?;
+                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                let mut source = fs::File::open(src)?;
+                io::copy(&mut source, &mut temp)?;
+                temp.persist(&dest).map_err(|error| error.error)?;
+                let digest = live::site_push::sha256_hex(&fs::read(&dest)?);
+                crate::model_artifacts::check_public_digest(Some(expected), &digest)?;
+                owned.insert(rel.to_owned(), digest);
+                Ok(())
+            };
+            if let Some(page_files) = asset.page_files(MAX_STATIC_FILE_BYTES) {
+                let page_files = page_files.map_err(|error| {
+                    if error.kind() == io::ErrorKind::FileTooLarge {
+                        static_size_error(url)
+                    } else {
+                        SiteError::from(error)
+                    }
+                })?;
+                let index_src = crate::model_artifacts::page_file_path(
+                    catalog.root(),
+                    &page_files.index.sha256,
+                );
+                copy_verified(&index_src, name, &page_files.index.sha256, &mut owned)?;
+                for part in &page_files.parts {
+                    let part_rel = format!("files/{}", part.sha256);
+                    if owned.contains_key(&part_rel) {
+                        continue;
+                    }
+                    let part_src =
+                        crate::model_artifacts::page_file_path(catalog.root(), &part.sha256);
+                    copy_verified(&part_src, &part_rel, &part.sha256, &mut owned)?;
+                }
+                files.push(url);
+                continue;
+            }
             let dest = destination(assets_root, Path::new(name))?;
             let mut asset = asset.open(MAX_STATIC_FILE_BYTES).map_err(|error| {
                 if error.kind() == io::ErrorKind::FileTooLarge {
@@ -1670,6 +1712,58 @@ mod tests {
             bytes
         );
         assert_eq!(state["posts"][0]["value"]["file"]["sha256"], digest);
+    }
+
+    #[test]
+    fn snapshot_writes_model_index_and_parts_and_cleans_up_replaced_parts() {
+        use crate::model_artifacts::fixture;
+
+        let folder = tempfile::tempdir().expect("project and site");
+        let root = folder.path().join("project");
+        fs::create_dir_all(&root).expect("project dir");
+        fixture::configure(&root);
+        let model_dir = root.join("build/stand");
+        let first_group = fixture::box_group("first");
+        let first_fp = fixture::save(&model_dir, &first_group, b"first");
+        let first_split = fixture::expected_split(&first_group);
+        let first_part_sha = first_split.parts[0].0.clone();
+
+        let project = Project::new(&root);
+        let output = folder.path().join("site");
+        export_snapshot(&project, &output).expect("first snapshot");
+        let first_index_rel = format!("golf/models/{first_fp}.golf-index");
+        assert_eq!(
+            fs::read(output.join(&first_index_rel)).expect("first index"),
+            first_split.index
+        );
+        assert_eq!(
+            fs::read(output.join("files").join(&first_part_sha)).expect("first part"),
+            first_split.parts[0].1
+        );
+
+        let mut other_part = golf::modelling_api::Part::cuboid(4., 5., 6., None).expect("box");
+        other_part.set_name("other").expect("name other");
+        let second_group = golf::modelling_api::AssemblyModel {
+            parts: vec![std::sync::Arc::new(other_part)],
+            layout: fixture::box_group("second").layout,
+        };
+        let second_fp = fixture::save(&model_dir, &second_group, b"second");
+        let second_split = fixture::expected_split(&second_group);
+        let second_part_sha = second_split.parts[0].0.clone();
+        assert_ne!(first_part_sha, second_part_sha);
+
+        export_snapshot(&project, &output).expect("second snapshot");
+        assert!(!output.join(&first_index_rel).exists());
+        assert!(!output.join("files").join(&first_part_sha).exists());
+        assert_eq!(
+            fs::read(output.join(format!("golf/models/{second_fp}.golf-index")))
+                .expect("second index"),
+            second_split.index
+        );
+        assert_eq!(
+            fs::read(output.join("files").join(&second_part_sha)).expect("second part"),
+            second_split.parts[0].1
+        );
     }
 
     #[test]

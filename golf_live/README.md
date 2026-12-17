@@ -73,8 +73,10 @@ report and its prerequisites. `golf build` selects the default model.
 Golf reuses valid named results across commands in the same checkout. It records observed local
 Python imports and CAD files read through its path-based importers. Declare other file inputs.
 Inspect retention and disk use with `golf cache status`. Use `golf cache prune` to remove
-rebuildable intermediates. Use `golf snapshot <name> --as <baseline>` to keep the last successful
-result as a comparison baseline. An upgrade does not migrate a schema-1 project.
+rebuildable intermediates and unreferenced `.golf/page-files/` entries (reporting `page_files` with
+`removed_entries`, `removed_files` and `removed_bytes`). Use `golf snapshot <name> --as <baseline>`
+to keep the last successful result as a comparison baseline. An upgrade does not migrate a schema-1
+project.
 
 Read the [runnable machine example](plugins/design-once/skills/golf-cad/reference/saved-models.md)
 for the target schema, retention, migration, model edits and contextual overlays. The installed CLI
@@ -127,7 +129,11 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   handles on the fork. Builder inputs remain editable.
 
 - `golf export transfer --out build/exports/model.golf-transfer` creates a viewer file on request.
-  Viewing or publishing a model also generates its transfer from the saved geometry.
+  Viewing or publishing a model generates split page files (a `.golf-index` plus one file per part,
+  shared by every model that uses the part) in `.golf/page-files/` on first need; unchanged parts
+  are not uploaded again, though a moved (`move_by`) or recoloured part is a new part file (sends
+  are not faster, uploads are smaller). `golf page files [model]` prints a saved model's
+  `fingerprint`, `index` and `parts` SHAs as JSON.
 
 - `golf export step` writes one assembly with its hierarchy and placements. Use `--part <name>` to
   export a selected part. Other formats include transfer, GLB and STL. Build and analysis do not
@@ -358,11 +364,18 @@ call `declare_capabilities`, check the actual audience, then run
 `org`, `users`, or `public`, plus `--title <title>` for `public`). Every recording command (`build`,
 `analyse`, `inspect`, `features`, `validate`, `contacts`, `render`, `export`, `live post`,
 `report remove`) and `golf page record`/`send`/`deliver` attaches `page` to its JSON reply with
-ready-made `mcp__claude-artifacts__*` tool inputs: when `page.next` is `"upload"`, call
-`upload_asset` for one entry, run its `then` (`golf page deliver --pending <id> --uploaded -`) at
-once, and act on the `page` that `deliver` returns (not the rest of the earlier upload list); when
-`page.next` is `"write"`, call `db_write_files` and check the owner's acknowledgement against the
-`generation`, `catalog_id`, and `models` in `page.acknowledgement`.
+ready-made `mcp__claude-artifacts__*` tool inputs: when `page.next` is `"upload"`, each
+`page.upload[]` entry has `about` (for example `"312 new parts, 2 model indexes"`) and one
+`upload_asset` call typically carries a send's new files (up to 48 MB); call `upload_asset` for one
+entry, run its `then` (`golf page deliver --pending <id> --uploaded -`) at once with the reply JSON
+unchanged, and act on the `page` that `deliver` returns (not the rest of the earlier upload list);
+when `page.next` is `"write"`, call `db_write_files` and check the owner's acknowledgement against
+the `generation`, `catalog_id`, and `models` in `page.acknowledgement`. After a golf update,
+republish an older page with `golf page prepare` and publish to the same URL, then send a full
+checkpoint (`golf page send --full`); until then sends fail with
+`` republish the stage (`golf page prepare`, then publish to the same URL) ``, and older pages show
+`"Project geometry asset is not available"` or
+`"transfer: version 22; this viewer reads version 21"`.
 
 - Run installation and any optional setup in the sandbox first. Installing golf needs network access
   to PyPI or GitHub. Leave the sandbox only after an install or setup write or network failure, or

@@ -255,7 +255,7 @@ def javascript(text):
     }
     # wasm-bindgen's own exports.
     classes.pop("Group", None)
-    for name in ("initSync", "__wbg_init", "export_group", "import_assembly", "same_occurrence"):
+    for name in ("initSync", "__wbg_init", "export_group", "import_assembly", "join_transfer", "same_occurrence"):
         functions.pop(name, None)
     enums = set(re.findall(r"export enum (\w+) \{", text))
     return classes, functions, enums

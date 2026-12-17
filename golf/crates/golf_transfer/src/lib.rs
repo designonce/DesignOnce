@@ -6,9 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! order, and mesh and line points as packed little-endian bytes. A viewer can draw a model
 //! without the kernel, and the kernel can rebuild it exactly.
 //!
-//! - A [`File`] is a whole [`Model`] or a [`Change`] from one model to the next.
-//!   [`File::to_bytes`] and [`File::write_to`] write one; [`File::from_bytes`] reads one, of
-//!   [`VERSION`] only.
+//! - A [`File`] is a whole [`Model`], a split [`Index`] referencing part files by SHA-256, one
+//!   part file (`File::Part`), or a [`Change`] from one model to the next. [`File::to_bytes`] and
+//!   [`File::write_to`] write one; [`File::from_bytes`] reads one, of [`VERSION`] only. [`split`]
+//!   and [`join`] convert between a whole [`Model`] and its [`Index`] plus part files.
 //! - [`Model::from_assembly`] writes a kernel [`Assembly`](golf_core::part::Assembly): each part
 //!   once, as a [`Part`] of record tables, and the tree of nodes and leaves that places them.
 //!   [`Options`] chooses whether faces and edges get a mesh.
@@ -84,6 +85,7 @@ mod packed;
 mod read;
 mod schema;
 mod snapshot;
+mod split;
 mod threads;
 mod topology;
 mod write;
@@ -97,6 +99,7 @@ pub use definitions::PlacementRecord;
 pub use error::ChangeError;
 pub use error::Error;
 pub use error::RecordError;
+pub use error::SplitError;
 pub use error::Table;
 pub use error::TreeError;
 pub use error::Unsupported;
@@ -109,4 +112,7 @@ pub use schema::*;
 pub use snapshot::PartGeometrySnapshot;
 pub use snapshot::PartQuerySnapshot;
 pub use snapshot::PartSnapshot;
+pub use split::EncodedPart;
+pub use split::join;
+pub use split::split;
 pub use write::Options;

@@ -61,6 +61,9 @@ pub enum Error {
     /// A change does not fit the model it is applied to, or its rows do not agree.
     #[error("invalid transfer: {0}")]
     Change(#[from] ChangeError),
+    /// A split index or part file breaks a rule of the split format, or cannot be joined.
+    #[error("invalid transfer: {0}")]
+    Split(#[from] SplitError),
     /// A part holds geometry the format cannot write.
     #[error("unsupported geometry: {0}")]
     Unsupported(#[from] Unsupported),
@@ -471,6 +474,53 @@ pub enum ChangeError {
     /// The models differ in their assembly root, or have retired leaves: send the full model.
     #[error("changed assembly root or native history; refresh the full model")]
     ChangedRoot,
+}
+
+/// A rule of split index and part files that a file or [`join`](crate::join) call breaks.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SplitError {
+    /// A [`PartRef`](crate::PartRef) digest is not 64 lowercase hex digits.
+    #[error("part digest is not 64 lowercase hex digits")]
+    InvalidDigest,
+    /// A [`File::Part`](crate::File::Part) does not have `ownership.part` set to
+    /// [`PartRevision::file_local(1)`](crate::PartRevision::file_local).
+    #[error("part file must use file-local row 1")]
+    PartRevision,
+    /// [`join`](crate::join) did not receive part bytes for a SHA-256 listed in the index.
+    #[error("missing part file {sha256}")]
+    MissingPart {
+        /// The missing part file's SHA-256 hex digest.
+        sha256: String,
+    },
+    /// Part bytes supplied to [`join`](crate::join) do not match the SHA-256 digest in the index.
+    #[error("part file digest mismatch: expected {expected}, got {actual}")]
+    DigestMismatch {
+        /// The SHA-256 digest listed in the index.
+        expected: String,
+        /// The SHA-256 digest of the bytes supplied.
+        actual: String,
+    },
+    /// A part file's byte length disagrees with the size recorded in the index.
+    #[error("part file {sha256} size mismatch: expected {expected}, got {actual}")]
+    SizeMismatch {
+        /// The part file's SHA-256 hex digest.
+        sha256: String,
+        /// The byte length recorded in the index.
+        expected: u64,
+        /// The actual or conflicting byte length.
+        actual: u64,
+    },
+    /// Bytes supplied for a part decoded to a transfer file kind other than
+    /// [`File::Part`](crate::File::Part).
+    #[error("expected a part file for {sha256}")]
+    NotAPart {
+        /// The SHA-256 hex digest listed in the index.
+        sha256: String,
+    },
+    /// Some part files in a [`join`](crate::join) carry vacant slot rows and others do not.
+    #[error("split parts disagree on whether script_slots is present")]
+    MixedSlots,
 }
 
 /// Geometry that a part holds and the format cannot write.

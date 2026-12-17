@@ -20,10 +20,15 @@ reloads open copies.
 Commands that record activity (`golf build`, `golf analyse`, `golf live post`, and the geometry
 commands) attach `page` to their JSON replies automatically. Act on each returned `page.next` using
 the [first-frame tool calls](../../golf-cad/sessions/claude-artifact.md#first-frame) (`upload_asset`
-followed by `golf page deliver`, or `db_write_files`). Reports with overlays above 32 MiB each or 64
-MiB combined cannot be sent. Reuse one Part at multiple placements instead of creating separate
-copies where the geometry really is the same. Do not start with an offline review/spin template
-unless a static handoff is requested.
+followed by `golf page deliver`, or `db_write_files`). A model's page geometry is a `.golf-index`
+plus shared per-part files (unchanged parts are not uploaded again; a moved `move_by` or recoloured
+part is a new part file; uploads are smaller, not faster). Reports with overlays above 32 MiB each
+or 64 MiB combined cannot be sent; reuse one Part at multiple placements instead of creating copies.
+When a send is refused with
+`` republish the stage (`golf page prepare`, then publish to the same URL) `` (after a golf update
+that changes the page format), run `golf page prepare`, republish to the same URL, and run a full
+send (`golf page send --full`). Do not start with an offline review/spin template unless a static
+handoff is requested.
 
 For the first publication, record and acknowledgement, follow
 [the artifact first-frame order](../../golf-cad/sessions/claude-artifact.md#first-frame): prepare,

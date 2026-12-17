@@ -186,10 +186,20 @@ fn cache_command(action: &str, root: &std::path::Path, settings: &Settings) -> E
         out: None,
         scratch: false,
     };
-    print_project_result(
-        "cache",
-        build_graph::Request::new("cache", root, settings).run(&args, None),
-    )
+    let result = build_graph::Request::new("cache", root, settings)
+        .run(&args, None)
+        .and_then(|mut value| {
+            if action == "prune" {
+                let pruned = model_artifacts::prune_page_files(root)?;
+                value["page_files"] = json!({
+                    "removed_entries": pruned.removed_entries,
+                    "removed_files": pruned.removed_files,
+                    "removed_bytes": pruned.removed_bytes,
+                });
+            }
+            Ok(value)
+        });
+    print_project_result("cache", result)
 }
 
 fn print_project_result(operation: &str, result: anyhow::Result<Value>) -> ExitCode {
@@ -1079,7 +1089,7 @@ fn main() -> ExitCode {
             | Command::Validate { .. }
             | Command::Contacts { .. }
             | Command::Page {
-                command: page::Command::Status
+                command: page::Command::Status | page::Command::Files { .. },
             }
             | Command::Live {
                 command: Some(live::client::LiveCommand::Status),
@@ -1132,6 +1142,7 @@ fn main() -> ExitCode {
             page::Command::Deliver { pending, uploaded } => {
                 page::deliver(&project, pending, uploaded)
             }
+            page::Command::Files { model } => page::files(&project, model.as_deref()),
         };
         return match result {
             Ok(reply) => {
@@ -1770,6 +1781,14 @@ mod tests {
                 .command,
             Command::Page {
                 command: page::Command::Status
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["golf", "page", "files", "stand"])
+                .expect("files options")
+                .command,
+            Command::Page {
+                command: page::Command::Files { model: Some(_) }
             }
         ));
     }

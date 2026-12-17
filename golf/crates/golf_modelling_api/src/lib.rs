@@ -215,6 +215,7 @@ pub use inspect::measure;
 pub use io::Group;
 pub use io::GroupTransferOccurrences;
 pub use io::Member;
+pub use io::SplitTransfer;
 pub use io::StepImport;
 pub use io::StepOptions;
 pub use io::ThreadOutput;

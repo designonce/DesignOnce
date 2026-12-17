@@ -6,6 +6,7 @@
 import argparse
 import getpass
 import hashlib
+from importlib.machinery import PathFinder
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,41 @@ import warnings
 from urllib.parse import urlsplit
 
 
+def local_page_files(model, project=None, golf_command=None):
+    """Return `(fingerprint, index_sha, part_shas)` from `golf page files`."""
+    if golf_command is None:
+        search = sys.path if sys.flags.safe_path else sys.path[1:]
+        package = PathFinder.find_spec("design_once", search)
+        locations = package.submodule_search_locations if package else None
+        golf_command = (
+            [sys.executable, "-P", "-m", "design_once"]
+            if locations and PathFinder.find_spec("design_once.__main__", locations)
+            else ["golf"]
+        )
+    try:
+        result = subprocess.run(
+            [*golf_command, "page", "files", model],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except FileNotFoundError as error:
+        raise ValueError("Golf is required on PATH to check the hosted model") from error
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Cannot compute page files for {model}. {error.stderr.strip()}") from error
+    reply = json.loads(result.stdout)
+    if (
+        not isinstance(reply, dict)
+        or not isinstance(reply.get("fingerprint"), str)
+        or not isinstance(reply.get("index"), str)
+        or not isinstance(reply.get("parts"), list)
+        or any(not isinstance(part, str) for part in reply["parts"])
+    ):
+        raise ValueError("Golf page files did not report fingerprint, index and parts")
+    return reply["fingerprint"], reply["index"], reply["parts"]
+
+
 def contains_message(value, message):
     """Whether an activity in `value` has `message` as its docstring (`about`)."""
     if isinstance(value, dict):
@@ -23,7 +59,7 @@ def contains_message(value, message):
     return isinstance(value, list) and any(contains_message(child, message) for child in value)
 
 
-def verify(get, message, snapshot, entry, manifest, transfer_sha=None):
+def verify(get, message, snapshot, entry, manifest, index_sha=None, part_shas=None):
     catalog = {}
     files = {}
     if snapshot:
@@ -65,13 +101,25 @@ def verify(get, message, snapshot, entry, manifest, transfer_sha=None):
         fingerprint = manifest["fingerprint"]
         if not re.fullmatch("[0-9a-f]{64}", fingerprint):
             raise ValueError("Invalid local model fingerprint")
-        if not isinstance(transfer_sha, str) or not re.fullmatch("[0-9a-f]{64}", transfer_sha):
-            raise ValueError("Invalid local transfer digest")
-        path = f"/golf/models/{fingerprint}.golf-transfer"
-        if model.get("geometry") != path or (not snapshot and files.get(path) != transfer_sha):
+        if not isinstance(index_sha, str) or not re.fullmatch("[0-9a-f]{64}", index_sha):
+            raise ValueError("Invalid local index digest")
+        if part_shas is None or any(
+            not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha) for sha in part_shas
+        ):
+            raise ValueError("Invalid local part digests")
+        path = f"/golf/models/{fingerprint}.golf-index"
+        if model.get("geometry") != path or (not snapshot and files.get(path) != index_sha):
             raise ValueError(f"{entry} has no matching registered geometry")
-        if hashlib.sha256(get(path if snapshot else "/api/blobs/" + transfer_sha)).hexdigest() != transfer_sha:
+        if hashlib.sha256(get(path if snapshot else "/api/blobs/" + index_sha)).hexdigest() != index_sha:
             raise ValueError(f"{entry} returned different model bytes")
+        for part_sha in part_shas:
+            part_path = f"/files/{part_sha}" if snapshot else f"/api/blobs/{part_sha}"
+            try:
+                part_bytes = get(part_path)
+            except KeyError as error:
+                raise ValueError(f"{entry} is missing hosted part {part_sha}") from error
+            if hashlib.sha256(part_bytes).hexdigest() != part_sha:
+                raise ValueError(f"{entry} returned different part bytes for {part_sha}")
 
 
 def site_reader(origin, token):
@@ -148,16 +196,15 @@ def main():
         warnings.simplefilter("error", getpass.GetPassWarning)
         token = getpass.getpass("Private Site access token: ")
     model = None
-    transfer_sha = None
+    index_sha = None
+    part_shas = None
     if args.model is not None:
         folder = model_folder(Path.cwd(), args.model)
         model = json.loads((folder / "manifest.json").read_text())
-        from bundle import exported_transfer
-
-        fingerprint, transfer_sha = exported_transfer(folder)
+        fingerprint, index_sha, part_shas = local_page_files(args.model)
         if fingerprint != model["fingerprint"]:
             raise ValueError("The local model changed during verification")
-    verify(site_reader(origin, token), args.message, args.snapshot, args.model, model, transfer_sha)
+    verify(site_reader(origin, token), args.message, args.snapshot, args.model, model, index_sha, part_shas)
     report = {"verified_model": args.model}
     if args.message is not None:
         report["activity"] = "snapshot_only" if args.snapshot else "verified"

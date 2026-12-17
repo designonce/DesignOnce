@@ -144,6 +144,20 @@ try {
     const canvas = [...document.querySelectorAll('#view canvas')].sort(
       (a, b) => b.width * b.height - a.width * a.height,
     )[0];
+    if (canvas.getContext('webgl2')?.isContextLost()) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WebGL context was not restored')), 5000);
+        canvas.addEventListener(
+          'webglcontextrestored',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      await tick();
+    }
     const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
     copy.drawImage(canvas, 0, 0);
     const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);

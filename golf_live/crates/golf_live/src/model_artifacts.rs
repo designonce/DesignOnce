@@ -10,7 +10,7 @@ mod snapshots;
 pub(crate) mod targets;
 
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::io::Read;
@@ -18,10 +18,11 @@ use std::io::Seek;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use anyhow::Context;
 use golf::modelling_api as api;
@@ -79,6 +80,8 @@ struct Models {
 
 const MODEL_SCHEMA: u64 = 3;
 pub(crate) const MODEL_GEOMETRY_PREFIX: &str = "golf/models/";
+pub(crate) const MODEL_INDEX_SUFFIX: &str = ".golf-index";
+const PAGE_FILE_PRUNE_GRACE: Duration = Duration::from_secs(10 * 60);
 // The worker writes both arguments as BINBYTES8. The second contains private Python bytes.
 const PICKLE_PREFIX: &[u8] = b"\x80\x05cgolf_live_worker.artifact\n_restore_model\n\x8e";
 const PICKLE_SUFFIX: &[u8; 3] = b"\x86R.";
@@ -127,7 +130,6 @@ struct Snapshot {
 }
 
 struct ModelPayload {
-    path: PathBuf,
     file: Mutex<fs::File>,
     length: usize,
 }
@@ -160,7 +162,6 @@ impl ModelPayload {
         }
         Ok(Self {
             file: Mutex::new(fs::File::open(&path)?),
-            path,
             length: manifest.snapshot.length,
         })
     }
@@ -276,11 +277,15 @@ pub(crate) struct Catalog {
     default: String,
     models: BTreeMap<String, Model>,
     #[serde(skip)]
+    root: PathBuf,
+    #[serde(skip)]
     incompatible: BTreeMap<String, IncompatibleModel>,
 }
 
 #[derive(Serialize)]
 struct Model {
+    #[serde(skip)]
+    root: PathBuf,
     #[serde(skip)]
     name: String,
     fingerprint: String,
@@ -839,6 +844,173 @@ fn transfer_too_large() -> io::Error {
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PageFileBlob {
+    pub(crate) sha256: String,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PageFiles {
+    pub(crate) fingerprint: String,
+    pub(crate) index: PageFileBlob,
+    pub(crate) parts: Vec<PageFileBlob>,
+}
+
+impl PageFiles {
+    pub(crate) fn check_max_bytes(&self, max_bytes: u64) -> io::Result<()> {
+        if self.index.bytes > max_bytes || self.parts.iter().any(|part| part.bytes > max_bytes) {
+            return Err(transfer_too_large());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn page_files_dir(root: &Path) -> PathBuf {
+    root.join(".golf/page-files")
+}
+
+pub(crate) fn page_file_path(root: &Path, sha: &str) -> PathBuf {
+    page_files_dir(root).join(sha)
+}
+
+fn page_files_writer_version() -> String {
+    #[cfg(test)]
+    let writer = crate::build_id::own().unwrap_or(FIXTURE_BUILD);
+    #[cfg(not(test))]
+    let writer = crate::build_id::own().unwrap_or(env!("CARGO_PKG_VERSION"));
+    format!("{writer}-v{}", golf::transfer::VERSION)
+}
+
+fn page_files_entry_path(root: &Path, fingerprint: &str) -> PathBuf {
+    page_files_dir(root).join("models").join(format!(
+        "{fingerprint}-c{TRANSFER_CHORD}-a{TRANSFER_ANGLE}-{}.json",
+        page_files_writer_version()
+    ))
+}
+
+fn write_page_blob(dir: &Path, sha256: &str, bytes: &[u8]) -> io::Result<()> {
+    let dest = dir.join(sha256);
+    if let Ok(file) = fs::File::options().write(true).open(&dest)
+        && file
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+        && file.set_modified(SystemTime::now()).is_ok()
+        && fs::metadata(&dest).is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+    {
+        return Ok(());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.flush()?;
+    tmp.persist(&dest).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn read_page_files_entry(root: &Path, fingerprint: &str) -> io::Result<Option<PageFiles>> {
+    let entry_path = page_files_entry_path(root, fingerprint);
+    let bytes = match fs::read(&entry_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Ok(entry) = serde_json::from_slice::<PageFiles>(&bytes) else {
+        return Ok(None);
+    };
+    if entry.fingerprint != fingerprint
+        || !valid_sha(&entry.index.sha256)
+        || entry.parts.iter().any(|part| !valid_sha(&part.sha256))
+    {
+        return Ok(None);
+    }
+    let dir = page_files_dir(root);
+    let has_blob = |blob: &PageFileBlob| {
+        fs::metadata(dir.join(&blob.sha256))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == blob.bytes)
+    };
+    if !has_blob(&entry.index) || !entry.parts.iter().all(has_blob) {
+        return Ok(None);
+    }
+    Ok(Some(entry))
+}
+
+struct GeneratedPageFiles {
+    index: Vec<u8>,
+    parts: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(Default)]
+struct PageFileStore {
+    cold: Mutex<()>,
+}
+
+impl PageFileStore {
+    fn get_or_make(
+        &self,
+        root: &Path,
+        fingerprint: &str,
+        max_bytes: u64,
+        generate: impl FnOnce() -> io::Result<GeneratedPageFiles>,
+    ) -> io::Result<(PageFiles, bool)> {
+        self.get_or_make_with(root, fingerprint, max_bytes, generate, || Ok(()))
+    }
+
+    fn get_or_make_with(
+        &self,
+        root: &Path,
+        fingerprint: &str,
+        max_bytes: u64,
+        generate: impl FnOnce() -> io::Result<GeneratedPageFiles>,
+        before_entry: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<(PageFiles, bool)> {
+        if let Some(entry) = read_page_files_entry(root, fingerprint)? {
+            return Ok((entry, true));
+        }
+        // Check the disk entry again after taking the lock: another thread may have made it.
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = read_page_files_entry(root, fingerprint)? {
+            return Ok((entry, true));
+        }
+        let generated = generate()?;
+        if generated.index.len() as u64 > max_bytes
+            || generated
+                .parts
+                .iter()
+                .any(|(_, bytes)| bytes.len() as u64 > max_bytes)
+        {
+            return Err(transfer_too_large());
+        }
+        let dir = page_files_dir(root);
+        let models_dir = dir.join("models");
+        fs::create_dir_all(&models_dir)?;
+        let mut parts = Vec::with_capacity(generated.parts.len());
+        for (sha256, bytes) in &generated.parts {
+            write_page_blob(&dir, sha256, bytes)?;
+            parts.push(PageFileBlob {
+                sha256: sha256.clone(),
+                bytes: bytes.len() as u64,
+            });
+        }
+        let index_sha = crate::live::site_push::sha256_hex(&generated.index);
+        write_page_blob(&dir, &index_sha, &generated.index)?;
+        before_entry()?;
+        let entry = PageFiles {
+            fingerprint: fingerprint.to_owned(),
+            index: PageFileBlob {
+                sha256: index_sha,
+                bytes: generated.index.len() as u64,
+            },
+            parts,
+        };
+        let entry_path = page_files_entry_path(root, fingerprint);
+        let mut tmp = tempfile::NamedTempFile::new_in(&models_dir)?;
+        serde_json::to_writer(&mut tmp, &entry)?;
+        tmp.flush()?;
+        tmp.persist(&entry_path).map_err(|error| error.error)?;
+        Ok((entry, false))
+    }
+}
+
 pub(crate) struct Geometry<'a>(GeometrySource<'a>);
 
 enum GeometrySource<'a> {
@@ -852,34 +1024,23 @@ pub(crate) struct PublicFile {
 }
 
 impl Geometry<'_> {
-    pub(crate) fn model_fingerprint(&self) -> Option<&str> {
+    pub(crate) fn model_name(&self) -> Option<&str> {
         match self.0 {
-            GeometrySource::Model(model) => Some(&model.fingerprint),
+            GeometrySource::Model(model) => Some(model.name.as_str()),
             GeometrySource::Overlay(_) => None,
         }
     }
 
-    pub(crate) fn check_payload_exists(&self) -> io::Result<()> {
+    pub(crate) fn page_files(&self, max_bytes: u64) -> Option<io::Result<PageFiles>> {
         match self.0 {
-            GeometrySource::Model(model) => {
-                if !model.payload.path.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("Missing model payload for '{}'", model.name),
-                    ));
-                }
-                Ok(())
-            }
-            GeometrySource::Overlay(path) => {
-                fs::metadata(path)?;
-                Ok(())
-            }
+            GeometrySource::Model(model) => Some(model.page_files(max_bytes)),
+            GeometrySource::Overlay(_) => None,
         }
     }
 
     pub(crate) fn open(self, max_bytes: u64) -> io::Result<PublicFile> {
         match self.0 {
-            GeometrySource::Model(model) => model.transfer(max_bytes),
+            GeometrySource::Model(model) => model.open_index(max_bytes),
             GeometrySource::Overlay(path) => {
                 let file = fs::File::open(path)?;
                 if file.metadata()?.len() > max_bytes {
@@ -891,110 +1052,9 @@ impl Geometry<'_> {
     }
 }
 
-// Per-process cache of generated public files. Its contents never outlive this exporter build.
-const MAX_KEPT_TRANSFERS: usize = 8;
-const MAX_KEPT_TRANSFER_BYTES: u64 = 128 * 1024 * 1024;
-
-#[derive(Clone)]
-struct KeptTransfer {
-    fingerprint: String,
-    sha256: String,
-    bytes: Arc<Vec<u8>>,
-}
-
-#[derive(Default)]
-struct TransferCache {
-    entries: VecDeque<KeptTransfer>,
-    bytes: u64,
-}
-
-impl TransferCache {
-    fn find(&mut self, fingerprint: &str, max_bytes: u64) -> io::Result<Option<KeptTransfer>> {
-        let Some(entry) = self
-            .entries
-            .iter()
-            .position(|item| item.fingerprint == fingerprint)
-            .and_then(|index| self.entries.remove(index))
-        else {
-            return Ok(None);
-        };
-        let fits = entry.bytes.len() as u64 <= max_bytes;
-        let kept = entry.clone();
-        self.entries.push_back(entry);
-        if !fits {
-            return Err(transfer_too_large());
-        }
-        Ok(Some(kept))
-    }
-
-    fn insert(&mut self, entry: KeptTransfer) {
-        let len = entry.bytes.len() as u64;
-        while self.entries.len() >= MAX_KEPT_TRANSFERS || self.bytes + len > MAX_KEPT_TRANSFER_BYTES
-        {
-            let Some(evicted) = self.entries.pop_front() else {
-                break;
-            };
-            self.bytes -= evicted.bytes.len() as u64;
-        }
-        self.bytes += len;
-        self.entries.push_back(entry);
-    }
-}
-
-#[derive(Default)]
-struct TransferStore {
-    cache: Mutex<TransferCache>,
-    cold: Mutex<()>,
-}
-
-enum Transfer {
-    Kept(KeptTransfer),
-    Generated(fs::File, String),
-}
-
-impl TransferStore {
-    fn transfer(
-        &self,
-        fingerprint: &str,
-        max_bytes: u64,
-        generate: impl FnOnce() -> io::Result<(fs::File, String)>,
-    ) -> io::Result<Transfer> {
-        let find = || {
-            self.cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .find(fingerprint, max_bytes)
-        };
-        if let Some(kept) = find()? {
-            return Ok(Transfer::Kept(kept));
-        }
-        // Read the cache again once admitted. Another request may have filled it while we waited.
-        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(kept) = find()? {
-            return Ok(Transfer::Kept(kept));
-        }
-        let (mut file, sha256) = generate()?;
-        let len = file.metadata()?.len();
-        if len <= MAX_KEPT_TRANSFER_BYTES {
-            let mut bytes = SnapshotBytes::default();
-            io::copy(&mut file, &mut bytes)?;
-            file.rewind()?;
-            self.cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(KeptTransfer {
-                    fingerprint: fingerprint.to_owned(),
-                    sha256: sha256.clone(),
-                    bytes: Arc::new(bytes.0),
-                });
-        }
-        Ok(Transfer::Generated(file, sha256))
-    }
-}
-
 impl Model {
-    fn transfer(&self, max_bytes: u64) -> io::Result<PublicFile> {
-        static STORE: LazyLock<TransferStore> = LazyLock::new(TransferStore::default);
+    fn page_files(&self, max_bytes: u64) -> io::Result<PageFiles> {
+        static STORE: LazyLock<PageFileStore> = LazyLock::new(PageFileStore::default);
         let invalid = |error: anyhow::Error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1004,38 +1064,189 @@ impl Model {
                 ),
             )
         };
-        let (file, sha256) = match STORE.transfer(&self.fingerprint, max_bytes, || {
-            let group = self
-                .payload
-                .read_group(&self.fingerprint)
-                .map_err(invalid)?;
-            let mut file = tempfile::tempfile()?;
-            let sha256 = {
-                let mut writer = io::BufWriter::new(&mut file);
-                let sha256 = write_public_transfer(&group, &mut writer, max_bytes)?;
-                writer.flush()?;
-                sha256
-            };
-            file.rewind()?;
-            Ok((file, sha256))
-        })? {
-            Transfer::Kept(kept) => {
-                let _ = self
+        let (entry, from_cache) =
+            STORE.get_or_make(&self.root, &self.fingerprint, max_bytes, || {
+                let group = self
                     .payload
-                    .read_frame(&self.fingerprint, false)
+                    .read_group(&self.fingerprint)
                     .map_err(invalid)?;
-                let mut file = tempfile::tempfile()?;
-                file.write_all(&kept.bytes)?;
-                file.rewind()?;
-                (file, kept.sha256)
-            }
-            Transfer::Generated(file, sha256) => (file, sha256),
-        };
+                let split = group
+                    .split_view_transfer(TRANSFER_CHORD, TRANSFER_ANGLE)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                Ok(GeneratedPageFiles {
+                    index: split.index,
+                    parts: split.parts,
+                })
+            })?;
+        if from_cache {
+            let _ = self
+                .payload
+                .read_frame(&self.fingerprint, false)
+                .map_err(invalid)?;
+            entry.check_max_bytes(max_bytes)?;
+        }
+        Ok(entry)
+    }
+
+    fn open_index(&self, max_bytes: u64) -> io::Result<PublicFile> {
+        let entry = self.page_files(max_bytes)?;
+        let file = fs::File::open(page_file_path(&self.root, &entry.index.sha256))?;
         Ok(PublicFile {
             file,
-            sha256: Some(sha256),
+            sha256: Some(entry.index.sha256),
         })
     }
+}
+
+/// Returns the index and part file digests of a saved model, writing `.golf/page-files/` on first need.
+pub(crate) fn page_files(root: &Path, model: Option<&Path>) -> anyhow::Result<PageFiles> {
+    let resolved = match model {
+        Some(path) => configuration(root)?
+            .and_then(|config| config.models.get(path.to_str()?).cloned())
+            .unwrap_or_else(|| path.to_path_buf()),
+        None => model_folder(root, None)?,
+    };
+    let folder = model_folder(root, Some(&resolved))?;
+    let lock = ReadLock::open(&folder).with_context(|| {
+        format!(
+            "No saved model at {}. Run golf build first.",
+            folder.display()
+        )
+    })?;
+    let value = manifest_value(&folder)?;
+    if model
+        .and_then(Path::to_str)
+        .is_some_and(|path| path.starts_with("snapshot:"))
+        && value["kind"] != "snapshot"
+    {
+        anyhow::bail!("Unknown Golf snapshot at {}", folder.display());
+    }
+    let manifest = decode_manifest(&folder, value, true)?;
+    let payload = ModelPayload::open(&folder, &manifest)?;
+    drop(lock);
+    let root = root.canonicalize()?;
+    let name = logical_name(&root, &folder)?.unwrap_or_else(|| folder.display().to_string());
+    let model = Model {
+        root,
+        name,
+        fingerprint: manifest.fingerprint,
+        geometry: String::new(),
+        payload,
+    };
+    Ok(model.page_files(u64::MAX)?)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrunedPageFiles {
+    pub(crate) removed_entries: usize,
+    pub(crate) removed_files: usize,
+    pub(crate) removed_bytes: u64,
+}
+
+fn retained_fingerprints(root: &Path) -> io::Result<BTreeSet<String>> {
+    let Some(config) = configuration(root)? else {
+        return Ok(BTreeSet::new());
+    };
+    let root = root.canonicalize()?;
+    let mut retained = BTreeSet::new();
+    let registered = explicit_outputs(&root, "build")?;
+    for path in config.models.into_values().chain(registered.into_values()) {
+        let folder = root.join(path);
+        if !folder.join("manifest.json").is_file() {
+            continue;
+        }
+        let Ok(value) = manifest_value(&folder) else {
+            continue;
+        };
+        let Ok(manifest) = decode_manifest(&folder, value, false) else {
+            continue;
+        };
+        if manifest
+            .build_record
+            .as_ref()
+            .is_some_and(|record| !record.retained)
+        {
+            continue;
+        }
+        let payload = folder.join(format!("payloads/{}.pickle", manifest.payloads.python));
+        if payload.is_file() {
+            retained.insert(manifest.fingerprint);
+        }
+    }
+    Ok(retained)
+}
+
+pub(crate) fn prune_page_files(root: &Path) -> io::Result<PrunedPageFiles> {
+    prune_page_files_at(root, SystemTime::now(), PAGE_FILE_PRUNE_GRACE)
+}
+
+fn prune_page_files_at(
+    root: &Path,
+    now: SystemTime,
+    grace: Duration,
+) -> io::Result<PrunedPageFiles> {
+    let dir = page_files_dir(root);
+    if !dir.is_dir() {
+        return Ok(PrunedPageFiles::default());
+    }
+    let retained = retained_fingerprints(root)?;
+    let mut referenced = BTreeSet::new();
+    let mut pruned = PrunedPageFiles::default();
+    let models_dir = dir.join("models");
+    if models_dir.is_dir() {
+        for entry in fs::read_dir(&models_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let keep = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<PageFiles>(&bytes).ok())
+                .filter(|item| retained.contains(&item.fingerprint));
+            if let Some(item) = keep {
+                referenced.insert(item.index.sha256);
+                referenced.extend(item.parts.into_iter().map(|part| part.sha256));
+            } else if fs::remove_file(&path).is_ok() {
+                pruned.removed_entries += 1;
+            }
+        }
+    }
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if referenced.contains(name) {
+            continue;
+        }
+        let path = entry.path();
+        let is_expired = |meta: &fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= grace)
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !is_expired(&meta) {
+            continue;
+        }
+        // Re-read metadata from disk right before deleting in case a writer reused this file.
+        let Ok(current) = fs::metadata(&path) else {
+            continue;
+        };
+        if current.is_file() && is_expired(&current) && fs::remove_file(&path).is_ok() {
+            pruned.removed_files += 1;
+            pruned.removed_bytes += current.len();
+        }
+    }
+    Ok(pruned)
 }
 
 pub(crate) fn check_public_digest(expected: Option<&str>, digest: &str) -> io::Result<()> {
@@ -1085,6 +1296,10 @@ fn explicit_outputs(root: &Path, operation: &str) -> io::Result<BTreeMap<String,
 }
 
 impl Catalog {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(crate) fn still_overlay(&self, report: &str, name: &str) -> Option<&Path> {
         self.reports
             .get(report)?
@@ -1161,7 +1376,7 @@ impl Catalog {
                     return Ok(None);
                 }
                 let geometry = format!(
-                    "/{MODEL_GEOMETRY_PREFIX}{}.golf-transfer",
+                    "/{MODEL_GEOMETRY_PREFIX}{}{MODEL_INDEX_SUFFIX}",
                     manifest.fingerprint
                 );
                 let payload = ModelPayload::open(&folder, &manifest)?;
@@ -1169,6 +1384,7 @@ impl Catalog {
                 Ok(Some((
                     folder,
                     Model {
+                        root: root.clone(),
                         name: entry.clone(),
                         fingerprint: manifest.fingerprint,
                         geometry,
@@ -1238,6 +1454,7 @@ impl Catalog {
             reports,
             default: config.default,
             models,
+            root,
             incompatible,
         }))
     }
@@ -1278,7 +1495,7 @@ impl Catalog {
             .ok_or_else(|| {
                 if let Some(stale) = path
                     .strip_prefix(MODEL_GEOMETRY_PREFIX)
-                    .and_then(|name| name.strip_suffix(".golf-transfer"))
+                    .and_then(|name| name.strip_suffix(MODEL_INDEX_SUFFIX))
                     .and_then(|fingerprint| self.incompatible.get(fingerprint))
                 {
                     io::Error::new(io::ErrorKind::InvalidData, stale.clone())
@@ -1381,12 +1598,58 @@ pub(crate) mod fixture {
         public_transfer(&group).expect("export the expected geometry")
     }
 
+    pub(crate) fn expected_split(group: &api::AssemblyModel) -> api::SplitTransfer {
+        let saved = group
+            .pickle_bytes()
+            .expect("serialize the expected geometry");
+        let group =
+            api::AssemblyModel::from_pickle_bytes(&saved).expect("restore the expected geometry");
+        group
+            .split_view_transfer(TRANSFER_CHORD, TRANSFER_ANGLE)
+            .expect("export the expected split geometry")
+    }
+
     pub(crate) fn configure(root: &Path) {
         fs::write(
             root.join("pyproject.toml"),
             "[tool.golf]\ndefault='stand'\n[tool.golf.models]\nstand='build/stand'",
         )
         .expect("configuration");
+    }
+
+    pub(crate) fn write_synthetic_page_files(
+        root: &Path,
+        fingerprint: &str,
+        index_bytes: &[u8],
+        parts: &[&[u8]],
+    ) -> PageFiles {
+        let root = root.canonicalize().expect("canonical project root");
+        let dir = page_files_dir(&root);
+        let models_dir = dir.join("models");
+        fs::create_dir_all(&models_dir).expect("page-files dirs");
+        let mut part_blobs = Vec::with_capacity(parts.len());
+        for bytes in parts {
+            let sha = crate::live::site_push::sha256_hex(bytes);
+            write_page_blob(&dir, &sha, bytes).expect("write synthetic part");
+            part_blobs.push(PageFileBlob {
+                sha256: sha,
+                bytes: bytes.len() as u64,
+            });
+        }
+        let index_sha = crate::live::site_push::sha256_hex(index_bytes);
+        write_page_blob(&dir, &index_sha, index_bytes).expect("write synthetic index");
+        let entry = PageFiles {
+            fingerprint: fingerprint.to_owned(),
+            index: PageFileBlob {
+                sha256: index_sha,
+                bytes: index_bytes.len() as u64,
+            },
+            parts: part_blobs,
+        };
+        let entry_path = page_files_entry_path(&root, fingerprint);
+        fs::write(&entry_path, serde_json::to_vec(&entry).expect("entry JSON"))
+            .expect("write synthetic entry");
+        entry
     }
 }
 
@@ -1489,7 +1752,7 @@ output = "build/reports/renamed/review"
                 machine
             );
             for fingerprint in [&frame, &bracket] {
-                let url = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}.golf-transfer");
+                let url = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}{MODEL_INDEX_SUFFIX}");
                 assert_eq!(
                     catalog.geometry(&url).expect_err("private geometry").kind(),
                     io::ErrorKind::NotFound
@@ -1658,7 +1921,7 @@ output='output/future'"
             .expect("configured project");
         assert_eq!(catalog.fingerprints()["stand"], fingerprint);
         let value = serde_json::to_value(&catalog).expect("serialize catalog");
-        let url = format!("/{MODEL_GEOMETRY_PREFIX}{fingerprint}.golf-transfer");
+        let url = format!("/{MODEL_GEOMETRY_PREFIX}{fingerprint}{MODEL_INDEX_SUFFIX}");
         assert_eq!(
             value["models"]["stand"],
             serde_json::json!({"fingerprint":fingerprint, "geometry":url}),
@@ -1681,10 +1944,17 @@ output='output/future'"
             .expect("read restored catalog")
             .expect("configured project")
             .geometry(&url[1..])
-            .expect("generate public transfer")
+            .expect("generate public index")
             .read_to_end(&mut public)
-            .expect("read public transfer");
-        assert_eq!(public, fixture::expected_transfer(&group));
+            .expect("read public index");
+        let expected = fixture::expected_split(&group);
+        assert_eq!(public, expected.index);
+        for (sha, part_bytes) in &expected.parts {
+            assert_eq!(
+                fs::read(page_file_path(root.path(), sha)).expect("stored part"),
+                *part_bytes
+            );
+        }
         assert_eq!(
             fs::read_dir(model.join("payloads"))
                 .expect("payloads")
@@ -1789,13 +2059,17 @@ output='output/future'"
         );
         let mut bytes = Vec::new();
         catalog
-            .geometry(&format!("{MODEL_GEOMETRY_PREFIX}{current}.golf-transfer"))
+            .geometry(&format!(
+                "{MODEL_GEOMETRY_PREFIX}{current}{MODEL_INDEX_SUFFIX}"
+            ))
             .expect("download current model")
             .read_to_end(&mut bytes)
-            .expect("read transfer");
-        assert_eq!(bytes, fixture::expected_transfer(&current_group));
+            .expect("read index");
+        assert_eq!(bytes, fixture::expected_split(&current_group).index);
         let stale_download = catalog
-            .geometry(&format!("{MODEL_GEOMETRY_PREFIX}{previous}.golf-transfer"))
+            .geometry(&format!(
+                "{MODEL_GEOMETRY_PREFIX}{previous}{MODEL_INDEX_SUFFIX}"
+            ))
             .expect_err("outdated model cannot be downloaded");
         assert!(stale_download.to_string().contains("Run golf build again"));
         for folder in [&previous_folder, &legacy_folder] {
@@ -1812,54 +2086,63 @@ output='output/future'"
     #[test]
     fn cached_transfer_does_not_wait_for_another_cold_conversion() {
         use std::sync::mpsc;
-        use std::time::Duration;
 
         const WAIT_FOR_REQUEST: Duration = Duration::from_secs(10);
-        let generated = || -> io::Result<(fs::File, String)> {
-            let mut file = tempfile::tempfile()?;
-            file.write_all(b"geometry")?;
-            file.rewind()?;
-            Ok((file, "digest".to_owned()))
+        let root = tempfile::tempdir().expect("project");
+        let warm_fp = "a".repeat(64);
+        let cold_fp = "b".repeat(64);
+        let generated = |label: &[u8]| -> io::Result<GeneratedPageFiles> {
+            let part = label.to_vec();
+            let part_sha = crate::live::site_push::sha256_hex(&part);
+            Ok(GeneratedPageFiles {
+                index: label.to_vec(),
+                parts: vec![(part_sha, part)],
+            })
         };
-        let store = TransferStore::default();
-        assert!(matches!(
-            store
-                .transfer("warm", u64::MAX, generated)
-                .expect("cache geometry"),
-            Transfer::Generated(..)
-        ));
+        let store = PageFileStore::default();
+        assert!(
+            !store
+                .get_or_make(root.path(), &warm_fp, u64::MAX, || generated(b"warm"))
+                .expect("cache geometry")
+                .1
+        );
         std::thread::scope(|scope| {
             let (started, running) = mpsc::channel();
             let (release, wait) = mpsc::channel();
             let store = &store;
+            let root_path = root.path();
             let cold = scope.spawn(move || {
-                store.transfer("cold", u64::MAX, || {
+                store.get_or_make(root_path, &cold_fp, u64::MAX, || {
                     started.send(()).expect("cold generation started");
                     wait.recv().expect("release cold generation");
-                    generated()
+                    generated(b"cold")
                 })
             });
             running
                 .recv_timeout(WAIT_FOR_REQUEST)
                 .expect("cold generation is active");
             let (result, received) = mpsc::channel();
+            let warm_fp = warm_fp.clone();
             scope.spawn(move || {
-                let warm = store.transfer("warm", u64::MAX, || panic!("warm geometry regenerated"));
+                let warm = store.get_or_make(root_path, &warm_fp, u64::MAX, || {
+                    panic!("warm geometry regenerated")
+                });
                 result.send(warm).expect("warm request observer");
             });
             let warm = received.recv_timeout(WAIT_FOR_REQUEST);
             release.send(()).expect("unblock cold generation");
-            assert!(matches!(
+            assert!(
                 warm.expect("warm request does not wait for cold generation")
-                    .expect("warm geometry"),
-                Transfer::Kept(_)
-            ));
-            assert!(matches!(
-                cold.join()
+                    .expect("warm geometry")
+                    .1
+            );
+            assert!(
+                !cold
+                    .join()
                     .expect("cold request completed")
-                    .expect("cold geometry"),
-                Transfer::Generated(..)
-            ));
+                    .expect("cold geometry")
+                    .1
+            );
         });
     }
 
@@ -1882,8 +2165,14 @@ output='output/future'"
                 .open(budget)
                 .map(|opened| opened.file)
         };
-        let expected = fixture::expected_transfer(&group);
-        let max = expected.len() as u64;
+        let expected = fixture::expected_split(&group);
+        let max = expected
+            .parts
+            .iter()
+            .map(|(_, bytes)| bytes.len() as u64)
+            .chain(std::iter::once(expected.index.len() as u64))
+            .max()
+            .expect("at least index");
         assert_eq!(
             open(max - 1).expect_err("limited first export").kind(),
             io::ErrorKind::FileTooLarge
@@ -1892,8 +2181,8 @@ output='output/future'"
         open(max)
             .expect("the transfer fits the exact limit")
             .read_to_end(&mut actual)
-            .expect("read transfer");
-        assert_eq!(actual, expected);
+            .expect("read index");
+        assert_eq!(actual, expected.index);
         assert_eq!(
             open(max - 1).expect_err("limited cached export").kind(),
             io::ErrorKind::FileTooLarge
@@ -1984,7 +2273,7 @@ output='output/future'"
         model_writer.try_lock().expect("model can be replaced");
         fs::remove_file(model.join(format!("payloads/{fingerprint}.pickle")))
             .expect("writer can retire the earlier payload");
-        let geometry = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}.golf-transfer");
+        let geometry = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}{MODEL_INDEX_SUFFIX}");
         for reader in [first, second] {
             assert!(matches!(
                 report_writer.try_lock(),
@@ -1997,5 +2286,152 @@ output='output/future'"
             drop(reader);
         }
         report_writer.try_lock().expect("report can be replaced");
+    }
+
+    #[test]
+    fn page_files_after_catalog_request_makes_no_new_files() {
+        let root = tempfile::tempdir().expect("project");
+        fixture::configure(root.path());
+        let folder = root.path().join("build/stand");
+        let group = fixture::box_group("stand");
+        let fingerprint = fixture::save(&folder, &group, b"server-then-cli");
+        let catalog = Catalog::read(root.path())
+            .expect("read catalog")
+            .expect("configured project");
+        let url = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}{MODEL_INDEX_SUFFIX}");
+        let _ = catalog.geometry(&url).expect("server generates page files");
+
+        let snapshot_dir = |dir: &Path| {
+            let mut entries = BTreeMap::new();
+            for item in fs::read_dir(dir).expect("read dir") {
+                let item = item.expect("dir entry");
+                let path = item.path();
+                if path.is_file() {
+                    let meta = item.metadata().expect("meta");
+                    entries.insert(
+                        item.file_name(),
+                        (meta.len(), meta.modified().expect("mtime")),
+                    );
+                }
+            }
+            entries
+        };
+        let dir = page_files_dir(root.path());
+        let blobs_before = snapshot_dir(&dir);
+        let models_before = snapshot_dir(&dir.join("models"));
+        assert!(!blobs_before.is_empty());
+        assert_eq!(models_before.len(), 1);
+
+        let files = page_files(root.path(), Some(Path::new("stand"))).expect("page files");
+        assert_eq!(files.fingerprint, fingerprint);
+        assert_eq!(files.parts.len(), 1);
+        assert_eq!(snapshot_dir(&dir), blobs_before);
+        assert_eq!(snapshot_dir(&dir.join("models")), models_before);
+    }
+
+    #[test]
+    fn prune_page_files_removes_unretained_entries_and_expired_blobs() {
+        let root = tempfile::tempdir().expect("project");
+        fixture::configure(root.path());
+        let folder = root.path().join("build/stand");
+        let first_fp = fixture::save(&folder, &fixture::box_group("one"), b"one");
+        let first = page_files(root.path(), Some(Path::new("stand"))).expect("first page files");
+
+        // Rebuild with a different part so the first index and part are no longer retained.
+        let mut second_part = api::Part::cuboid(4., 5., 6., None).expect("second box");
+        second_part.set_name("other").expect("name other");
+        let second_group = api::AssemblyModel {
+            parts: vec![std::sync::Arc::new(second_part)],
+            layout: fixture::box_group("two").layout,
+        };
+        let second_fp = fixture::save(&folder, &second_group, b"two");
+        assert_ne!(first_fp, second_fp);
+        fs::remove_file(folder.join(format!("payloads/{first_fp}.pickle")))
+            .expect("reclaim old pickle");
+        let second = page_files(root.path(), Some(Path::new("stand"))).expect("second page files");
+
+        // Immediate prune removes the unretained entry, but keeps unreferenced blobs under grace.
+        let now = SystemTime::now();
+        let immediate =
+            prune_page_files_at(root.path(), now, PAGE_FILE_PRUNE_GRACE).expect("immediate prune");
+        assert_eq!(immediate.removed_entries, 1);
+        assert_eq!(immediate.removed_files, 0);
+        assert!(page_file_path(root.path(), &first.index.sha256).is_file());
+        assert!(page_file_path(root.path(), &first.parts[0].sha256).is_file());
+
+        // After the 10-minute grace period, unreferenced blobs are removed while retained ones stay.
+        let later = now + PAGE_FILE_PRUNE_GRACE + Duration::from_secs(60);
+        let expired =
+            prune_page_files_at(root.path(), later, PAGE_FILE_PRUNE_GRACE).expect("expired prune");
+        assert_eq!(expired.removed_entries, 0);
+        assert_eq!(expired.removed_files, 2);
+        assert!(!page_file_path(root.path(), &first.index.sha256).exists());
+        assert!(!page_file_path(root.path(), &first.parts[0].sha256).exists());
+        assert!(page_file_path(root.path(), &second.index.sha256).is_file());
+        assert!(page_file_path(root.path(), &second.parts[0].sha256).is_file());
+    }
+
+    #[test]
+    fn prune_keeps_aged_shared_part_reused_before_new_entry() {
+        let root = tempfile::tempdir().expect("project");
+        fixture::configure(root.path());
+        let folder = root.path().join("build/stand");
+        let shared = fixture::box_group("shared");
+        let first_fp = fixture::save(&folder, &shared, b"first");
+        let first = page_files(root.path(), Some(Path::new("stand"))).expect("first page files");
+        let shared_part_sha = first.parts[0].sha256.clone();
+
+        // Age the first model's blobs past the prune grace window.
+        let aged = SystemTime::now() - PAGE_FILE_PRUNE_GRACE - Duration::from_secs(60);
+        for sha in [&first.index.sha256, &shared_part_sha] {
+            fs::File::options()
+                .write(true)
+                .open(page_file_path(root.path(), sha))
+                .expect("open aged page file")
+                .set_modified(aged)
+                .expect("age page file");
+        }
+
+        // Replace the saved model with one that reuses the same part but has a new index.
+        let second_group = fixture::box_group("other");
+        let second_fp = fixture::save(&folder, &second_group, b"second");
+        assert_ne!(first_fp, second_fp);
+        fs::remove_file(folder.join(format!("payloads/{first_fp}.pickle")))
+            .expect("reclaim old pickle");
+
+        let split = fixture::expected_split(&second_group);
+        assert_eq!(split.parts.len(), 1);
+        assert_eq!(split.parts[0].0, shared_part_sha);
+        let store = PageFileStore::default();
+        let mut pruned_mid_write = None;
+        let (second, from_cache) = store
+            .get_or_make_with(
+                root.path(),
+                &second_fp,
+                u64::MAX,
+                || {
+                    Ok(GeneratedPageFiles {
+                        index: split.index.clone(),
+                        parts: split.parts.clone(),
+                    })
+                },
+                || {
+                    pruned_mid_write = Some(prune_page_files(root.path())?);
+                    Ok(())
+                },
+            )
+            .expect("second page files with prune between reuse and entry");
+        assert!(!from_cache);
+        assert_ne!(second.index.sha256, first.index.sha256);
+        let pruned = pruned_mid_write.expect("prune ran between blob reuse and entry write");
+        assert_eq!(pruned.removed_entries, 1);
+        assert_eq!(pruned.removed_files, 1);
+        assert!(!page_file_path(root.path(), &first.index.sha256).exists());
+        assert!(page_file_path(root.path(), &shared_part_sha).is_file());
+        assert!(page_file_path(root.path(), &second.index.sha256).is_file());
+        assert_eq!(
+            read_page_files_entry(root.path(), &second_fp).expect("read new entry"),
+            Some(second)
+        );
     }
 }
