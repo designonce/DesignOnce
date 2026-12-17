@@ -675,6 +675,11 @@ class Sketch:
     are the same entity of the same part.
     """
     @staticmethod
+    def text(part: Part, text: str, font: str, height: float) -> Sketch:
+        """One line of left-to-right Latin text on XY. Give a font family or a font file path
+        and the capital height in millimetres. The baseline starts at the origin.
+        """
+    @staticmethod
     def from_curves(part: Part, curves: SketchCurve | Sequence[SketchCurve]) -> Sketch:
         """The regions the curves bound, added to `part`."""
     @staticmethod

@@ -1,6 +1,8 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+mod text;
+
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::TAU;
 
@@ -22,6 +24,7 @@ use golf_spaces::Rotation2;
 use golf_spaces::Vector2;
 use golf_spaces::real;
 use golf_spaces::rounding;
+pub use text::Font;
 
 use crate::Align;
 use crate::ErrorKind;

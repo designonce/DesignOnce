@@ -14,6 +14,7 @@ wasm32_check(
 sh_test(
     name = "test-parity",
     test = "check.sh",
+    env = {"GOLF_TEST_FONTS": "$(location oss//golf/crates/golf_test_data:fonts)"},
     args = [
         "$(location oss//bindings/python/golf_py:golf_py-linux)",
         "$(location :golf_js-node)",

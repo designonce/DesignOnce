@@ -144,6 +144,12 @@ attribution. Repeated materialisations have distinct histories.
 - The shapes (`rectangle`, `rounded_rectangle`, `circle`, `regular_polygon`, `slot`, `slot_overall`,
   `trapezoid`) are about the origin of the XY plane; `polygon` keeps its corners where they are.
   Sizes that are not positive and finite are refused.
+- `Sketch::text` draws one left-to-right Latin line from the XY origin. The positive finite height
+  sets the capital height in millimetres. If the font omits this metric, Golf uses the height of H.
+  Each character uses its advance, including spaces. Golf applies simple horizontal `kern` pairs.
+  Lines and quadratic or cubic Bézier curves enclose the letters and their holes. Overlapping
+  letters fuse. A missing family or glyph gives `NotFound`. Invalid outlines, blank text and line
+  breaks give `InvalidArgument`.
 - `area` is exact, to rounding, for lines, arcs and polynomial splines, as `golf_sketch` gives it;
   `bounds` is exact for lines and arcs and found to rounding for splines. `aligned` moves a sketch
   in its plane by its box, axis by axis.

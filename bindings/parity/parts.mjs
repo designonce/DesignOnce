@@ -5,6 +5,7 @@
 // each, for check.sh to compare with what parts.py prints through golf_py. Also checks what only
 // JavaScript has: objects passed in a list stay usable.
 
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
@@ -895,6 +896,10 @@ let box = g.Part.cuboid(10, 20, 30);
 let plate = box.fork();
 plate.cut(g.Part.cylinder(2, 40));
 const parts = {
+  text: () => {
+    const font = readFileSync(resolve(process.env.GOLF_TEST_FONTS, "Abel-Regular.ttf"));
+    return built((p) => g.Sketch.text(p, "OA", new Uint8Array(font), 12.7).extrude(p, 2));
+  },
   cuboid: () => box,
   fillet: () => {
     box.fillet(box.edges().parallel_to(box, z), 2);

@@ -278,6 +278,7 @@ pub use sheets::ModellingWireframe;
 pub use sheets::Opened;
 pub use sketch::Chain;
 pub use sketch::ChainOffset;
+pub use sketch::Font;
 pub use sketch::OutlineSide;
 pub use sketch::Sketch;
 pub use sketch::SketchCurve;

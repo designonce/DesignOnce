@@ -39,3 +39,10 @@ rust_test(
     deps = [":golf_test_data"],
     run_env = {"GOLF_TEST_DATA_DIR": "$(location :data)"},
 )
+
+# Keep the test font separate from the CAD files in corpus sweeps.
+filegroup(
+    name = "fonts",
+    srcs = {f.removeprefix("fonts/"): f for f in glob(["fonts/*"])},
+    visibility = ["oss//bindings/...", "oss//golf/crates/golf_modelling_api:"],
+)

@@ -597,6 +597,44 @@ assert (strip.num_solids(), strip.num_sheets(), strip.num_faces()) == (0, 1, 2)
 assert strip.validate() == []
 assert abs(strip.area() - 25) < 1e-8
 
+
+def text_from_installed_family_and_file():
+    import os
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    from xml.sax.saxutils import escape
+
+    # The Linux test supplies its own Fontconfig directory.
+    if "GOLF_TEST_FONTS" not in os.environ:
+        return
+    fonts = Path(os.environ["GOLF_TEST_FONTS"]).absolute()
+
+    def extruded(font):
+        part = golf_py.Part.empty()
+        letters = golf_py.Sketch.text(part, "OA", font=font, height=12.7)
+        letters.extrude(part, 2)
+        assert part.num_solids() == 2
+        assert part.validate() == []
+        return part.volume()
+
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "fonts.conf"
+        config.write_text(f"<fontconfig><dir>{escape(str(fonts))}</dir></fontconfig>")
+        with patch.dict(os.environ, FONTCONFIG_FILE=str(config)):
+            assert extruded("Abel") == extruded(str(fonts / "Abel-Regular.ttf"))
+            part = golf_py.Part.empty()
+            for font, text, missing in [("Absent Family", "A", "Absent Family"), ("Abel", "A☃", "☃")]:
+                try:
+                    golf_py.Sketch.text(part, text, font=font, height=12.7)
+                    raise AssertionError(f"expected an error for {missing}")
+                except golf_py.NotFoundError as error:
+                    assert missing in str(error), error
+                assert part.sketches() == []
+
+
+text_from_installed_family_and_file()
+
 # A sketch is kept by its part: an edit reaches every handle to it, and a copy has its own id.
 plate = golf_py.Part.empty()
 outline = golf_py.Sketch.rectangle(plate, 40, 20)

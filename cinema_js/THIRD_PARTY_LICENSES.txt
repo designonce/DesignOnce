@@ -24,6 +24,8 @@ crossbeam-utils 0.8.23 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/
 crypto-common 0.1.7 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/crypto-common/0.1.7
 digest 0.10.7 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/digest/0.10.7
 either 1.19.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/either/1.19.0
+foldhash 0.2.0 | Zlib | https://crates.io/crates/foldhash/0.2.0
+font-types 0.12.7 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/font-types/0.12.7
 futures-core 0.3.34 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/futures-core/0.3.34
 futures-task 0.3.34 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/futures-task/0.3.34
 futures-util 0.3.34 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/futures-util/0.3.34
@@ -52,6 +54,7 @@ pin-project-lite 0.2.13 | Apache-2.0 OR MIT (used under MIT) | https://crates.io
 rawpointer 0.2.1 | MIT/Apache-2.0 (used under MIT) | https://crates.io/crates/rawpointer/0.2.1
 rayon 1.12.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/rayon/1.12.0
 rayon-core 1.13.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/rayon-core/1.13.0
+read-fonts 0.47.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/read-fonts/0.47.0
 rmp 0.8.15 | MIT | https://crates.io/crates/rmp/0.8.15
 rmp-serde 1.3.1 | MIT | https://crates.io/crates/rmp-serde/1.3.1
 robust 1.2.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/robust/1.2.0
@@ -61,13 +64,18 @@ serde_json 1.0.157 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crat
 sha2 0.10.9 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/sha2/0.10.9
 simba 0.10.2 | Apache-2.0 | https://crates.io/crates/simba/0.10.2
 simd-adler32 0.3.10 | MIT | https://crates.io/crates/simd-adler32/0.3.10
+skrifa 0.50.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/skrifa/0.50.0
 slab 0.4.12 | MIT | https://crates.io/crates/slab/0.4.12
+smallvec 1.16.3 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/smallvec/1.16.3
+stable_deref_trait 1.2.1 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/stable_deref_trait/1.2.1
 thiserror 2.0.21 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/thiserror/2.0.21
 typenum 1.20.1 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/typenum/1.20.1
 unicode-ident 1.0.12 | (MIT OR Apache-2.0) AND Unicode-DFS-2016 | https://crates.io/crates/unicode-ident/1.0.12
 wasm-bindgen 0.2.129 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/wasm-bindgen/0.2.129
 wasm-bindgen-shared 0.2.129 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/wasm-bindgen-shared/0.2.129
 wide 1.7.1 | Zlib OR Apache-2.0 OR MIT (used under MIT) | https://crates.io/crates/wide/1.7.1
+yoke 0.8.3 | Unicode-3.0 | https://crates.io/crates/yoke/0.8.3
+zerofrom 0.1.8 | Unicode-3.0 | https://crates.io/crates/zerofrom/0.1.8
 zmij 1.0.23 | MIT | https://crates.io/crates/zmij/1.0.23
 
 Source code of the MPL-2.0 crates
@@ -515,6 +523,58 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ---- 11 ----
+Included in: foldhash 0.2.0 (LICENSE)
+
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+---- 12 ----
+Included in: font-types 0.12.7 (LICENSE-MIT), read-fonts 0.47.0 (LICENSE-MIT), skrifa 0.50.0 (LICENSE-MIT)
+
+Copyright (c) 2019 Fontations Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---- 13 ----
 Included in: futures-core 0.3.34 (LICENSE-MIT), futures-task 0.3.34 (LICENSE-MIT), futures-util 0.3.34 (LICENSE-MIT)
 
 Copyright (c) 2016 Alex Crichton
@@ -544,7 +604,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 12 ----
+---- 14 ----
 Included in: generic-array 0.14.7 (LICENSE)
 
 The MIT License (MIT)
@@ -569,7 +629,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 13 ----
+---- 15 ----
 Included in: getrandom 0.4.3 (LICENSE-MIT)
 
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -599,7 +659,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 14 ----
+---- 16 ----
 Included in: golf_boolmesh 0.3.0 (LICENSE)
 
 Mozilla Public License Version 2.0
@@ -976,7 +1036,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
----- 15 ----
+---- 17 ----
 Included in: libm 0.2.16 (LICENSE.txt)
 
 rust-lang/libm as a whole is available for use under the MIT license:
@@ -1238,7 +1298,7 @@ have been licensed under extremely permissive terms.
 
 Copyright notices are retained in src/* files where relevant.
 
----- 16 ----
+---- 18 ----
 Included in: log 0.4.34 (LICENSE-MIT), num-bigint 0.4.8 (LICENSE-MIT), num-complex 0.4.6 (LICENSE-MIT), num-integer 0.1.47 (LICENSE-MIT), num-rational 0.4.2 (LICENSE-MIT), num-traits 0.2.19 (LICENSE-MIT)
 
 Copyright (c) 2014 The Rust Project Developers
@@ -1267,7 +1327,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 17 ----
+---- 19 ----
 Included in: matrixmultiply 0.3.11 (LICENSE-MIT)
 
 Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss"
@@ -1298,7 +1358,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 18 ----
+---- 20 ----
 Included in: memchr 2.8.3 (LICENSE-MIT)
 
 The MIT License (MIT)
@@ -1323,7 +1383,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
----- 19 ----
+---- 21 ----
 Included in: miniz_oxide 0.9.1 (LICENSE-MIT.md)
 
 MIT License
@@ -1351,7 +1411,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 20 ----
+---- 22 ----
 Included in: nalgebra 0.35.0 (LICENSE), simba 0.10.2 (LICENSE)
 
                                  Apache License
@@ -1556,7 +1616,7 @@ Included in: nalgebra 0.35.0 (LICENSE), simba 0.10.2 (LICENSE)
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- 21 ----
+---- 23 ----
 Included in: rayon 1.12.0 (LICENSE-MIT), rayon-core 1.13.0 (LICENSE-MIT)
 
 Copyright (c) 2010 The Rust Project Developers
@@ -1585,7 +1645,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 22 ----
+---- 24 ----
 Included in: rmp 0.8.15 (LICENSE), rmp-serde 1.3.1 (LICENSE)
 
 MIT License
@@ -1610,7 +1670,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 23 ----
+---- 25 ----
 Included in: robust 1.2.0 (LICENSE-MIT)
 
 Copyright (c) 2017 The Spade Developers
@@ -1640,7 +1700,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 24 ----
+---- 26 ----
 Included in: sha2 0.10.9 (LICENSE-MIT)
 
 Copyright (c) 2006-2009 Graydon Hoare
@@ -1671,7 +1731,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 25 ----
+---- 27 ----
 Included in: simd-adler32 0.3.10 (LICENSE.md)
 
 MIT License
@@ -1696,7 +1756,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 26 ----
+---- 28 ----
 Included in: slab 0.4.12 (LICENSE)
 
 Copyright (c) 2019 Carl Lerche
@@ -1725,7 +1785,65 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 27 ----
+---- 29 ----
+Included in: smallvec 1.16.3 (LICENSE-MIT)
+
+Copyright (c) 2018 The Servo Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---- 30 ----
+Included in: stable_deref_trait 1.2.1 (LICENSE-MIT)
+
+Copyright (c) 2017 Robert Grosse
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---- 31 ----
 Included in: typenum 1.20.1 (LICENSE-MIT)
 
 The MIT License (MIT)
@@ -1750,7 +1868,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 28 ----
+---- 32 ----
 Included in: unicode-ident 1.0.12 (LICENSE-APACHE)
 
                               Apache License
@@ -1930,7 +2048,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
----- 29 ----
+---- 33 ----
 Included in: unicode-ident 1.0.12 (LICENSE-UNICODE)
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
@@ -1980,7 +2098,7 @@ shall not be used in advertising or otherwise to promote the sale,
 use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 
----- 30 ----
+---- 34 ----
 Included in: wide 1.7.1 (LICENSE-MIT.txt)
 
 MIT License
@@ -2004,3 +2122,53 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---- 35 ----
+Included in: yoke 0.8.3 (LICENSE), zerofrom 0.1.8 (LICENSE)
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2020-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.

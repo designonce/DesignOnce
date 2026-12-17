@@ -101,6 +101,49 @@ fn tool_geometry(part: &api::Part, tools: &[api::Sketch]) -> api::Result<Vec<api
 /// are the same entity of the same part.
 #[class(wraps = api::Sketch, identity_copy, eq, hash, list)]
 impl Sketch {
+    /// One line of left-to-right Latin text on XY. Give a font family or a font file path
+    /// and the capital height in millimetres. The baseline starts at the origin.
+    #[bind(python_only)]
+    fn text(
+        part: &mut api::Part,
+        text: String,
+        font: String,
+        height: f64,
+    ) -> api::Result<api::Sketch> {
+        let path = std::path::Path::new(&font);
+        let source = if path.components().count() > 1
+            || path.is_file()
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["ttf", "otf", "ttc", "otc"]
+                        .iter()
+                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                }) {
+            api::Font::File(path.to_owned())
+        } else {
+            api::Font::Family(font)
+        };
+        add(part, api::SketchGeometry::text(&text, source, height))
+    }
+
+    /// One line of left-to-right Latin text on XY. Supply the font bytes and the capital
+    /// height in millimetres. The baseline starts at the origin.
+    #[bind(js_only)]
+    fn text(
+        part: &mut api::Part,
+        text: String,
+        font: Vec<u8>,
+        height: f64,
+    ) -> api::Result<api::Sketch> {
+        let source = api::Font::Bytes {
+            data: font,
+            index: 0,
+        };
+        add(part, api::SketchGeometry::text(&text, source, height))
+    }
+
     /// The regions the curves bound, added to `part`.
     fn from_curves(
         part: &mut api::Part,

@@ -53,7 +53,10 @@ elf_patch(
 # left undefined at link time.
 sh_test(
     name = "test-smoke",
-    env = {"CADIR_CUBE": "$(location oss//golf/crates/golf_cadir_io:cube)"},
+    env = {
+        "CADIR_CUBE": "$(location oss//golf/crates/golf_cadir_io:cube)",
+        "GOLF_TEST_FONTS": "$(location oss//golf/crates/golf_test_data:fonts)",
+    },
     test = "tests/smoke.sh",
     args = ["$(location :golf_py-linux)"],
     resources = ["tests/smoke.py"],

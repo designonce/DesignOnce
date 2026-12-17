@@ -103,6 +103,10 @@ document-features = "0.2.12"
 flate2 = { version = "1.1", default-features = false, features = [
   "rust_backend",
 ] }
+fontdb = { version = "0.24.0", default-features = false, features = [
+  "fs",
+  "fontconfig",
+] }
 getrandom = "0.4.3"
 glam = { version = "0.33.7", features = ["serde", "libm"] }
 glamx = "0.3.1"
@@ -131,6 +135,7 @@ serde_json = { version = "1.0.157", features = [
   "float_roundtrip",
 ] }
 sha2 = "0.10.9"
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 syn = { version = "3.0.9", features = ["full"] }
 sysinfo = { version = "0.40.4", default-features = false, features = [
   "system",
@@ -150,8 +155,8 @@ wasm-bindgen-cli = { version = "=0.2.129", default-features = false }
 wasm-bindgen-cli-support = "=0.2.129"
 zstd = { version = "0.14.5", default-features = false }
 
-# The third-party crates above that are built for native targets only: zstd.
+# The third-party crates above that are built for native targets only: fontdb and zstd.
 # third_party/rust/toplevel/Cargo.toml and the private repo's third-party manifest list them in their
 # `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` table.
 [workspace.metadata]
-native_only = ["zstd"]
+native_only = ["fontdb", "zstd"]

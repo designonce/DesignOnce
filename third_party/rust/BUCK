@@ -865,10 +865,37 @@ cargo.rust_library(
     crate_root = "bytemuck-1.25.2.crate/src/lib.rs",
     edition = "2018",
     features = [
+        "bytemuck_derive",
+        "derive",
         "min_const_generics",
         "must_cast",
     ],
     visibility = [],
+    deps = [":bytemuck_derive-1"],
+)
+
+http_archive(
+    name = "bytemuck_derive-1.12.1.crate",
+    sha256 = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c",
+    size_bytes = 26509,
+    strip_prefix = "bytemuck_derive-1.12.1",
+    urls = ["https://static.crates.io/crates/bytemuck_derive/1.12.1/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "bytemuck_derive-1",
+    srcs = [":bytemuck_derive-1.12.1.crate"],
+    crate = "bytemuck_derive",
+    crate_root = "bytemuck_derive-1.12.1.crate/src/lib.rs",
+    edition = "2018",
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-3",
+    ],
 )
 
 http_archive(
@@ -1950,6 +1977,91 @@ cargo.rust_library(
     crate_root = "foldhash-0.2.0.crate/src/lib.rs",
     edition = "2021",
     visibility = [],
+)
+
+http_archive(
+    name = "font-types-0.12.7.crate",
+    sha256 = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d",
+    size_bytes = 33312,
+    strip_prefix = "font-types-0.12.7",
+    urls = ["https://static.crates.io/crates/font-types/0.12.7/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "font-types-0.12",
+    srcs = [":font-types-0.12.7.crate"],
+    crate = "font_types",
+    crate_root = "font-types-0.12.7.crate/src/lib.rs",
+    edition = "2021",
+    features = [
+        "bytemuck",
+        "std",
+    ],
+    visibility = [],
+    deps = [":bytemuck-1"],
+)
+
+http_archive(
+    name = "fontconfig-parser-0.5.9.crate",
+    sha256 = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd",
+    size_bytes = 42310,
+    strip_prefix = "fontconfig-parser-0.5.9",
+    urls = ["https://static.crates.io/crates/fontconfig-parser/0.5.9/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "fontconfig-parser-0.5",
+    srcs = [":fontconfig-parser-0.5.9.crate"],
+    crate = "fontconfig_parser",
+    crate_root = "fontconfig-parser-0.5.9.crate/src/lib.rs",
+    edition = "2018",
+    visibility = [],
+    deps = [":roxmltree-0.21"],
+)
+
+alias(
+    name = "fontdb",
+    actual = ":fontdb-0.24",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "fontdb-0.24.0.crate",
+    sha256 = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f",
+    size_bytes = 119122,
+    strip_prefix = "fontdb-0.24.0",
+    urls = ["https://static.crates.io/crates/fontdb/0.24.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "fontdb-0.24",
+    srcs = [":fontdb-0.24.0.crate"],
+    crate = "fontdb",
+    crate_root = "fontdb-0.24.0.crate/src/lib.rs",
+    edition = "2018",
+    features = [
+        "fontconfig",
+        "fontconfig-parser",
+        "fs",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(
+            deps = [":fontconfig-parser-0.5"],
+        ),
+        "linux-x86_64": dict(
+            deps = [":fontconfig-parser-0.5"],
+        ),
+    },
+    visibility = [],
+    deps = [
+        ":log-0.4",
+        ":slotmap-1",
+        ":tinyvec-1",
+    ],
 )
 
 http_archive(
@@ -5513,6 +5625,33 @@ cargo.rust_library(
 )
 
 http_archive(
+    name = "read-fonts-0.47.0.crate",
+    sha256 = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897",
+    size_bytes = 938260,
+    strip_prefix = "read-fonts-0.47.0",
+    urls = ["https://static.crates.io/crates/read-fonts/0.47.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "read-fonts-0.47",
+    srcs = [":read-fonts-0.47.0.crate"],
+    crate = "read_fonts",
+    crate_root = "read-fonts-0.47.0.crate/src/lib.rs",
+    edition = "2021",
+    features = ["std"],
+    visibility = [],
+    deps = [
+        ":bytemuck-1",
+        ":foldhash-0.2",
+        ":font-types-0.12",
+        ":once_cell-1",
+        ":smallvec-1",
+        ":yoke-0.8",
+    ],
+)
+
+http_archive(
     name = "ref-cast-1.0.27.crate",
     sha256 = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3",
     size_bytes = 15335,
@@ -5854,6 +5993,30 @@ cargo.rust_library(
         ":tiny_http-0.12",
         ":url-2",
     ],
+)
+
+http_archive(
+    name = "roxmltree-0.21.3.crate",
+    sha256 = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a",
+    size_bytes = 60070,
+    strip_prefix = "roxmltree-0.21.3",
+    urls = ["https://static.crates.io/crates/roxmltree/0.21.3/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "roxmltree-0.21",
+    srcs = [":roxmltree-0.21.3.crate"],
+    crate = "roxmltree",
+    crate_root = "roxmltree-0.21.3.crate/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "positions",
+        "std",
+    ],
+    visibility = [],
+    deps = [":memchr-2"],
 )
 
 http_archive(
@@ -6766,6 +6929,38 @@ cargo.rust_library(
     visibility = [],
 )
 
+alias(
+    name = "skrifa",
+    actual = ":skrifa-0.50",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "skrifa-0.50.0.crate",
+    sha256 = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe",
+    size_bytes = 350239,
+    strip_prefix = "skrifa-0.50.0",
+    urls = ["https://static.crates.io/crates/skrifa/0.50.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "skrifa-0.50",
+    srcs = [":skrifa-0.50.0.crate"],
+    crate = "skrifa",
+    crate_root = "skrifa-0.50.0.crate/src/lib.rs",
+    edition = "2021",
+    features = ["std"],
+    visibility = [],
+    deps = [
+        ":bytemuck-1",
+        ":once_cell-1",
+        ":read-fonts-0.47",
+        ":smallvec-1",
+        ":yoke-0.8",
+    ],
+)
+
 http_archive(
     name = "slab-0.4.12.crate",
     sha256 = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5",
@@ -6789,6 +6984,45 @@ cargo.rust_library(
 )
 
 http_archive(
+    name = "slotmap-1.1.1.crate",
+    sha256 = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038",
+    size_bytes = 61862,
+    strip_prefix = "slotmap-1.1.1",
+    urls = ["https://static.crates.io/crates/slotmap/1.1.1/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "slotmap-1",
+    srcs = [":slotmap-1.1.1.crate"],
+    crate = "slotmap",
+    crate_root = "slotmap-1.1.1.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "OUT_DIR": "$(location :slotmap-1-build-script-run[out_dir])",
+    },
+    rustc_flags = ["@$(location :slotmap-1-build-script-run[rustc_flags])"],
+    visibility = [],
+)
+
+cargo.rust_binary(
+    name = "slotmap-1-build-script-build",
+    srcs = [":slotmap-1.1.1.crate"],
+    crate = "build_script_build",
+    crate_root = "slotmap-1.1.1.crate/build.rs",
+    edition = "2018",
+    visibility = [],
+    deps = [":version_check-0.9"],
+)
+
+buildscript_run(
+    name = "slotmap-1-build-script-run",
+    package_name = "slotmap",
+    buildscript_rule = ":slotmap-1-build-script-build",
+    version = "1.1.1",
+)
+
+http_archive(
     name = "smallvec-1.16.3.crate",
     sha256 = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b",
     size_bytes = 34825,
@@ -6803,7 +7037,10 @@ cargo.rust_library(
     crate = "smallvec",
     crate_root = "smallvec-1.16.3.crate/src/lib.rs",
     edition = "2018",
-    features = ["const_generics"],
+    features = [
+        "const_generics",
+        "union",
+    ],
     visibility = [],
 )
 
@@ -7583,6 +7820,28 @@ cargo.rust_library(
         ":displaydoc-0.2",
         ":zerovec-0.11",
     ],
+)
+
+http_archive(
+    name = "tinyvec-1.13.3.crate",
+    sha256 = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee",
+    size_bytes = 60306,
+    strip_prefix = "tinyvec-1.13.3",
+    urls = ["https://static.crates.io/crates/tinyvec/1.13.3/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "tinyvec-1",
+    srcs = [":tinyvec-1.13.3.crate"],
+    crate = "tinyvec",
+    crate_root = "tinyvec-1.13.3.crate/src/lib.rs",
+    edition = "2018",
+    features = [
+        "alloc",
+        "default",
+    ],
+    visibility = [],
 )
 
 alias(
@@ -9057,6 +9316,8 @@ cargo.rust_library(
     crate_root = "yoke-0.8.3.crate/src/lib.rs",
     edition = "2021",
     features = [
+        "alloc",
+        "default",
         "derive",
         "zerofrom",
     ],
@@ -9153,7 +9414,10 @@ cargo.rust_library(
     crate = "zerofrom",
     crate_root = "zerofrom-0.1.8.crate/src/lib.rs",
     edition = "2021",
-    features = ["derive"],
+    features = [
+        "alloc",
+        "derive",
+    ],
     visibility = [],
     deps = [":zerofrom-derive-0.1"],
 )

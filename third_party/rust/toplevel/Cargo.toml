@@ -45,6 +45,7 @@ serde.workspace = true
 serde_jcs.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+skrifa.workspace = true
 syn.workspace = true
 sysinfo.workspace = true
 tar.workspace = true
@@ -57,4 +58,5 @@ wasm-bindgen-cli.workspace = true
 wasm-bindgen-cli-support.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fontdb.workspace = true
 zstd.workspace = true

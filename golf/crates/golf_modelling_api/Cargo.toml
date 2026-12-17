@@ -24,6 +24,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 # Third party
 bitcode = { workspace = true }
 serde = { workspace = true }
+skrifa = { workspace = true }
 thiserror = { workspace = true }
 
 # This repo
@@ -65,3 +66,6 @@ rayon = { workspace = true }
 # This repo
 # oss//golf/crates/golf_test_data:golf_test_data
 golf_test_data = { path = "../golf_test_data" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fontdb = { workspace = true }

@@ -766,6 +766,32 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   `trapezoid(part, w, h, left_angle, right_angle)` add a sketch to `part` and return its handle. A
   polygon's repeated corners are left out. `Part.empty()` is a part with nothing in it.
 
+- `Sketch.text(part, "NIST", font="DejaVu Sans", height=12.7)` adds one line of left-to-right Latin
+  text. The baseline starts at the XY origin. The positive, finite height sets the capital height in
+  millimetres. If the font omits that metric, Golf uses the height of H. The spacing uses character
+  advances and simple horizontal kerning pairs. Golf does no complex shaping.
+
+  Give an installed family name or a font file path as a string. For repeatable builds, use the same
+  font file on each machine. Golf prefers the regular face of a family and uses the first face of a
+  file. A missing family or character raises `NotFoundError`. Golf JS takes the font bytes as a
+  `Uint8Array` in `Sketch.text(part, "NIST", fontBytes, 12.7)`.
+
+  To engrave a plate, centre the visible outlines on its top plane and cut into the body.
+
+  ```python
+  from golf_py import Align, Part, Plane, Sketch
+
+  part = Part.cuboid(60, 24, 6)
+  label = Sketch.text(part, "NIST", font="DejaVu Sans", height=12.7)
+  label.align(part, Align.Centre, Align.Centre)
+  label.place_on(part, Plane.XY.offset(3))
+  engraving = label.extrude_cut(part, part.bodies()[0], -0.8)
+  ```
+
+  For raised letters, use `label.extrude_add(part, part.bodies()[0], 0.8)` in place of the cut. For
+  separate solids, use `label.extrude(part, 2)`. Each connected region makes one body. The centre of
+  O stays open. The dot and stem of i make two bodies.
+
 - `Sketch.from_curves(part, [curve, ...])`: the regions closed loops of `SketchCurve`s bound, on XY.
   Curves join where their ends meet; loops that cross or touch are refused.
   `SketchCurve.line(a, b)`, `arc(centre, start, angle)` (anticlockwise, clockwise where negative),

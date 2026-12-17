@@ -6,6 +6,7 @@ each, for check.sh to compare with what parts.mjs prints through golf_js."""
 
 import json
 import math
+import os
 import sys
 import warnings
 
@@ -587,6 +588,11 @@ def remove_fillet():
 
 
 PARTS = {
+    "text": lambda: built(
+        lambda p: g.Sketch.text(p, "OA", os.path.join(os.environ["GOLF_TEST_FONTS"], "Abel-Regular.ttf"), 12.7).extrude(
+            p, 2
+        )
+    ),
     "cuboid": lambda: box,
     "fillet": lambda: box.fillet(box.edges().parallel_to(box, z), 2),
     "chamfer": lambda: box.chamfer(box.edges().highest(box, z), 1),
