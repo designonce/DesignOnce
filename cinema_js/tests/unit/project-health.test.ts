@@ -14,6 +14,7 @@ import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { golf } from './golf.ts';
+import { moduleUrl } from './module-url.ts';
 
 const source = (
   await readFile(new URL('../../examples/components/viewer.js', import.meta.url), 'utf8')
@@ -34,9 +35,7 @@ const source = (
     /from '\.\/assembly-comparison.js'/,
     `from '${new URL('../../examples/components/assembly-comparison.js', import.meta.url).href}'`,
   );
-const { openProjectViewer } = await import(
-  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
-);
+const { openProjectViewer } = await import(moduleUrl(source, 'viewer.js'));
 const tick = async () => {
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
 };

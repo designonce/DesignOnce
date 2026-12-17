@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { moduleUrl } from './module-url.ts';
 
 const source = readFileSync(new URL('../../examples/system-playback.js', import.meta.url), 'utf8');
 const api = `
@@ -15,12 +16,13 @@ const api = `
   export const createSystemScopes = (...args) => globalThis.__playbackTestApi.createSystemScopes(...args);
   export const loadSystemRecording = (...args) => globalThis.__playbackTestApi.loadSystemRecording(...args);
   export const readSystemRecording = (...args) => globalThis.__playbackTestApi.readSystemRecording(...args);`;
-const moduleUrl = `data:text/javascript,${encodeURIComponent(
+const playbackUrl = moduleUrl(
   source.replace(
     "import(import.meta.url.includes('/components/') ? '../cinema.js' : './cinema.js')",
-    `import('data:text/javascript,${encodeURIComponent(api)}')`,
+    `import('${moduleUrl(api, 'cinema.js')}')`,
   ),
-)}`;
+  'system-playback.js',
+);
 
 assert.match(source, /\.\.\/cinema\.js/, 'components/ imports the parent runtime');
 assert.match(source, /'\.\/cinema\.js'/, 'the built-in root copy imports its sibling runtime');
@@ -155,7 +157,7 @@ function setup() {
 
 test('candidate replaces old only after load; a failure leaves it visible', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   let shown = 0,
     hidden = 0;
   const component = createSystemPlayback({ ...env, onShow: () => shown++, onHide: () => hidden++ });
@@ -190,7 +192,7 @@ test('candidate replaces old only after load; a failure leaves it visible', asyn
 
 test('stale selection and generation do not replace the current view', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback(env);
   env.post(1);
   env.post(2);
@@ -211,7 +213,7 @@ test('stale selection and generation do not replace the current view', async () 
 
 test('a candidate finishing after a newer choice is disposed', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback(env);
   env.post(1);
   env.post(2);
@@ -255,7 +257,7 @@ const until = async (condition: () => boolean) => {
 
 test('panel hosts use the PR components and dispose them with playback', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback({
     ...env,
     panels: {
@@ -289,7 +291,7 @@ test('panel hosts use the PR components and dispose them with playback', async (
 
 test('a panel error does not replace the working controls or playback', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const controls = element();
   const diagram = element();
   const component = createSystemPlayback({ ...env, controls, panels: { diagram } });
@@ -318,7 +320,7 @@ test('a panel error does not replace the working controls or playback', async ()
 
 test('hide during prior disposal discards the candidate after the await', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback(env);
   env.post(1);
   env.files.set('1', deferred());
@@ -350,7 +352,7 @@ test('hide during prior disposal discards the candidate after the await', async 
 
 test('render reuses a recording load through repeated feed checkpoints', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback(env);
   env.post(1);
   env.files.set('1', deferred());
@@ -375,7 +377,7 @@ test('render reuses a recording load through repeated feed checkpoints', async (
 
 test('partModels resolves mapped parts, decodes inline parts and rejects unmapped URLs', async () => {
   const env = setup();
-  const { createSystemPlayback } = await import(moduleUrl);
+  const { createSystemPlayback } = await import(playbackUrl);
   const component = createSystemPlayback({ ...env, partModels: { reused: 4 } });
   env.post(1);
   env.files.set('1', deferred());

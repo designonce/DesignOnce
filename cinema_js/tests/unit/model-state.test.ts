@@ -5,13 +5,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { moduleUrl } from './module-url.ts';
 
 // model-state.js without its import of the viewer, which needs a browser.
 const source = readFileSync(
   new URL('../../examples/model-state.js', import.meta.url),
   'utf8',
 ).replace(/^import \{[^}]*\} from '\.\/[a-z-]+\.js';\n/gm, '');
-const states = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const states = await import(moduleUrl(source, 'model-state.js'));
 
 // biome-ignore lint/suspicious/noExplicitAny: fakes of the viewer's models.
 type Any = any;

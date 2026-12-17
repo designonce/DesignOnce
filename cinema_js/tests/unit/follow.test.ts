@@ -14,13 +14,14 @@ import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { golf } from './golf.ts';
+import { moduleUrl } from './module-url.ts';
 
 // follow.js without its imports, which need a browser.
 const source = readFileSync(new URL('../../examples/follow.js', import.meta.url), 'utf8').replace(
   /^import \{[^}]*\} from '\.\/[a-z-]+\.js';\n/gm,
   '',
 );
-const follow = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const follow = await import(moduleUrl(source, 'follow.js'));
 
 test('following stays on until the user turns it off, and on again only by the toggle', () => {
   const changes: string[] = [];
