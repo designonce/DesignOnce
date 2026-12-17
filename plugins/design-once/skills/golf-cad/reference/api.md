@@ -1386,8 +1386,10 @@ that group. A group hypothesis alone never authorises a material difference.
 - A saved match holds evidence without geometry. Pass both original assemblies for details.
   Recompute after editing a part, changing a selection or moving a placement. Pure reordering
   preserves occurrence references. In an analysis, return
-  `matches.report(before, after, details=selected)` for two saved display roots. If the analysis
-  arguments have other names, specify `inputs=("old", "new")`. Omit details for the overview alone.
+  `matches.report(before, after, details="changed")` for two saved display roots; this prepares
+  details for every matched part whose shape changed. Pass a list of placements for focused detail,
+  or omit details for the overview alone. If the analysis arguments have other names, specify
+  `inputs=("old", "new")`. Old assembly reports are refused; rerun `golf analyse NAME`.
 
 ### Reading comparison results
 

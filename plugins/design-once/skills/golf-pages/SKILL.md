@@ -17,9 +17,13 @@ live's only page; `golf page prepare` publishes `pages/index.html`, the stage `g
 After the first stage has been shown, build the named model and run the named analysis before
 updating the page with findings or a slider. For assemblies, use `compare_parts` and
 `matches.report`. Include both source models and the comparison report in the catalog. The stage
-shows the overview and any prepared material details. For source picks keep the occurrence and face
-together. See [assembly views](reference/feed-and-components.md#assembly-comparisons). For aligned
-part revisions use `golf_live_worker.revisions:compare`; the renderer stage shows its slider. See
+shows the overview and prepared material details in a panel on golf-live's local page. On an
+artifact or Site, its slider moves matched after parts onto their before counterparts at every
+position when the report has reliable fits. Turn Compare off to see the after model in its own pose.
+Do not build or upload repositioned model copies for this: they remain as duplicates when comparison
+is off. For source picks keep the occurrence and face together. See
+[assembly views](reference/feed-and-components.md#assembly-comparisons). For aligned part revisions
+use `golf_live_worker.revisions:compare`; the renderer stage shows its slider. See
 [feed and components](reference/feed-and-components.md). Select the model and report in the project
 catalog. Publish only the selected geometry and public report data. Keep private model pickles and
 cached prerequisites out of page assets.

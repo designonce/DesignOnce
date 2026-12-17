@@ -5,7 +5,17 @@ there, or `golf init <input.step>` to start with an existing assembly. Use `golf
 geometry and `golf analyse <name>` to update a named report. Edit `pages/index.html` for the
 homepage. Put an additional report in `pages/<name>/index.html` and link to it from the homepage.
 `golf render` draws images here too, in golf's headless browser, for your own checks or a static
-file the user asked for; show geometry to the user on the Site.
+file the user asked for; show geometry to the user on the Site. The Site stage shows assembly
+comparisons on the revision slider, not in an Overview / Details / Off panel. It does not list
+analysis reports or show the run card, history or phone sheet by default. For different assembly
+poses, use `matches.report` with the original models; the slider aligns matched parts between stops.
+Never upload repositioned model copies for a comparison: they remain as duplicates when comparison
+is off. Add `data-run-card` to `#stage` in `pages/index.html` only when the user asks for a run
+history, not for a comparison or review. Report other findings in chat.
+
+For comparisons, follow the
+[last-analysis and stale-report checks](../../golf-review/reference/compare.md#check-the-page-report)
+before preparing or sending.
 
 When a prepare or send reply contains `page`, follow the shared
 [upload procedure](claude-artifact.md#upload-sets) for its uploads and documents. Use the Site's own

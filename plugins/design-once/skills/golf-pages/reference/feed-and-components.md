@@ -22,13 +22,15 @@ window.addEventListener('pagehide', () => {
 ```
 
 Give the stage an explicit height. The project viewer follows the catalog and loads each named model
-in its authored placement. It lists analysis reports with their summaries and changed inputs. A
-complete, current revision report automatically adds Cinema's slider instead of a list entry. Pass
-`{ revisions: false }` as the third argument to suppress the slider. Multiple reports get a picker
-(newest publication first). The slider names each revision above its node on the track; a click on a
-node or a label moves to that revision. Its Added, Removed and Shared badges turn the surfaces of
-each kind of region on and off for that viewer; read the settings from `viewer.revisionRegionState`
-and change one with `viewer.setRevisionRegion(region, on)`. The slider draws through
+in its authored placement. On golf-live's local page, it lists analysis reports with their summaries
+and changed inputs. Artifacts and Sites show comparisons in the revision slider, not a report list;
+report other findings in chat. A complete, current revision report adds Cinema's slider; the local
+page then omits that report from its list. Pass `{ revisions: false }` as the third argument to
+suppress the slider. Multiple reports get a picker (newest publication first). The slider names each
+revision above its node on the track; a click on a node or a label moves to that revision. Its
+Added, Removed and Shared badges turn the surfaces of each kind of region on and off for that
+viewer; read the settings from `viewer.revisionRegionState` and change one with
+`viewer.setRevisionRegion(region, on)`. The slider draws through
 `viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default; pass
 `{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer with
 `viewer.setDisplayLayer(name, null)`. At a stop the slider shows only that revision, and between
@@ -46,18 +48,22 @@ everything while they are being built: a part an unchanged input gave does not p
 stops once golf finds what it changed or the build ends), the material each changed part added and
 removed (added green, removed red, unchanged faint; a part whose change golf could not compute gets
 an outline), and camera moves and labelled scans for renders and queries, which stop while the user
-has turned its **Follow agent** toggle off. A run card at the top left, right of the assembly tree,
-names the latest run with its state and shows its docstring, once it ends its results (a Changes
-toggle that shows the changes with the revision slider at the top centre, query buttons, or its
-error), and last its targets in build order, folded to one line. Its history, which the run card's
-history button opens under it, lists each command the agent ran, newest first; each finished row but
-the newest is one line, the run's title such as `build drill`, until the user opens it. On a phone
-the model fills the screen, the run card shows as one line at the top, and a sheet from the bottom
-holds the run card, the history and the assembly tree under tabs. To get the same on a custom page,
-import `createFollow` from `./follow.js`, pass `follow: createFollow({ feed, element: stage })` to
-`openProjectViewer`, and call its `dispose()` on teardown. For the history, import `createHistory`
-and `createRunCards` from `./history.js`, call `createHistory({ feed, element, follow })` with an
-element inside the stage, where it floats under the run card, then
+has turned its **Follow agent** toggle off. On golf-live's local page, a run card at the top left,
+right of the assembly tree, names the latest run with its state and shows its docstring, once it
+ends its results (a Changes toggle that shows the changes with the revision slider at the top
+centre, query buttons, or its error), and last its targets in build order, folded to one line. Its
+history, which the run card's history button opens under it, lists each command the agent ran,
+newest first; each finished row but the newest is one line, the run's title such as `build drill`,
+until the user opens it. On a phone the model fills the screen, the run card shows as one line at
+the top, and a sheet from the bottom holds the run card, the history and the assembly tree under
+tabs. Only when the user asks for a run history, add `data-run-card` to `#stage` in
+`pages/index.html` on an artifact or Site to show the run card, history and phone sheet. Do not add
+these for a comparison or review by default. Without that attribute, the stage does not create them.
+Only when the user asks for a run history on a custom page, import `createFollow` from
+`./follow.js`, pass `follow: createFollow({ feed, element: stage })` to `openProjectViewer`, and
+call its `dispose()` on teardown. For the history, import `createHistory` and `createRunCards` from
+`./history.js`, call `createHistory({ feed, element, follow })` with an element inside the stage,
+where it floats under the run card, then
 `createRunCards({ feed, element: stage, history, follow })`, and for the phone layout
 `createPhoneSheet({ element: stage, cards, history })` with those cards; pass
 `presented: () => history.presented()` to `openProjectViewer` so render pictures draw once their
@@ -132,24 +138,39 @@ handle **before** the viewer.
 `openProjectViewer` loads a current `assembly_comparison` from
 [`matches.report`](../../golf-review/reference/compare.md#assembly-identity-and-movement). Keep both
 source models, the report and its overlay in the catalog. If either source changes, rerun the
-analysis. Pass `{ comparisons: false }` to suppress this control on a custom page.
+analysis. `assembly_comparison` schema 1 is refused; rerun `golf analyse NAME` for schema 2. On
+golf-live's local page, the comparison has an **Overview / Details / Off** panel. On an artifact or
+Site, it appears in the revision slider instead. Pass `{ comparisons: false }` to suppress it on any
+host. On an artifact or Site, `{ revisions: false }` also suppresses it.
 
-Start in **Overview**. Select a row to locate its occurrences. Purple outlines indicate proposed
-groups. In **Details**, the viewer replaces only the requested occurrences with the prepared
-regions. Switch between the original and revised assembly to inspect the change in place. The
-buttons use assembly names, or **Before** and **After** when those names coincide. A hidden source
-hides its detail. **Off** releases the view to the revision slider or model tree. Let the viewer
-apply the placement transforms once. For custom picks use [Cinema selections](cinema-api.md) and
-keep the occurrence separate from the face handle.
+On the local page, start in **Overview**. Select a row to locate its occurrences. Purple outlines
+indicate proposed groups. In **Details**, the viewer replaces only the requested occurrences with
+the prepared regions. Switch between the original and revised assembly to inspect the change in
+place. The buttons use assembly names, or **Before** and **After** when those names coincide. A
+hidden source hides its detail. **Off** releases the view to the revision slider or model tree. Let
+the viewer apply the placement transforms once. For custom picks use
+[Cinema selections](cinema-api.md) and keep the occurrence separate from the face handle.
+
+On an artifact or Site, the slider has two stops: the before and after assemblies. It uses the
+assembly names, or **Before** and **After** when the names are the same. At every slider position,
+the slider moves each matched after part onto its before counterpart when its `after_to_before` fit
+is reliable; prepared shape details show removed, added and common regions. Unmatched parts and
+matches without a reliable fit stay in the whole-assembly frame and appear as whole parts removed or
+added. At **After**, matched parts stay aligned. Turn Compare off to see the after assembly in its
+own pose. The frame or anchor sets the overall view and positions unmatched parts. These transforms
+apply only while the comparison is shown, on the models already on the page. Do not upload
+repositioned copies: they remain as duplicates when comparison is off. Distances measured between
+moved parts mid-slide may exist in neither assembly. The badges and Compare toggle work as for a
+revision report. If the slider can show several reports, the picker lists them all, newest first.
 
 ## Viewer and revisions
 
-| Module from `.golf/pages/components/` | Use                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models with a built-in assembly tree and revision slider and returns a cleanup function. Its two-argument form shares selection and renderer health automatically. For an offline bundle, use `loadViewer({stage, message})`. Pass `{revisions: false}` to opt out of the slider. |
-| `revisions.js`                        | `createRevisions({viewer, stage, catalog, findOverlay, findSource})` binds a report to Cinema's slider. `openProjectViewer` uses it automatically. Its `update(catalog)` preserves an unchanged slider; `setSuspended('playback', true)` suspends it during playback and `setSuspended('playback', false)` resumes it.                       |
-| `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                                                                                    |
-| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                                                                                              |
+| Module from `.golf/pages/components/` | Use                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models with a built-in assembly tree and revision slider and returns a cleanup function. Its two-argument form shares selection and renderer health automatically. For an offline bundle, use `loadViewer({stage, message})`. Pass `{revisions: false}` to opt out of the slider.                                                                                              |
+| `revisions.js`                        | `createRevisions({viewer, stage, catalog, findOverlay, findSource, comparisons: false})` binds revision reports to Cinema's slider. Set `comparisons: true` to include assembly comparison reports. `openProjectViewer` uses it automatically on artifacts and Sites. Its `update(catalog)` preserves an unchanged slider; `setSuspended('playback', true)` suspends it during playback and `setSuspended('playback', false)` resumes it. |
+| `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                                                                                                                                                                                 |
+| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                                                                                                                                                                                           |
 
 For sections, measurements, overlays and offline bundle loading, read
 [Cinema JS API](cinema-api.md). `components/example.js` is an optional **offline** bundle example,
