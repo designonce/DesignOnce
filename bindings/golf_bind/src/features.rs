@@ -91,6 +91,8 @@ face_roles! {
     HoleSection: faces;
     ThinWall: faces;
     Pocket: faces, floors;
+    Fillet: faces;
+    Chamfer: faces;
     FeatureFaces: faces;
 }
 
@@ -173,6 +175,12 @@ impl Roles for model::FeatureDetails {
         }
         for p in &self.pockets {
             p.collect_ids(ids);
+        }
+        for f in &self.fillets {
+            f.collect_ids(ids);
+        }
+        for c in &self.chamfers {
+            c.collect_ids(ids);
         }
         for c in &self.sharp_corners {
             c.collect_ids(ids);
@@ -334,6 +342,12 @@ impl Features {
     }
     fn pockets(&self) -> Vec<api::Pocket> {
         self.children(&self.info.pockets)
+    }
+    fn fillets(&self) -> Vec<api::Fillet> {
+        self.children(&self.info.fillets)
+    }
+    fn chamfers(&self) -> Vec<api::Chamfer> {
+        self.children(&self.info.chamfers)
     }
     fn sharp_corners(&self) -> Vec<api::SharpCorner> {
         self.children(&self.info.sharp_corners)

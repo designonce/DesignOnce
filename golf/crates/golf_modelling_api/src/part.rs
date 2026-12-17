@@ -2350,19 +2350,26 @@ impl Part {
         self.edit_tracked("heal", &[], golf_ops::apply_heal)
     }
 
-    /// Replaces this part with one without the feature that `faces` make: each face beside it
-    /// closes over where it was, so a hole is filled and a boss or pocket taken away.
+    /// Replaces this part with one without the feature that `faces` make: the faces beside each
+    /// opening are extended so they meet and close over where `faces` were.
     ///
-    /// The faces must meet the rest of the part only along whole inner loops of the faces beside
-    /// them.
+    /// Handles holes, bosses, pockets, slots breaking out across edges or corners, fillets,
+    /// chamfers, fillet rings, and split or seamed neighbouring faces. Neighbouring faces only
+    /// grow, except for a cut-off corner region bounded solely by removed boundary edges and new
+    /// or lengthened edges with no kept edge shortened and no kept vertex, inner loop or mark
+    /// inside it.
     ///
     /// # Errors
     ///
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where `faces` is empty.
     /// - [`WrongPart`](ErrorKind::WrongPart) or [`NotFound`](ErrorKind::NotFound) where a face is
     ///   not of this part.
-    /// - [`Unsupported`](ErrorKind::Unsupported) where the faces meet the rest of the part
-    ///   otherwise.
+    /// - [`Unsupported`](ErrorKind::Unsupported) where an opening cannot be closed cleanly
+    ///   (naming the offending faces in [`entities`](ModelError::entities)): a surface that cannot
+    ///   be extended, an opening that does not close, a face that would shrink, tangent
+    ///   neighbours, an ambiguous closure, a grown face crossing another face, opposite-sense
+    ///   coincident neighbours, a seam that cannot be removed, or an intersection trace that
+    ///   failed.
     pub fn remove_faces(&mut self, faces: &[ModellingFace]) -> Result<crate::Changes> {
         let operation = "remove_faces";
         if faces.is_empty() {

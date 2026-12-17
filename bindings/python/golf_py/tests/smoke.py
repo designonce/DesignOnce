@@ -25,6 +25,8 @@ def feature_names_preserve_existing_exports():
         "HoleStep",
         "Thread",
         "Pocket",
+        "Fillet",
+        "Chamfer",
         "SharpCorner",
         "FeatureFaces",
         "FeatureDiagnostic",

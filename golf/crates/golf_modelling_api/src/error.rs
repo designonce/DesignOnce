@@ -270,6 +270,10 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         OpError::Context { source, .. } => (kind_and_named(source).0, Vec::new()),
         OpError::Invalid(_) | OpError::Tolerance(_) => (ErrorKind::InvalidArgument, Vec::new()),
         OpError::Unsupported(_) => (ErrorKind::Unsupported, Vec::new()),
+        OpError::RemoveFailed { faces, .. } => (
+            ErrorKind::Unsupported,
+            faces.iter().copied().map(EntityId::from).collect(),
+        ),
         OpError::InvalidResult(issues) => (
             ErrorKind::Failed,
             issues.iter().flat_map(issue_entities).collect(),

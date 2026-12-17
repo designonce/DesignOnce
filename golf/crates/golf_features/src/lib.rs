@@ -81,7 +81,6 @@ pub use coaxial::AXIS_TOLERANCE;
 pub use coaxial::CoaxialGroup;
 pub use corners::SharpCorner;
 pub use fillets::Fillet;
-pub use fillets::FilletKind;
 pub use flat::CURVE_PIECES;
 pub use flat::FLAT_TOLERANCE;
 pub use flat::FlatClash;
@@ -116,6 +115,9 @@ pub use fold::Tool;
 pub use fold::ToolBox;
 pub use fold::ToolWidth;
 pub use fold::Tooling;
+pub use golf_ops::blends::FilletChain;
+pub use golf_ops::blends::FilletKind;
+pub use golf_ops::blends::SMOOTH_ANGLE;
 pub use groups::Groups;
 pub use hints::Hints;
 pub use holes::Hole;
@@ -124,7 +126,6 @@ pub use holes::HoleSection;
 pub use hull::Hull;
 pub use hull::OnHull;
 pub use joins::Join;
-pub use joins::SMOOTH_ANGLE;
 pub use machined::Machined;
 pub use molded::Draft;
 pub use molded::DraftedFace;
@@ -215,6 +216,10 @@ pub enum FeatureError {
     /// A geometry query failed: see [`GeometryError`](golf_core::geometry::GeometryError).
     #[error(transparent)]
     Geometry(#[from] golf_core::geometry::GeometryError),
+    /// A tolerance is not finite and positive: see
+    /// [`ToleranceError`](golf_spaces::ToleranceError).
+    #[error(transparent)]
+    Tolerance(#[from] golf_spaces::ToleranceError),
     /// A flat region could not be built or combined: see
     /// [`SketchError`](golf_sketch::SketchError).
     #[error(transparent)]
@@ -269,6 +274,19 @@ pub enum FeatureError {
     /// sheet.
     #[error("the face's neighbours and partners across the sheet put it on both sides")]
     BothSides,
+}
+
+impl From<golf_ops::blends::BlendError> for FeatureError {
+    fn from(error: golf_ops::blends::BlendError) -> Self {
+        match error {
+            golf_ops::blends::BlendError::Access(error) => Self::Access(error),
+            golf_ops::blends::BlendError::Domain(error) => Self::Domain(error),
+            golf_ops::blends::BlendError::SpaceCurve(error) => Self::SpaceCurve(error),
+            golf_ops::blends::BlendError::Face(error) => Self::Face(error),
+            golf_ops::blends::BlendError::Relation(error) => Self::Relation(error),
+            golf_ops::blends::BlendError::Tolerance(error) => Self::Tolerance(error),
+        }
+    }
 }
 
 /// What a face was judged to be, if anything, or why it could not be judged, with the face.

@@ -1820,21 +1820,22 @@ fn removing_faces_or_healing_never_leaves_a_closed_body_open()
     let mut all = cube()?;
     let faces = all.faces().map(|(face, _)| face).collect::<Vec<_>>();
     let mut healed = cube()?;
+    let one_err = golf_ops::remove_faces(&mut one, &[face]).map(|_| ());
+    assert!(
+        matches!(
+            one_err,
+            Err(golf_ops::OpError::RemoveFailed {
+                reason: golf_ops::RemoveReason::DoesNotClose,
+                ..
+            })
+        ),
+        "expected DoesNotClose, got {one_err:?}"
+    );
     let results = [
-        golf_ops::remove_faces(&mut one, &[face]).map(|_| ()),
         golf_ops::remove_faces(&mut all, &faces).map(|_| ()),
         golf_ops::heal(&mut healed).map(|_| ()),
     ];
-    assert_eq!(
-        results,
-        [
-            Err(golf_ops::OpError::Unsupported(
-                "removing faces that meet a face other than along whole inner loops"
-            )),
-            Err(golf_ops::OpError::EmptyResult),
-            Ok(()),
-        ]
-    );
+    assert_eq!(results, [Err(golf_ops::OpError::EmptyResult), Ok(())]);
     assert_eq!(kinds(&healed), (1, 0, 0));
     Ok(())
 }

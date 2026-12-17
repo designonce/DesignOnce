@@ -61,6 +61,12 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
   known to be, the branch ends with the surface (`Stop::SurfaceEnd`), which is not stopping short. A
   side of the rectangle that collapses to a point, as at a pole, is not an end.
 
+- `fit_branch_points(branch, range, a, b, ends, tolerance)` fits a cubic NURBS curve over `range` of
+  a traced `Branch::Points` branch lying on placed surfaces `a` and `b`, pinning either end to
+  `ends` when given, and returns the curve, placement, optional surface pcurves and whether the fit
+  stayed within `tolerance` (`FittedBranch`). `hyperbola_arc` builds a rational quadratic spline
+  over a range of a `Branch::Hyperbola`.
+
 - `face_face_given(a, b, points, known, reach, tolerance)` gives the pieces of curve where two faces
   meet, or that their surfaces are one, where `points` gives every point where an edge of either
   face meets the other face, inside it, within `reach` of its surface, but for edges along the

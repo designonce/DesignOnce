@@ -57,8 +57,9 @@ pub(crate) fn remove_face_seams(
     Ok(changes)
 }
 
-/// Face `f`'s loops without its seams, or `None` where it has none or they would not close.
-fn unseamed(part: &Part, f: FaceKey) -> Result<Option<Vec<Vec<Coedge>>>, OpError> {
+/// Edge use counts for face `f` when `f` has a periodic surface and uses at least one edge twice
+/// in its loops; `None` otherwise.
+fn seam_edge_uses(part: &Part, f: FaceKey) -> Result<Option<HashMap<EdgeKey, usize>>, OpError> {
     let face = part.face(f)?;
     if face
         .surface_local()
@@ -77,15 +78,21 @@ fn unseamed(part: &Part, f: FaceKey) -> Result<Option<Vec<Vec<Coedge>>>, OpError
                 *uses.entry(c.edge_key()).or_default() += 1;
                 uses
             });
-    let seam = |c: &Coedge| uses.get(&c.edge_key()) == Some(&2);
-    if !face
-        .loops()
-        .iter()
-        .flatten()
-        .any(|c| seam(&c.without_handle()))
-    {
+    Ok(uses.values().any(|&n| n == 2).then_some(uses))
+}
+
+/// Whether face `f` has a periodic surface and uses any edge twice in its loops.
+pub(crate) fn has_seams(part: &Part, f: FaceKey) -> Result<bool, OpError> {
+    Ok(seam_edge_uses(part, f)?.is_some())
+}
+
+/// Face `f`'s loops without its seams, or `None` where it has none or they would not close.
+pub(crate) fn unseamed(part: &Part, f: FaceKey) -> Result<Option<Vec<Vec<Coedge>>>, OpError> {
+    let Some(uses) = seam_edge_uses(part, f)? else {
         return Ok(None);
-    }
+    };
+    let face = part.face(f)?;
+    let seam = |c: &Coedge| uses.get(&c.edge_key()) == Some(&2);
     let ends = |c: &Coedge| -> Result<[VertexKey; 2], OpError> {
         let [a, b] = part.edge_record(c.edge)?.ends();
         Ok(match c.reversed {

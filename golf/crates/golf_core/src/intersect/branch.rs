@@ -464,14 +464,25 @@ fn hyperbolic(at: Point3, out: Vector3, along: Vector3, t: f64) -> Point3 {
     at + out * (2. * half * half) + along * real::sinh(t)
 }
 
-/// The arc of the hyperbola branch about `centre` (as for [`Branch::Hyperbola`]) from parameter
-/// `s0` to `s1`, exactly, as rational quadratic spans of at most [`HYPERBOLIC_SPAN`] each.
-pub(in crate::intersect) fn hyperbola_arc(
+/// The arc of a hyperbola branch from parameter `s0` to `s1` as rational quadratic spans of at
+/// most 1 radian of hyperbolic angle each.
+///
+/// The parameters match [`Branch::Hyperbola`]: `centre`, unit `major`, unit `normal`, `radii`, and
+/// `start`.
+///
+/// # Errors
+///
+/// [`GeometryError`](crate::error::GeometryError) when the range does not increase or the spline
+/// cannot be built.
+pub fn hyperbola_arc(
     (centre, major, normal): (&Point3, &Vector3, &Vector3),
     radii: (f64, f64),
     start: f64,
     (s0, s1): (f64, f64),
 ) -> Result<crate::nurbs::Spline<Vector3>, crate::error::GeometryError> {
+    if !(s0.is_finite() && s1.is_finite() && s0 < s1) {
+        return Err(crate::error::GeometryError::InvalidDomain { min: s0, max: s1 });
+    }
     let (at, out, along) = hyperbola_frame(centre, major, normal, radii, start);
     let spans = ((s1 - s0) / HYPERBOLIC_SPAN).ceil().max(1.) as usize;
     let half = (s1 - s0) / (2 * spans) as f64;

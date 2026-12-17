@@ -4955,3 +4955,222 @@ fn a_plane_through_the_axis_of_a_spindle_torus_meets_it_in_two_crossing_circles(
     centres.sort_by(f64::total_cmp);
     assert_eq!(centres, [-1., 1.]);
 }
+
+#[test]
+fn hyperbola_arc_matches_branch_and_refuses_bad_ranges() {
+    // A plane x = 2 cutting a cone of half-angle 45 degrees about the z axis (radius 1 at z = 0)
+    // yields a hyperbola branch.
+    let cone = placed(
+        Surface::Cone(
+            golf_core::geometry::Cone::new(1., core::f64::consts::FRAC_PI_4).expect("a cone"),
+        ),
+        Isometry3::IDENTITY,
+    );
+    let plane = placed(
+        Surface::Plane(Plane),
+        Isometry3::translation(2., 0., 0.)
+            * Isometry3::from_rotation(golf_spaces::Rotation3::from_rotation_y(
+                core::f64::consts::FRAC_PI_2,
+            )),
+    );
+    let found = surfaces(&cone, &plane, &around(), TOLERANCE);
+    let hyperbola = found
+        .branches
+        .iter()
+        .find_map(|b| match b {
+            Branch::Hyperbola {
+                centre,
+                major,
+                normal,
+                radii,
+                start,
+            } => Some((*centre, *major, *normal, *radii, *start, b)),
+            _ => None,
+        })
+        .expect("a hyperbola branch");
+    let (centre, major, normal, radii, start, branch) = hyperbola;
+
+    let spline =
+        golf_core::intersect::hyperbola_arc((&centre, &major, &normal), radii, start, (-1.2, 1.4))
+            .expect("increasing finite range builds a rational hyperbola arc");
+    let (d0, d1) = spline.domain();
+    for k in 0..=16 {
+        let frac = k as f64 / 16.;
+        let p = spline.point(d0 + (d1 - d0) * frac);
+        assert!(
+            from_surface(&cone, &p) <= TOLERANCE,
+            "cone gap at {k}: {p:?}"
+        );
+        assert!(
+            from_surface(&plane, &p) <= TOLERANCE,
+            "plane gap at {k}: {p:?}"
+        );
+    }
+    assert!(
+        (spline.point(d0) - branch.point(-1.2)).length() <= ROUNDING,
+        "start matches branch"
+    );
+    assert!(
+        (spline.point(d1) - branch.point(1.4)).length() <= ROUNDING,
+        "end matches branch"
+    );
+
+    // Non-increasing and non-finite ranges must fail with GeometryError.
+    for bad in [
+        (1., 1.),
+        (2., 1.),
+        (f64::NAN, 1.),
+        (0., f64::INFINITY),
+        (f64::NEG_INFINITY, 0.),
+    ] {
+        assert!(
+            golf_core::intersect::hyperbola_arc((&centre, &major, &normal), radii, start, bad)
+                .is_err(),
+            "range {bad:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn fit_branch_points_fits_surfaces_honours_ends_and_handles_negative_closed_start() {
+    // Two crossing cylinders of different radii trace a closed Branch::Points curve.
+    let cyl_z = placed(
+        Surface::Cylinder(Cylinder::new(3.).expect("cylinder")),
+        Isometry3::IDENTITY,
+    );
+    let cyl_x = placed(
+        Surface::Cylinder(Cylinder::new(2.).expect("cylinder")),
+        Isometry3::from_rotation(golf_spaces::Rotation3::from_rotation_y(
+            core::f64::consts::FRAC_PI_2,
+        )),
+    );
+    let found = surfaces(&cyl_z, &cyl_x, &around(), TOLERANCE);
+    let branch = found
+        .branches
+        .iter()
+        .find(|b| matches!(b, Branch::Points { closed: true, .. }))
+        .expect("closed traced intersection branch");
+    let (points, lengths) = match branch {
+        Branch::Points {
+            points, lengths, ..
+        } => (points.as_slice(), lengths.as_slice()),
+        _ => unreachable!(),
+    };
+    let period = branch.period().expect("closed branch has period");
+
+    // Standard open sub-range with exact on-surface endpoints: curve stays within tolerance of
+    // both cylinders, hits both endpoints, and produces pcurves for both curved surfaces.
+    let i0 = points.len() / 6;
+    let i1 = points.len() / 2;
+    let (s0, s1) = (lengths[i0], lengths[i1]);
+    let (p0, p1) = (points[i0], points[i1]);
+    let fitted = golf_core::intersect::fit_branch_points(
+        branch,
+        (s0, s1),
+        &cyl_z,
+        &cyl_x,
+        [Some(p0), Some(p1)],
+        TOLERANCE,
+    )
+    .expect("fits open sub-range");
+    assert!(fitted.met, "fit met tolerance: worst={}", fitted.worst);
+    let placed_curve = golf_core::geometry::Placed::new(fitted.curve.clone(), fitted.isometry);
+    let span = fitted.curve.span();
+    assert!((placed_curve.point(golf_core::geometry::Umm(0.)) - p0).length() <= ROUNDING);
+    assert!((placed_curve.point(golf_core::geometry::Umm(span)) - p1).length() <= ROUNDING);
+    for k in 0..=16 {
+        let u = span * k as f64 / 16.;
+        let pt = placed_curve.point(golf_core::geometry::Umm(u));
+        assert!(from_surface(&cyl_z, &pt) <= TOLERANCE, "cyl_z gap at {k}");
+        assert!(from_surface(&cyl_x, &pt) <= TOLERANCE, "cyl_x gap at {k}");
+    }
+    assert!(fitted.pcurves[0].is_some() && fitted.pcurves[1].is_some());
+
+    // Negative s0 wrapping across s = 0 on a closed branch with explicit ends must keep
+    // intermediate points on the negative lap as well.
+    let i_neg = points.len() * 4 / 5;
+    let i_pos = points.len() / 5;
+    let neg_s0 = lengths[i_neg] - period;
+    let pos_s1 = lengths[i_pos];
+    let (neg_p0, pos_p1) = (points[i_neg], points[i_pos]);
+    let wrapped = golf_core::intersect::fit_branch_points(
+        branch,
+        (neg_s0, pos_s1),
+        &cyl_z,
+        &cyl_x,
+        [Some(neg_p0), Some(pos_p1)],
+        TOLERANCE,
+    )
+    .expect("fits wrapped negative-to-positive sub-range");
+    assert!(
+        wrapped.met,
+        "wrapped fit met tolerance: worst={}",
+        wrapped.worst
+    );
+    let wrapped_curve = golf_core::geometry::Placed::new(wrapped.curve.clone(), wrapped.isometry);
+    let w_span = wrapped.curve.span();
+    assert!((wrapped_curve.point(golf_core::geometry::Umm(0.)) - neg_p0).length() <= ROUNDING);
+    assert!((wrapped_curve.point(golf_core::geometry::Umm(w_span)) - pos_p1).length() <= ROUNDING);
+    // Verify the fitted curve takes the wrapped arc across s = 0 (passing through points[0] and
+    // matching the short arc length) rather than the long way round the closed branch. The short
+    // wrapped arc (0.4 * period) and opposite arc (0.6 * period) differ by 0.2 * period, so a 5%
+    // period allowance accommodates chord discretization while ruling out the long way round.
+    const WRAPPED_LEN_SHARE_TOL: f64 = 0.05;
+    let expected_wrapped_len = pos_s1 - neg_s0;
+    let fitted_wrapped_len: f64 = (0..64)
+        .map(|k| {
+            let a = wrapped_curve.point(golf_core::geometry::Umm(w_span * k as f64 / 64.));
+            let b = wrapped_curve.point(golf_core::geometry::Umm(w_span * (k + 1) as f64 / 64.));
+            (b - a).length()
+        })
+        .sum();
+    assert!(
+        (fitted_wrapped_len - expected_wrapped_len).abs() < WRAPPED_LEN_SHARE_TOL * period,
+        "wrapped arc length {fitted_wrapped_len} should match expected {expected_wrapped_len} (period={period})"
+    );
+    let seam_u = wrapped_curve
+        .project(&points[0], None)
+        .expect("s = 0 point projects onto wrapped arc");
+    assert!(
+        (wrapped_curve.point(seam_u) - points[0]).length() <= TOLERANCE,
+        "wrapped arc must pass through the s = 0 branch point"
+    );
+    let opp = points[points.len() / 2];
+    let opp_dist = wrapped_curve
+        .project(&opp, None)
+        .map(|u| (wrapped_curve.point(u) - opp).length())
+        .unwrap_or(f64::INFINITY);
+    assert!(
+        opp_dist > 1.,
+        "wrapped arc must not take the opposite long way round (dist to midpoint = {opp_dist})"
+    );
+    for k in 0..=16 {
+        let u = w_span * k as f64 / 16.;
+        let pt = wrapped_curve.point(golf_core::geometry::Umm(u));
+        assert!(
+            from_surface(&cyl_z, &pt) <= TOLERANCE,
+            "wrapped cyl_z gap at {k}"
+        );
+        assert!(
+            from_surface(&cyl_x, &pt) <= TOLERANCE,
+            "wrapped cyl_x gap at {k}"
+        );
+    }
+
+    // Invalid tolerance and non-increasing range must be refused.
+    assert!(
+        golf_core::intersect::fit_branch_points(branch, (s0, s1), &cyl_z, &cyl_x, [None; 2], 0.)
+            .is_err()
+    );
+    assert!(
+        golf_core::intersect::fit_branch_points(
+            branch,
+            (s1, s0),
+            &cyl_z,
+            &cyl_x,
+            [None; 2],
+            TOLERANCE
+        )
+        .is_err()
+    );
+}

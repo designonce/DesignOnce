@@ -1342,10 +1342,35 @@ torus |
 - `heal(part)` joins faces that meet along an edge and lie on one surface the same way round, takes
   seams out of faces that go all the way round, and joins edges that meet at a vertex only they use
   along one curve, as a Boolean's cleaning does. It edits the part; the shape is unchanged.
-- `remove_faces(part, faces)` removes the faces, and from each other face the loops they meet it
-  along, so that its surface closes over where they were: a hole is filled and a boss or pocket
-  taken away. Faces that meet another face other than along whole loops of it that are not its outer
-  loop are `Unsupported`.
+- `remove_faces(part, faces)` takes out each edge-connected group of `faces` and closes the opening
+  by extending the neighbouring faces' surfaces only when needed (analytic surfaces directly,
+  including line- and circle-profiled extrusions and revolutions; NURBS surfaces and NURBS-profiled
+  extrusions by polynomial extension) and building the edges and vertices where they meet. Faces
+  that only drop whole inner loops keep their stored surface records and pcurves untouched, whatever
+  their surface kind; loft, sweep, helicoid, offset, mesh, non-line/non-circle revolution, and
+  non-line/circle/NURBS extrusion neighbours refuse with `NotExtended` only when extension beyond
+  their present face is needed. It handles whole inner loops (holes, bosses, pockets), features that
+  break out across edges or corners (holes, slots, fillets, chamfers), whole-loop rings (fillets and
+  chamfers around a top face, hole entry, boss base, or pipe tee), and split or seamed neighbours.
+  At a boundary corner between two neighbour groups, one kept edge between them starts a continued
+  walk, zero kept edges starts directly on their surface-surface intersection (a four-face corner),
+  and two or more kept edges refuses as `Ambiguous`. A walk that reaches two other neighbour
+  surfaces at one point (forming a new vertex where four faces would meet, such as removing a
+  frustum's flat top) refuses as `Ambiguous`. Coincident neighbours of an opening with opposite
+  outward sense refuse as `OppositeSense`; same-sense coincident neighbours with the same colour
+  join into one face keeping the lowest face key (joining split-cylinder far arcs when the far face
+  is one face), while same-sense coincident neighbours of different colours stay separate faces;
+  unrelated split faces outside the opening stay as they are. Continued edges on one curve join into
+  one edge (closing to a whole turn when a periodic edge closes on itself or forms a closed cycle of
+  joins). New vertices, curves and edges are added in deterministic order: by opening (lowest
+  removed face key), then cycle (lowest boundary edge key), then walk order. A neighbour may only
+  grow, except that it may lose a cut-off region bounded solely by its boundary edges against the
+  removed faces and its own new or lengthened edges (such as the end face of a straight concave
+  fillet), provided no kept edge is shortened, no kept vertex, inner loop or mark lies inside or
+  crosses into the lost region, and the face stays one non-empty piece. When an opening cannot be
+  closed cleanly, the call returns `OpError::RemoveFailed { reason, faces }` naming the input faces
+  involved (`NotExtended`, `DoesNotClose`, `WouldShrink`, `Tangent`, `Ambiguous`, `Crosses`,
+  `OppositeSense`, `Seam`, or `TraceFailed`) and leaves the part unchanged.
 - `scaled(part, by)` gives a new part, the part scaled about the origin: every point, length,
   parameter and tolerance `by` times its own, each entity with its source. Where the part chose its
   product, the new part chooses the owners its members became, none where it chose none; otherwise

@@ -3406,3 +3406,428 @@ fn a_tapered_ridge_is_a_taper_pipe_thread() {
     );
     assert_eq!(thread.designation, spec.designation(), "{thread:?}");
 }
+
+#[test]
+fn a_box_chamfer_perimeter_bevel_and_bore_cone_are_chamfers_and_prisms_are_not() {
+    let slant = core::f64::consts::SQRT_2;
+    let check_none = |part: &Part, label: &str| {
+        let hints = Hints::build(part);
+        let groups = Groups::build(part, &hints);
+        let found = Machined::build_without_occlusion(part, &hints, &groups);
+        assert!(found.chamfers.is_empty(), "{label}: {:?}", found.chamfers);
+    };
+    check_none(&block(20., 20., 20.), "plain box");
+    for (sides, label) in [(6, "hex prism"), (8, "octagonal prism")] {
+        let points = (0..sides)
+            .map(|i| {
+                let a = TAU * i as f64 / sides as f64;
+                Point2::new(10. * real::cos(a), 10. * real::sin(a))
+            })
+            .collect::<Vec<_>>();
+        let mut sketch = Sketch::new(SketchSurface::XY);
+        sketch.polygon(&points);
+        let prism = golf_ops::extrude(&region(&sketch), &Isometry3::IDENTITY, 20.)
+            .expect("prism")
+            .0;
+        check_none(&prism, label);
+    }
+
+    // One chamfered edge on a box.
+    let mut one_edge = block(20., 20., 20.);
+    let top_edges = one_edge
+        .edges()
+        .filter(|(_, e)| (e.point_at_share_local(0.5).z - 20.).abs() <= ROUNDING)
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    golf_ops::chamfer(&mut one_edge, &[top_edges[0]], 1.).expect("single chamfer");
+    let hints = Hints::build(&one_edge);
+    let groups = Groups::build(&one_edge, &hints);
+    let found = Machined::build_without_occlusion(&one_edge, &hints, &groups);
+    let [chamfer] = &found.chamfers[..] else {
+        panic!("one chamfer: {:?}", found.chamfers);
+    };
+    assert_eq!(chamfer.faces.len(), 1);
+    assert!((chamfer.width - slant).abs() <= ROUNDING, "{chamfer:?}");
+
+    // Four-plane perimeter bevel around the top face: one chamfer, no duplicates.
+    let mut perimeter = block(20., 20., 20.);
+    let top_edges = perimeter
+        .edges()
+        .filter(|(_, e)| (e.point_at_share_local(0.5).z - 20.).abs() <= ROUNDING)
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    assert_eq!(top_edges.len(), 4);
+    golf_ops::chamfer(&mut perimeter, &top_edges, 1.).expect("perimeter chamfer");
+    let hints = Hints::build(&perimeter);
+    let groups = Groups::build(&perimeter, &hints);
+    let found = Machined::build_without_occlusion(&perimeter, &hints, &groups);
+    let [bevel] = &found.chamfers[..] else {
+        panic!("one four-plane chamfer: {:?}", found.chamfers);
+    };
+    assert_eq!(bevel.faces.len(), 4);
+    assert!((bevel.width - slant).abs() <= ROUNDING, "{bevel:?}");
+}
+
+#[test]
+fn full_turn_torus_rounds_on_hole_entry_and_boss_base_are_fillets_and_a_torus_alone_is_not() {
+    // Standalone torus is not a fillet.
+    let donut = golf_ops::torus(5., 1.).expect("torus").0;
+    let hints = Hints::build(&donut);
+    assert!(hints.concave_fillets.is_empty() && hints.convex_fillets.is_empty());
+
+    // Hole entry round is a convex full-turn torus fillet.
+    let mut hole = block(20., 20., 10.);
+    cut(&mut hole, cylinder(3., 20.), (10., 10., -5.));
+    let rim = hole
+        .edges()
+        .find(|(_, e)| {
+            (e.point_at_share_local(0.5).z - 10.).abs() <= ROUNDING
+                && e.shape(SHAPE.0, SHAPE.1).0 == golf_core::geometry::CurveKind::Circle
+        })
+        .map(|(k, _)| k)
+        .expect("hole top rim");
+    golf_ops::fillet(&mut hole, &[rim], 1.).expect("entry round");
+    let hints = Hints::build(&hole);
+    let groups = Groups::build(&hole, &hints);
+    let found = Machined::build_without_occlusion(&hole, &hints, &groups);
+    let [ring] = &found.fillets[..] else {
+        panic!("one convex ring: {:?}", found.fillets);
+    };
+    assert_eq!(ring.bend, Curvature::Convex);
+    assert_eq!(ring.faces.len(), 1);
+    assert!((ring.min_radius - 1.).abs() <= ROUNDING);
+
+    // Boss base round is a concave full-turn torus fillet.
+    let mut boss = block(20., 20., 5.);
+    let mut pin = cylinder(3., 6.);
+    pin.edit(|op| {
+        op.move_by(&golf_spaces::Isometry3::from_translation(Vector3::new(
+            10., 10., 5.,
+        )))
+    })
+    .expect("move pin");
+    golf_ops::boolean(&mut boss, &pin, BooleanOp::Fuse).expect("boss");
+    let rim = boss
+        .edges()
+        .find(|(_, e)| {
+            (e.point_at_share_local(0.5).z - 5.).abs() <= ROUNDING
+                && e.shape(SHAPE.0, SHAPE.1).0 == golf_core::geometry::CurveKind::Circle
+        })
+        .map(|(k, _)| k)
+        .expect("boss base rim");
+    golf_ops::fillet(&mut boss, &[rim], 1.).expect("base round");
+    let hints = Hints::build(&boss);
+    let groups = Groups::build(&boss, &hints);
+    let found = Machined::build_without_occlusion(&boss, &hints, &groups);
+    let [ring] = &found.fillets[..] else {
+        panic!("one concave ring: {:?}", found.fillets);
+    };
+    assert_eq!(ring.bend, Curvature::Concave);
+    assert_eq!(ring.faces.len(), 1);
+    assert!((ring.min_radius - 1.).abs() <= ROUNDING);
+}
+
+#[test]
+fn pipe_elbow_split_elbow_and_bent_bar_report_no_fillets() {
+    let revolved_tube = |major: f64, minor: f64, angle: f64| {
+        let mut sketch = Sketch::new(SketchSurface::XY);
+        sketch.circle(Point2::new(major, 0.), minor);
+        let upright =
+            isometry_from_axes(Vector3::ZERO, -Vector3::Y, Vector3::X).expect("upright frame");
+        let up = SketchAxis {
+            origin: Point2::ZERO,
+            direction: Vector2::Y,
+        };
+        golf_ops::revolve(&region(&sketch), &upright, up, angle)
+            .expect("revolved tube")
+            .0
+    };
+
+    let elbow = revolved_tube(6., 2., FRAC_PI_2);
+    let mut split_elbow = revolved_tube(6., 2., FRAC_PI_2);
+    let splitter = placed(
+        block(20., 20., 10.),
+        &Isometry3::translation(-10., -10., 0.),
+    );
+    golf_ops::imprint(&mut split_elbow, &splitter).expect("split elbow");
+    let bent_bar = revolved_tube(6., 1.5, PI);
+
+    for (label, part) in [
+        ("pipe elbow", &elbow),
+        ("split pipe elbow", &split_elbow),
+        ("bent bar", &bent_bar),
+    ] {
+        let hints = Hints::build(part);
+        let groups = Groups::build(part, &hints);
+        let found = Machined::build_without_occlusion(part, &hints, &groups);
+        assert!(
+            hints.concave_fillets.is_empty() && hints.convex_fillets.is_empty(),
+            "{label}: hints={:?}/{:?}",
+            hints.concave_fillets,
+            hints.convex_fillets
+        );
+        assert!(found.fillets.is_empty(), "{label}: {:?}", found.fillets);
+    }
+}
+
+#[test]
+fn drafted_rib_reports_no_chamfer_and_weld_prep_plate_does_not_report_the_land() {
+    let extrude_profile = |points: &[Point2], depth: f64| {
+        let mut sketch = Sketch::new(SketchSurface::XY);
+        sketch.polygon(points);
+        golf_ops::extrude(&region(&sketch), &Isometry3::IDENTITY, depth)
+            .expect("extrude profile")
+            .0
+    };
+
+    // Long rib with drafted sides (5-, 10- and 15-degree draft): flat top is not a chamfer
+    // (15 degrees hits the exclusive 75-degree upper bound).
+    for draft_deg in [5.0_f64, 10.0_f64, 15.0_f64] {
+        let h = 12.;
+        let dx = h * real::tan(draft_deg.to_radians());
+        let rib = extrude_profile(
+            &[
+                Point2::new(-1. - dx, 0.),
+                Point2::new(1. + dx, 0.),
+                Point2::new(1., h),
+                Point2::new(-1., h),
+            ],
+            40.,
+        );
+        let hints = Hints::build(&rib);
+        let groups = Groups::build(&rib, &hints);
+        let found = Machined::build_without_occlusion(&rib, &hints, &groups);
+        assert!(
+            found.chamfers.is_empty(),
+            "draft {draft_deg} deg rib: {:?}",
+            found.chamfers
+        );
+    }
+
+    // Just below the 75-degree upper bound (16-degree draft => 74-degree normal angle): accepted.
+    let h = 12.;
+    let dx = h * real::tan(16.0_f64.to_radians());
+    let wide_angle_top = extrude_profile(
+        &[
+            Point2::new(-1. - dx, 0.),
+            Point2::new(1. + dx, 0.),
+            Point2::new(1., h),
+            Point2::new(-1., h),
+        ],
+        40.,
+    );
+    let hints = Hints::build(&wide_angle_top);
+    let groups = Groups::build(&wide_angle_top, &hints);
+    let found = Machined::build_without_occlusion(&wide_angle_top, &hints, &groups);
+    assert_eq!(
+        found.chamfers.len(),
+        1,
+        "74-degree normal angle passes: {:?}",
+        found.chamfers
+    );
+    assert!((found.chamfers[0].width - 2.).abs() <= ROUNDING);
+
+    // Single-V weld-prep plate with a narrow vertical root face (land): never report the land.
+    let weld_narrow_land = extrude_profile(
+        &[
+            Point2::new(0., 0.),
+            Point2::new(20., 0.),
+            Point2::new(20., 2.),
+            Point2::new(12., 10.),
+            Point2::new(0., 10.),
+        ],
+        40.,
+    );
+    let hints = Hints::build(&weld_narrow_land);
+    let groups = Groups::build(&weld_narrow_land, &hints);
+    let found = Machined::build_without_occlusion(&weld_narrow_land, &hints, &groups);
+    assert!(
+        found.chamfers.is_empty(),
+        "narrow land weld prep should report no chamfer: {:?}",
+        found.chamfers
+    );
+
+    // Plate with a small 2 mm bevel and wide 8 mm root face: reports the bevel, not the land.
+    let weld_wide_land = extrude_profile(
+        &[
+            Point2::new(0., 0.),
+            Point2::new(20., 0.),
+            Point2::new(20., 8.),
+            Point2::new(18., 10.),
+            Point2::new(0., 10.),
+        ],
+        40.,
+    );
+    let hints = Hints::build(&weld_wide_land);
+    let groups = Groups::build(&weld_wide_land, &hints);
+    let found = Machined::build_without_occlusion(&weld_wide_land, &hints, &groups);
+    let [bevel] = &found.chamfers[..] else {
+        panic!("wide-land bevel: {:?}", found.chamfers);
+    };
+    assert_eq!(bevel.faces.len(), 1);
+    assert!((bevel.width - 2. * SQRT_2).abs() <= ROUNDING, "{bevel:?}");
+    let bevel_normal = weld_wide_land
+        .face(bevel.faces[0].face)
+        .expect("bevel face")
+        .plane_frame_local()
+        .expect("frame")
+        .expect("plane")
+        .z_dir;
+    assert!(
+        (bevel_normal - Vector3::new(1., 1., 0.).normalize()).length() <= ROUNDING,
+        "expected 45-degree bevel normal, got {bevel_normal:?}"
+    );
+
+    // Secondary chamfer on the end edge of a wider one-plane chamfer: the narrow face passes
+    // every single-face check (45-degree angles, parallel convex rims, neighbours meet beyond,
+    // both neighbours >= 2x wider) and is refused solely because its rim neighbour is itself a
+    // one-plane chamfer candidate.
+    let mut stepped = block(30., 30., 30.);
+    let main_edge = stepped
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 30.).abs() <= ROUNDING && (p.z - 30.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("+X/+Z top edge");
+    golf_ops::chamfer(&mut stepped, &[main_edge], 4.).expect("primary bevel B");
+    let expected_bevel_normal = Vector3::new(1., 0., 1.).normalize();
+    let bevel_b = stepped
+        .faces()
+        .find(|(k, _)| {
+            stepped
+                .face(*k)
+                .ok()
+                .and_then(|q| q.plane_frame_local().ok().flatten())
+                .is_some_and(|f| (f.z_dir - expected_bevel_normal).length() <= ROUNDING)
+        })
+        .map(|(k, _)| k)
+        .expect("primary bevel face B");
+    let front_face = stepped
+        .faces()
+        .find(|(k, _)| {
+            stepped
+                .face(*k)
+                .ok()
+                .and_then(|q| q.plane_frame_local().ok().flatten())
+                .is_some_and(|f| (f.z_dir - Vector3::Y).length() <= ROUNDING)
+        })
+        .map(|(k, _)| k)
+        .expect("+Y front face");
+    let end_edge = stepped
+        .face(bevel_b)
+        .expect("B")
+        .neighbors_by_edge()
+        .expect("neighbors")
+        .into_iter()
+        .find(|&(_, other)| other == front_face)
+        .expect("edge between B and +Y front face")
+        .0;
+    golf_ops::chamfer(&mut stepped, &[end_edge], 1.).expect("secondary bevel A on B's end");
+    let hints = Hints::build(&stepped);
+    let groups = Groups::build(&stepped, &hints);
+    let found = Machined::build_without_occlusion(&stepped, &hints, &groups);
+    let [kept] = &found.chamfers[..] else {
+        panic!(
+            "only primary bevel B should be reported, not secondary bevel A: {:?}",
+            found.chamfers
+        );
+    };
+    assert_eq!(kept.faces.len(), 1);
+    assert!((kept.width - 4. * SQRT_2).abs() <= ROUNDING, "{kept:?}");
+    let kept_normal = stepped
+        .face(kept.faces[0].face)
+        .expect("kept face")
+        .plane_frame_local()
+        .expect("frame")
+        .expect("plane")
+        .z_dir;
+    assert!((kept_normal - expected_bevel_normal).length() <= ROUNDING);
+}
+
+#[test]
+fn concentric_circle_chamfer_rims_report_one_chamfer() {
+    // 90-degree revolved V-ridge truncated by a horizontal flat top of width 1.0 between two
+    // 45-degree coaxial cones (rims are concentric arcs of radii 9.5 and 10.5).
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    sketch.polygon(&[
+        Point2::new(6., 0.),
+        Point2::new(14., 0.),
+        Point2::new(10.5, 3.5),
+        Point2::new(9.5, 3.5),
+    ]);
+    let upright =
+        isometry_from_axes(Vector3::ZERO, -Vector3::Y, Vector3::X).expect("upright frame");
+    let up = SketchAxis {
+        origin: Point2::ZERO,
+        direction: Vector2::Y,
+    };
+    let part = golf_ops::revolve(&region(&sketch), &upright, up, FRAC_PI_2)
+        .expect("revolved ridge")
+        .0;
+    let hints = Hints::build(&part);
+    let groups = Groups::build(&part, &hints);
+    let found = Machined::build_without_occlusion(&part, &hints, &groups);
+    let [chamfer] = &found.chamfers[..] else {
+        panic!("one concentric-circle chamfer: {:?}", found.chamfers);
+    };
+    assert_eq!(chamfer.faces.len(), 1);
+    assert!((chamfer.width - 1.).abs() <= ROUNDING, "{chamfer:?}");
+}
+
+#[test]
+fn failing_fillet_hint_is_skipped_by_face_without_dropping_valid_fillet_chain() {
+    let mut part = block(10., 10., 10.);
+    let edge = part
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 10.).abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("top edge");
+    golf_ops::fillet(&mut part, &[edge], 1.5).expect("fillet");
+    let mut hints = Hints::build(&part);
+    let valid_face = hints.convex_fillets[0].face;
+    let (mut edited, _) = part.fork().expect("fork");
+    let other_edge = edited
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x.abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("opposite top edge");
+    golf_ops::fillet(&mut edited, &[other_edge], 1.5).expect("second fillet");
+    let missing_face = edited
+        .faces()
+        .find(|(k, _)| part.face_record(*k).is_err())
+        .map(|(k, _)| k)
+        .expect("face absent from original part");
+    let mut broken = hints.convex_fillets[0].clone();
+    broken.face = missing_face;
+    hints.convex_fillets.push(broken);
+    let groups = Groups::build(&part, &hints);
+    let found = Machined::build_without_occlusion(&part, &hints, &groups);
+    let [chain] = &found.fillets[..] else {
+        panic!("valid chain should survive: {:?}", found.fillets);
+    };
+    assert_eq!(chain.faces, vec![valid_face]);
+    assert!(
+        found
+            .skipped
+            .iter()
+            .any(|skip| skip.entity == Entity::Face(missing_face)),
+        "expected missing face in skipped: {:?}",
+        found.skipped
+    );
+    assert!(
+        found
+            .skipped
+            .iter()
+            .all(|skip| skip.entity != Entity::Face(valid_face)),
+        "valid face must not be blamed: {:?}",
+        found.skipped
+    );
+}

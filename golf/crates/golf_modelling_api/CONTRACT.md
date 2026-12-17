@@ -104,8 +104,11 @@ attribution. Repeated materialisations have distinct histories.
   flanks, as imported files often have, reports its side, length and zero taper; its pitch and what
   follows from it are `None`. A helicoid thread's axis starts at the end of its flanks where the
   diameters are least, and its diameters are there. A pocket names its region, its floors and upward
-  direction; its `faces` are that region's faces in `Groups`. Occluded groups use `FeatureFaces`
-  records. Sharp corners name vertices, faces and edges.
+  direction; its `faces` are that region's faces in `Groups`. `fillets` holds connected fillet
+  chains (`Fillet`: `faces`, `min_radius`, `max_radius` and `convex`) from `Machined::fillets`.
+  `chamfers` holds single-face and multi-face chamfer bands (`Chamfer`: `faces` and `width`) from
+  `Machined::chamfers`. Occluded groups use `FeatureFaces` records. Sharp corners name vertices,
+  faces and edges.
 - Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
   both belonging to one thread. The nearest-point search has a 200-step limit; a found distance can
   be too long. Each wall's two points correspond to its two faces in source order.

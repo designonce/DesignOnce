@@ -1676,9 +1676,16 @@ class Part:
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     def remove_faces(self, faces: Face | Sequence[Face]) -> Changes:
-        """The part without the feature `faces` make, such as a hole, boss or pocket: each face beside
-        it closes over where it was. The faces must meet the rest of the part only along whole inner
-        loops of the faces beside them, as a hole's or a boss's do.
+        """The part without the feature `faces` make: the faces beside each opening are extended only
+        when needed so they meet and close over where `faces` were. Handles holes, bosses, pockets,
+        slots breaking out across edges or corners, fillets, chamfers, fillet rings, and split or
+        seamed neighbouring faces. Raises `UnsupportedError` (naming the offending faces in
+        `entities`) when a surface cannot be extended, an opening does not close, a face would
+        shrink (except a cut-off corner region bounded only by old boundary edges and new or
+        lengthened edges, with no kept edge shortened and no kept vertex, inner loop, or mark
+        inside), neighbours meet tangentially, the closure is ambiguous, a grown face would cross
+        another face, coincident neighbours have opposite sense, a seam cannot be removed, or an
+        intersection trace fails.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -2167,6 +2174,8 @@ class Features:
     def skipped(self) -> list[str]: ...
     def threads(self) -> list[Thread]: ...
     def pockets(self) -> list[Pocket]: ...
+    def fillets(self) -> list[Fillet]: ...
+    def chamfers(self) -> list[Chamfer]: ...
     def sharp_corners(self) -> list[SharpCorner]: ...
     def occluded(self) -> list[FeatureFaces]:
         """Verified occluded regions. Warns for partial coverage and raises if unavailable."""
@@ -2909,6 +2918,26 @@ class Pocket:
     def floors(self) -> list[Face]: ...
     def up(self) -> tuple[float, float, float]: ...
     def faces(self) -> list[Face]: ...
+
+class Fillet:
+    """A connected chain of fillet faces joined across smooth edges with the same bend."""
+    def is_current(self, part: Part) -> bool: ...
+    def faces(self) -> list[Face]: ...
+    def min_radius(self) -> float:
+        """The smallest radius among the chain's faces, in millimetres."""
+    def max_radius(self) -> float:
+        """The largest radius among the chain's faces, in millimetres."""
+    def is_convex(self) -> bool:
+        """Whether the fillet bends outwards."""
+    def is_concave(self) -> bool:
+        """Whether the fillet bends inwards."""
+
+class Chamfer:
+    """A band of chamfer faces of one slant width between two rims."""
+    def is_current(self, part: Part) -> bool: ...
+    def faces(self) -> list[Face]: ...
+    def width(self) -> float:
+        """The slant width across the band, in millimetres."""
 
 class SharpCorner:
     def is_current(self, part: Part) -> bool: ...

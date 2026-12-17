@@ -103,6 +103,48 @@ impl Pocket {
     }
 }
 
+/// A connected chain of fillet faces joined across smooth edges with the same bend.
+#[class(wraps = api::Fillet, identity_copy)]
+impl Fillet {
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
+    }
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
+    }
+    /// The smallest radius among the chain's faces, in millimetres.
+    fn min_radius(&self) -> f64 {
+        self.info.min_radius
+    }
+    /// The largest radius among the chain's faces, in millimetres.
+    fn max_radius(&self) -> f64 {
+        self.info.max_radius
+    }
+    /// Whether the fillet bends outwards.
+    fn is_convex(&self) -> bool {
+        self.info.convex
+    }
+    /// Whether the fillet bends inwards.
+    fn is_concave(&self) -> bool {
+        !self.info.convex
+    }
+}
+
+/// A band of chamfer faces of one slant width between two rims.
+#[class(wraps = api::Chamfer, identity_copy)]
+impl Chamfer {
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
+    }
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
+    }
+    /// The slant width across the band, in millimetres.
+    fn width(&self) -> f64 {
+        self.info.width
+    }
+}
+
 #[class(wraps = api::SharpCorner, identity_copy)]
 impl SharpCorner {
     fn is_current(&self, part: &api::Part) -> bool {

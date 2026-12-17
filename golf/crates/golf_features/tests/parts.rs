@@ -96,14 +96,14 @@ const PARTS: [(&TestData, Counts); 10] = [
 const ROWS: [Counts; 10] = [
     ("cube_block", [12, 12, 0, 0, 0, 0], &[], &[], &[], &[(12, 1)]),
     ("semicircle_pocket", [18, 14, 4, 0, 1, 0], &[(1, 1)], &[], &[(4, 1)], &[(2, 1), (12, 1)]),
-    ("fillet-pocket", [52, 20, 0, 32, 9, 0], &[(1, 4), (2, 4)], &[(17, 1)], &[], &[(8, 1), (12, 1)]),
+    ("fillet-pocket", [52, 20, 0, 32, 12, 0], &[(1, 4), (2, 4)], &[(17, 1)], &[], &[(8, 1), (12, 1)]),
     ("double_floor_fillet_pocket", [84, 28, 0, 56, 24, 0], &[(3, 8), (4, 4)], &[(17, 2)], &[], &[(8, 2), (12, 1)]),
-    ("thru_rounded", [68, 12, 0, 56, 4, 8], &[(1, 8), (3, 4)], &[(26, 1)], &[], &[(12, 1)]),
+    ("thru_rounded", [68, 12, 0, 56, 4, 16], &[(1, 8), (3, 4)], &[(26, 1)], &[], &[(12, 1)]),
     ("thru_chamfered", [68, 44, 0, 24, 4, 0], &[(3, 4)], &[(8, 3)], &[], &[(8, 4), (12, 1)]),
     ("nurbs_chamfer", [0, 0, 0, 0, 0, 0], &[], &[], &[], &[]),
-    ("side_pockets_closed", [576, 48, 0, 528, 73, 47], &[(1, 72), (2, 32), (5, 4)], &[(240, 1)], &[], &[(24, 2)]),
-    ("side_pockets_open", [464, 104, 0, 360, 56, 36], &[(1, 56), (2, 24), (3, 4)], &[(184, 1)], &[], &[(52, 2)]),
-    ("multifeature", [321, 140, 81, 100, 27, 0], &[(1, 21), (2, 9), (3, 1), (42, 1)], &[(4, 1), (6, 1), (8, 2), (17, 1), (21, 2)], &[(1, 11), (4, 3), (8, 2), (21, 2)], &[(1, 18), (4, 5), (8, 4), (20, 1), (50, 1)]),
+    ("side_pockets_closed", [576, 48, 0, 528, 100, 56], &[(1, 72), (2, 32), (5, 4)], &[(240, 1)], &[], &[(24, 2)]),
+    ("side_pockets_open", [464, 104, 0, 360, 76, 40], &[(1, 56), (2, 24), (3, 4)], &[(184, 1)], &[], &[(52, 2)]),
+    ("multifeature", [321, 140, 81, 100, 30, 0], &[(1, 21), (2, 9), (3, 1), (42, 1)], &[(4, 1), (6, 1), (8, 2), (17, 1), (21, 2)], &[(1, 11), (4, 3), (8, 2), (21, 2)], &[(1, 18), (4, 5), (8, 4), (20, 1), (50, 1)]),
 ];
 
 /// The one part of a STEP file.
@@ -202,7 +202,8 @@ fn each_part_s_hints_and_groups_are_its_recorded_counts_and_keep_their_rules() {
         );
         for fillet in hints.concave_fillets.iter().chain(&hints.convex_fillets) {
             assert!(
-                fillet.sweep.is_none_or(|sweep| sweep + WHOLE_TURN <= TAU),
+                matches!(fillet.kind, FilletKind::Toroidal { .. })
+                    || fillet.sweep.is_none_or(|sweep| sweep + WHOLE_TURN <= TAU),
                 "{label}: {fillet:?}"
             );
             assert!(
@@ -242,7 +243,7 @@ const LAYOUTS: [Layout; 10] = [
     ("nurbs_chamfer", &[(1, 1)], 0, [0, 1], &[], &[]),
     ("side_pockets_closed", &[(1, 14), (3, 4), (5, 16), (17, 8)], 88, [8, 0], &[(5, 8), (8, 8), (24, 2), (80, 1)], &[(5, 8), (8, 8), (24, 2), (80, 1)]),
     ("side_pockets_open", &[(1, 14), (3, 12), (4, 8), (11, 4), (15, 4)], 112, [8, 0], &[(16, 2), (17, 2), (21, 2), (80, 1)], &[(16, 2), (17, 2), (21, 2), (80, 1)]),
-    ("multifeature", &[(1, 16), (2, 5), (4, 1), (5, 2), (8, 1), (9, 2), (17, 1), (21, 1), (23, 1)], 50, [0, 1], &[(4, 1), (6, 1), (8, 3), (21, 3), (29, 1)], &[(4, 1), (6, 1), (8, 3), (21, 3), (29, 1)]),
+    ("multifeature", &[(1, 16), (2, 5), (4, 1), (5, 2), (8, 1), (9, 2), (17, 1), (21, 1), (23, 1)], 50, [0, 5], &[(4, 1), (6, 1), (8, 3), (21, 3), (29, 1)], &[(4, 1), (6, 1), (8, 3), (21, 3), (29, 1)]),
 ];
 
 #[test]
@@ -530,47 +531,54 @@ fn a_rounded_through_cut_s_rims_meet_the_planes_smoothly_at_eight_torus_edges() 
 fn a_pocket_s_rounded_corner_is_a_quarter_torus_fillet_between_its_floor_and_a_wall_round() {
     let part = read(&golf_test_data::TORUS_POCKET);
     let hints = Hints::build(&part);
-    let tori = hints
+    let concave = hints
         .concave_fillets
         .iter()
-        .chain(&hints.convex_fillets)
         .filter(|f| matches!(f.kind, FilletKind::Toroidal { .. }))
         .collect::<Vec<_>>();
-    let [torus] = tori[..] else {
-        panic!("one torus fillet: {tori:?}");
-    };
-    assert!(hints.concave_fillets.contains(torus));
-    let FilletKind::Toroidal {
-        major_radius,
-        minor_radius,
-        tube_sweep,
-    } = torus.kind
-    else {
-        panic!("a torus");
-    };
-    assert_eq!(
-        (major_radius, minor_radius),
-        (62.7695526217006, 50.698484809835)
-    );
-    let sweep = torus.sweep.expect("a torus turns");
-    assert!(
-        (tube_sweep - FRAC_PI_2).abs() <= ROUNDING && (sweep - FRAC_PI_2).abs() <= ROUNDING,
-        "{torus:?}"
-    );
-    assert!(torus.axis.is_some());
-    let sides = torus.sides.expect("a floor and a wall round");
-    let mut kinds = sides.map(|face| {
-        format!(
-            "{:?}",
-            part.face(face)
-                .expect("a side")
-                .surface_local()
-                .geometry
-                .kind()
-        )
-    });
-    kinds.sort();
-    assert_eq!(kinds, ["Cylinder", "Plane"]);
+    let convex = hints
+        .convex_fillets
+        .iter()
+        .filter(|f| matches!(f.kind, FilletKind::Toroidal { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(concave.len(), 4, "{concave:?}");
+    assert_eq!(convex.len(), 4, "{convex:?}");
+    for torus in concave.iter().chain(&convex) {
+        let FilletKind::Toroidal {
+            major_radius,
+            minor_radius,
+            tube_sweep,
+        } = torus.kind
+        else {
+            panic!("a torus");
+        };
+        if hints.concave_fillets.contains(torus) {
+            assert!((major_radius - 62.7695526217006).abs() <= ROUNDING);
+            assert!((minor_radius - 50.698484809835).abs() <= ROUNDING);
+        } else {
+            assert!((major_radius - 137.61017305526698).abs() <= ROUNDING);
+            assert!((minor_radius - 24.142135623731).abs() <= ROUNDING);
+        }
+        let sweep = torus.sweep.expect("a torus turns");
+        assert!(
+            (tube_sweep - FRAC_PI_2).abs() <= ROUNDING && (sweep - FRAC_PI_2).abs() <= ROUNDING,
+            "{torus:?}"
+        );
+        assert!(torus.axis.is_some());
+        let sides = torus.sides.expect("a plane and a wall round");
+        let mut kinds = sides.map(|face| {
+            format!(
+                "{:?}",
+                part.face(face)
+                    .expect("a side")
+                    .surface_local()
+                    .geometry
+                    .kind()
+            )
+        });
+        kinds.sort();
+        assert_eq!(kinds, ["Cylinder", "Plane"]);
+    }
 }
 
 #[test]

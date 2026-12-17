@@ -811,6 +811,32 @@ class ArtifactTest(unittest.TestCase):
                 else:
                     report, hole = artifact.load()
 
+    def test_fillet_and_chamfer_saved_alone_own_no_definitions_and_rebind_with_part(self):
+        part = g.Part.cuboid(20, 20, 20)
+        top = [e for e in part.edges() if abs(e.point_at(part, 0.5)[2] - 10) < 1e-6]
+        part.fillet(top[0], 1.5)
+        opposite = top[2].resolve(part)[0]
+        part.chamfer(opposite, 1.0)
+        found = part.features(occlusion=False)
+        (fillet,) = found.fillets()
+        (chamfer,) = found.chamfers()
+        report = g.FeatureReport()
+        report.add(found)
+        with tempfile.TemporaryDirectory() as temp:
+            alone = Path(temp) / "alone"
+            save_model(alone, (report, fillet, chamfer), {})
+            self.assertEqual(len(ModelArtifact(alone).geometry.restore()[0]), 0)
+            together = Path(temp) / "together"
+            save_model(together, (report, fillet, chamfer, part), {})
+            artifact = ModelArtifact(together)
+            self.assertEqual(len(artifact.geometry.restore()[0]), 1)
+            report, fillet, chamfer, part = artifact.load()
+            self.assertTrue(report.for_part(part).is_current(part))
+            self.assertTrue(fillet.is_current(part))
+            self.assertTrue(chamfer.is_current(part))
+            self.assertTrue(fillet.faces()[0].resolve(part))
+            self.assertTrue(chamfer.faces()[0].resolve(part))
+
     def test_extracted_recognition_result_keeps_historical_wall_after_split_and_removal(self):
         part = g.Part.cuboid(10, 10, 1)
         found, part = self._saved_twice((part.features(occlusion=False), part))

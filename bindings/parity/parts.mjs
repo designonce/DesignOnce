@@ -325,6 +325,10 @@ function featureValues(part) {
         t.cosmetic() === undefined ? null : t.cosmetic().debug_record_key().text(),
       ]),
     pockets: found.pockets().map((p) => [p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())]),
+    fillets: found
+      .fillets()
+      .map((f) => [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()]),
+    chamfers: found.chamfers().map((c) => [faces(c.faces()), c.width()]),
     occluded: found.occluded().map((o) => faces(o.faces())),
     sharp_corners: found.sharp_corners().map((c) => [
       c
@@ -360,7 +364,21 @@ function machinedValues() {
   drilled2.hole(top, 1);
   const cavity = g.Part.cuboid(6, 6, 6);
   cavity.cut(g.Part.cuboid(2, 2, 2));
-  const parts = [g.Part.cuboid(10, 10, 1), drilled2, drilled, counterbored, countersunk, cutPart, cavity];
+  const rounded = block.fork();
+  rounded.fillet(list(g.EdgeList, [rounded.edges().to_array()[0]]), 1);
+  const chamfered = block.fork();
+  chamfered.chamfer(list(g.EdgeList, [chamfered.edges().to_array()[0]]), 1);
+  const parts = [
+    g.Part.cuboid(10, 10, 1),
+    drilled2,
+    drilled,
+    counterbored,
+    countersunk,
+    cutPart,
+    cavity,
+    rounded,
+    chamfered,
+  ];
   const values = parts.map(featureValues);
   const kinds = [["Cylinder"], ["Cylinder", "FlatBase"], ["Counterbore", "Cylinder"], ["Countersink", "Cylinder"]];
   const depths = [10, 3, 10, 10];
@@ -380,6 +398,14 @@ function machinedValues() {
   }
   const cavityFaces = values[6].occluded;
   if (cavityFaces.length !== 1 || cavityFaces[0].length !== 6) throw new Error("missing fixture cavity faces");
+  const filletRows = values[7].fillets;
+  if (filletRows.length !== 1 || filletRows[0][0].length !== 1 || filletRows[0][1] !== 1 || !filletRows[0][3]) {
+    throw new Error("missing fixture fillet");
+  }
+  const chamferRows = values[8].chamfers;
+  if (chamferRows.length !== 1 || chamferRows[0][0].length !== 1 || Math.abs(chamferRows[0][1] - Math.SQRT2) > 1e-9) {
+    throw new Error("missing fixture chamfer");
+  }
   return values;
 }
 
@@ -985,6 +1011,19 @@ const parts = {
     built((p) => g.Sketch.regular_polygon(p, 5, 5).offset_with(p, 1, g.Corners.Extend).extrude(p, 1)),
   "sketch outline": () =>
     built((p) => g.Sketch.rectangle(p, 10, 6).outline(p, 1, g.OutlineSide.Both, g.Corners.Extend).extrude(p, 1)),
+  remove_hole_across_edge: () => {
+    const part = box.fork();
+    const cut = part.cut(g.Part.cylinder(2, 12, at(5, 0, 15)));
+    part.remove_faces(cut.tool_faces());
+    return part;
+  },
+  remove_fillet: () => {
+    const part = box.fork();
+    const edge = part.edges().parallel_to(part, g.Axis.Y).highest(part, z).highest(part, g.Axis.X);
+    const filleted = part.fillet(edge, 2);
+    part.remove_faces(filleted.treatment_faces());
+    return part;
+  },
 };
 const slot = () => built((p) => g.Sketch.slot(p, 8, 2).extrude(p, 1));
 const errors = {

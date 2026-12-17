@@ -1925,12 +1925,7 @@ fn segment(
             let (nurbs, isometry) = NurbsCurve::standardised(arc)?;
             (Curve::Nurbs(nurbs), isometry)
         }
-        Branch::Points {
-            points,
-            lengths,
-            stopped,
-            ..
-        } => {
+        Branch::Points { .. } => {
             // An end where the branch was cut at a boundary is only as near the boundary as the
             // chords' sag; it is put on the boundary where that meets the other face's surface.
             let longest = longest_chord(branch);
@@ -1980,47 +1975,7 @@ fn segment(
             }
             // Where an end was moved, the piece is a branch of its own, from one end to the other
             // through the points between them, so that its parameter keeps pace with its points.
-            let own = match ends {
-                [None, None] => None,
-                _ => {
-                    let [first, last] = [(s0, ends[0]), (s1, ends[1])]
-                        .map(|(s, end)| end.unwrap_or_else(|| branch.point(s)));
-                    // Round a closed branch the piece may run on past its start.
-                    let laps = match branch.period() {
-                        Some(period) => vec![0., period],
-                        None => vec![0.],
-                    };
-                    // A marched point an end was moved past, within the reach it may move, is
-                    // left out, so that the piece does not double back there.
-                    let step = longest.min(s1 - s0);
-                    let ahead = [
-                        (first, branch.point(s0 + step) - branch.point(s0)),
-                        (last, branch.point(s1 - step) - branch.point(s1)),
-                    ];
-                    let passed = move |p: &Point3| {
-                        ahead
-                            .iter()
-                            .any(|(end, d)| (p - end).length() <= reach && (p - end).dot(*d) <= 0.)
-                    };
-                    let between = laps.into_iter().flat_map(|lap| {
-                        points
-                            .iter()
-                            .zip(lengths)
-                            .filter(move |&(_, &l)| s0 < l + lap && l + lap < s1)
-                            .map(|(p, _)| *p)
-                            .filter(move |p| !passed(p))
-                    });
-                    let through = core::iter::once(first)
-                        .chain(between)
-                        .chain([last])
-                        .collect::<Vec<_>>();
-                    let length = through
-                        .windows(2)
-                        .map(|w| (w[1] - w[0]).length())
-                        .sum::<f64>();
-                    Some((Branch::points(through, false, stopped.clone()), length))
-                }
-            };
+            let own = trim_points_branch(branch, (s0, s1), ends, reach);
             let mut samples = match &own {
                 None => Samples::new(
                     branch,
@@ -2745,6 +2700,133 @@ fn fit_along(points: &[(f64, Point3)], spans: usize) -> Result<Along, GeometryEr
         isometry: golf_spaces::Rigid::new(isometry)?,
         along,
     })
+}
+
+/// A cubic curve fitted through a traced [`Branch::Points`] on two surfaces, with pcurves fitted
+/// through its corrected samples where each surface is non-planar.
+#[derive(Clone, Debug)]
+pub struct FittedBranch {
+    /// The fitted cubic NURBS curve in standard position, from `u = 0` to its span.
+    pub curve: Curve<Vector3>,
+    /// Where the curve is placed.
+    pub isometry: golf_spaces::Rigid<Isometry<3>>,
+    /// Fitted pcurves on the first and second surfaces, sharing `curve`'s parameter, with each
+    /// pcurve's worst measured distance from the curve in millimetres.
+    pub pcurves: [Option<(Pcurve, f64)>; 2],
+    /// The furthest the curve was found from points corrected onto both surfaces, in millimetres.
+    pub worst: f64,
+    /// Whether every sample was corrected onto both surfaces and `worst` is within the tolerance.
+    pub met: bool,
+}
+
+/// Fits a cubic curve to `range` of a traced [`Branch::Points`] where `surfaces` meet, correcting
+/// samples onto both surfaces within `tolerance` millimetres.
+///
+/// Any point given in `ends` replaces the corresponding end of `range` without correction.
+///
+/// # Errors
+///
+/// [`IntersectError::Tolerance`] when `tolerance` is not finite and above zero.
+/// [`IntersectError::Geometry`] when `range` does not increase or the curve cannot be fitted or
+/// placed.
+pub fn fit_branch_points<'a, 'b>(
+    branch: &Branch,
+    range: (f64, f64),
+    a: impl Into<crate::geometry::PlacedOwnerRef<'a, Surface>>,
+    b: impl Into<crate::geometry::PlacedOwnerRef<'b, Surface>>,
+    ends: [Option<Point3>; 2],
+    tolerance: f64,
+) -> Result<FittedBranch, IntersectError> {
+    Tolerance::given(tolerance)?;
+    let (s0, s1) = range;
+    if !(s0.is_finite() && s1.is_finite() && s0 < s1) {
+        return Err(GeometryError::EmptyDomain.into());
+    }
+    let surfaces = [a.into(), b.into()];
+    let reach = tolerance + longest_chord(branch) * TURN * SAG_SHARE;
+    let own = trim_points_branch(branch, (s0, s1), ends, reach);
+    let mut samples = match &own {
+        None => Samples::new(branch, (s0, s1), surfaces, tolerance, [None; 2]),
+        Some((own, length)) => Samples::new(own, (0., *length), surfaces, tolerance, ends),
+    };
+    let fit = samples.curve(MOST_SPANS)?;
+    let mut pcurves = [None, None];
+    for (i, surface) in surfaces.into_iter().enumerate() {
+        if !matches!(*surface.as_geometry(), Surface::Plane(_)) {
+            pcurves[i] = samples.pcurve(i, &fit);
+        }
+    }
+    Ok(FittedBranch {
+        curve: fit.curve,
+        isometry: fit.isometry,
+        pcurves,
+        worst: fit.worst,
+        met: fit.met,
+    })
+}
+
+/// Trims a `Branch::Points` to `range` with exact `ends`, dropping marched points that an end
+/// moved past within `reach`. Returns `None` when `ends` are both `None`.
+fn trim_points_branch(
+    branch: &Branch,
+    (s0, s1): (f64, f64),
+    ends: [Option<Point3>; 2],
+    reach: f64,
+) -> Option<(Branch, f64)> {
+    if ends == [None, None] {
+        return None;
+    }
+    let Branch::Points {
+        points,
+        lengths,
+        stopped,
+        ..
+    } = branch
+    else {
+        return None;
+    };
+    if !(s0.is_finite() && s1.is_finite() && s0 < s1) {
+        return None;
+    }
+    let longest = longest_chord(branch);
+    let [first, last] =
+        [(s0, ends[0]), (s1, ends[1])].map(|(s, end)| end.unwrap_or_else(|| branch.point(s)));
+    let laps = match branch.period() {
+        Some(period) if period > 0. => {
+            let first_lap = (s0 / period).floor() as i64;
+            let last_lap = (s1 / period).floor() as i64;
+            (first_lap..=last_lap).map(|k| k as f64 * period).collect()
+        }
+        Some(_) => return None,
+        None => vec![0.],
+    };
+    let step = longest.min(s1 - s0);
+    let ahead = [
+        (first, branch.point(s0 + step) - branch.point(s0)),
+        (last, branch.point(s1 - step) - branch.point(s1)),
+    ];
+    let passed = move |p: &Point3| {
+        ahead
+            .iter()
+            .any(|(end, d)| (p - end).length() <= reach && (p - end).dot(*d) <= 0.)
+    };
+    let between = laps.into_iter().flat_map(|lap| {
+        points
+            .iter()
+            .zip(lengths)
+            .filter(move |&(_, &l)| s0 < l + lap && l + lap < s1)
+            .map(|(p, _)| *p)
+            .filter(move |p| !passed(p))
+    });
+    let through = core::iter::once(first)
+        .chain(between)
+        .chain([last])
+        .collect::<Vec<_>>();
+    let length = through
+        .windows(2)
+        .map(|w| (w[1] - w[0]).length())
+        .sum::<f64>();
+    Some((Branch::points(through, false, stopped.clone()), length))
 }
 
 /// `spans` equal spans from 0 to `length`.

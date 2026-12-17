@@ -292,9 +292,6 @@ impl<'a> Face<'a> {
     }
 }
 
-/// Points along each coedge of a face whose parameters give the box of its parameters, and each
-/// way across that box at which its speeds are found.
-const BOX_SAMPLES: usize = 8;
 /// How far short of a point its surface comes to a carried-on face stops, as a share of the step
 /// it is carried on by. A design value, not rounding.
 const APEX_SHARE: f64 = 1. / 16.;
@@ -312,51 +309,15 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
     let geometry = query
         .parametric_geometry()?
         .ok_or(OpError::Unsupported("a fillet on a face of triangles"))?;
-    let uvs = geometry
-        .domain
-        .loops()
-        .iter()
-        .flat_map(|l| &l.coedges)
-        .flat_map(|c| {
-            let (from, to) = c.ends();
-            (0..=BOX_SAMPLES).map(move |k| {
-                let u = from.0 + (to.0 - from.0) * k as f64 / BOX_SAMPLES as f64;
-                c.pcurve.point(Umm(u)).0
-            })
-        })
-        .collect::<Vec<_>>();
-    let no_loops = OpError::Invalid("a fillet on a face with no loops");
-    let lo = uvs
-        .iter()
-        .copied()
-        .reduce(Point2::min)
-        .ok_or(no_loops.clone())?;
-    let hi = uvs.iter().copied().reduce(Point2::max).ok_or(no_loops)?;
+    let [lo, hi] = crate::surfaces::parameter_box(&geometry.domain)
+        .ok_or(OpError::Invalid("a fillet on a face with no loops"))?;
     let mut surface = geometry.surface.retained();
     let middle = (lo + hi) / 2.;
     let periods = surface.geometry.periods();
     let singular = surface.geometry.singularities(tolerance);
     // The slowest speed along each parameter over the box, leaving out points where it is zero,
-    // as at a pole, so that the step covers the reach from anywhere on the box's sides. Samples
-    // suffice: the step only sets how far the face is carried on. Where it falls short, the
-    // round's ends are not found and the longer reach is tried, then the round is refused; every
-    // curve on the carried-on face is checked on its own, so no result rests on the step.
-    let size = rounding::size_of([surface.point(UVmm(middle))]);
-    let slowest = (0..=BOX_SAMPLES)
-        .flat_map(|i| (0..=BOX_SAMPLES).map(move |j| (i, j)))
-        .map(|(i, j)| {
-            let at = |k: usize, axis: usize| {
-                lo[axis] + (hi[axis] - lo[axis]) * k as f64 / BOX_SAMPLES as f64
-            };
-            let (_, speeds) = surface.point_and_derivatives(UVmm(Point2::new(at(i, 0), at(j, 1))));
-            speeds.map(|d| d.length())
-        })
-        .fold([f64::INFINITY; 2], |least, speeds| {
-            std::array::from_fn(|axis| match speeds[axis] > rounding::of(size) {
-                true => least[axis].min(speeds[axis]),
-                false => least[axis],
-            })
-        });
+    // as at a pole, so that the step covers the reach from anywhere on the box's sides.
+    let slowest = crate::surfaces::slowest_speeds(&surface, lo, hi);
     let steps = slowest.map(|speed| reach / speed);
     let mut ranges = [0, 1].map(|axis| [lo[axis] - steps[axis], hi[axis] + steps[axis]]);
     if ranges.iter().flatten().any(|x| !x.is_finite()) {

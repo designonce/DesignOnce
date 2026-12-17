@@ -5,6 +5,8 @@ use golf_core::geometry::FaceKey;
 use golf_core::part::Part;
 
 use crate::Approaches;
+use crate::Chamfer;
+use crate::FilletChain;
 use crate::Groups;
 use crate::Hints;
 use crate::Hole;
@@ -14,7 +16,9 @@ use crate::Skipped;
 use crate::ThinWall;
 use crate::Thread;
 use crate::ThreadKind;
+use crate::classes::chamfers;
 use crate::corners::sharp_corners;
+use crate::fillets::fillet_chains;
 use crate::holes::holes;
 use crate::neighbor_components;
 use crate::pockets::pockets;
@@ -30,6 +34,10 @@ pub struct Machined {
     pub holes: Vec<Hole>,
     /// In the order of their regions.
     pub pockets: Vec<Pocket>,
+    /// Chains of fillet faces joined across smooth edges, in the order of their first faces.
+    pub fillets: Vec<FilletChain>,
+    /// Bands of chamfer faces, in the order of their first faces.
+    pub chamfers: Vec<Chamfer>,
     /// Faces neighbouring one another that no approach sees, in the order of their first faces,
     /// each in key order.
     pub occluded: Vec<Vec<FaceKey>>,
@@ -68,6 +76,8 @@ impl Machined {
             });
         }
         let pockets = pockets(part, &groups.regions, &holes, &threads);
+        let fillets = fillet_chains(part, hints, &mut skipped);
+        let chamfers = chamfers(part, &hints.joins, &mut skipped);
         let thin = thin_walls(part, &threads, &mut skipped);
         Self {
             occluded: Vec::new(),
@@ -76,6 +86,8 @@ impl Machined {
             threads,
             holes,
             pockets,
+            fillets,
+            chamfers,
             skipped,
         }
     }

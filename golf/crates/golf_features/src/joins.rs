@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use core::f64::consts::PI;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -11,14 +10,11 @@ use golf_core::geometry::Entity;
 use golf_core::geometry::FaceKey;
 use golf_core::geometry::RelationError;
 use golf_core::part::Part;
+use golf_ops::blends::SMOOTH_ANGLE;
 use rayon::prelude::*;
 
 use crate::FeatureError;
 use crate::Skipped;
-
-/// How far from π, in radians, the angle between two faces may be for them to meet smoothly: one
-/// degree.
-pub const SMOOTH_ANGLE: f64 = PI / 180.;
 
 /// How an edge's two faces meet.
 #[derive(Clone, Copy, Debug, PartialEq)]

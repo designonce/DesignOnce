@@ -55,6 +55,7 @@ rust_library(
         "open_builders",
         "sew_open",
         "records",
+        "remove",
         "sew",
         "sheet",
         "thicken",

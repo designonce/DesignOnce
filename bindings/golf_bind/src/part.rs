@@ -1199,9 +1199,16 @@ impl Part {
         self.heal()
     }
 
-    /// The part without the feature `faces` make, such as a hole, boss or pocket: each face beside
-    /// it closes over where it was. The faces must meet the rest of the part only along whole inner
-    /// loops of the faces beside them, as a hole's or a boss's do.
+    /// The part without the feature `faces` make: the faces beside each opening are extended only
+    /// when needed so they meet and close over where `faces` were. Handles holes, bosses, pockets,
+    /// slots breaking out across edges or corners, fillets, chamfers, fillet rings, and split or
+    /// seamed neighbouring faces. Raises `UnsupportedError` (naming the offending faces in
+    /// `entities`) when a surface cannot be extended, an opening does not close, a face would
+    /// shrink (except a cut-off corner region bounded only by old boundary edges and new or
+    /// lengthened edges, with no kept edge shortened and no kept vertex, inner loop, or mark
+    /// inside), neighbours meet tangentially, the closure is ambiguous, a grown face would cross
+    /// another face, coincident neighbours have opposite sense, a seam cannot be removed, or an
+    /// intersection trace fails.
     #[bind(edit)]
     fn remove_faces(&mut self, faces: Vec<api::Face>) -> api::Result<api::Changes> {
         self.remove_faces(&faces)

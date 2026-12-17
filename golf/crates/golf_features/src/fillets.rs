@@ -1,62 +1,22 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use core::f64::consts::TAU;
-
 use golf_core::geometry::Axis;
 use golf_core::geometry::Curvature;
-use golf_core::geometry::CurveKind;
 use golf_core::geometry::Entity;
 use golf_core::geometry::FaceKey;
-use golf_core::geometry::Surface;
 use golf_core::part::Part;
+use golf_ops::blends::FilletChain;
+use golf_ops::blends::FilletFace;
+use golf_ops::blends::FilletKind;
+use golf_ops::blends::fillet_bend;
+use golf_ops::blends::fillet_shape;
+use golf_ops::blends::is_fillet_end;
 use itertools::Itertools;
 
-use crate::EDGE_ANGLE;
-use crate::EDGE_RADIUS;
 use crate::FeatureError;
+use crate::Hints;
 use crate::Skipped;
-
-/// How far short of a whole turn, in radians, a cylinder or torus face must stop to be a fillet.
-pub(crate) const WHOLE_TURN: f64 = 1e-5;
-
-/// How far an edge's circle may be from a fillet's radius, in mm, for the edge to be one of the
-/// fillet's ends rather than a side.
-const END_RADIUS: f64 = 1e-3;
-
-/// The surface a fillet is part of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FilletKind {
-    /// Part of a cylinder.
-    Cylindrical {
-        /// The cylinder's radius, in mm.
-        radius: f64,
-    },
-    /// Part of a torus.
-    Toroidal {
-        /// The distance from the torus's axis to the centre of its tube, in mm.
-        major_radius: f64,
-        /// The tube's radius, in mm: the fillet's radius.
-        minor_radius: f64,
-        /// How far round its tube the face turns, in radians.
-        tube_sweep: f64,
-    },
-    /// Part of a sphere.
-    Spherical {
-        /// The sphere's radius, in mm.
-        radius: f64,
-    },
-}
-
-impl FilletKind {
-    /// The radius of the round, in mm: the cylinder's or sphere's, or the torus's tube.
-    pub fn radius(&self) -> f64 {
-        match *self {
-            Self::Cylindrical { radius } | Self::Spherical { radius } => radius,
-            Self::Toroidal { minor_radius, .. } => minor_radius,
-        }
-    }
-}
 
 /// A face that rounds a corner: part of a cylinder or torus that stops short of a whole turn round
 /// its axis, or of a sphere, that bends one way only.
@@ -94,14 +54,13 @@ pub(crate) fn fillets(part: &Part, skipped: &mut Vec<Skipped>) -> (Vec<Fillet>, 
 
 /// The face as a fillet, with which way it bends; `None` for a face that is not one.
 fn fillet(part: &Part, key: FaceKey) -> Result<Option<(Curvature, Fillet)>, FeatureError> {
-    let query = part.face(key)?;
-    let Some((kind, sweep)) = fillet_shape(&query)? else {
+    let Some((kind, sweep)) = fillet_shape(part, key)? else {
         return Ok(None);
     };
-    let bend = match query.curvature()? {
-        Some(bend @ (Curvature::Convex | Curvature::Concave)) => bend,
-        _ => return Ok(None),
+    let Some(bend) = fillet_bend(part, key)? else {
+        return Ok(None);
     };
+    let query = part.face(key)?;
     let axis = match sweep {
         Some(_) => query
             .axis()
@@ -112,10 +71,7 @@ fn fillet(part: &Part, key: FaceKey) -> Result<Option<(Curvature, Fillet)>, Feat
         .neighbors_by_edge()?
         .into_iter()
         .map(|(edge, other)| {
-            let end = matches!(
-                part.edge_record(edge)?.shape(EDGE_ANGLE, EDGE_RADIUS),
-                (CurveKind::Circle, Some(r)) if (r - kind.radius()).abs() <= END_RADIUS
-            );
+            let end = is_fillet_end(part, key, kind, edge)?;
             Ok((!end).then_some(other))
         })
         .collect::<Result<Vec<_>, FeatureError>>()?;
@@ -138,34 +94,38 @@ fn fillet(part: &Part, key: FaceKey) -> Result<Option<(Curvature, Fillet)>, Feat
     )))
 }
 
-/// The face as a fillet, with how far round its axis it turns. `None` for a face that is not part
-/// of a sphere, or of a cylinder or torus that stops short of a whole turn.
-pub(crate) fn fillet_shape(
-    face: &golf_core::geometry::FaceQuery<'_>,
-) -> Result<Option<(FilletKind, Option<f64>)>, FeatureError> {
-    let short_of_turn = || -> Result<Option<f64>, FeatureError> {
-        Ok(face
-            .angular_range()?
-            .filter(|&sweep| sweep + WHOLE_TURN <= TAU))
-    };
-    let (kind, sweep) = match face.record().surface_local().geometry.as_ref() {
-        Surface::Cylinder(c) => match short_of_turn()? {
-            Some(sweep) => (FilletKind::Cylindrical { radius: c.radius() }, Some(sweep)),
-            None => return Ok(None),
-        },
-        Surface::Torus(t) => match (short_of_turn()?, face.parameter_box()?) {
-            (Some(sweep), Some((lo, hi))) => (
-                FilletKind::Toroidal {
-                    major_radius: t.major_radius(),
-                    minor_radius: t.minor_radius(),
-                    tube_sweep: (hi.y - lo.y) / t.minor_radius(),
-                },
-                Some(sweep),
-            ),
-            _ => return Ok(None),
-        },
-        Surface::Sphere(s) => (FilletKind::Spherical { radius: s.radius() }, None),
-        _ => return Ok(None),
-    };
-    Ok(Some((kind, sweep)))
+/// Joins the fillet faces of `hints` into chains across smooth edges, excluding split pieces of
+/// one surface that together turn a whole way round.
+pub(crate) fn fillet_chains(
+    part: &Part,
+    hints: &Hints,
+    skipped: &mut Vec<Skipped>,
+) -> Vec<FilletChain> {
+    let faces = hints
+        .concave_fillets
+        .iter()
+        .map(|f| FilletFace {
+            face: f.face,
+            kind: f.kind,
+            sweep: f.sweep,
+            bend: Curvature::Concave,
+        })
+        .chain(hints.convex_fillets.iter().map(|f| FilletFace {
+            face: f.face,
+            kind: f.kind,
+            sweep: f.sweep,
+            bend: Curvature::Convex,
+        }))
+        .collect::<Vec<_>>();
+    let (chains, blend_skipped) = golf_ops::blends::fillet_chains(part, &faces);
+    for skip in blend_skipped {
+        let item = Skipped {
+            entity: skip.entity,
+            error: skip.error.into(),
+        };
+        if !skipped.contains(&item) {
+            skipped.push(item);
+        }
+    }
+    chains
 }

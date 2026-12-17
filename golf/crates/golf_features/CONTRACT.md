@@ -10,13 +10,21 @@
   `convex_edges` give the edges concave or convex along any part of them, so an edge that is both is
   in both; `smooth_edges` gives the edges whose faces meet within `SMOOTH_ANGLE` of tangent along
   the whole edge. Each lists edges in key order.
-- A fillet is a face of a cylinder or torus that turns less than a whole turn about its axis, by at
-  least 1e-5 radians, or a face of a sphere, whose `Face::curvature` is `Convex` or `Concave`; it is
-  in `convex_fillets` or `concave_fillets` by that, in face key order. Its kind gives its radius
-  (the cylinder's or sphere's, or the torus's tube's) and, for a torus, its major radius and how far
-  round its tube it turns. A cylinder's or torus's fillet has its axis and how far round it turns.
-  Its `sides` are its neighbours across edges that are not circles within 1e-3 mm of its radius, in
-  key order, where there are exactly two different faces, and `None` otherwise.
+- A fillet is a face of a cylinder turning less than a whole turn about its axis by at least 1e-5
+  radians, a torus turning less than a whole turn about its axis with tube sweep at most
+  `MAX_TORUS_TUBE_SWEEP` (π less `SMOOTH_ANGLE`, excluding full-tube and half-tube pipe elbows and
+  bent bars), a full-turn torus fillet ring (a torus turning a whole way round its axis and less
+  than a whole turn round its tube, tangent within `SMOOTH_ANGLE` along one coaxial circle to a
+  coaxial cylinder or cone and along the other to a plane square to its axis), or a face of a
+  sphere, whose bend is `Convex` or `Concave`; it is in `convex_fillets` or `concave_fillets` by
+  that, in face key order. For a torus face that passes this shape test, its bend is taken across
+  its tube from its face sense: outward away from the tube's centre circle is `Convex` and towards
+  it is `Concave`. Other surfaces use `Face::curvature`. Its kind gives its radius (the cylinder's
+  or sphere's, or the torus's tube's) and, for a torus, its major radius and how far round its tube
+  it turns. A cylinder's or torus's fillet has its axis and how far round it turns. An end edge is a
+  circle within 1e-3 mm of the fillet's radius, and for a torus its circle normal is also square to
+  the torus axis within `SMOOTH_ANGLE`. Its `sides` are its neighbours across edges that are not end
+  edges, in key order, where there are exactly two different faces, and `None` otherwise.
 
 ## Groups
 
@@ -57,23 +65,41 @@
 
 ## Region classes
 
-- A region is a `Fillet` where every face is a cylinder or torus face short of a whole turn, or a
-  sphere face, and the faces do not bend both ways; its curvature is `Convex` or `Concave` where any
-  face is, and `None` where none is, and its radius is its first face's.
+- A region is a `Fillet` where every face is a cylinder or torus face short of a whole turn, a
+  full-turn torus fillet ring, or a sphere face, and the faces do not bend both ways (with torus
+  bend taken across the tube); its curvature is `Convex` or `Concave` where any face is, and `None`
+  where none is, and its radius is its first face's.
 - A region is a `Chamfer` where its faces are planes, cones and NURBS faces whose lines of constant
   `u`, or else of constant `v`, at the ends and middle of the parameter box are straight within 1e-6
   mm, and they make a band of one width between two rims:
-  - The rims: each face's loops of edges of some length, cut at the edges between two of the
-    region's faces, give it two runs. Taking the faces in a breadth-first walk from the first across
-    those edges, each face's runs share a vertex with the rims so far, one with each. A region of
-    one face must be a cone that turns a whole turn, or a NURBS face. The longer rim by length is
-    `long`; rims as long as each other to within the rounding of their edges' ends are a tie, and
-    the rim the walk follows first is `long`.
-  - The width: a cone face's slant, from its parameter box's `v` range over the cosine of its half
-    angle; a NURBS face's straight lines' length; and the length of each edge between two of the
-    region's faces whose tangents at both ends are square, within a cosine of 1e-3, to the faces'
-    other edges there, where any other edge meets it. There is at least one, and all are within 1e-3
-    mm of the first, which is the width.
+  - A single plane face is a one-plane chamfer when its outer loop has at least four edges of
+    positive length and exactly one pair of opposite edges (two edges separated by at least one edge
+    each way round the loop) satisfies all of:
+    - the pair are parallel lines (within a sine of 1e-3) or concentric circles about the plane's
+      normal;
+    - both rims have convex joins (strictly convex along the whole edge);
+    - the angle between the face's outward normal and each rim neighbour's outward normal is at
+      least 10 degrees and strictly below 75 degrees;
+    - the two neighbour faces across those rims meet beyond the chamfer plane on its outward side
+      (their planes cross there, or non-planar neighbours intersect within a box grown by four times
+      the slant width);
+    - each neighbour extends away from its rim by at least twice the slant width (distance between
+      the two rims);
+    - neither rim neighbour is itself a one-plane candidate. The remaining outer-loop edges are the
+      face's end edges. Plain boxes, hexagonal and regular octagonal prisms, drafted rib tops, and
+      weld-prep root lands have no one-plane chamfers.
+  - The rims: each face's loops of edges of some length (only the outer loop for a one-plane
+    chamfer), cut at the edges between two of the region's faces (or at the face's end edges for a
+    single one-plane chamfer), give it two runs. Taking the faces in a breadth-first walk from the
+    first across those edges, each face's runs share a vertex with the rims so far, one with each. A
+    region of one face must be a cone that turns a whole turn, a NURBS face, or a one-plane chamfer.
+    The longer rim by length is `long`; rims as long as each other to within the rounding of their
+    edges' ends are a tie, and the rim the walk follows first is `long`.
+  - The width: a one-plane chamfer's slant width; a cone face's slant, from its parameter box's `v`
+    range over the cosine of its half angle; a NURBS face's straight lines' length; and the length
+    of each edge between two of the region's faces whose tangents at both ends are square, within a
+    cosine of 1e-3, to the faces' other edges there, where any other edge meets it. There is at
+    least one, and all are within 1e-3 mm of the first, which is the width.
   - Each face gives the least dihedral angle along its run of each rim, where its joins are known,
     and the least distance from the ends and middles of its long run's edges to its short run's
     edges over their ranges.
@@ -264,6 +290,24 @@
   further than 1e-3 mm, sum to more than zero. A region with a floor is a `Pocket`, its floors
   ordered deepest first along the first floor's normal, then in key order, its `up` the deepest's
   outward normal.
+- `fillets` are the connected chains of fillet faces (`golf_ops::blends::FilletChain`). Split pieces
+  of one cylinder or torus surface are taken together and excluded if their angular union turns a
+  whole way round (within 1e-5 radians of 2π), unless they form a full-turn torus fillet ring, or if
+  split torus pieces together exceed `MAX_TORUS_TUBE_SWEEP` around the tube. Two fillet faces join
+  into one chain across a smooth edge (within `SMOOTH_ANGLE`) when they have the same bend (`Convex`
+  or `Concave`) and either the edge is an end edge of at least one of them or they are pieces of one
+  surface; their radii may differ. Two cylindrical fillets meeting along a sharp mitre edge or along
+  a side edge stay separate chains. Slot-end half cylinders turn less than a whole turn and report
+  as fillets. A fillet face whose hint cannot be made is skipped before chains are built. A query
+  failure skips only the affected face or chain and records the failing face or edge in `skipped`;
+  independent chains are still reported. Each chain lists its faces in key order, its bend, and its
+  `min_radius` and `max_radius`; chains come in the order of their first faces.
+- `chamfers` are bands of one width found from candidate faces: one-plane chamfers, whole-turn
+  cones, partial cones between two circle rims with end edges, and ruled NURBS faces. Countersinks
+  are whole-turn cones and report as chamfers. Candidates join across shared end edges whose widths
+  agree within 1e-3 mm, and each connected group is checked with the band chamfer rule using each
+  one-plane chamfer's slant width. Each face appears in at most one chamfer, and chamfers come in
+  the order of their first faces.
 
 ## Molded
 

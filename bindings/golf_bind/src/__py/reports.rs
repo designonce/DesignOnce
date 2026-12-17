@@ -195,6 +195,9 @@ fn _restore_report(entries: Vec<py::Features>) -> PyResult<FeatureReport> {
     Ok(report)
 }
 
+/// The saved feature format version. Raised whenever a saved feature payload changes.
+const SAVED_FEATURE_VERSION: u32 = 2;
+
 fn invalid(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("invalid saved feature: {e}"))
 }
@@ -219,7 +222,10 @@ fn identity<'py, T: serde::Serialize + crate::features::Roles>(
         stream,
         ..
     } = value.source;
-    let bytes = bitcode::serialize(&(capture, origin, stream, &value.info)).map_err(invalid)?;
+    let payload = bitcode::serialize(&(capture, origin, stream, &value.info)).map_err(invalid)?;
+    let mut bytes = Vec::with_capacity(4 + payload.len());
+    bytes.extend_from_slice(&SAVED_FEATURE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&payload);
     let ids = value.info.roles();
     Ok((
         PyBytes::new(py, &bytes),
@@ -246,8 +252,18 @@ fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
     (bytes, faces, edges, vertices, threads): Identity<'_>,
     part: Option<&py::Part>,
 ) -> PyResult<Finding<T>> {
+    let raw = bytes.as_bytes();
+    let Some((header, payload)) = raw.split_at_checked(4) else {
+        return Err(invalid("truncated saved feature header"));
+    };
+    let version = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    if version != SAVED_FEATURE_VERSION {
+        return Err(invalid(format!(
+            "unsupported saved feature version {version}; expected {SAVED_FEATURE_VERSION}"
+        )));
+    }
     let (capture, origin, stream, info): (PartKey, PartKey, PartStreamKey, T) =
-        bitcode::deserialize(bytes.as_bytes()).map_err(invalid)?;
+        bitcode::deserialize(payload).map_err(invalid)?;
     let mut source = Source {
         capture,
         origin,
@@ -345,6 +361,8 @@ findings! {
     ThinWall, _reduce_wall, _restore_wall;
     Thread, _reduce_thread, _restore_thread;
     Pocket, _reduce_pocket, _restore_pocket;
+    Fillet, _reduce_fillet, _restore_fillet;
+    Chamfer, _reduce_chamfer, _restore_chamfer;
     SharpCorner, _reduce_corner, _restore_corner;
     FeatureFaces, _reduce_region, _restore_region;
 }

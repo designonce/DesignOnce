@@ -66,11 +66,11 @@ and occlusion enabled. Chord and angle control mesh preparation and must be posi
 Check `status()` and `occlusion_status()` before assuming full coverage. A partial report can still
 supply handles. Invalid input raises a modelling error.
 
-`thin_walls()`, `holes()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()` return
-lists. Holes and thin walls keep face handles, the analysed part key and their measurements. In
-Python, pass them to `render(show_features=...)`. `skipped()` returns error descriptions;
-`preparation_skipped()` lists `Hints`, `Groups`, then `Approaches` diagnostics. Occluded groups use
-`FeatureFaces.faces()`.
+`thin_walls()`, `holes()`, `threads()`, `pockets()`, `fillets()`, `chamfers()`, `occluded()` and
+`sharp_corners()` return lists. Holes, thin walls, fillets and chamfers keep face handles, the
+analysed part key and their measurements. In Python, pass holes and thin walls to
+`render(show_features=...)`. `skipped()` returns error descriptions; `preparation_skipped()` lists
+`Hints`, `Groups`, then `Approaches` diagnostics. Occluded groups use `FeatureFaces.faces()`.
 
 A hole's axis points into it from its entry, its depth excludes a cone tip, and its steps run from
 the entry, including counterbores and countersinks. Optional step fields are absent when
@@ -78,7 +78,9 @@ inapplicable. Every step's `start()` is measured from the entry along the axis, 
 includes the extent of cone tips and countersinks. An undercut's length equals its depth.
 `tip_angle()` and `half_angle()` are in radians. A thread's `kind()` says whether it is modelled in
 the faces or a cosmetic thread the part records; pockets expose region faces, floors and an upward
-direction. Thin-wall nearest points correspond to their two faces.
+direction. A `Fillet` gives its `faces()`, `min_radius()`, `max_radius()`, `is_convex()` and
+`is_concave()`. A `Chamfer` gives its `faces()` and `width()`. Thin-wall nearest points correspond
+to their two faces.
 
 Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
 both of one thread. The nearest-point search stops after at most 200 steps; a found distance can be

@@ -173,6 +173,8 @@ golf_bind_macro::module! {
         inspection::MeasurementDiagnosticKind,
         features_extra::Thread,
         features_extra::Pocket,
+        features_extra::Fillet,
+        features_extra::Chamfer,
         features_extra::SharpCorner,
         features_extra::FeatureFaces,
         features_extra::FeatureSkipped,

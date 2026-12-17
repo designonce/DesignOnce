@@ -32,6 +32,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![deny(missing_docs)]
 
 mod assemble;
+pub mod blends;
 mod boolean;
 mod cap;
 mod check;
@@ -61,6 +62,7 @@ mod sheets;
 mod slice;
 mod solids;
 mod split;
+mod surfaces;
 mod sweep;
 mod sweep_framed;
 mod sweep_helical;
@@ -200,6 +202,7 @@ pub use project::TrimKeep;
 pub use project::apply_trim_sheet;
 pub use project::project_onto_faces;
 pub use project::trim_sheet;
+pub use remove::RemoveReason;
 pub use remove::apply_remove_faces;
 pub use remove::remove_faces;
 pub use revolve::Axis;
@@ -405,6 +408,15 @@ pub enum OpError {
     /// into [`Opened::sheets`]; the target is unchanged.
     #[error("the result would leave a body open: it is given back with {} sheets", .0.sheets.len())]
     Opened(Box<Opened>),
+    /// [`remove_faces`] could not close an opening over the removed faces, with the reason and the
+    /// input faces involved.
+    #[error("cannot remove faces: {reason}")]
+    RemoveFailed {
+        /// Why the opening could not be closed.
+        reason: RemoveReason,
+        /// The input faces involved.
+        faces: Vec<golf_core::part::FaceKey>,
+    },
 }
 
 impl OpError {
@@ -491,6 +503,28 @@ impl From<golf_core::geometry::FaceError> for OpError {
             golf_core::geometry::FaceError::NoNormal => {
                 Self::Unsupported("a face with no normal at a point")
             }
+        }
+    }
+}
+
+impl From<blends::BlendError> for OpError {
+    fn from(error: blends::BlendError) -> Self {
+        match error {
+            blends::BlendError::Access(error) => error.into(),
+            blends::BlendError::Domain(error) => error.into(),
+            blends::BlendError::SpaceCurve(error) => match error {
+                golf_core::geometry::SpaceCurveError::Access(error) => error.into(),
+                golf_core::geometry::SpaceCurveError::Geometry(error) => error.into(),
+                golf_core::geometry::SpaceCurveError::NoTangent => {
+                    Self::Unsupported("a curve with no tangent at a point")
+                }
+                golf_core::geometry::SpaceCurveError::NotTurning => {
+                    Self::Unsupported("a circular arc whose tangents do not turn")
+                }
+            },
+            blends::BlendError::Face(error) => error.into(),
+            blends::BlendError::Relation(error) => error.into(),
+            blends::BlendError::Tolerance(error) => error.into(),
         }
     }
 }

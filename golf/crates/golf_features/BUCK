@@ -18,6 +18,7 @@ rust_library(
         "oss//golf/crates/golf_bvh:golf_bvh",
         "oss//golf/crates/golf_clearance:golf_clearance",
         "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_ops:golf_ops",
         "oss//golf/crates/golf_sketch:golf_sketch",
         "oss//golf/crates/golf_spaces:golf_spaces",
         "oss//golf/crates/golf_threads:golf_threads",
@@ -26,9 +27,6 @@ rust_library(
         "third_party//rust:rayon",
         "third_party//rust:serde",
         "third_party//rust:thiserror",
-    ],
-    test_deps = [
-        "oss//golf/crates/golf_ops:golf_ops",
     ],
     bin_deps = [
         "oss//golf/crates/golf_step_io:golf_step_io",

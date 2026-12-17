@@ -1,11 +1,13 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import copyreg
 import json
 import pickle
 import struct
 import unittest
 import warnings
+import weakref
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -322,6 +324,143 @@ class DisplayTest(unittest.TestCase):
                 run.render(request, g.Renderer.cpu())
         with self.assertRaises(g.FailedError):
             run.render("{}", g.Renderer.unavailable())
+
+    _COORD_TOL = 1e-6
+
+    def test_fillet_and_chamfer_report_and_pickle_round_trip(self):
+        part = g.Part.cuboid(20, 20, 20)
+        top = [e for e in part.edges() if abs(e.point_at(part, 0.5)[2] - 10) < self._COORD_TOL]
+        part.fillet(top[0], 1.5)
+        opposite = top[2].resolve(part)[0]
+        part.chamfer(opposite, 1.0)
+        part.hole(g.Location.translation(0, 0, 10), 3.0)
+        rim = next(
+            e
+            for e in part.edges()
+            if e.kind(part) == g.CurveKind.Circle and abs(e.point_at(part, 0.5)[2] - 10) < self._COORD_TOL
+        )
+        part.fillet(rim, 0.5)
+
+        found = part.features(occlusion=False)
+        fillets = sorted(found.fillets(), key=lambda f: f.min_radius())
+        self.assertEqual(len(fillets), 2)
+        ring, straight = fillets
+        self.assertTrue(ring.is_convex() and not ring.is_concave())
+        self.assertAlmostEqual(ring.min_radius(), 0.5)
+        self.assertAlmostEqual(ring.max_radius(), 0.5)
+        self.assertTrue(straight.is_convex() and not straight.is_concave())
+        self.assertAlmostEqual(straight.min_radius(), 1.5)
+        self.assertAlmostEqual(straight.max_radius(), 1.5)
+        (chamfer,) = found.chamfers()
+        self.assertAlmostEqual(chamfer.width(), 2**0.5, places=6)
+
+        report = g.FeatureReport()
+        report.add(found)
+        saved_report, saved_fillet, saved_chamfer, restored_part = pickle.loads(
+            pickle.dumps((report, straight, chamfer, part), protocol=5)
+        )
+        resolved = saved_report.resolve(restored_part)
+        self.assertTrue(resolved.is_current(restored_part))
+        self.assertEqual(len(resolved.fillets()), 2)
+        self.assertEqual(len(resolved.chamfers()), 1)
+        for resolved_fillet in resolved.fillets():
+            self.assertTrue(resolved_fillet.is_current(restored_part))
+            for face in resolved_fillet.faces():
+                self.assertTrue(face.resolve(restored_part))
+        for resolved_chamfer in resolved.chamfers():
+            self.assertTrue(resolved_chamfer.is_current(restored_part))
+            for face in resolved_chamfer.faces():
+                self.assertTrue(face.resolve(restored_part))
+        for face in saved_fillet.faces():
+            self.assertIsInstance(face, g.Face)
+            self.assertEqual(len(face.resolve(restored_part)), 1)
+        for face in saved_chamfer.faces():
+            self.assertIsInstance(face, g.Face)
+            self.assertEqual(len(face.resolve(restored_part)), 1)
+
+        # Saved features and children never hide a reference to the part.
+        ref = weakref.ref(restored_part)
+        del restored_part
+        self.assertIsNone(ref())
+
+        # Editing the part makes the report and its children not current.
+        part.set_name("edited")
+        self.assertFalse(found.is_current(part))
+        self.assertFalse(straight.is_current(part))
+        self.assertFalse(chamfer.is_current(part))
+
+        # A valid payload with an unsupported saved feature format version is refused.
+        _, (state,) = copyreg.dispatch_table[g.Fillet](straight)
+        old_state = (int(1).to_bytes(4, "little") + state[0][4:], *state[1:])
+        with self.assertRaisesRegex(ValueError, "unsupported saved feature version 1; expected 2"):
+            g._restore_fillet(old_state)
+
+        # A saved feature payload shorter than the 4-byte version header is refused.
+        short_state = (b"\x02\x00", *state[1:])
+        with self.assertRaisesRegex(ValueError, "truncated saved feature header"):
+            g._restore_fillet(short_state)
+
+    def test_removing_reported_fillet_and_chamfer_through_python(self):
+        plain = g.Part.cuboid(20, 20, 20)
+        part = plain.fork()
+        top = [e for e in part.edges() if abs(e.point_at(part, 0.5)[2] - 10) < self._COORD_TOL]
+        part.fillet(top[0], 1.5)
+        opposite = top[2].resolve(part)[0]
+        part.chamfer(opposite, 1.0)
+        found = part.features(occlusion=False)
+        (fillet,) = found.fillets()
+        (chamfer,) = found.chamfers()
+        self.assertTrue(fillet.is_current(part))
+        self.assertTrue(chamfer.is_current(part))
+        part.remove_faces(fillet.faces() + chamfer.faces())
+        self.assertFalse(fillet.is_current(part))
+        self.assertFalse(chamfer.is_current(part))
+        self.assertEqual(
+            (part.num_faces(), part.num_edges(), part.num_vertices()),
+            (plain.num_faces(), plain.num_edges(), plain.num_vertices()),
+        )
+        self.assertTrue(all(face.kind(part) == g.SurfaceKind.Plane for face in part.faces()))
+        part_box = part.bounding_box()
+        plain_box = plain.bounding_box()
+        for a, b in zip(part_box.min() + part_box.max(), plain_box.min() + plain_box.max()):
+            self.assertAlmostEqual(a, b, places=6)
+
+    def test_refused_remove_faces_raises_unsupported_with_entities(self):
+        # 1. Removing one side of a box refuses with DoesNotClose and names the +Z neighbour.
+        part = g.Part.cuboid(20, 20, 10)
+        side = [f for f in part.faces() if abs(f.normal(part)[0] - 1) < self._COORD_TOL]
+        self.assertEqual(len(side), 1)
+        top = next(f for f in part.faces() if abs(f.normal(part)[2] - 1) < self._COORD_TOL)
+        with self.assertRaisesRegex(g.UnsupportedError, "opening does not close") as ctx:
+            part.remove_faces(side)
+        self.assertEqual(len(ctx.exception.entities), 1)
+        named = ctx.exception.entities[0]
+        self.assertIsInstance(named, g.Face)
+        self.assertEqual(named.resolve(part), [top])
+        self.assertEqual(part.num_faces(), 6)
+
+        # 2. Removing one cylinder of a 3-edge corner fillet refuses with Tangent and names the
+        #    adjacent corner sphere.
+        rounded = g.Part.cuboid(20, 20, 10)
+        corner_edges = [
+            e
+            for e in rounded.edges()
+            for p in (e.point_at(rounded, 0.5),)
+            if (abs(p[0] - 10) < self._COORD_TOL and abs(p[2] - 5) < self._COORD_TOL)
+            or (abs(p[1] - 10) < self._COORD_TOL and abs(p[2] - 5) < self._COORD_TOL)
+            or (abs(p[0] - 10) < self._COORD_TOL and abs(p[1] - 10) < self._COORD_TOL)
+        ]
+        self.assertEqual(len(corner_edges), 3)
+        rounded.fillet(corner_edges, 1.5)
+        sphere = next(f for f in rounded.faces() if f.kind(rounded) == g.SurfaceKind.Sphere)
+        one_cyl = next(f for f in rounded.faces() if f.kind(rounded) == g.SurfaceKind.Cylinder)
+        with self.assertRaisesRegex(g.UnsupportedError, "neighbour faces meet tangentially") as ctx:
+            rounded.remove_faces([one_cyl])
+        self.assertEqual(len(ctx.exception.entities), 1)
+        named = ctx.exception.entities[0]
+        self.assertIsInstance(named, g.Face)
+        self.assertEqual(named.resolve(rounded), [sphere])
+        self.assertEqual(rounded.num_faces(), 10)
 
 
 if __name__ == "__main__":

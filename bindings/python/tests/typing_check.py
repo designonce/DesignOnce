@@ -32,6 +32,19 @@ if features.is_current(part) and features.status() == FeatureStatus.Complete:
     for hole in features.holes():
         for step in hole.steps():
             pieces = [piece for face in step.faces() for piece in face.resolve(part)]
+    for round_feature in features.fillets():
+        if round_feature.is_current(part):
+            radii = (
+                round_feature.min_radius(),
+                round_feature.max_radius(),
+                round_feature.is_convex(),
+                round_feature.is_concave(),
+            )
+            round_faces = round_feature.faces()
+    for bevel in features.chamfers():
+        if bevel.is_current(part):
+            bevel_width = bevel.width()
+            bevel_faces = bevel.faces()
 other = Part.cuboid(10, 20, 30)
 vertices = part.vertices()
 matches: EntityMatches = part.compare_entities(other, include_freeform=True)

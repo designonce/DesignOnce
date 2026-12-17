@@ -36,6 +36,8 @@ golf_clearance = { workspace = true }
 golf_core = { workspace = true }
 # oss//golf/crates/golf_facets:golf_facets
 golf_facets = { workspace = true }
+# oss//golf/crates/golf_ops:golf_ops
+golf_ops = { workspace = true }
 # oss//golf/crates/golf_sketch:golf_sketch
 golf_sketch = { workspace = true }
 # oss//golf/crates/golf_spaces:golf_spaces
@@ -47,8 +49,6 @@ golf_visibility = { workspace = true }
 
 [dev-dependencies]
 # This repo
-# oss//golf/crates/golf_ops:golf_ops
-golf_ops = { path = "../golf_ops" }
 # oss//golf/crates/golf_step_io:golf_step_io
 golf_step_io = { path = "../golf_step_io" }
 # oss//golf/crates/golf_surfacing:golf_surfacing

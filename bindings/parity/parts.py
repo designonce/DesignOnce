@@ -198,6 +198,10 @@ def feature_values(part):
             for t in found.threads()
         ],
         "pockets": [[p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())] for p in found.pockets()],
+        "fillets": [
+            [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()] for f in found.fillets()
+        ],
+        "chamfers": [[faces(c.faces()), c.width()] for c in found.chamfers()],
         "occluded": [faces(o.faces()) for o in found.occluded()],
         "sharp_corners": [
             [
@@ -227,7 +231,11 @@ def machined_values():
     pocket.cut(g.Part.cuboid(4, 4, 4, at=g.Location.translation(0, 0, 4)))
     cavity = g.Part.cuboid(6, 6, 6)
     cavity.cut(g.Part.cuboid(2, 2, 2))
-    parts = [g.Part.cuboid(10, 10, 1), through, blind, bore, sink, pocket, cavity]
+    rounded = block.fork()
+    rounded.fillet(rounded.edges()[0], 1)
+    chamfered = block.fork()
+    chamfered.chamfer(chamfered.edges()[0], 1)
+    parts = [g.Part.cuboid(10, 10, 1), through, blind, bore, sink, pocket, cavity, rounded, chamfered]
     values = [feature_values(p) for p in parts]
     for row, kinds, depth in zip(
         values[1:5],
@@ -245,6 +253,10 @@ def machined_values():
     assert [len(handles) for handles in corner] == [4, 5, 8]
     (cavity_faces,) = values[6]["occluded"]
     assert len(cavity_faces) == 6
+    (fillet_row,) = values[7]["fillets"]
+    assert len(fillet_row[0]) == 1 and fillet_row[1] == 1 and fillet_row[2] == 1 and fillet_row[3] and not fillet_row[4]
+    (chamfer_row,) = values[8]["chamfers"]
+    assert len(chamfer_row[0]) == 1 and abs(chamfer_row[1] - 2**0.5) <= 1e-9
     return values
 
 
@@ -518,6 +530,23 @@ at = g.Location.translation
 z = g.Axis.Z
 box = g.Part.cuboid(10, 20, 30)
 plate = g.Part.difference(box, [g.Part.cylinder(2, 40)])
+
+
+def remove_hole_across_edge():
+    part = box.fork()
+    cut = part.cut(g.Part.cylinder(2, 12, at=at(5, 0, 15)))
+    part.remove_faces(cut.tool_faces())
+    return part
+
+
+def remove_fillet():
+    part = box.fork()
+    edge = part.edges().parallel_to(part, g.Axis.Y).highest(part, z).highest(part, g.Axis.X)
+    filleted = part.fillet(edge, 2)
+    part.remove_faces(filleted.treatment_faces())
+    return part
+
+
 PARTS = {
     "cuboid": lambda: box,
     "fillet": lambda: box.fillet(box.edges().parallel_to(box, z), 2),
@@ -628,6 +657,8 @@ PARTS = {
     "sketch outline": lambda: built(
         lambda p: g.Sketch.rectangle(p, 10, 6).outline(p, 1, g.OutlineSide.Both, g.Corners.Extend).extrude(p, 1)
     ),
+    "remove_hole_across_edge": remove_hole_across_edge,
+    "remove_fillet": remove_fillet,
 }
 ERRORS = {
     "negative box": lambda: g.Part.cuboid(-1, 1, 1),
