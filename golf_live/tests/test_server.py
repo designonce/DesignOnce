@@ -288,9 +288,7 @@ class CommandLine(InitializedProject):
         self.assertTrue(Path(publication["file_path"]).samefile(root / "pages/index.html"))
         self.assertTrue(Path(publication["files"]["notes.html"]).samefile(extra))
         self.assertFalse(any(path.endswith(".pickle") for path in publication["files"].values()))
-        records = [r for doc in reply["page"]["documents"] for r in doc["content"]["records"]]
-        checkpoint = next(r["data"] for r in records if r["type"] == "state_changed")
-        self.assertEqual(checkpoint["catalog"]["models"][built["artifact"]]["fingerprint"], built["fingerprint"])
+        self.assertNotIn("page", reply)
         publish = root / ".golf/publish"
         self.assertTrue((publish / "state.json").is_file())
         self.assertTrue((publish / "publish.json").is_file())
@@ -334,8 +332,65 @@ class CommandLine(InitializedProject):
             self.assertIn("linked folder", refused.stderr)
             self.assertFalse(list(Path(outside).iterdir()))
 
-    def test_page_record_repairs_a_stale_catalog_and_names_the_expected_models(self):
-        first, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+    def _deliver_page(self, page, *, env=None, golf=GOLF_LIVE_BUILT, prefix="asset"):
+        if page["next"] == "write":
+            return page
+        self.assertEqual(page["next"], "upload", page)
+        assets = []
+        pending_id = None
+        for entry in page["upload"]:
+            then = entry["then"]
+            self.assertTrue(then.startswith("golf page deliver --pending "), then)
+            self.assertTrue(then.endswith(" --uploaded -"), then)
+            pending_id = then.removeprefix("golf page deliver --pending ").removesuffix(" --uploaded -")
+            for item in entry["input"]["files"]:
+                self.assertEqual(item["name"], "golf.b64.txt")
+                path = Path(item["path"])
+                self.assertTrue(path.is_absolute(), path)
+                data = path.read_bytes()
+                sha = hashlib.sha256(data).hexdigest()
+                opaque_id = f"{prefix}{len(assets):04d}"
+                assets.append(
+                    {
+                        "opaque_id": opaque_id,
+                        "url": f"/_blob/{opaque_id}",
+                        "size_bytes": len(data),
+                        "content_type": "text/plain",
+                        "sha256": sha,
+                        "source_sha256": sha,
+                    }
+                )
+        environment = dict(os.environ)
+        if golf == GOLF_LIVE_BUILT:
+            environment["PYTHONPATH"] = DIST_PYTHON
+        environment.update(env or {})
+        done = subprocess.run(
+            [golf, "--project", str(self.project.root), "page", "deliver", "--pending", pending_id, "--uploaded", "-"],
+            input=json.dumps({"assets": assets}),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=environment,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        delivered = json.loads(done.stdout)
+        self.assertEqual(delivered["unmapped"], 0, delivered)
+        return delivered["page"]
+
+    def _written_records(self, page):
+        self.assertEqual(page["next"], "write", page)
+        records = []
+        for call in page["write"]:
+            self.assertEqual(call["tool"], "db_write_files")
+            for entry in call["input"]["files"]:
+                path = Path(entry["file_path"])
+                self.assertTrue(path.is_absolute(), path)
+                records.extend(json.loads(path.read_text())["records"])
+        return records
+
+    def test_page_record_upload_deliver_write_and_status(self):
+        session = {"GOLF_PAGE_SESSION_ID": "record-flow"}
+        first, code = self.project.cli("build", golf=GOLF_LIVE_BUILT, env=session)
         self.assertEqual(code, 0, first)
         prepared, code = self.project.cli(
             "page",
@@ -343,30 +398,106 @@ class CommandLine(InitializedProject):
             "--out",
             "record-stage",
             golf=GOLF_LIVE_BUILT,
-            env={"GOLF_LIVE_ASSETS": str(DIST / "live")},
+            env={**session, "GOLF_LIVE_ASSETS": str(DIST / "live")},
         )
         self.assertEqual(code, 0, prepared)
+        self.assertNotIn("page", prepared)
         self.assertIn("before uploading", prepared["audience_check"])
         self.set_height(7)
-        newer, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+        newer, code = self.project.cli("build", golf=GOLF_LIVE_BUILT, env=session)
         self.assertEqual(code, 0, newer)
         self.assertNotEqual(first["fingerprint"], newer["fingerprint"])
-        repaired, code = self.project.cli(
-            "page", "record", "--url", "https://claude.ai/artifact/one", "--audience", "private", golf=GOLF_LIVE_BUILT
+        slug = "00000000-0000-4000-8000-0000000000aa"
+        recorded, code = self.project.cli(
+            "page",
+            "record",
+            "--url",
+            "https://claude.ai/artifact/one",
+            "--slug",
+            slug,
+            "--audience",
+            "private",
+            golf=GOLF_LIVE_BUILT,
+            env=session,
         )
-        self.assertEqual(code, 0, repaired)
-        self.assertIn("before any later upload", repaired["audience_check"])
-        ack = repaired["acknowledgement"]
-        self.assertEqual(ack["models"], {newer["artifact"]: newer["fingerprint"]})
-        self.assertIn("golf_context/runtime", ack["read"])
-        self.assertEqual(ack["generation"], prepared["page"]["documents"][0]["content"]["generation"])
-        records = [record for doc in repaired["page"]["documents"] for record in doc["content"]["records"]]
+        self.assertEqual(code, 0, recorded)
+        self.assertIn("before any later upload", recorded["audience_check"])
+        self.assertEqual(recorded["page"]["next"], "upload")
+        self.assertEqual(recorded["page"]["upload"][0]["input"]["slug"], slug)
+        before_status, code = self.project.cli("page", "status", golf=GOLF_LIVE_BUILT, env=session)
+        self.assertEqual(code, 0, before_status)
+        self.assertEqual(before_status["assets"]["count"], 0)
+        self.assertEqual(len(before_status["pending_send"]["unmapped_files"]), 1)
+
+        written = self._deliver_page(recorded["page"], env=session)
+        self.assertEqual(written["write"][0]["input"]["slug"], slug)
+        self.assertEqual(written["acknowledgement"]["tool"], "db_get")
+        records = self._written_records(written)
         checkpoint = next(record["data"] for record in records if record["type"] == "state_changed")
-        self.assertEqual(checkpoint["catalog_id"], ack["catalog_id"])
         self.assertEqual(checkpoint["catalog"]["models"][newer["artifact"]]["fingerprint"], newer["fingerprint"])
-        status, code = self.project.cli("page", "status", golf=GOLF_LIVE_BUILT)
-        self.assertEqual(code, 0, status)
-        self.assertEqual(status["acknowledgement"], ack)
+        self.assertEqual(written["acknowledgement"]["catalog_id"], checkpoint["catalog_id"])
+        self.assertEqual(written["acknowledgement"]["models"], {newer["artifact"]: newer["fingerprint"]})
+
+        after_status, code = self.project.cli("page", "status", golf=GOLF_LIVE_BUILT, env=session)
+        self.assertEqual(code, 0, after_status)
+        self.assertEqual(after_status["assets"]["count"], 1)
+        self.assertIsNone(after_status["pending_send"])
+        ack = after_status["acknowledgement"]
+        self.assertEqual(ack["models"], {newer["artifact"]: newer["fingerprint"]})
+        self.assertEqual(ack["catalog_id"], checkpoint["catalog_id"])
+        self.assertIn("golf_context/runtime", ack["read"])
+
+        sent, code = self.project.cli("page", "send", golf=GOLF_LIVE_BUILT, env=session)
+        self.assertEqual(code, 0, sent)
+        self.assertEqual(sent, {"page": None})
+
+    def test_failed_build_and_render_emit_json_with_page_and_stderr(self):
+        session = {"GOLF_PAGE_SESSION_ID": "fail-flow"}
+        built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT, env=session)
+        self.assertEqual(code, 0, built)
+        recorded, code = self.project.cli(
+            "page",
+            "record",
+            "--url",
+            "https://claude.ai/artifact/fail",
+            "--audience",
+            "private",
+            golf=GOLF_LIVE_BUILT,
+            env=session,
+        )
+        self.assertEqual(code, 0, recorded)
+        self._deliver_page(recorded["page"], env=session)
+
+        model_file = next((self.project.root / "src").glob("*/model.py"))
+        original = model_file.read_text()
+        try:
+            model_file.write_text(original + "\nraise RuntimeError('broken geometry')\n")
+            failed_build, code = self.project.cli("build", golf=GOLF_LIVE_BUILT, env=session)
+            self.assertNotEqual(code, 0)
+            self.assertIn("broken geometry", self.project.last_stderr)
+            self.assertIn("error", failed_build)
+            self.assertEqual(failed_build["page"]["next"], "write")
+            records = self._written_records(failed_build["page"])
+            self.assertTrue(any(r["type"] == "activity_finished" for r in records))
+        finally:
+            model_file.write_text(original)
+
+        rebuilt, code = self.project.cli("build", golf=GOLF_LIVE_BUILT, env=session)
+        self.assertEqual(code, 0, rebuilt)
+        if rebuilt.get("page"):
+            self._deliver_page(rebuilt["page"], env=session)
+
+        failed_render, code = self.project.cli(
+            "render",
+            "--view",
+            "iso",
+            golf=GOLF_LIVE_BUILT,
+            env={**session, "GOLF_RENDER_BROWSER": "none"},
+        )
+        self.assertNotEqual(code, 0)
+        self.assertTrue(self.project.last_stderr.strip())
+        self.assertIn("error", failed_render)
+        self.assertEqual(failed_render["page"]["next"], "write")
 
     def test_remote_claude_setup_routes_to_the_stage_without_a_separate_check_page(self):
         env = {
@@ -415,13 +546,22 @@ class CommandLine(InitializedProject):
 
     def test_setup_page_private_alias_records_the_url(self):
         reply, code = self.project.cli(
-            "setup", "--harness", "claude-remote", "--page", "https://claude.ai/artifact/alias", "--audience", "private"
+            "setup",
+            "--harness",
+            "claude-remote",
+            "--page",
+            "https://claude.ai/artifact/alias",
+            "--slug",
+            "alias-slug",
+            "--audience",
+            "private",
         )
         self.assertEqual(code, 0, reply)
         status, code = self.project.cli("page", "status")
         self.assertEqual(code, 0, status)
         self.assertEqual(status["artifact_page"]["url"], "https://claude.ai/artifact/alias")
         self.assertEqual(status["artifact_page"]["audience"], "private")
+        self.assertEqual(status["slug"], "alias-slug")
 
     def test_page_audience_and_session_guards_and_prepare(self):
         def command(*args, session="session-a"):
@@ -436,6 +576,9 @@ class CommandLine(InitializedProject):
         denied = command("page", "record", "--url", "https://claude.ai/artifact/one", "--audience", "org")
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("ask the user", denied.stderr)
+        denied_users = command("page", "record", "--url", "https://claude.ai/artifact/one", "--audience", "users")
+        self.assertNotEqual(denied_users.returncode, 0)
+        self.assertIn("ask the user", denied_users.stderr)
         private = command("page", "record", "--url", "https://claude.ai/artifact/one", "--audience", "private")
         self.assertEqual(private.returncode, 0, private.stderr)
         reused = command("page", "record", "--url", "https://claude.ai/artifact/one", "--audience", "private")
@@ -449,6 +592,19 @@ class CommandLine(InitializedProject):
         send = command("page", "send", "--full", session="session-b")
         self.assertNotEqual(send.returncode, 0)
         self.assertIn("another session", send.stderr)
+        missing_title = command(
+            "page",
+            "record",
+            "--url",
+            "https://claude.ai/artifact/two",
+            "--audience",
+            "public",
+            "--confirmed-by-user",
+            "--replace-other-session",
+            session="session-b",
+        )
+        self.assertNotEqual(missing_title.returncode, 0)
+        self.assertIn("--title", missing_title.stderr)
         confirmed = command(
             "page",
             "record",
@@ -456,6 +612,8 @@ class CommandLine(InitializedProject):
             "https://claude.ai/artifact/two",
             "--audience",
             "public",
+            "--title",
+            "Public model",
             "--confirmed-by-user",
             "--replace-other-session",
             session="session-b",

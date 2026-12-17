@@ -351,11 +351,18 @@ hooks. For a page route that requires it, `golf setup` detects the harness from 
 accepts `--harness claude-remote` when detection is unavailable. Its optional checks can test a
 script and page capabilities. A supplied model should already be visible before those checks. On
 remote Claude, run `golf page prepare`. The command writes `.golf/publish/publish.json` and
-`state.json`. The manifest maps served names to the tracked HTML, nested page files and runtime
-dependencies. Use the host artifact tools to publish the entry and its file map. Check the actual
-audience before uploading model bytes. After a build or analysis, use `golf page send` to update the
-displayed models and reports. Check the owner's acknowledgement against the generation and catalog
-ID.
+`state.json` without creating a data send. The manifest maps served names to the tracked HTML,
+nested page files and runtime dependencies. Publish the entry and its file map with `publish_files`,
+call `declare_capabilities`, check the actual audience, then run
+`golf page record --url <url> --slug <uuid> --audience <audience>` (with `--confirmed-by-user` for
+`org`, `users`, or `public`, plus `--title <title>` for `public`). Every recording command (`build`,
+`analyse`, `inspect`, `features`, `validate`, `contacts`, `render`, `export`, `live post`,
+`report remove`) and `golf page record`/`send`/`deliver` attaches `page` to its JSON reply with
+ready-made `mcp__claude-artifacts__*` tool inputs: when `page.next` is `"upload"`, call
+`upload_asset` for one entry, run its `then` (`golf page deliver --pending <id> --uploaded -`) at
+once, and act on the `page` that `deliver` returns (not the rest of the earlier upload list); when
+`page.next` is `"write"`, call `db_write_files` and check the owner's acknowledgement against the
+`generation`, `catalog_id`, and `models` in `page.acknowledgement`.
 
 - Run installation and any optional setup in the sandbox first. Installing golf needs network access
   to PyPI or GitHub. Leave the sandbox only after an install or setup write or network failure, or
@@ -374,10 +381,10 @@ ID.
   a failure: running scripts, the live page, artifact or Site pages and the sandbox, each `yes`,
   `no` or `not checked`. A row the session lacks says why and which kind of session has it; those
   words are kept for each harness in `setup/table.rs`.
-- Every remote Claude session uses an artifact page when publication and readback succeed. Choose
-  the tools available in the host: Claude Code uses `Artifact` and `ArtifactData`; the Claude app
-  uses `publish_files`, `declare_capabilities`, `upload_asset`, `db_write` and `get_artifact`. The
-  same audience approval, selection and reset rules apply. ChatGPT Chat remains unsupported.
+- Every remote Claude session uses an artifact page when publication and readback succeed, through
+  the `mcp__claude-artifacts__*` server tools (`publish_files`, `declare_capabilities`,
+  `upload_asset`, `list_assets`, `db_write_files`, `db_get`, `get_artifact`). The same audience
+  approval, selection and reset rules apply. ChatGPT Chat remains unsupported.
 - A live check golf could not finish, as when it cannot read Claude Code's version or write the
   settings file, is `unchecked`, not `failed`: the session may be able to have the live page. Setup
   gives the words for the user with the next step, and again when it completes.

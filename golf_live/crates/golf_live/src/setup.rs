@@ -150,9 +150,15 @@ pub(crate) struct Args {
     /// The session's artifact page; an alias of `golf page record`.
     #[arg(long)]
     pub(crate) page: Option<String>,
+    /// The artifact's slug UUID (optional; without it golf uses the URL).
+    #[arg(long, requires = "page")]
+    pub(crate) slug: Option<String>,
     /// Who can view the recorded artifact page.
     #[arg(long, value_enum, requires = "page")]
     pub(crate) audience: Option<page::AudienceArg>,
+    /// The artifact's title (required for a public page).
+    #[arg(long, requires = "page")]
+    pub(crate) title: Option<String>,
     /// Confirm that the user approved a shared audience.
     #[arg(long, requires = "page")]
     pub(crate) confirmed_by_user: bool,
@@ -1270,7 +1276,7 @@ fn apply_reports(
             }
             Some(("artifact", _)) if kind.is_claude() => {
                 return Err(refused(
-                    "The renderer stage is the artifact check. Run golf page prepare --out <dir>, publish the stage, then record its URL with golf setup --page <url> --audience private (or golf page record). Read the stage acknowledgement as its check.",
+                    "The renderer stage is the artifact check. Run golf page prepare --out <dir>, publish the stage, declare capabilities, check its audience, then record its URL with golf page record --url <url> --slug <uuid> --audience private (or golf setup --page <url> --slug <uuid> --audience private). Act on the returned page.next and read the stage acknowledgement as its check.",
                 ));
             }
             Some(("artifact", returned)) if kind.artifact_profile().is_some() => {
@@ -1480,13 +1486,18 @@ pub(crate) fn run(setup: &mut Setup, args: &Args) -> Value {
     if let Some(url) = &args.page {
         return match page::record_guarded_env(
             &Project::new(setup.root),
-            url,
-            args.audience
-                .clone()
-                .unwrap_or(page::AudienceArg::Private)
-                .into(),
-            args.confirmed_by_user,
-            args.replace_other_session,
+            page::RecordOptions {
+                url,
+                slug: args.slug.as_deref(),
+                audience: args
+                    .audience
+                    .clone()
+                    .unwrap_or(page::AudienceArg::Private)
+                    .into(),
+                title: args.title.as_deref(),
+                confirmed_by_user: args.confirmed_by_user,
+                replace_other_session: args.replace_other_session,
+            },
             setup.env,
         ) {
             Ok(reply) => reply,
@@ -1939,7 +1950,7 @@ fn artifact_step(setup: &Setup, kind: Kind, state: &mut State) -> io::Result<Val
         return Ok(json!({
             "complete": false,
             "step": "artifact",
-            "next": "Run golf page prepare --out <dir>, publish its renderer stage privately with all supporting files and the full page send (uploads first, then documents). Verify the actual audience before uploading model data. Pass the URL with golf setup --page <url> --audience private or golf page record --url <url> --audience private. For org/public, first get the user's approval and use --confirmed-by-user. If the page belongs to another session, ask before --replace-other-session. Read the page's golf_context/runtime acknowledgement as instructed by the record reply; only a matching generation and version confirms the stage loaded. If record returns a repair page send, deliver it and check acknowledgement again. If no acknowledgement arrives, say the page has not confirmed loading, run golf setup diagnose and repair or retry the stage. The stage acknowledgement is the check; do not publish a separate check page."
+            "next": "Run golf page prepare --out <dir>, publish its renderer stage privately with all supporting files, call declare_capabilities, and check the actual audience before uploading model data. Record the page with golf page record --url <url> --slug <uuid> --audience private (or golf setup --page <url> --slug <uuid> --audience private). For org, users, or public, first get the user's approval and pass --confirmed-by-user (plus --title <title> for public). If the page belongs to another session, ask before --replace-other-session. Act on the returned page.next (call upload_asset then pipe its reply to golf page deliver, or call db_write_files). Read the page's golf_context/runtime acknowledgement; only a matching generation and catalog confirms the stage loaded. If no acknowledgement arrives, say the page has not confirmed loading, run golf setup diagnose and repair or retry the stage. The stage acknowledgement is the check; do not publish a separate check page."
         }));
     }
     let root = setup.root;
@@ -2046,10 +2057,10 @@ fn diagnose(setup: &mut Setup) -> Value {
                Claude's artifacts; elsewhere golf's pages use no database.";
     let read = match kind {
         Some(kind) if kind.is_claude() => {
-            "Check that the host took every file: {\"action\": \"list\", \"scope\": \"files\", \
-             \"url\": <url>}. After the user opens the page, read its rows with ArtifactData \
-             {\"action\": \"get\", \"url\": <url>, \"collection\": \"diagnose\", \"doc_id\": \
-             \"latest\"}; where that has no document, ask the user to read you the rows."
+            "Check that the host took every file with mcp__claude-artifacts__list_files {slug}. \
+             After the user opens the page, read its rows with mcp__claude-artifacts__db_get \
+             {slug, path: \"diagnose/latest\"}; where that has no document, ask the user to read \
+             you the rows."
                 .to_owned()
         }
         Some(Kind::Codex) => {
@@ -2348,16 +2359,12 @@ pub(crate) fn hosted_codex_setup(
 }
 
 /// Where the environment differs from what setup recorded for this harness in `root`; `None`
-/// where it matches, or where nothing runs golf that setup knows.
+/// where it matches, where setup has not run (it is optional, and commands work without it), or
+/// where nothing runs golf that setup knows.
 pub(crate) fn mismatch(root: &Path, env: Env) -> Option<String> {
     let kind = Kind::detected(env)?;
     let cache = cache_folder(env);
-    let Some(state) = saved_state(root, cache.as_deref(), kind).filter(|s| s.complete) else {
-        return Some(format!(
-            "golf setup has not run for {} in this project; run golf setup",
-            kind.name()
-        ));
-    };
+    let state = saved_state(root, cache.as_deref(), kind).filter(|s| s.complete)?;
     let now = probed_env(env);
     let changed = PROBED
         .into_iter()

@@ -1360,11 +1360,7 @@ pub(crate) fn run(
     match result {
         Ok(mut value) => {
             if sends_page {
-                match crate::page::send(&root) {
-                    Ok(Some(send)) => value["page"] = send,
-                    Err(error) => value["page_warning"] = json!(error.to_string()),
-                    Ok(None) => {}
-                }
+                crate::page::attach(&root, &mut value);
             }
             with_setup(&mut value, &root);
             println!("{value:#}");

@@ -215,6 +215,7 @@ fn project_activity(
     finish: impl FnOnce(&mut Value, &server::Outcome) -> anyhow::Result<()>,
 ) -> ExitCode {
     let mut result = Value::Null;
+    let mut error_message = None;
     // The report body and local paths belong to the caller. Activity shared
     // with a viewer only identifies the geometry produced or read.
     let outcome = live::client::report(
@@ -255,7 +256,9 @@ fn project_activity(
                 server::Outcome::ok(activity)
             }
             Err(error) => {
-                eprintln!("golf {operation}: {error:#}");
+                let message = format!("{error:#}");
+                eprintln!("golf {operation}: {message}");
+                error_message = Some(message);
                 golf_live_protocol::ErrorReply::new(
                     golf_live_protocol::ErrorKind::Script,
                     format!("{operation} failed"),
@@ -268,10 +271,25 @@ fn project_activity(
         if let Some(message) = outcome.value["error"]["message"].as_str() {
             eprintln!("golf {operation}: {message}");
         }
+        let mut reply = json!({ "error": outcome.value["error"] });
+        if let Some(message) = error_message {
+            reply["error"]["message"] = json!(message);
+        }
+        page::attach(root, &mut reply);
+        println!("{reply:#}");
         return ExitCode::FAILURE;
     }
     if let Err(error) = finish(&mut result, &outcome) {
-        eprintln!("golf {operation}: {error:#}");
+        let message = format!("{error:#}");
+        eprintln!("golf {operation}: {message}");
+        let mut reply = json!({
+            "error": {
+                "kind": "failed",
+                "message": message,
+            }
+        });
+        page::attach(root, &mut reply);
+        println!("{reply:#}");
         return ExitCode::FAILURE;
     }
     for field in [
@@ -289,6 +307,7 @@ fn project_activity(
     if ["build", "analyse", "features"].contains(&operation) {
         first_frame::mark_reply(root, operation, &mut result);
     }
+    page::attach(root, &mut result);
     println!("{result:#}");
     ExitCode::SUCCESS
 }
@@ -1014,29 +1033,31 @@ fn main() -> ExitCode {
             ),
             page::Command::Record {
                 url,
+                slug,
                 audience,
+                title,
                 confirmed_by_user,
                 replace_other_session,
             } => page::record_guarded(
                 &project,
-                url,
-                audience.clone().into(),
-                *confirmed_by_user,
-                *replace_other_session,
+                page::RecordOptions {
+                    url,
+                    slug: slug.as_deref(),
+                    audience: audience.clone().into(),
+                    title: title.as_deref(),
+                    confirmed_by_user: *confirmed_by_user,
+                    replace_other_session: *replace_other_session,
+                },
             ),
             page::Command::Status => page::status(&project),
             page::Command::Send {
                 full,
+                reupload,
                 replace_other_session,
-            } => {
-                let send = if *replace_other_session {
-                    page::send_guarded(&project.root, *full, true)
-                } else if *full {
-                    page::send_full(&project.root)
-                } else {
-                    page::send(&project.root)
-                };
-                send.map(|send| send.unwrap_or(Value::Null))
+            } => page::send_guarded(&project.root, *full, *reupload, *replace_other_session)
+                .map(|send| json!({ "page": send })),
+            page::Command::Deliver { pending, uploaded } => {
+                page::deliver(&project, pending, uploaded)
             }
         };
         return match result {
@@ -1055,13 +1076,18 @@ fn main() -> ExitCode {
     {
         return match page::record_guarded(
             &project,
-            url,
-            args.audience
-                .clone()
-                .unwrap_or(page::AudienceArg::Private)
-                .into(),
-            args.confirmed_by_user,
-            args.replace_other_session,
+            page::RecordOptions {
+                url,
+                slug: args.slug.as_deref(),
+                audience: args
+                    .audience
+                    .clone()
+                    .unwrap_or(page::AudienceArg::Private)
+                    .into(),
+                title: args.title.as_deref(),
+                confirmed_by_user: args.confirmed_by_user,
+                replace_other_session: args.replace_other_session,
+            },
         ) {
             Ok(reply) => {
                 println!("{reply:#}");
@@ -1236,13 +1262,12 @@ fn main() -> ExitCode {
                 "report remove",
                 model_artifacts::remove_report(&project.root, name).map(|()| {
                     let mut reply = json!({"removed": name,
-                        "page_notice": "The page still shows the old catalog until you deliver the returned page uploads and documents (or golf page send succeeds) and check acknowledgement."});
-                    match page::send(&project.root) {
-                        Ok(Some(send)) => reply["page"] = send,
-                        Err(error) => reply["page_warning"] = json!(format!(
-                            "{error}. The page still shows the old catalog; fix this, run golf page send, deliver its uploads and documents, and check acknowledgement."
-                        )),
-                        Ok(None) => {}
+                        "page_notice": "The page still shows the old catalog until you act on page.next (or golf page send succeeds) and check acknowledgement."});
+                    page::attach(&project.root, &mut reply);
+                    if let Some(warning) = reply["page_warning"].as_str() {
+                        reply["page_warning"] = json!(format!(
+                            "{warning}. The page still shows the old catalog; fix this, run golf page send, act on page.next, and check acknowledgement."
+                        ));
                     }
                     reply
                 }),
@@ -1319,11 +1344,7 @@ fn main() -> ExitCode {
     server.stop();
     let mut outcome = outcome;
     if !read_only {
-        match page::send(&root) {
-            Ok(Some(send)) => outcome.value["page"] = send,
-            Err(error) => outcome.value["page_warning"] = json!(error.to_string()),
-            Ok(None) => {}
-        }
+        page::attach(&root, &mut outcome.value);
     }
     if name == "context" && !outcome.error {
         outcome.value["channel"] = json!(build_id::channel());
@@ -1453,8 +1474,12 @@ mod tests {
             "setup",
             "--page",
             "https://claude.ai/artifact/x",
+            "--slug",
+            "00000000-0000-4000-8000-0000000000aa",
             "--audience",
-            "org",
+            "users",
+            "--title",
+            "Stand review",
             "--confirmed-by-user",
             "--replace-other-session",
         ])
@@ -1464,8 +1489,15 @@ mod tests {
         };
         assert!(args.confirmed_by_user);
         assert!(args.replace_other_session);
-        assert!(matches!(args.audience, Some(page::AudienceArg::Org)));
+        assert_eq!(
+            args.slug.as_deref(),
+            Some("00000000-0000-4000-8000-0000000000aa")
+        );
+        assert_eq!(args.title.as_deref(), Some("Stand review"));
+        assert!(matches!(args.audience, Some(page::AudienceArg::Users)));
         assert!(Cli::try_parse_from(["golf", "setup", "--confirmed-by-user"]).is_err());
+        assert!(Cli::try_parse_from(["golf", "setup", "--slug", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["golf", "setup", "--title", "My page"]).is_err());
     }
 
     #[test]
@@ -1542,13 +1574,23 @@ mod tests {
                 "record",
                 "--url",
                 "https://claude.ai/artifact/x",
+                "--slug",
+                "00000000-0000-4000-8000-0000000000aa",
                 "--audience",
-                "private"
+                "users",
+                "--title",
+                "Stand",
+                "--confirmed-by-user",
             ])
             .expect("record options")
             .command,
             Command::Page {
-                command: page::Command::Record { .. }
+                command: page::Command::Record {
+                    slug: Some(_),
+                    title: Some(_),
+                    audience: page::AudienceArg::Users,
+                    ..
+                }
             }
         ));
         assert!(
@@ -1564,11 +1606,31 @@ mod tests {
             .is_err()
         );
         assert!(matches!(
-            Cli::try_parse_from(["golf", "page", "send", "--full"])
+            Cli::try_parse_from(["golf", "page", "send", "--full", "--reupload"])
                 .expect("full send options")
                 .command,
             Command::Page {
-                command: page::Command::Send { full: true, .. }
+                command: page::Command::Send {
+                    full: true,
+                    reupload: true,
+                    ..
+                }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "golf",
+                "page",
+                "deliver",
+                "--pending",
+                "abc123",
+                "--uploaded",
+                "-"
+            ])
+            .expect("deliver options")
+            .command,
+            Command::Page {
+                command: page::Command::Deliver { .. }
             }
         ));
         assert!(

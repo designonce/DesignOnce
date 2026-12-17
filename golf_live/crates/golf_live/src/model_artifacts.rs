@@ -127,6 +127,7 @@ struct Snapshot {
 }
 
 struct ModelPayload {
+    path: PathBuf,
     file: Mutex<fs::File>,
     length: usize,
 }
@@ -158,7 +159,8 @@ impl ModelPayload {
             return Err(invalid_model(folder, "Missing model payload"));
         }
         Ok(Self {
-            file: Mutex::new(fs::File::open(path)?),
+            file: Mutex::new(fs::File::open(&path)?),
+            path,
             length: manifest.snapshot.length,
         })
     }
@@ -852,6 +854,31 @@ pub(crate) struct PublicFile {
 }
 
 impl Geometry<'_> {
+    pub(crate) fn model_fingerprint(&self) -> Option<&str> {
+        match self.0 {
+            GeometrySource::Model(model) => Some(&model.fingerprint),
+            GeometrySource::Overlay(_) => None,
+        }
+    }
+
+    pub(crate) fn check_payload_exists(&self) -> io::Result<()> {
+        match self.0 {
+            GeometrySource::Model(model) => {
+                if !model.payload.path.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("Missing model payload for '{}'", model.name),
+                    ));
+                }
+                Ok(())
+            }
+            GeometrySource::Overlay(path) => {
+                fs::metadata(path)?;
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn open(self, max_bytes: u64) -> io::Result<PublicFile> {
         match self.0 {
             GeometrySource::Model(model) => model.transfer(max_bytes),

@@ -42,12 +42,12 @@ snapshots in `$S`; do not run against a plugin another agent is editing.
 Claude Code with `CLAUDE_CODE_REMOTE=true` and the Claude artifacts MCP server. It copies the real
 `FeatDiff-Base.step` and `FeatDiff-Mod.step` files into separate disk-backed projects as
 `rev_a.step` and `rev_b.step`, and asks exactly “Show me the diff between these models”. It requires
-successful builds of both models, a successful `golf page prepare`, artifact publication, page data
-delivery, `golf page record`, and a read of `golf_context/runtime` before comparison, analysis or
-features. A read may report no document: no browser opens the artifact in this evaluation. Missing
-steps fail; a time limit or the $2 cost cap makes a run invalid. Multiple golf actions inside one
-Bash call are ambiguous, except an early comparison still fails. Boolean operations inside scripts
-are not scored.
+successful builds of both models, a successful `golf page prepare`, artifact publication,
+`golf page record`, page data delivery, and a read of `golf_context/runtime` before comparison,
+analysis or features. A read may report no document: no browser opens the artifact in this
+evaluation. Missing steps fail; a time limit or the $2 cost cap makes a run invalid. Multiple golf
+actions inside one Bash call are ambiguous, except an early comparison still fails. Boolean
+operations inside scripts are not scored.
 
 The harness runs `golf setup --harness claude-remote` **before** each session; a real first session
 may have to answer setup questions. The pilot checks whether artifact publish and database tools are

@@ -15,11 +15,7 @@ history, not for a comparison or review. Report other findings in chat.
 
 For comparisons, follow the
 [last-analysis and stale-report checks](../../golf-review/reference/compare.md#check-the-page-report)
-before preparing or sending.
-
-When a prepare or send reply contains `page`, follow the shared
-[upload procedure](claude-artifact.md#upload-sets) for its uploads and documents. Use the Site's own
-connection and delivery tools below, not Claude artifact tools.
+before preparing or acting on a `page` reply.
 
 Prepare the Site with `golf site init .`. Connect the project's live process to its Worker. The Site
 receives new builds and reports on that connection. Deploy again after changes to authored HTML or

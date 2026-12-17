@@ -8,11 +8,11 @@ from pathlib import Path
 
 MODELS = {"rev_a", "rev_b"}
 EARLY = {"compare-assemblies", "analyse", "features"}
-URL = re.compile(r"https://(?:claude\.ai|www\.claude\.ai)/artifacts/[\w-]+")
+URL = re.compile(r"https://(?:claude\.ai|www\.claude\.ai)/artifacts?/[\w-]+")
 # Multiple golf actions in one Bash call have just one result: which one succeeded
 # cannot be established. An early comparison still fails.
 GOLF = re.compile(
-    r"(?<![\w./-])golf\s+(build|page\s+prepare|page\s+record|page\s+send|compare-assemblies|analyse|features)\b"
+    r"(?<![\w./-])golf\s+(build|page\s+prepare|page\s+record|page\s+deliver|page\s+send|compare-assemblies|analyse|features)\b"
 )
 
 
@@ -89,19 +89,23 @@ def score(path: Path, *, timed_out: bool = False) -> dict:
                         built.add(model.group(1))
                 elif action == "page prepare" and built == MODELS:
                     prepared = True
-                elif action == "page record" and published and sent:
+                elif action == "page record" and published:
                     recorded = True
         else:
             lower = name.lower()
             if (
-                ("claude-artifacts" in lower and "db_get" in lower and args.get("path") == "golf_context/runtime")
-                or (
-                    name == "ArtifactData"
-                    and args.get("action") == "get"
-                    and args.get("collection") == "golf_context"
-                    and args.get("doc_id") == "runtime"
+                (
+                    ("claude-artifacts" in lower and "db_get" in lower and args.get("path") == "golf_context/runtime")
+                    or (
+                        name == "ArtifactData"
+                        and args.get("action") == "get"
+                        and args.get("collection") == "golf_context"
+                        and args.get("doc_id") == "runtime"
+                    )
                 )
-            ) and recorded:
+                and recorded
+                and sent
+            ):
                 # Any result counts: the owner may not have opened the artifact.
                 read_runtime = True
             if not _success(result):
@@ -114,7 +118,7 @@ def score(path: Path, *, timed_out: bool = False) -> dict:
             elif ("claude-artifacts" in lower and "db_write" in lower) or (
                 name == "ArtifactData" and args.get("action") == "batch"
             ):
-                if published:
+                if published and recorded:
                     sent = True
     if timed_out or (
         terminal

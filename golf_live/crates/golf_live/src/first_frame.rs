@@ -79,7 +79,7 @@ pub(crate) fn mark_reply(root: &Path, operation: &str, reply: &mut Value) {
 fn wording(profile: Option<Profile>) -> &'static str {
     match profile {
         Some(Profile::ClaudeArtifact) => {
-            "Show the supplied models before analysis: run `golf page prepare`, publish the renderer stage, send its page data, record the URL with `golf page record`, and read the matching `model_shown` acknowledgement."
+            "Show the supplied models before analysis: run `golf page prepare`, publish the renderer stage, record the URL with `golf page record`, act on its `page` reply, and read the matching `model_shown` acknowledgement."
         }
         Some(Profile::ClaudeLive | Profile::CodexLive) => {
             "Show the supplied models before analysis: run `golf live open` as a background command, give the user its `stage_url`, and check `golf live status` for the current models and a ready renderer."

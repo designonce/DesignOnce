@@ -69,7 +69,19 @@ pub struct ArtifactPage {
 pub enum Audience {
     Private,
     Org,
+    Users,
     Public,
+}
+
+impl Audience {
+    pub fn shared_live(&self) -> Option<&'static str> {
+        match self {
+            Self::Private => None,
+            Self::Org => Some("org"),
+            Self::Users => Some("users"),
+            Self::Public => Some("public"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

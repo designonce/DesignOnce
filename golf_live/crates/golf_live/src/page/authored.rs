@@ -670,7 +670,6 @@ pub(super) fn prepare(
         "capabilities":{"room":{},"user":{},"db":{"rules":[{"path":super::COLLECTION,"read":"view","write":"admin"},{"path":"golf_context","read":"owner","write":"owner"}]},"assets":{}}});
     write_json(&out.join("publish.json"), &publish)?;
     crate::guidance::ensure_pages(&root)?;
-    let send = super::send_with_full(&root, true, true, false, &|name| std::env::var(name).ok())?;
     let mut warnings = stills["omitted"]
         .as_array()
         .into_iter()
@@ -683,15 +682,11 @@ pub(super) fn prepare(
             )
         })
         .collect::<Vec<_>>();
-    warnings.extend(
-        send.as_ref()
-            .and_then(|page| page["warnings"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|warning| warning.as_str().map(str::to_owned)),
-    );
+    warnings.extend(super::report_warnings(
+        model_artifacts::Catalog::read(&root)?.as_ref(),
+    )?);
     Ok(
-        json!({"helpers":".golf/pages/","folder":out,"publish":publish,"profile":"claude-artifact","page":send,
+        json!({"helpers":".golf/pages/","folder":out,"publish":publish,"profile":"claude-artifact",
         "audience_check":super::prepare_audience(project)?,"warnings":warnings,"stills":stills}),
     )
 }

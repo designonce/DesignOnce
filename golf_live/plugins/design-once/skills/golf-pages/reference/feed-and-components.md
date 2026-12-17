@@ -125,8 +125,9 @@ handle **before** the viewer.
 - File posts: `golf live post simulation --file build/sim/run.json` copies the file and posts
   `{file: {sha256, bytes, format?}}`. `await feed.file('simulation')` returns bytes after size and
   SHA-256 checks, or rejects missing/bad data. A Site snapshot includes file blobs; an artifact
-  uploads files before ordered documents, splitting raw files over 12 MiB into pieces. Deliver each
-  artifact `page` send per [the artifact session](../sessions/claude-artifact.md).
+  uploads unmapped files by hash before ordered `db_write_files` calls, splitting raw files over 12
+  MiB into pieces. Act on each command's `page` reply per
+  [the artifact session](../sessions/claude-artifact.md).
 - Local progress IDs detect gaps and reload; Sites use cursors and restart at a snapshot after a
   gap; artifacts apply ordered documents and checkpoints. Show “Missing update” on `status.missing`,
   not “Current”. Site push needs a running process; posts made offline arrive on its next start.

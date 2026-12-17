@@ -1679,9 +1679,13 @@ fn setup_page_records_without_checks_and_returns_acknowledgement() {
             .expect("ack instructions")
             .contains("golf_context/runtime")
     );
-    assert!(
-        reply["page"]["documents"].is_array(),
+    assert_eq!(
+        reply["page"]["next"], "write",
         "the first record returns a full send"
+    );
+    assert!(
+        reply["page"]["write"].is_array(),
+        "the first record returns write tool inputs"
     );
     assert!(!folders.root.join(".golf/live/setup-check").exists());
     assert!(!folders.root.join(".golf/pages").exists());
@@ -1756,10 +1760,14 @@ fn setup_page_uses_the_same_audience_and_session_guards_as_page_record() {
     let project = Project::new(&folders.root);
     crate::page::record_guarded_env(
         &project,
-        "https://claude.ai/artifact/earlier",
-        crate::project::Audience::Private,
-        false,
-        false,
+        crate::page::RecordOptions {
+            url: "https://claude.ai/artifact/earlier",
+            slug: None,
+            audience: crate::project::Audience::Private,
+            title: None,
+            confirmed_by_user: false,
+            replace_other_session: false,
+        },
         &|_| Some("different-session".to_owned()),
     )
     .expect("record another session");
@@ -2508,11 +2516,10 @@ fn diagnose_writes_its_page_and_leaves_setups_results() {
     );
     assert!(files.get("cinema.js").is_some() && files.get("data.js").is_some());
     assert_eq!(reply["publish"]["capabilities"], json!({"db": {}}));
-    assert!(
-        reply["next"]
-            .as_str()
-            .is_some_and(|n| n.contains("ArtifactData"))
-    );
+    assert!(reply["next"].as_str().is_some_and(|n| {
+        n.contains("mcp__claude-artifacts__list_files")
+            && n.contains("mcp__claude-artifacts__db_get")
+    }));
     assert!(!state_file(&folders.cache, &folders.root, Kind::ClaudeCode).exists());
     // Over a set-up project, diagnose changes neither the results nor the project file.
     set_up(&folders, Kind::ClaudeCode, LINUX, Ok(None), None);
@@ -2605,6 +2612,15 @@ fn a_failure_reported_first_in_a_new_session_is_kept_until_redo() {
         Ok(b"transfer".to_vec()),
     );
     assert_eq!(redone["profile"], "claude-live");
+}
+
+#[test]
+fn a_project_where_setup_never_ran_gets_no_setup_notice() {
+    let folders = Folders::new("never");
+    for kind in [Kind::ClaudeCode, Kind::ClaudeRemote, Kind::Codex] {
+        let pairs = harness_env(kind, &folders.cache, "first");
+        assert_eq!(mismatch(&folders.root, &environment(&pairs)), None);
+    }
 }
 
 #[test]

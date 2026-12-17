@@ -333,8 +333,8 @@ def live_check(binary, executable, project, environment, cli, *, scaffold=False)
         # Stopped as the agent stops it: on Windows the launcher cannot hand its process to golf,
         # so ending the launcher would leave the page server running.
         stopped = json.loads(run([*golf, "live", "stop"], cwd=project, env=session))
-        # golf setup has not run for this session, which every golf live reply says.
-        assert "golf setup" in stopped.pop("setup") and stopped == {"stopped": True}, stopped
+        # golf setup has not run for this session; setup is optional, so the reply does not ask for it.
+        assert stopped == {"stopped": True}, stopped
         server.wait(timeout=30)
     finally:
         try:
@@ -813,15 +813,7 @@ with _locked(folder, shared=True):
     assert prepared["stills"]["count"] == 1, prepared["stills"]
     assert prepared["stills"]["omitted"] == [], prepared["stills"]
     assert not any("pickle" in path for path in manifest["files"].values())
-    delivery = prepared["page"]
-    records = [record for document in delivery["documents"] for record in document["content"]["records"]]
-    checkpoint = next(r["data"] for r in records if r["type"] == "state_changed")
-    assert checkpoint["catalog"]["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
-    blob = next(
-        r["data"] for r in records if r["type"] == "blob_registered" and r["data"]["kind"] == "project_geometry"
-    )
-    uploaded = base64.b64decode((project / delivery["uploads"][int(blob["asset"].split(":")[1])]["path"]).read_bytes())
-    assert hashlib.sha256(uploaded).hexdigest() == blob["sha256"]
+    assert "page" not in prepared
     chosen = nested / "view #1.html"
     chosen.write_text('<script src="./plot.js"></script>')
     selected = page("prepare", "--entry", "measurements/view #1.html")["publish"]
@@ -837,34 +829,91 @@ with _locked(folder, shared=True):
     script.write_text("const measured = 401;")
     assert Path(page("prepare")["publish"]["files"]["measurements/plot.js"]).read_text() == "const measured = 401;"
     assert homepage.read_text() == "<main>authored change</main>"
-    expected = page("record", "--url", "https://claude.ai/artifacts/wheel", "--audience", "private")["acknowledgement"]
+
+    def deliver(step, prefix):
+        if step["next"] == "write":
+            return step, []
+        assert step["next"] == "upload", step
+        assets = []
+        uploaded_bytes = []
+        pending_id = None
+        for entry in step["upload"]:
+            then = entry["then"]
+            pending_id = then.removeprefix("golf page deliver --pending ").removesuffix(" --uploaded -")
+            for item in entry["input"]["files"]:
+                assert item["name"] == "golf.b64.txt"
+                path = Path(item["path"])
+                assert path.is_absolute(), path
+                raw_text = path.read_bytes()
+                uploaded_bytes.append(base64.b64decode(raw_text))
+                sha = hashlib.sha256(raw_text).hexdigest()
+                oid = f"{prefix}{len(assets):04d}"
+                assets.append({"opaque_id": oid, "sha256": sha, "size_bytes": len(raw_text)})
+        reply = subprocess.run(
+            [binary, "page", "deliver", "--pending", pending_id, "--uploaded", "-"],
+            input=json.dumps({"assets": assets}),
+            cwd=project,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        delivered = json.loads(reply.stdout)
+        assert delivered["unmapped"] == 0, delivered
+        return delivered["page"], uploaded_bytes
+
+    def read_records(write_step):
+        assert write_step["next"] == "write", write_step
+        records = []
+        for call in write_step["write"]:
+            for item in call["input"]["files"]:
+                path = Path(item["file_path"])
+                assert path.is_absolute(), path
+                records.extend(json.loads(path.read_text())["records"])
+        return records
+
+    recorded = page(
+        "record", "--url", "https://claude.ai/artifacts/wheel", "--slug", "wheel-slug", "--audience", "private"
+    )
+    write_step, uploaded = deliver(recorded["page"], "init")
+    assert len(uploaded) == 1
+    records = read_records(write_step)
+    checkpoint = next(r["data"] for r in records if r["type"] == "state_changed")
+    assert checkpoint["catalog"]["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
+    blob = next(
+        r["data"] for r in records if r["type"] == "blob_registered" and r["data"]["kind"] == "project_geometry"
+    )
+    assert blob["asset"] == "init0000"
+    assert hashlib.sha256(uploaded[0]).hexdigest() == blob["sha256"]
+    expected = page("status")["acknowledgement"]
     assert expected["catalog_id"] == checkpoint["catalog_id"]
     assert expected["models"] == {
         entry: value["fingerprint"] for entry, value in checkpoint["catalog"]["models"].items()
     }
-    assert page("send") is None
+    assert page("send") == {"page": None}
     model_source = project / "src/fresh_stand/model.py"
     model_source.write_text(model_source.read_text().replace("def build(height=4)", "def build(height=9)"))
     changed_model = json.loads(run([binary, "build"], cwd=project, env=env))
+    assert changed_model["page"]["next"] == "upload"
     assert page("status")["catalog_changed"]
-    revised = page("send")
+    revised_write, _ = deliver(changed_model["page"], "rev")
     assert not page("status")["catalog_changed"]
-    newer = next(
-        r["data"] for d in revised["documents"] for r in d["content"]["records"] if r["type"] == "state_changed"
-    )
+    newer = next(r["data"] for r in read_records(revised_write) if r["type"] == "state_changed")
     assert newer["catalog_id"] != checkpoint["catalog_id"]
     assert newer["catalog"]["models"][catalog["default"]]["fingerprint"] == changed_model["fingerprint"]
     (project / "large.py").write_text('def analyse(model):\n    return {"content": "x" * 240000}\n')
-    run([binary, "analyse", "large.py:analyse"], cwd=project, env=env)
-    large = page("send")
-    records = [r for d in large["documents"] for r in d["content"]["records"]]
+    analysed = json.loads(run([binary, "analyse", "large.py:analyse"], cwd=project, env=env))
+    assert analysed["page"]["next"] == "upload"
+    large_write, large_uploads = deliver(analysed["page"], "cat")
+    # Only the oversized catalog file uploads; the unchanged model is already mapped.
+    assert len(large_uploads) == 1
+    records = read_records(large_write)
     checkpoint = next(r["data"] for r in records if r["type"] == "state_changed")
     assert checkpoint["catalog_file"] == checkpoint["catalog_id"] and "catalog" not in checkpoint
     asset = next(r["data"] for r in records if r["type"] == "blob_registered" and r["data"]["kind"] == "file")
-    encoded = project / large["uploads"][int(asset["asset"].split(":")[1])]["path"]
-    data = base64.b64decode(encoded.read_bytes())
-    assert hashlib.sha256(data).hexdigest() == checkpoint["catalog_id"]
-    assert json.loads(data)["reports"]["large/analyse"]["summary"] == {"content": "x" * 240000}
+    assert asset["asset"] == "cat0000"
+    assert hashlib.sha256(large_uploads[0]).hexdigest() == checkpoint["catalog_id"]
+    assert json.loads(large_uploads[0])["reports"]["large/analyse"]["summary"] == {"content": "x" * 240000}
     legacy = root / "previous project"
     legacy.mkdir()
     old = {
