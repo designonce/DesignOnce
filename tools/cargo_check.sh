@@ -42,17 +42,18 @@ check() {
   return "$status"
 }
 
-# Source-only PRs already run affected tests under Buck. Keep checking the workspace
-# and rustdoc diagnostics, but skip extra Cargo targets and writing HTML.
+# Source-only PRs already run affected tests under Buck.
 targets=(--all-targets)
 if [[ ${CI_CARGO_SOURCE_ONLY:-} == true ]]; then
-  echo "Source-only PR: checking default targets and skipping rustdoc HTML"
+  echo "Source-only PR: checking default targets"
   targets=()
 fi
 echo "==> cargo check"
 check cargo check "${targets[@]}"
 echo "==> cargo doc"
-if [[ ${CI_CARGO_SOURCE_ONLY:-} == true ]]; then
+# Every PR checks rustdoc diagnostics. Pushes, manual and local runs also render HTML.
+if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+  echo "Checking documentation without rendering HTML"
   RUSTDOCFLAGS="${RUSTDOCFLAGS:+$RUSTDOCFLAGS }--emit=dep-info" check cargo doc --no-deps
 else
   check cargo doc --no-deps

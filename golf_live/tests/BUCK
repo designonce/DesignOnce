@@ -153,6 +153,14 @@ release_alias(
     visibility = ["PUBLIC"],
 )
 
+[
+    release_alias(
+        name = "linked-" + layout,
+        actual = "oss//golf_live:wheels[test-" + layout + "]",
+    )
+    for layout in ["all", "split", "pypi", "serve"]
+]
+
 release_alias(
     name = "linux-wheel",
     actual = "oss//golf_live:wheels[single-linux-x86_64-gnu]",
@@ -233,10 +241,10 @@ python_test(
     base_module = "",
     env = {
         "GOLF_PROTOCOL_VERSION": "$(location oss//golf_live/crates/golf_live_protocol:protocol_version.txt)",
-        "GOLF_WHEEL_ALL": "$(location :all-wheels)",
+        "GOLF_WHEEL_ALL": "$(location :linked-all)",
         "GOLF_WHEEL_CHANNEL": read_root_config("golf_live", "channel", "dev"),
-        "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
-        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_ROOT": "$(location :linked-split)",
+        "GOLF_WHEEL_PYPI": "$(location :linked-pypi)",
     },
 )
 
@@ -276,14 +284,14 @@ _LINUX_WHEEL_TESTS = {
         args = ["--verbose"] + suites,
         env = {
             "GOLF_RUNTIME_FIXTURE": "$(location oss//golf_live:live)",
-            "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+            "GOLF_WHEEL_PYPI": "$(location :linked-pypi)",
             "GOLF_WHEEL_PYTHON311": "$(location :cpython-linux311)",
             "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
             "GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", ""),
         } | ({
             "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
-            "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
-            "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
+            "GOLF_WHEEL_ROOT": "$(location :linked-split)",
+            "GOLF_WHEEL_SERVE": "$(location :linked-serve)",
         } if name == "test-installed-wheel-minimum" else {}),
     )
     for name, suites in _LINUX_WHEEL_TESTS.items()
@@ -304,6 +312,8 @@ test_suite(
     ]
 ]
 
+# Local Cinema fixtures and browser tests install from the standalone release layouts
+# to exercise the same inputs as Windows staging. Linux CI tests use the links above.
 # The copied files are produced only by CLI/init/prepare from an installed release wheel.
 genrule(
     name = "installed-wheel-pages",

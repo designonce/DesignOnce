@@ -107,6 +107,10 @@ python_test(
     srcs = ["wheel_rule_test.py"],
     env = {
         "ALL": "$(location :fixture-wheels)",
+        "LINKED_ALL": "$(location :fixture-wheels[test-all])",
+        "LINKED_SPLIT": "$(location :fixture-wheels[test-split])",
+        "LINKED_PYPI": "$(location :fixture-wheels[test-pypi])",
+        "LINKED_SERVE": "$(location :fixture-wheels[test-serve])",
         "GENERIC": "$(location :fixture-split-wheels)",
         "GENERIC_PYPI": "$(location :fixture-split-wheels[pypi])",
         "PUBLISH": "$(location :fixture-wheels[publish])",

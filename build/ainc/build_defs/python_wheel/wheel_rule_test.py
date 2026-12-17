@@ -46,6 +46,16 @@ class BinaryWheelsRuleTest(unittest.TestCase):
                 (Path(os.environ["SPLIT"]) / name).read_bytes(), (Path(os.environ["SERVE"]) / name).read_bytes()
             )
 
+    def test_linked_layouts_match_the_standalone_wheels(self):
+        for key in ("ALL", "SPLIT", "PYPI", "SERVE"):
+            copied = Path(os.environ[key])
+            linked = Path(os.environ["LINKED_" + key])
+            self.assertEqual({p.name for p in linked.iterdir()}, {p.name for p in copied.iterdir()})
+            for wheel in linked.iterdir():
+                self.assertTrue(wheel.is_symlink(), wheel)
+                self.assertFalse((copied / wheel.name).is_symlink(), wheel.name)
+                self.assertEqual(wheel.read_bytes(), (copied / wheel.name).read_bytes())
+
     def test_licence_files_and_metadata(self):
         # The launcher holds no third-party code; the wheels with the executable do.
         for name, third_party in [

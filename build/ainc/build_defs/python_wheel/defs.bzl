@@ -285,7 +285,20 @@ def _binary_wheels_impl(ctx: AnalysisContext) -> list[Provider]:
 
     # The same platform wheels, beside a launcher whose URLs point at a local server.
     local_url = "http://127.0.0.1:{}/".format(ctx.attrs.serve_port)
-    local_dir = ctx.actions.copied_dir("serve", wheels | {launcher_filename: launcher("serve_launcher", local_url)})
+    served_wheels = wheels | {launcher_filename: launcher("serve_launcher", local_url)}
+    local_dir = ctx.actions.copied_dir("serve", served_wheels)
+
+    # Linux tests read several layouts at once. Link the same wheel files into each
+    # layout while keeping standalone copies for publishing and Windows staging.
+    for layout, files in {
+        "all": release_wheels,
+        "split": split_wheels,
+        "pypi": pypi_wheels,
+        "serve": served_wheels,
+    }.items():
+        name = "test-" + layout
+        sub_targets[name] = [DefaultInfo(ctx.actions.symlinked_dir(name, files))]
+
     sub_targets["serve"] = [
         DefaultInfo(local_dir),
         RunInfo(args = cmd_args(

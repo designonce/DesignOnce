@@ -69,6 +69,7 @@ class CargoSelectionTest(unittest.TestCase):
         env.pop("CI_TEST_TARGETS", None)
         env.pop("CI_CARGO_TIMINGS_DIR", None)
         env.pop("CI_CARGO_SOURCE_ONLY", None)
+        env.pop("GITHUB_EVENT_NAME", None)
         env.pop("RUSTDOCFLAGS", None)
         env["CARGO_TARGET_DIR"] = str(self.root / "target")
         if extra_env:
@@ -94,16 +95,31 @@ class CargoSelectionTest(unittest.TestCase):
             self.assertFalse(any(arg.startswith("--exclude") for arg in call))
             self.assertNotIn("--timings", call)
 
-    def test_source_only_checks_default_targets_and_doc_warnings(self):
-        result, calls = self.run_ci("cargo", extra_env={"CI_CARGO_SOURCE_ONLY": "true", "RUSTDOCFLAGS": "-Dwarnings"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        check, doc, publish = calls
-        self.assertNotIn("--all-targets", check)
-        self.assertIn("--workspace", check)
-        self.assertIn("--no-deps", doc)
-        self.assertIn("--workspace", doc)
-        self.assertIn("doc flags -Dwarnings --emit=dep-info", result.stderr)
-        self.assertIn("--dry-run", publish)
+    def test_all_pull_requests_check_doc_warnings_without_html(self):
+        for source_only in ("true", "false"):
+            with self.subTest(source_only=source_only):
+                env = {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "CI_CARGO_SOURCE_ONLY": source_only,
+                    "RUSTDOCFLAGS": "-Dwarnings",
+                }
+                result, calls = self.run_ci("cargo", extra_env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                check, doc, publish = calls
+                self.assertEqual("--all-targets" in check, source_only == "false")
+                self.assertIn("--workspace", check)
+                self.assertIn("--no-deps", doc)
+                self.assertIn("--workspace", doc)
+                self.assertIn("doc flags -Dwarnings --emit=dep-info", result.stderr)
+                self.assertIn("--dry-run", publish)
+
+    def test_push_and_manual_runs_render_html(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                result, calls = self.run_ci("cargo", extra_env={"GITHUB_EVENT_NAME": event})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls[1][0], "doc")
+                self.assertNotIn("--emit=dep-info", result.stderr)
 
     def test_each_cargo_report_survives_a_doc_failure(self):
         logs = self.root / "logs"
