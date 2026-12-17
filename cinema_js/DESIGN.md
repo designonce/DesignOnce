@@ -65,7 +65,7 @@ These are the methods that worked, and the mistakes that this design avoids.
 | Surfaces        | One `MeshStandardMaterial` per body that reads each face's colour, opacity and sides from a style texture (`render/style-texture.ts`), so faces have their own styles without more meshes. A body with see-through faces is drawn twice: its other faces first, writing depth, then the see-through faces, not writing depth.                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | CAD edges       | CAD edges, not mesh edges. Each segment is an instanced screen-space quad with a custom shader, so width is in CSS pixels. Hidden edges use the same buffers with a second draw that passes behind surfaces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Picking         | Each body has a bounding volume hierarchy over its triangles and one over its edge segments: `core/bvh.ts`, golf_bvh's design and contract in TypeScript, so the page picks without the kernel. They are made at the body's first pick. A pick moves its ray into each instance's frame, moved by its `position` and `rotation` styles, and tests only the triangles and segments whose boxes it meets. On 200,000 triangles a pick takes 0.08 ms, against 26 ms for testing every triangle; the trees take 170 ms to make.                                                                                                                                                                                                                           |
-| Section caps    | The stencil method: back faces increment and front faces decrement the stencil, then a plane quad draws where the stencil is not zero. Only for meshes that are checked to be closed; others get no cap. The renderer is made with `{ stencil: true }`, which Three.js r163 and later do not set by default.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Section caps    | The stencil method: back faces increment and front faces decrement the stencil, then a plane quad draws where the stencil is not zero. Only for B-rep solids whose mesh openings are entirely in the section's cut-away half-space. Open-side endpoints are stored in the body's frame and tested per instance on plane or placement changes, for drawing and picking. Sheets and open shells get no cap. The renderer is made with `{ stencil: true }`, which Three.js r163 and later do not set by default.                                                                                                                                                                                                                                         |
 | Thickness       | Two depth-tested float passes find the visible entry and nearest exit in the same solid; sections clip both passes and their caps can supply the entry or exit. The exit must belong to the same body and instance as the entry; their difference measures only the first volume, not later volumes. Orthographic rays use view-axis distances; perspective rays use distances along the ray. Open sheets without a back face are grey. A GPU reduction sets the automatic range from zero to the largest first-volume thickness visible, without a CPU readback; explicit `{ min, max }` and `computedMaterialColors` remain available. The passes run only while a thickness look is shown. The look is opaque, and CAD edges remain drawn over it. |
 | View cube       | Drawn in the viewer's own WebGL context, in a corner viewport, with SVG buttons over it for keyboard and screen reader use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Measurement     | `golf_inspect` reports for one or two selections. The values are drawn with the circles, axes, arcs and points they come from, as an SVG overlay clipped to the section and the view.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -302,17 +302,24 @@ can call `show` again: each call replaces the last one with that name, in the or
   again when the plane, a body or what is shown changes. It gives a `Section`, with `plane`,
   `options`, `set(options)` and `remove()`; `viewer.sections` lists them. A name is optional and
   unique in the viewer; `section.name` cannot change. `sectionchange` reports
-  `{section, change: 'add' | 'update' | 'remove', final}` for each change. Handle and slider steps
-  have `final:false`; release, adds, removals and code changes have `final:true`. Names are accepted
-  only at creation; `SectionPatch` and the detached `options` exclude `name`. Picks skip removed
-  portions using the same ordinary/union rule as drawing.
+  `{section, change: 'add' | 'update' | 'remove', final}` for each change. Handle drag steps have
+  `final:false`; release, adds, removals and code changes have `final:true`. Names are accepted only
+  at creation; `SectionPatch` and the detached `options` exclude `name`. Picks skip removed portions
+  using the same ordinary/union rule as drawing.
 
-- `handle` accepts `false` (default), `true` or `'translate'` (local Z arrow), `'rotate'` (local X/Y
-  rings), or `'both'`. Two TransformControls share a proxy in both mode, with distinct pointer
-  claims; only one receives a pointer and reference gizmos have priority at overlaps. Controls are
-  remade when identity, index or mode changes. A press selects the section for the panel. A rotation
-  uses the proxy's local Z as the normal and its position as the pivot. The first pivot is the shown
-  box centre projected onto the plane; drag steps retain the proxy position. Code or panel plane
+- `show: true` draws a flat, double-sided blue plane, strongest over the cut region and fading to
+  transparent with distance within the plane (20% of the cut models' bounds diagonal). It tests
+  depth normally and blends before caps, leaving their colours unchanged, including in captures. It
+  remains visible in wireframe. The CPU reuses the outline's triangle cuts even when no outline is
+  requested, fills each closed instance with even-odd scanlines, and computes a 192-square distance
+  field with two chamfer passes. The quad covers that field, including a clear margin. Plane or body
+  changes mark it stale; preparation on the next draw coalesces drag updates, and unchanged frames
+  reuse the texture. No screen-depth target is needed.
+
+- `handle` accepts `false` (default) or `true`, which draws the plane reference's local Z
+  translation arrow and local X/Y rotation rings. References have priority at overlapping pointer
+  hits. Controls are remade when identity or index changes. A rotation uses the pivot as its origin.
+  The first pivot is the shown box centre projected onto the plane; drag steps retain it. Code plane
   changes project the old pivot onto the new plane. A changed box leaves the pivot alone unless it
   lies outside the new box, then recentres it. Escape, cancellation and capture loss restore proxy
   and plane; a moved drag emits one final restoration, an unmoved drag emits nothing. Captures omit
@@ -339,22 +346,14 @@ can call `show` again: each call replaces the last one with that name, in the or
   `look.faintEdges`, using the complement of the same test, with no cap and no highlights (no face's
   colour, opacity or sides). `hatch:true` adds diagonal cap marks (default false).
 
-- The fifth inner toolbar slot toggles the named `user` section. Initially it is Z through the shown
-  box centre, with `show:true`, `handle:'both'`, `hatch:true`, `ghost:false`. No usable box leaves
-  the button off with a status message. Off remembers the last options until reload, including when
-  code removes `user`. `viewer.userSectionState` is a detached `{plane, on}` or `null` before first
-  use. The Section dialog edits the last pressed handle, otherwise `user`; losing that handle
-  returns to `user` or closes the dialog. It shows the name, positive X/Y/Z, Flip, offset from the
-  box centre in mm, Tilt (0–180°), Turn (0–360°), Ghost, Hatch and Reset. Angles use a base axis,
-  perpendicular `u` and `v = base × u`; the normal is
-  `base cos(tilt) + (u cos(turn) + v sin(turn)) sin(tilt)`, negated by Flip. Axis and angle changes
-  keep the pivot; handle rotations recover angles, retaining Turn at a pole. Offset ranges project
-  all eight box corners and expand to include the current value. Offset and Reset are disabled
-  without bounds. Reset selects Z through the box centre with Ghost off and Hatch/Show on. Closing
-  or Escape outside an input leaves the section on. Opening the dialog closes measurement;
-  measurement closes the dialog, not the section. References remain independent. The dialog is
-  draggable and retains its position. Offline bundles have the toolbar and panel without selection
-  sharing or copying.
+- The fifth inner toolbar slot toggles the named `user` section without a panel. Initially it is Z
+  through the shown box centre, with `show:true`, `handle:true`, `color:'part'`, `hatch:false` and
+  `ghost:false`. No usable box leaves the button off with a status message. Off remembers the last
+  options until reload, including when code removes `user`. `viewer.userSectionState` is a detached
+  `{plane, on}` or `null` before first use. Each section handle uses the plane reference gizmo:
+  translation along the normal, X/Y rotation rings and Ctrl (Cmd on macOS) snapping at 15° steps.
+  The drag updates the plane before release and retains its pivot. Offline bundles have the same
+  button and gizmo without selection sharing or copying.
 
 - A render request's `section` (up to three planes) and `section_ghost`, in `applyRender` and in a
   transfer file's display record (`applyDisplay`, `applyModelDisplay`), are section views, as
@@ -626,16 +625,17 @@ more than once.
 
 ### 5.8 Viewer functions
 
-`sectionPanel`, `groupDots` and `cursor` are booleans, default `true`, accepted at creation and in
-`viewer.set`. `sectionPanel: false` closes the panel and prevents it opening without disabling
-sections or handles. `groupDots: false` hides the group buttons; keys and code can still select and
-use groups. `cursor: false` hides the mouse pointer on the viewer and its tools, without changing
-pointer input. `viewer.settings.spin` reports the current spin, including when the reader stops it;
-`spinchange` provides `{ spin: boolean }` on each transition.
+`groupDots`, `cursor` and `sectionPlane` are booleans, default `true`, accepted at creation and in
+`viewer.set`. `sectionPlane` sets whether the Section button's section draws its plane. The Section
+button toggles a user plane without a panel; its cap uses each part's colour, with Hatch off.
+`groupDots: false` hides the group buttons; keys and code can still select and use groups.
+`cursor: false` hides the mouse pointer on the viewer and its tools, without changing pointer input.
+`viewer.settings.spin` reports the current spin, including when the reader stops it; `spinchange`
+provides `{ spin: boolean }` on each transition.
 
 | Area         | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Cinema command                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `assemblyTree`, `sectionPanel`, `groupDots`, `cursor`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background` (the paper in both looks: a colour, the theme's when empty, or `transparent`, which needs it at creation as the canvas is then made transparent), `modelColours` (on by default; false ignores file colours), `surfaceGrid` (below), `selectedColors` (`{ orange?, green?, blue? }`: everything selected in a group), `highlightColors` (`{ orange?, green?, blue? }`: hover and box preview)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `viewer.set_input`, `viewer.set_attributes`            |
+| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `sectionPlane`, `assemblyTree`, `groupDots`, `cursor`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background` (the paper in both looks: a colour, the theme's when empty, or `transparent`, which needs it at creation as the canvas is then made transparent), `modelColours` (on by default; false ignores file colours), `surfaceGrid` (below), `selectedColors` (`{ orange?, green?, blue? }`: everything selected in a group), `highlightColors` (`{ orange?, green?, blue? }`: hover and box preview)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `viewer.set_input`, `viewer.set_attributes`            |
 | Models       | `show(part, name, options)`, `load(source)`, `run(script, options)`, `add(model)`, `models`, `model.remove()`, `model.info()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `model.load`, `model.list`, `model.drop`, `model.info` |
 | Camera       | `viewer.camera`, `viewer.getView()`, `viewer.stopNavigation()` (section 5.6); `viewer.home()` and `viewer.homeStep` (section 8.1.3); `viewer.heightLimits` (section 8.1.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `view.get_camera`, `view.set_camera`                   |
 | Picking      | `pickAt(event)`, `pickRay(origin, direction)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `pick.at`, `pick.ray`                                  |
@@ -747,30 +747,30 @@ orange, green or blue group. The outer ring's Point, Axis and Plane buttons set
 Point uses Shift to chain; Axis and Plane ignore Shift. Ctrl/Meta snaps every kind. The binding
 resolver supplies chain and snap for placement and preview; axis and plane are not binding modes.
 The ring is mounted under the viewer, outside the cube's 208 px box, with SVG overflow visible so
-its lower paths receive hits. Accessible buttons have pressed states. Badges and a newly opened
-Section dialog sit below it; a dragged dialog stays in place. Escape clears a chain, not the choice.
-The cursor previews the point, axis or plane. Placed and previewed references draw in two depth
-passes: points, lines, axes with their arrowheads, and plane fills and outlines. The covered pass
-has 30% of the shape's own opacity. Neither pass writes depth. This keeps the model visible and the
-reference clickable where the model covers it. Points, lines and arrowheads move towards the camera
-by 1% of the view's height before the depth test, so those lying on a face are not half hidden by
-it. Escape ends a chain. Axis and plane gizmos edit their direction or position. Each has two full
-rotation rings; rotation around the datum's own direction does nothing, so that ring is absent. The
-rings have a 60 CSS pixel radius, 2.5 times the orbit rings' radius, and use their solid/front and
-faint/covered depth passes. The hovered ring turns yellow in both passes. The normal arrow uses the
-same depth passes. Hovering a ring or arrow, or dragging one, hides the placement preview and
-selection hover; they return after the pointer leaves the handle. A released or cancelled handle
-stops blocking hover, even when no click follows. Changing the active datum during a drag cancels
-the old drag without changing its stored position. The datum drawing follows the drag; the store and
-shared record change once on release, and Escape restores the original drawing. During a rotation
-drag, Ctrl (Cmd on macOS) shows ruler ticks on the active ring and snaps to 15° steps from the drag
-start. Release that key to rotate freely. Badges under the cube count points, axes and planes for
-each colour. The badge X removes that kind and colour; removing points also removes their lines. The
-controls hint lists the active bindings and reference keys. `viewer.referenceTool.on` is the checked
-tool switch used by the wheel. Turning it off clears pending placement and held modes without
-deleting references. Box input reads the same mode state: Alt inverts `xraySelect`, and Ctrl (or
-macOS Meta) inverts `inclusiveSelect` while the box is active. The two held modes combine, and a key
-change refreshes a stationary preview. Saved options remain unchanged after a hold ends.
+its lower paths receive hits. Accessible buttons have pressed states. Badges sit below it. Escape
+clears a chain, not the choice. The cursor previews the point, axis or plane. Placed and previewed
+references draw in two depth passes: points, lines, axes with their arrowheads, and plane fills and
+outlines. The covered pass has 30% of the shape's own opacity. Neither pass writes depth. This keeps
+the model visible and the reference clickable where the model covers it. Points, lines and
+arrowheads move towards the camera by 1% of the view's height before the depth test, so those lying
+on a face are not half hidden by it. Escape ends a chain. Axis and plane gizmos edit their direction
+or position. Each has two full rotation rings; rotation around the datum's own direction does
+nothing, so that ring is absent. The rings have a 60 CSS pixel radius, 2.5 times the orbit rings'
+radius, and use their solid/front and faint/covered depth passes. The hovered ring turns yellow in
+both passes. The normal arrow uses the same depth passes. Hovering a ring or arrow, or dragging one,
+hides the placement preview and selection hover; they return after the pointer leaves the handle. A
+released or cancelled handle stops blocking hover, even when no click follows. Changing the active
+datum during a drag cancels the old drag without changing its stored position. The datum drawing
+follows the drag; the store and shared record change once on release, and Escape restores the
+original drawing. During a rotation drag, Ctrl (Cmd on macOS) shows ruler ticks on the active ring
+and snaps to 15° steps from the drag start. Release that key to rotate freely. Badges under the cube
+count points, axes and planes for each colour. The badge X removes that kind and colour; removing
+points also removes their lines. The controls hint lists the active bindings and reference keys.
+`viewer.referenceTool.on` is the checked tool switch used by the wheel. Turning it off clears
+pending placement and held modes without deleting references. Box input reads the same mode state:
+Alt inverts `xraySelect`, and Ctrl (or macOS Meta) inverts `inclusiveSelect` while the box is
+active. The two held modes combine, and a key change refreshes a stationary preview. Saved options
+remain unchanged after a hold ends.
 `viewer.addHint({ keys: 'Ctrl + C', text: 'copy selection', highlight: true })` returns a handle
 with `set({ text })` and `remove()`.
 
@@ -838,16 +838,15 @@ The ground grid (option `grid`, off by default) is drawn as Cinema's Bevy grid w
 The surface grid look (option `surfaceGrid`, `null` by default) draws every face as lines a fixed
 distance apart along its own surface, as a CAD program's wireframe does, with no shading. The
 defaults are `spacing: 5`, `dim: 0.35`, `width: 1.25`, `highlightFill: true` and
-`handleStyle: 'solid'`. Solid section arrows are red, green and blue, and turn yellow under the
-pointer in both looks. `handleStyle: 'outline'` draws outlined arrows in the grid line colour; they
-turn the active group's highlight colour under the pointer. Lines use `#1a1a1f` in the light theme
-and `#d5dce5` in the dark theme unless `surfaceGrid.color` is set. `spacing` is in mm, so a large
-face and a small fillet get cells of the same size; `width` is in CSS px; `dim` is the strength of
-lines behind faces, from 0 (not drawn) to 1 (as bright as the rest). The viewer's `background`
-applies in both looks: empty uses the theme's `#f2efe9` or `#181a20`, and a CSS colour sets the
-paper explicitly. `background: 'transparent'` needs to be given when the viewer is made so its
-canvas can be transparent. A capture's `background` and `alpha` override the paper in that picture,
-including between the lines on faces; the live paper is restored afterwards.
+`handleStyle: 'solid'`. Section gizmos use the plane reference's normal arrow and X/Y rotation rings
+in both looks. Lines use `#1a1a1f` in the light theme and `#d5dce5` in the dark theme unless
+`surfaceGrid.color` is set. `spacing` is in mm, so a large face and a small fillet get cells of the
+same size; `width` is in CSS px; `dim` is the strength of lines behind faces, from 0 (not drawn) to
+1 (as bright as the rest). The viewer's `background` applies in both looks: empty uses the theme's
+`#f2efe9` or `#181a20`, and a CSS colour sets the paper explicitly. `background: 'transparent'`
+needs to be given when the viewer is made so its canvas can be transparent. A capture's `background`
+and `alpha` override the paper in that picture, including between the lines on faces; the live paper
+is restored afterwards.
 
 - Lines follow the face's surface where it is known (`render/surface-grid.ts`): a plane's own x and
   y; round a cylinder, cone, sphere or torus, a whole number of lines about `spacing` apart at the
@@ -864,12 +863,12 @@ including between the lines on faces; the live paper is restored afterwards.
   lines and edges in the selected colour. Both keep the translucent fill of the other looks unless
   `highlightFill` is false. The colours come from a table of each instance's faces (`GridTints`), so
   instances of one body highlight apart.
-- `highlightColors[g]` colours faces, caps and grid lines under the pointer, the box preview and
-  outlined section handles under the pointer. `selectedColors[g]` colours everything selected in
-  group `g`: faces and their grid lines, edges and contours, selected edges and marks, caps, and
-  instance or node outlines. Without an explicit selected colour, standard faces, edges and outlines
-  use the highlight colour and caps its lighter colour; the grid look uses the lighter highlight
-  colour except for instance outlines, which use the highlight colour.
+- `highlightColors[g]` colours faces, caps and grid lines under the pointer and the box preview.
+  Section gizmos keep the plane reference's handle colours. `selectedColors[g]` colours everything
+  selected in group `g`: faces and their grid lines, edges and contours, selected edges and marks,
+  caps, and instance or node outlines. Without an explicit selected colour, standard faces, edges
+  and outlines use the highlight colour and caps its lighter colour; the grid look uses the lighter
+  highlight colour except for instance outlines, which use the highlight colour.
 - A colour the page sets with `style` or `color` (not a file's colour) draws the face's lines and,
   set on an instance, its edges. A face with an opacity below 1 is left out of the front pass and
   drawn in a third, see-through pass: its lines and outline at that opacity, with no background and
@@ -1249,7 +1248,7 @@ viewer. Git history has that version.
 | View cube (26 regions, accessible buttons) and motion gizmo (orbit rings)                                                            | §7.6              | Take, with Cinema's sizes.                                                                                                                                                                                             |
 | Grid and ruler with a unit selector                                                                                                  | §1 (PF-23)        | Take. `camera_motion/src/layout.rs` has the layout rules. The ruler: laid out by `core/ruler.ts`, an SVG bar with an HTML label. The grid: `render/grid.ts`, from Cinema's Bevy grid at `bevy-web-last` (section 5.8). |
 | Styles per instance, node, face set and edge set: colour, opacity, display, pointer events, stroke, outline, depth mode, transitions | §6, `fog_style`   | Take as style options and properties (section 5.4). No selectors or cascade.                                                                                                                                           |
-| Sections: several planes, models opt in, caps on closed meshes, cap colour, section edges, plane shown, user drag handle             | §6.2.1, §7.1      | Take, as `addSection`, with `handle: true` for the drag handle.                                                                                                                                                        |
+| Sections: several planes, models opt in, caps on eligible solids, cap colour, section edges, plane shown, user drag handle           | §6.2.1, §7.1      | Take, as `addSection`, with `handle: true` for the drag handle.                                                                                                                                                        |
 | Intersection and difference of two instances, drawn on the GPU without a new mesh                                                    | §6.2.1            | Take, as `difference()` and `intersection()`, through golf's Booleans: the result is a real part, which can be measured, and a page can see why a fit fails.                                                           |
 | Thickness colouring                                                                                                                  | §7.1              | Take, as `computedMaterial: 'thickness'`, with the method in section 3.1.                                                                                                                                              |
 | Outlines                                                                                                                             | §7.1              | Take.                                                                                                                                                                                                                  |
@@ -1260,7 +1259,7 @@ viewer. Git history has that version.
 | Capture without controls, with a camera, size and DPR                                                                                | §7.5, §8.1        | Take.                                                                                                                                                                                                                  |
 | Accessibility minimum                                                                                                                | §7.8              | Take.                                                                                                                                                                                                                  |
 | Fixed internal lighting; no public lights, environment or tone mapping                                                               | §7.1              | Take.                                                                                                                                                                                                                  |
-| Section caps only on meshes checked to be closed                                                                                     | §7.1              | Take.                                                                                                                                                                                                                  |
+| Section caps only on solids whose mesh openings are cut away                                                                         | §7.1              | Take.                                                                                                                                                                                                                  |
 
 Not in the first version: fog markup and the `<cinema-viewer>` element, fog CSS selectors, cascade
 and Fog's `animation` markup (keyframes are `viewer.animate`), render packages and their cache,

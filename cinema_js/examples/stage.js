@@ -78,14 +78,9 @@ let viewer;
 const corner =
   document.querySelector('#corner') ??
   stage.appendChild(Object.assign(document.createElement('div'), { id: 'corner' }));
-const themeButton = document.createElement('button');
-themeButton.type = 'button';
-themeButton.id = 'theme';
 function setTheme(next, store = false) {
   theme = next;
   document.documentElement.dataset.theme = theme;
-  themeButton.textContent = theme === 'dark' ? 'Light' : 'Dark';
-  themeButton.title = `Use the ${theme === 'dark' ? 'light' : 'dark'} theme`;
   viewer?.set?.({ theme });
   if (store)
     try {
@@ -94,11 +89,9 @@ function setTheme(next, store = false) {
       /* No storage in this window. */
     }
 }
-themeButton.addEventListener('click', () => setTheme(theme === 'dark' ? 'light' : 'dark', true));
-corner.append(themeButton);
 setTheme(theme);
 
-/** The pages a Site lists in its `pages.json`, as links beside the theme button. */
+/** The pages a Site lists in its `pages.json`, as links in the corner. */
 async function sitePages() {
   let pages;
   try {

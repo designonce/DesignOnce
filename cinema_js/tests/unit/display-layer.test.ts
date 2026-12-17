@@ -32,6 +32,7 @@ test('named display layers leave authored styles and visibility untouched and re
       style: {
         color: '#ff0000',
         outline: '#00ff00',
+        outlineDepth: 'front',
         faceOpacity: 0.25,
         edgeOpacity: 0,
         hidden: false,
@@ -40,14 +41,21 @@ test('named display layers leave authored styles and visibility untouched and re
   ]);
   assert.equal(row().face.color, '#ff0000');
   assert.equal(row().render.outline, '#00ff00');
+  assert.equal(row().render.outlineDepth, 'front');
   assert.equal(port.of('setDisplayLayer').at(-1)?.[2], true, 'capture is enabled by default');
-  viewer.setDisplayLayer('highlight', [{ target: leaf, style: { outline: '#0000ff' } }], {
-    capture: false,
-  });
+  viewer.setDisplayLayer(
+    'highlight',
+    [{ target: leaf, style: { outline: '#0000ff', outlineDepth: 'normal' } }],
+    {
+      capture: false,
+    },
+  );
   assert.equal(row().render.outline, '#0000ff');
+  assert.equal(row().render.outlineDepth, 'normal');
   assert.equal(port.of('setDisplayLayer').at(-1)?.[2], false);
   viewer.setDisplayLayer('highlight', null);
   assert.equal(row().render.outline, '#00ff00');
+  assert.equal(row().render.outlineDepth, 'front');
   assert.equal(row().face.opacity, 0.25);
   assert.equal(row().edge.visible, false);
   assert.equal(leaf.hidden, false);

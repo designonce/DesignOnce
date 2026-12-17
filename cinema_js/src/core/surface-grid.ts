@@ -22,7 +22,7 @@ export type SurfaceGridOptions = {
    * its lines drawn in the hover or selected colour.
    */
   highlightFill?: boolean;
-  /** Solid RGB arrows, or outlined arrows in the grid line colour. */
+  /** Accepted for older looks; section gizmos use the plane reference style in either look. */
   handleStyle?: 'solid' | 'outline';
 };
 

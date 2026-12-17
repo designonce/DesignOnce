@@ -45,22 +45,15 @@ export async function realSiteSelection(page, { url, writeKey }) {
   const added = waitForSection((section) => section?.name === 'user' && section.on === true);
   await sectionButton.click();
   const initial = await readPosted(await added);
-  const slider = page.getByRole('slider', { name: 'Section offset', exact: true }).last();
-  const box = await slider.boundingBox();
-  check(box, 'Site section offset slider is visible');
-  const changed = waitForSection(
-    (section) => section?.on && JSON.stringify(section.plane) !== JSON.stringify(initial.plane),
+  check(
+    (await page.locator('.golf-section-panel').count()) === 0,
+    'Site section opens without a panel',
   );
-  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
-  const moved = await readPosted(await changed);
   const off = waitForSection((section) => section?.on === false);
   await sectionButton.click();
   const remembered = await readPosted(await off);
   check(
-    JSON.stringify(remembered.plane) === JSON.stringify(moved.plane),
+    JSON.stringify(remembered.plane) === JSON.stringify(initial.plane),
     'real Site keeps the off plane',
   );
   return remembered;

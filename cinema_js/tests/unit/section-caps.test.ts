@@ -3,8 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Scene, type WebGLRenderer } from 'three';
-import { type SectionDraw, Sections } from '../../src/render/sections.ts';
+import { MeshStandardMaterial, Scene, type WebGLRenderer } from 'three';
+import { capColorGroups, type SectionDraw, Sections } from '../../src/render/sections.ts';
 
 const section = (plane: number[], extra: Partial<SectionDraw> = {}): SectionDraw => ({
   plane,
@@ -33,6 +33,32 @@ const sections = (list: SectionDraw[]) => {
   out.set(list);
   return out;
 };
+
+test('part caps group instances by their colour and use the body colour as fallback', () => {
+  const surface = new MeshStandardMaterial({ color: '#123456' });
+  let colors = ['', '#ff0000', '#ff0000', '#00ff00', ''];
+  const body = {
+    surface,
+    looks: () => colors.map((color) => ({ color, shown: true })),
+  };
+  assert.deepEqual(
+    capColorGroups(body).map(({ color, instances }) => [color, [...instances]]),
+    [
+      ['#123456', [0, 4]],
+      ['#ff0000', [1, 2]],
+      ['#00ff00', [3]],
+    ],
+  );
+  colors = ['#00ff00', '#ff0000'];
+  assert.deepEqual(
+    capColorGroups(body).map(({ color, instances }) => [color, [...instances]]),
+    [
+      ['#00ff00', [0]],
+      ['#ff0000', [1]],
+    ],
+  );
+  surface.dispose();
+});
 
 test('a cap hides a face seen through it, at the distance to its plane', () => {
   const s = sections([section([0, 0, 1, 0])]);

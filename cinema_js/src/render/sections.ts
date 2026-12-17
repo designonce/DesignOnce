@@ -6,9 +6,11 @@
 // with a cap colour fills where it cuts a closed body, by the stencil method: the cut bodies' back
 // faces add one to the stencil and their front faces take one away, both clipped by that plane
 // only; then a quad on the plane draws where the stencil is not zero, clipped by the other planes,
-// and the stencil is cleared for the next section. Only bodies checked to be closed get a cap.
-// A section can also draw its plane, faintly. A `sliceOnly` section hides the surfaces and edges of
-// the models it cuts (their materials are not drawn), but its stencil meshes still count them, so
+// and the stencil is cleared for the next section. Solids get caps only where every mesh opening
+// is entirely on the cut-away side of that section.
+// A section can also draw its plane, faded by in-plane distance from its cross-section. A `sliceOnly` section
+// hides the surfaces and edges of the models it cuts (their materials are not drawn), but its
+// stencil meshes still count them, so
 // its caps show alone.
 //
 // Ordinary sections all have to keep a point; at least one union section must also keep it when
@@ -22,6 +24,7 @@ import {
   BufferAttribute,
   type BufferGeometry,
   Color,
+  CustomBlending,
   DataTexture,
   DecrementWrapStencilOp,
   DoubleSide,
@@ -31,6 +34,7 @@ import {
   InstancedBufferAttribute,
   type InstancedBufferGeometry,
   InstancedMesh,
+  LinearFilter,
   type Material,
   Matrix4,
   Mesh,
@@ -38,19 +42,25 @@ import {
   MeshStandardMaterial,
   NotEqualStencilFunc,
   type Object3D,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   Plane,
   PlaneGeometry,
   Quaternion,
+  RedFormat,
   ReplaceStencilOp,
   RGBAFormat,
   ShaderMaterial,
+  SrcAlphaFactor,
   type Scene as ThreeScene,
   Vector3,
   type WebGLRenderer,
+  ZeroFactor,
 } from 'three';
 import { look } from '../core/look.ts';
 import { EdgeLayer } from './edges.ts';
 import { copySectionClip, type SectionClip, sectionClip } from './section-clip.ts';
+import { type PlaneCut, sectionField } from './section-field.ts';
 import type { SectionHandles } from './section-handles.ts';
 import { cut, type Segments } from './section-outline.ts';
 import { type StyleTexture, useStyleTexture } from './style-texture.ts';
@@ -61,16 +71,16 @@ export type SectionDraw = {
   plane: readonly number[];
   /** The models it cuts; `null` for every model. */
   models: readonly string[] | null;
-  /** The cap colour, `#rrggbb`; `null` for no cap. */
-  cap: string | null;
+  /** The cap colour, `#rrggbb`, `'part'` for instance colours, or `null` for no cap. */
+  cap: string | 'part' | null;
   /** Whether the edges stay whole; otherwise the plane cuts them too. */
   keepEdges: boolean;
   /** Whether the plane is drawn. */
   show: boolean;
   /** The line round each cut, `#rrggbb` and a width in CSS pixels; `null` for none. */
   outline: { color: string; width: number } | null;
-  /** Translation along local Z, rotation about local X/Y, or both. */
-  handle?: boolean | 'translate' | 'rotate' | 'both';
+  /** Draw the translation arrow and rotation rings. */
+  handle?: boolean;
   /** Whether the models it cuts are hidden, so that only its caps and outline show. */
   sliceOnly?: boolean;
   /** Draw diagonal hatching on the cut material. */
@@ -93,6 +103,55 @@ export type SectionUpdate = {
 
 /** The colour of a drawn plane. */
 export const PLANE_COLOR = '#3d7fd9';
+
+function planeUniforms() {
+  const texture = new DataTexture(new Uint8Array([255]), 1, 1, RedFormat);
+  texture.minFilter = texture.magFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return { sectionDistance: { value: texture } };
+}
+
+type PlaneMaterial = MeshBasicMaterial & { field: ReturnType<typeof planeUniforms> };
+
+/** A translucent, double-sided plane faded by distance within the plane to its cut region. */
+export function sectionPlaneMaterial(): PlaneMaterial {
+  const material = Object.assign(
+    new MeshBasicMaterial({
+      color: new Color(PLANE_COLOR),
+      // Blend in the opaque queue: after bodies but before caps, which must keep their colour.
+      transparent: false,
+      blending: CustomBlending,
+      blendSrc: SrcAlphaFactor,
+      blendDst: OneMinusSrcAlphaFactor,
+      blendSrcAlpha: ZeroFactor,
+      blendDstAlpha: OneFactor,
+      opacity: 0.22,
+      depthWrite: false,
+      side: DoubleSide,
+    }),
+    { field: planeUniforms() },
+  );
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, material.field);
+    // The quad covers the field's bounds, so its local UVs map directly to the texture.
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vSectionUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSectionUv = uv;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform sampler2D sectionDistance;\nvarying vec2 vSectionUv;',
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float distanceToCut = texture2D(sectionDistance, vSectionUv).r;
+diffuseColor.a *= 1.0 - smoothstep(0.0, 1.0, distanceToCut);`,
+      );
+  };
+  material.addEventListener('dispose', () => material.field.sectionDistance.value.dispose());
+  return material;
+}
 
 /**
  * The triangles of each face of a geometry, as index lists, made again when its index or face
@@ -139,7 +198,10 @@ export type SectionBody = {
   /** Every material the body's surface draws with. */
   materials: () => Material[];
   styles: () => StyleTexture;
+  /** Whether the B-rep is a solid. */
   closed: boolean;
+  /** Open triangle-side endpoints, in the body's frame. */
+  openings?: Float32Array;
   /** Whether each instance is opaque, regardless of highlighted faces. */
   capVisible: () => boolean[];
   /** The box round every instance, in the world, from golf's bounds of the body. */
@@ -161,6 +223,24 @@ export type SectionBody = {
   edgeMeshes: () => Array<Mesh<InstancedBufferGeometry, ShaderMaterial>>;
 };
 
+/** Whether this solid's mesh openings are all strictly on the cut-away side of the plane. */
+export function canCap(
+  body: Pick<SectionBody, 'closed' | 'openings'>,
+  matrix: Matrix4,
+  plane: readonly number[],
+): boolean {
+  if (!body.closed) return false;
+  const point = new Vector3();
+  const openings = body.openings;
+  for (let i = 0; openings && i < openings.length; i += 3) {
+    point.fromArray(openings, i).applyMatrix4(matrix);
+    const distance = plane[0] * point.x + plane[1] * point.y + plane[2] * point.z - plane[3];
+    // Touching the plane is not safely cut away. Non-finite points also prevent a cap.
+    if (!(distance < -1e-6)) return false;
+  }
+  return true;
+}
+
 /** The highlights of the pointer and of the selection. */
 export type HighlightLayer = 'selection' | 'hover';
 
@@ -174,7 +254,27 @@ export type CapHighlight = { object: Object3D; instance: number; section?: numbe
 export type CutHighlight = { object: Object3D; instance: number; face: number; color: string };
 
 /** A section's cap for one model it cuts, and the gap in draw order before the next cap starts. */
-type Cap = { index: number; model: string; cap: Mesh; gap: number };
+type Cap = {
+  index: number;
+  model: string;
+  cap: Mesh;
+  gap: number;
+  body?: SectionBody;
+  instances?: ReadonlySet<number>;
+};
+
+/** Group a body's instances by their displayed colour for separate stencil passes. */
+export function capColorGroups(
+  body: Pick<SectionBody, 'looks' | 'surface'>,
+): Array<{ color: string; instances: Set<number> }> {
+  const groups = new Map<string, Set<number>>();
+  body.looks().forEach(({ color }, index) => {
+    const own = color || `#${body.surface.color.getHexString()}`;
+    if (!groups.has(own)) groups.set(own, new Set());
+    groups.get(own)?.add(index);
+  });
+  return [...groups].map(([color, instances]) => ({ color, instances }));
+}
 
 /** The order of a section's draws: after the opaque bodies (0), before the edges (1). */
 const ORDER = 0.1;
@@ -191,6 +291,7 @@ export class Sections {
   private parts: Object3D[] = [];
   /** For each section, its cap and drawn plane, placed by `place`. */
   private quads: Array<{ index: number; meshes: Mesh[] }> = [];
+  private drawnPlanes = new Map<number, Mesh<PlaneGeometry, PlaneMaterial>>();
   /** Each section's caps, one for each model it cuts. */
   private caps: Cap[] = [];
   /** What each layer highlights: drawn in this order, so the hover goes over the selection. */
@@ -228,6 +329,9 @@ export class Sections {
   private stale = true;
   /** Whether the bodies' planes and the caps must be made again before the next draw. */
   private dirty = false;
+  private partColors = '';
+  /** The edge colour in wireframe mode; null when caps are filled normally. */
+  private wireframeColor: string | null = null;
   /**
    * Whether the planes are the renderer's own, for everything drawn: when every section cuts every
    * model and its edges, with no cap and no drawn plane, as `setSection` does. Three.js then moves
@@ -255,6 +359,13 @@ export class Sections {
 
   get sections(): readonly SectionDraw[] {
     return this.list;
+  }
+
+  /** Wireframe sections draw their cut boundaries but do not fill their caps. */
+  setWireframe(color: string | null): void {
+    if (color === this.wireframeColor) return;
+    this.wireframeColor = color;
+    this.dirty = true;
   }
 
   /**
@@ -373,14 +484,47 @@ export class Sections {
 
   /** Before a draw: makes the planes and caps again if they changed, and places the caps. */
   prepare(bodies: () => Iterable<SectionBody>): void {
+    // Instance attributes must be updated before Three.js builds its draw list.
+    const syncInstances = () => {
+      for (const mesh of [...this.stencils.map(({ mesh }) => mesh), ...this.hoverParts])
+        (mesh.userData.syncSectionInstances as (() => void) | undefined)?.();
+    };
+    // Old stencil callbacks may name a section that was just removed.
+    if (!this.dirty) syncInstances();
     // Stale: a plane or a body moved. The stencil meshes, caps, drawn planes and outlines are all
     // placed again; a section with only an outline has no quad, and its outline must still move.
-    if (!this.dirty && !this.stale && !this.hoverDirty && !this.hoverStale) return;
+    if (
+      !this.dirty &&
+      !this.stale &&
+      !this.hoverDirty &&
+      !this.hoverStale &&
+      !this.list.some((s) => s.cap === 'part')
+    )
+      return;
     const all = [...bodies()];
+    if (this.list.some((s) => s.cap === 'part')) {
+      const colors = JSON.stringify(
+        all
+          .filter(
+            (body) =>
+              body.closed && this.list.some((s) => s.cap === 'part' && applies(s, body.model)),
+          )
+          .map((body) => [
+            body.model,
+            body.surface.color.getHexString(),
+            body.looks().map((look) => look.color),
+          ]),
+      );
+      if (colors !== this.partColors) {
+        this.partColors = colors;
+        this.dirty = true;
+      }
+    }
     if (this.dirty) this.rebuild(all);
     if (this.hoverDirty) this.rebuildHover(all);
     if (this.stale) this.place(all);
     else if (this.hoverStale) this.cutHoverOutlines();
+    syncInstances();
   }
 
   /** Frees the sections' meshes, outlines and handles. */
@@ -405,6 +549,7 @@ export class Sections {
     }
     this.parts = [];
     this.quads = [];
+    this.drawnPlanes.clear();
     this.stencils = [];
     this.caps = [];
     this.hoverDirty = true;
@@ -444,7 +589,7 @@ export class Sections {
           const layer = new EdgeLayer();
           const mesh = layer.mesh();
           mesh.name = 'section outline';
-          mesh.material.uniforms.color.value.set(section.outline.color);
+          mesh.material.uniforms.color.value.set(this.wireframeColor ?? section.outline.color);
           // Its own plane does not cut it: the outline lies on that plane.
           sectionClip(mesh.material, othersOf(index, model));
           mesh.renderOrder = 1;
@@ -453,76 +598,82 @@ export class Sections {
         }
         const order = ORDER + (index + models.indexOf(model) / Math.max(models.length, 1)) * 0.01;
         const closed = all.filter((b) => b.closed && b.model === model);
-        if (section.cap !== null && closed.length > 0) {
-          for (const body of closed) {
-            for (const mesh of this.stencilPair(body, index, order)) {
-              this.parts.push(mesh);
-              this.stencils.push({ mesh, body, index });
+        if (section.cap !== null && closed.length > 0 && this.wireframeColor === null) {
+          const groups =
+            section.cap === 'part'
+              ? closed.flatMap((body) => capColorGroups(body).map((group) => ({ ...group, body })))
+              : [{ color: section.cap, body: undefined, instances: undefined }];
+          const gap = 0.005 / Math.max(models.length, 1) / Math.max(groups.length, 1);
+          groups.forEach((group, groupIndex) => {
+            const groupOrder =
+              order + groupIndex * (0.01 / Math.max(models.length, 1) / Math.max(groups.length, 1));
+            for (const body of group.body ? [group.body] : closed) {
+              for (const mesh of this.stencilPair(body, index, groupOrder, group.instances)) {
+                this.parts.push(mesh);
+                this.stencils.push({ mesh, body, index });
+              }
             }
-          }
-          const others = othersOf(index, model);
-          const cap = new Mesh(
-            new PlaneGeometry(1, 1),
-            new MeshStandardMaterial({
-              color: new Color(section.cap),
-              metalness: section.capMetalness ?? 0.16,
-              roughness: section.capRoughness ?? 0.7,
-              side: DoubleSide,
-              stencilWrite: true,
-              stencilRef: 0,
-              stencilFunc: NotEqualStencilFunc,
-              stencilFail: ReplaceStencilOp,
-              stencilZFail: ReplaceStencilOp,
-              stencilZPass: ReplaceStencilOp,
-            }),
-          );
-          if (section.hatch) {
-            cap.material.onBeforeCompile = (shader) => {
-              shader.fragmentShader = shader.fragmentShader.replace(
-                '#include <color_fragment>',
-                `#include <color_fragment>
+            const others = othersOf(index, model);
+            const cap = new Mesh(
+              new PlaneGeometry(1, 1),
+              new MeshStandardMaterial({
+                color: new Color(group.color),
+                metalness: section.capMetalness ?? 0.16,
+                roughness: section.capRoughness ?? 0.7,
+                side: DoubleSide,
+                stencilWrite: true,
+                stencilRef: 0,
+                stencilFunc: NotEqualStencilFunc,
+                stencilFail: ReplaceStencilOp,
+                stencilZFail: ReplaceStencilOp,
+                stencilZPass: ReplaceStencilOp,
+              }),
+            );
+            if (section.hatch) {
+              cap.material.onBeforeCompile = (shader) => {
+                shader.fragmentShader = shader.fragmentShader.replace(
+                  '#include <color_fragment>',
+                  `#include <color_fragment>
               float stripe = abs(fract((gl_FragCoord.x + gl_FragCoord.y) / 16.0) - 0.5);
               diffuseColor.rgb *= mix(0.45, 1.0, smoothstep(0.025, 0.105, stripe));`,
-              );
-            };
-          }
-          sectionClip(cap.material, others);
-          cap.name = 'section cap';
-          // A single non-instanced solid can carry its identity through the cap depth pass.
-          if (closed.length === 1 && !(closed[0].object instanceof InstancedMesh)) {
-            cap.userData.thicknessBody = closed[0].object;
-          }
-          cap.renderOrder = order + 0.005 / Math.max(models.length, 1);
-          // Pixels the other planes clip keep their count, so the next section starts from zero.
-          cap.onAfterRender = (renderer) => renderer.clearStencil();
-          cap.frustumCulled = false;
-          meshes.push(cap);
-          this.add(cap);
-          this.caps.push({ index, model, cap, gap: 0.005 / Math.max(models.length, 1) });
+                );
+              };
+            }
+            sectionClip(cap.material, others);
+            cap.name = 'section cap';
+            // A single non-instanced solid can carry its identity through the cap depth pass.
+            if (closed.length === 1 && !(closed[0].object instanceof InstancedMesh)) {
+              cap.userData.thicknessBody = closed[0].object;
+            }
+            cap.renderOrder = groupOrder + gap;
+            // Pixels the other planes clip keep their count, so the next section starts from zero.
+            cap.onAfterRender = (renderer) => renderer.clearStencil();
+            cap.frustumCulled = false;
+            meshes.push(cap);
+            this.add(cap);
+            this.caps.push({
+              index,
+              model,
+              cap,
+              gap,
+              body: group.body,
+              instances: group.instances,
+            });
+          });
         }
       }
       if (section.show) {
-        const plane = new Mesh(
-          new PlaneGeometry(1, 1),
-          new MeshBasicMaterial({
-            color: new Color(PLANE_COLOR),
-            transparent: true,
-            opacity: 0.12,
-            depthWrite: false,
-            side: DoubleSide,
-          }),
-        );
+        const plane = new Mesh(new PlaneGeometry(1, 1), sectionPlaneMaterial());
         plane.name = 'section plane';
-        plane.renderOrder = 4;
+        plane.renderOrder = ORDER * 0.5;
         plane.frustumCulled = false;
+        this.drawnPlanes.set(index, plane);
         meshes.push(plane);
         this.add(plane);
       }
       if (meshes.length) this.quads.push({ index, meshes });
     });
-    const handled = this.list.flatMap((s, index) =>
-      s.handle ? [{ index, mode: s.handle === true ? ('translate' as const) : s.handle }] : [],
-    );
+    const handled = this.list.flatMap((s, index) => (s.handle ? [{ index }] : []));
     if (this.handles) this.handles.set(handled, () => this.planes, this.keys);
     this.stale = true;
   }
@@ -569,7 +720,9 @@ export class Sections {
       // Just past the plane, towards the eye: cut away when this plane bounds what is kept.
       const past = p.clone().addScaledVector(t, distance + Math.max(1e-4, distance * 1e-6));
       if (this.keeps(model, past.toArray())) continue;
-      return this.list[i].cap === null ? null : { index: i, distance };
+      return this.list[i].cap === null || this.wireframeColor !== null
+        ? null
+        : { index: i, distance };
     }
     return null;
   }
@@ -578,7 +731,12 @@ export class Sections {
    * The two stencil meshes that count, for each pixel, how many of `body`'s surfaces lie behind
    * the plane of section `index`: odd inside a closed body. With `only`, only that instance counts.
    */
-  private stencilPair(body: SectionBody, index: number, order: number, only?: number): Mesh[] {
+  private stencilPair(
+    body: SectionBody,
+    index: number,
+    order: number,
+    only?: number | ReadonlySet<number>,
+  ): Mesh[] {
     return (
       [
         [BackSide, IncrementWrapStencilOp],
@@ -606,17 +764,36 @@ export class Sections {
           new Float32Array(body.object.instanceMatrix.array),
           16,
         );
-        mesh.onBeforeRender = () => {
+        mesh.userData.syncSectionInstances = () => {
           const source = body.object as InstancedMesh;
           mesh.instanceMatrix.array.set(source.instanceMatrix.array);
+          const placements = body.openings?.length ? body.placements() : null;
           body.capVisible().forEach((visible, i) => {
-            if (!visible || (only !== undefined && i !== only)) mesh.setMatrixAt(i, zero);
+            if (
+              !visible ||
+              (placements !== null &&
+                (!placements[i] || !canCap(body, placements[i], this.list[index].plane))) ||
+              (only !== undefined && (typeof only === 'number' ? i !== only : !only.has(i)))
+            )
+              mesh.setMatrixAt(i, zero);
           });
           mesh.instanceMatrix.needsUpdate = true;
         };
+        mesh.userData.syncSectionInstances();
       } else {
-        mesh.onBeforeRender = () =>
-          mesh.scale.setScalar(body.capVisible()[0] && (only ?? 0) === 0 ? 1 : 0);
+        mesh.userData.syncSectionInstances = () => {
+          const placement = body.openings?.length ? body.placements()[0] : null;
+          mesh.scale.setScalar(
+            body.capVisible()[0] &&
+              (placement === null ||
+                (placement && canCap(body, placement, this.list[index].plane))) &&
+              (only === undefined || (typeof only === 'number' ? only === 0 : only.has(0)))
+              ? 1
+              : 0,
+          );
+          mesh.updateMatrix();
+        };
+        mesh.userData.syncSectionInstances();
       }
       mesh.name = 'section stencil';
       mesh.renderOrder = order;
@@ -662,15 +839,24 @@ export class Sections {
       this.hoverOutlines.push({ index: cap.index, body, instance, face, layer, mesh });
     };
     // The caps that cut a closed body: those of its model.
-    const capsOf = (object: Object3D) => {
+    const capsOf = (object: Object3D, instance: number) => {
       const body = bodies.find((b) => b.object === object);
       if (!body?.closed) return { body, caps: [] };
-      return { body, caps: this.caps.filter((c) => c.model === body.model) };
+      return {
+        body,
+        caps: this.caps.filter(
+          (c) =>
+            c.model === body.model &&
+            // sectionBodies makes a new wrapper on each draw; the mesh keeps the body's identity.
+            (!c.body || c.body.object === body.object) &&
+            (!c.instances || c.instances.has(instance)),
+        ),
+      };
     };
     const layers = [this.highlights.selection, this.highlights.hover];
     for (const { cuts } of layers) {
       for (const cut of cuts) {
-        const { body, caps } = capsOf(cut.object);
+        const { body, caps } = capsOf(cut.object, cut.instance);
         for (const cap of caps) if (body) outline(cap, body, cut.instance, cut.color, cut.face);
       }
     }
@@ -678,10 +864,11 @@ export class Sections {
     const perCap = new Map<Cap, Array<{ body: SectionBody; instance: number; color: string }>>();
     for (const { caps: highlighted } of layers) {
       for (const target of highlighted) {
-        const { body, caps } = capsOf(target.object);
+        const { body, caps } = capsOf(target.object, target.instance);
         if (!body) continue;
         for (const cap of caps) {
           if (target.section !== undefined && target.section !== cap.index) continue;
+          if (cap.instances && !cap.instances.has(target.instance)) continue;
           const list = perCap.get(cap) ?? [];
           list.push({ body, instance: target.instance, color: target.color });
           perCap.set(cap, list);
@@ -791,11 +978,15 @@ export class Sections {
       const bounds = boundsOf(body);
       mesh.visible = !bounds.isEmpty() && this.planes[index].intersectsBox(bounds);
     }
-    for (const { index, model, layer } of this.outlines) {
+    // Cutting is deferred until prepare (normally the next animation frame), not pointermove.
+    // Outlines and the 192-square plane field share the same cuts, including in wireframe.
+    const cuts = new Map<number, Array<{ model: string; segments: Segments; fill: boolean }>>();
+    const needed = new Set([...this.drawnPlanes.keys(), ...this.outlines.map((o) => o.index)]);
+    for (const index of needed) {
       const plane = this.planes[index];
-      const out: Segments = { starts: [], ends: [] };
+      const groups: Array<{ model: string; segments: Segments; fill: boolean }> = [];
       for (const body of all) {
-        if (body.model !== model || !body.object.visible) continue;
+        if (!applies(this.list[index], body.model) || !body.object.visible) continue;
         const bounds = boundsOf(body);
         if (bounds.isEmpty() || !plane.intersectsBox(bounds)) continue;
         const geometry = body.geometry;
@@ -806,10 +997,24 @@ export class Sections {
         };
         const styles = body.styles();
         body.placements().forEach((matrix, i) => {
-          cut(triangles, matrix, plane, out, (face) => styles.drawn(i, face));
+          const segments: Segments = { starts: [], ends: [] };
+          cut(triangles, matrix, plane, segments, (face) => styles.sectionOutlineShown(i, face));
+          if (segments.starts.length)
+            groups.push({
+              model: body.model,
+              segments,
+              fill: canCap(body, matrix, this.list[index].plane),
+            });
         });
       }
-      layer.setSegments(new Float32Array(out.starts), new Float32Array(out.ends));
+      cuts.set(index, groups);
+    }
+    for (const { index, model, layer } of this.outlines) {
+      const groups = (cuts.get(index) ?? []).filter((g) => g.model === model);
+      layer.setSegments(
+        new Float32Array(groups.flatMap((g) => g.segments.starts)),
+        new Float32Array(groups.flatMap((g) => g.segments.ends)),
+      );
     }
     this.cutHoverOutlines();
     for (const { index, meshes } of this.quads) {
@@ -825,13 +1030,44 @@ export class Sections {
       const plane = this.planes[index];
       const centre = box.getCenter(new Vector3());
       plane.projectPoint(centre, centre);
-      const size = box.getSize(new Vector3()).length() * 1.2;
+      const diagonal = box.getSize(new Vector3()).length();
+      const size = diagonal * 1.2;
       const turn = new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), plane.normal);
       for (const mesh of meshes) {
         mesh.visible = true;
         mesh.position.copy(centre);
         mesh.quaternion.copy(turn);
         mesh.scale.set(size, size, 1);
+      }
+      const drawn = this.drawnPlanes.get(index);
+      if (drawn) {
+        const inverse = turn.clone().invert();
+        const a = new Vector3(),
+          b = new Vector3();
+        const projected: PlaneCut[] = (cuts.get(index) ?? []).map(({ segments, fill }) => {
+          const local: PlaneCut = { segments: [], fill };
+          for (let i = 0; i < segments.starts.length; i += 3) {
+            a.fromArray(segments.starts, i).sub(centre).applyQuaternion(inverse);
+            b.fromArray(segments.ends, i).sub(centre).applyQuaternion(inverse);
+            local.segments.push([a.x, a.y, b.x, b.y]);
+          }
+          return local;
+        });
+        const field = sectionField(projected, Math.max(diagonal * 0.2, 1e-6));
+        drawn.visible = field !== null;
+        if (field) {
+          const texture = drawn.material.field.sectionDistance.value;
+          // Keep the same GL texture between drag frames.
+          texture.image = { data: field.data, width: field.resolution, height: field.resolution };
+          texture.needsUpdate = true;
+          drawn.position.copy(
+            a
+              .set(field.min[0] + field.size / 2, field.min[1] + field.size / 2, 0)
+              .applyQuaternion(turn)
+              .add(centre),
+          );
+          drawn.scale.set(field.size, field.size, 1);
+        }
       }
     }
     // Handle pivots start at the shown box centre, then follow the recorded cause of a change.
@@ -860,7 +1096,7 @@ export class Sections {
     for (const { index, body, instance, face: only, layer } of this.hoverOutlines) {
       const out: Segments = { starts: [], ends: [] };
       const matrix = body.placements()[instance];
-      if (matrix) {
+      if (matrix && canCap(body, matrix, this.list[index].plane)) {
         const geometry = body.geometry;
         const styles = body.styles();
         cut(

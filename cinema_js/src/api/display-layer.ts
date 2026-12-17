@@ -2,12 +2,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import type { Model, Node } from './model.ts';
-import type { InstanceStyle } from './port.ts';
+import type { EdgeDisplay, InstanceStyle } from './port.ts';
+
+/** Overrides the face fill for a view-wide wireframe without changing the saved style. */
+export function edgeDisplayStyles(
+  rows: InstanceStyle[],
+  mode: EdgeDisplay,
+  color = '#3b4550',
+): InstanceStyle[] {
+  if (mode !== 'wireframe') return rows;
+  return rows.map((row) => ({
+    ...row,
+    face: { ...row.face, surface: 'wireframe' },
+    edge: { ...row.edge, color },
+    edges: row.edges.map((edge) => ({ ...edge, color })),
+    contours: (row.wireframeContours ?? row.contours).map(({ id, style }) => ({
+      id,
+      style: { ...style, color },
+    })),
+    faces: row.faces.map(({ id, style }) => ({ id, style: { ...style, surface: 'wireframe' } })),
+  }));
+}
 
 /** An appearance applied only while a named display layer is present. */
 export interface DisplayStyle {
   color?: string;
   outline?: string;
+  outlineDepth?: 'normal' | 'front';
   faceOpacity?: number;
   edgeOpacity?: number;
   hidden?: boolean;
@@ -113,7 +134,13 @@ export function displayStyles(
         const found = layer.get(path);
         if (found) {
           style = { ...style };
-          for (const key of ['color', 'outline', 'faceOpacity', 'edgeOpacity'] as const)
+          for (const key of [
+            'color',
+            'outline',
+            'outlineDepth',
+            'faceOpacity',
+            'edgeOpacity',
+          ] as const)
             if (found[key] !== undefined) style = { ...style, [key]: found[key] };
           if (found.hidden === true) style = { ...style, hidden: true };
           if (found.transform) style = { ...style, transform: found.transform };
@@ -136,7 +163,11 @@ export function displayStyles(
       render:
         style.outline === undefined || instance.selectedOutline
           ? instance.render
-          : { ...instance.render, outline: style.outline },
+          : {
+              ...instance.render,
+              outline: style.outline,
+              outlineDepth: style.outlineDepth ?? instance.render.outlineDepth,
+            },
       face: {
         ...instance.face,
         color: style.color ?? instance.face.color,

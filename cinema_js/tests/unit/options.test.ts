@@ -63,7 +63,7 @@ test('the surface grid option is off by default and checks its keys', () => {
 });
 
 test('viewer chrome options default on and accept only booleans at creation and in set', () => {
-  for (const name of ['sectionPanel', 'groupDots', 'cursor'] as const) {
+  for (const name of ['groupDots', 'cursor'] as const) {
     assert.equal(defaultOptions[name], true);
     for (const creating of [true, false]) {
       assert.equal(checkOptions({ [name]: false }, defaultOptions, creating)[name], false);

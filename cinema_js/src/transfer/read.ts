@@ -10,6 +10,7 @@ import { invalid } from '../core/errors.ts';
 import type { OccurrenceRef } from '../core/occurrence.ts';
 import type { ViewName } from '../core/views.ts';
 import type { BodyChanges, EdgeLine, FaceMesh, SurfaceFrame, ThreadShade } from '../kernel/mesh.ts';
+import { meshOpenings } from '../kernel/openings.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
 import { decode } from './msgpack.ts';
 import {
@@ -780,7 +781,7 @@ export function transferOwnerKey(
 }
 
 function faceMesh(face: TransferFace, edges: TransferEdge[]): FaceMesh | undefined {
-  if (!face.mesh) {
+  if (!face.mesh?.triangles.length) {
     return undefined;
   }
   const edgeId = (reference: Reference) => {
@@ -960,7 +961,8 @@ export function modelEvents(
       threads: threadShades(body.threads ?? [], body.faces ?? []),
       removedEdges: [],
       bounds: bounds(faces, [...edges.map((e) => e.points), ...points.map((p) => p.position)]),
-      closed: unmeshed === 0 && body.closed === true,
+      closed: body.closed === true,
+      openings: body.closed ? meshOpenings(faces) : new Float32Array(),
       warnings: unmeshed > 0 ? [`${unmeshed} faces of ${instance.name} have no mesh`] : [],
     } satisfies BodyChanges;
   });

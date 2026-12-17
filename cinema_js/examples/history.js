@@ -1645,7 +1645,7 @@ const TOUCH = 44;
 // The phone layout. The view fills the screen; over it only the run strip at the top, the revision
 // slider under it while a run's changes show, and the agent's labels under those. The run card, the
 // history and the assembly tree are in a sheet at the bottom, under tabs; closed, only its handle
-// shows, with the Follow agent button (and the theme button) in a row above it.
+// shows, with the Follow agent button above it.
 const PHONE_STYLE = `
 #stage[data-phone] :is(.golf-run-card, .golf-history) { position: static; width: auto; max-width: none; max-height: none; box-shadow: none; border: 0; transform: none; }
 #stage[data-phone] .golf-history:not([data-open]) { display: flex; }

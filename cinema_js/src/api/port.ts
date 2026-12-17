@@ -25,6 +25,8 @@ import type { ReferenceStore } from './reference-store.ts';
 import type { ReferenceTool } from './reference-tool.ts';
 import type { SectionUi } from './section-ui.ts';
 
+export type EdgeDisplay = 'visible' | 'hidden' | 'wireframe';
+
 export type { Hit } from '../render/pick.ts';
 export type { SectionDraw } from '../render/sections.ts';
 
@@ -42,7 +44,6 @@ export type ViewerControls = {
   upAxis: 'z' | 'y';
   selectOnClick: boolean;
   controls: boolean;
-  sectionPanel: boolean;
   groupDots: boolean;
   cursor: boolean;
   bindings?: readonly InputBinding[];
@@ -92,6 +93,8 @@ export type InstanceStyle = PickInstance & {
   faces: Array<{ id: string; style: FaceStyle }>;
   /** Contours belong to host faces, never synthetic CAD edge IDs. */
   contours: Array<{ id: string; style: CurveStyle }>;
+  /** All face contours available when the whole view switches to wireframe. */
+  wireframeContours?: Array<{ id: string; style: CurveStyle }>;
   /** The edges with a colour or width of their own, a group for each colour and width. */
   edges: EdgeGroup[];
   /** How the surface is drawn: blend mode, depth mode, sides, computed look. */
@@ -146,6 +149,9 @@ export interface RenderPort {
   removeBody(model: string, body: string): void;
   /** Whether every body's edges behind surfaces are drawn too, fainter. */
   setHiddenEdges?(on: boolean): void;
+  /** Sets the whole view's edge display without changing authored part styles. */
+  setEdgeDisplay?(mode: EdgeDisplay): void;
+  onEdgeDisplayRequest?(handler: (mode: EdgeDisplay) => void): void;
   setCamera(state: CameraState): void;
   /**
    * The colour behind the models; with `transparent`, the canvas is clear there instead, and `color`
@@ -154,7 +160,7 @@ export interface RenderPort {
   setBackground(color: string, transparent?: boolean): void;
   /** Draws every body in the surface grid look, or with standard surfaces for `null`. */
   setSurfaceGrid?(look: SurfaceGridLook | null): void;
-  /** Sets the hover colour of outlined section handles. */
+  /** Retained for older renderer ports; reference-style section gizmos use their own hover colour. */
   setSectionHandleHover?(color: string): void;
   /** Shows or hides the ruler, in its unit, and the ground grid, on the plane across `upAxis`. */
   setViewerControls?(options: ViewerControls): void;
@@ -193,6 +199,8 @@ export interface RenderPort {
     preview: (target: import('./assembly-tree.ts').TreeTarget | null) => void,
   ): void;
   refreshAssemblyTree?(): void;
+  /** Marks the tree row of the hovered surface without rebuilding the rows. */
+  setTreeHover?(target: import('./assembly-tree.ts').TreeTarget | null): void;
   /** Cuts the view at a plane `[nx, ny, nz, d]`, keeping where `n·p >= d`; `null` shows it whole. */
   setSection(plane: readonly number[] | null): void;
   /**
@@ -259,7 +267,7 @@ export interface RenderPort {
     state: CameraState,
     clientX: number,
     clientY: number,
-  ): { model: string; path: string; section: number } | null;
+  ): { model: string; path: string; section: number; point: Vec3; normal: Vec3 } | null;
   /**
    * Draws the selected faces and section caps as the hover draws them, in their colours. `section`
    * counts the sections as `setSections` takes them.
@@ -268,8 +276,9 @@ export interface RenderPort {
     faces: ReadonlyArray<{ model: string; path: string; faceId: string; color: string }>,
     caps: ReadonlyArray<{ model: string; path: string; section: number; color: string }>,
   ): void;
-  /** Highlights every section cap of an instance in `color`, or none (`null`). */
-  setHoverCap?(cap: { model: string; path: string } | null, color: string): void;
+  /** Highlights one section cap of an instance in `color`, or none (`null`). */
+  setHoverCap?(cap: { model: string; path: string; section: number } | null, color: string): void;
+  /** The nearest face or cap; a cap has no CAD face ID (`id` is empty). */
   pickSurface(
     state: CameraState,
     clientX: number,

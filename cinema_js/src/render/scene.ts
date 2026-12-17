@@ -56,6 +56,7 @@ import { SectionHandles } from './section-handles.ts';
 import {
   type CapHighlight,
   type CutHighlight,
+  canCap,
   type HighlightLayer,
   type SectionBody,
   type SectionDraw,
@@ -182,8 +183,9 @@ type Body = {
   thicknessId: number;
   model: string;
   name: string;
-  /** Whether golf checked the body closed: only a closed body gets a section cap. */
+  /** Whether the B-rep is a solid; its mesh may still have openings. */
   closed: boolean;
+  openings?: Float32Array;
   /** golf's box round the body, in its own frame. The geometry's own box is not used: the buffers keep unused vertices at the origin. */
   bounds: Box3;
   buffers: BodyBuffers;
@@ -591,15 +593,12 @@ export class Scene {
     }
   }
 
-  setSectionHandleHover(color: string): void {
-    this.sections.handles?.setHoverColor(color);
-  }
+  setSectionHandleHover(_color: string): void {}
 
   setSurfaceGrid(look: SurfaceGridLook | null): void {
     const was = this.surfaceGrid;
     this.surfaceGrid = look;
     if (look) this.gridUniforms.set(look, this.paper);
-    this.sections.handles?.setLook(look);
     if (!was !== !look) {
       for (const body of this.bodies.values()) {
         if (!look) this.dropGrid(body);
@@ -872,6 +871,7 @@ export class Scene {
     if (!body) {
       const buffers = new BodyBuffers();
       const styles = new StyleTexture(() => this.gpu.limits.maxTextureSize);
+      styles.sectioned = this.sections.sections.length > 0;
       styles.scan = this.scan;
       const material = surfaceMaterial(
         DEFAULT_RENDER,
@@ -883,6 +883,7 @@ export class Scene {
         thicknessId: this.thicknessNextId++,
         model: changes.model,
         closed: changes.closed,
+        openings: changes.openings,
         bounds: new Box3(),
         buffers,
         styles,
@@ -913,8 +914,9 @@ export class Scene {
     body.unplaced = true;
     body.bounds.set(new Vector3(...changes.bounds.min), new Vector3(...changes.bounds.max));
     this.perspectiveBoundsStale = true;
-    if (body.closed !== changes.closed) {
+    if (body.closed !== changes.closed || body.openings !== changes.openings) {
       body.closed = changes.closed;
+      body.openings = changes.openings;
       this.rebuildSections();
     }
     body.edges.apply(changes);
@@ -1165,9 +1167,16 @@ export class Scene {
     this.redraw();
   }
 
-  /** Whether golf checked the body closed, so that sections cap it. */
-  bodyClosed(model: string, body: string): boolean {
-    return this.bodies.get(bodyKey(model, body))?.closed ?? false;
+  /** Whether this instance draws section caps. */
+  bodyCapVisible(model: string, body: string, instance: number, section: number): boolean {
+    const found = this.bodies.get(bodyKey(model, body));
+    return (
+      !!found?.closed &&
+      !!found.instances[instance] &&
+      (found.instances[instance].faceStyles?.face.opacity ?? 1) >= 1 &&
+      !!this.sections.sections[section] &&
+      canCap(found, placed(found.instances[instance]), this.sections.sections[section].plane)
+    );
   }
 
   /**
@@ -1586,6 +1595,11 @@ export class Scene {
       JSON.stringify(sections.map((s) => ({ ...s, plane: null })));
     if (shape(list) !== shape(this.sections.sections)) this.clearThicknessCaps();
     this.sections.set(list, update);
+    for (const body of this.bodies.values()) {
+      if (body.styles.sectioned === list.length > 0) continue;
+      body.styles.sectioned = list.length > 0;
+      this.updateTransparency(body);
+    }
     this.redraw();
   }
 
@@ -1768,6 +1782,7 @@ export class Scene {
       ],
       styles: () => body.styles,
       closed: body.closed,
+      openings: body.openings,
       capVisible: () => body.instances.map((i) => (i.faceStyles?.face.opacity ?? 1) >= 1),
       geometry: body.buffers.geometry,
       placements: () => body.instances.map((instance) => placed(instance)),
@@ -2116,15 +2131,18 @@ export class Scene {
         draw.hidden.visible =
           visible &&
           !draw.preview &&
-          (style.showThrough || this.hiddenEdges || instance.surface === 'wireframe');
-        draw.hidden.material.uniforms.opacity.value = instance.surface === 'wireframe' ? 1 : 0.3;
+          instance.surface !== 'wireframe' &&
+          (style.showThrough || this.hiddenEdges);
+        draw.hidden.material.uniforms.opacity.value = 0.3;
         draw.mesh.renderOrder = draw.preview
           ? 7
           : depth === 'normal'
             ? 1
             : renderOrder(instance.render) + 0.1;
         draw.hidden.renderOrder = depth === 'normal' ? 2 : renderOrder(instance.render) + 0.2;
-        const manualDepth = visible && !draw.preview && depth === 'normal';
+        // Wireframe has no surface depth or face IDs; draw its contours directly.
+        const manualDepth =
+          visible && !draw.preview && depth === 'normal' && instance.surface !== 'wireframe';
         if (Boolean(draw.mesh.material.defines?.CONTOUR_DEPTH) !== manualDepth) {
           draw.mesh.material.defines = manualDepth ? { CONTOUR_DEPTH: 1 } : {};
           draw.mesh.material.needsUpdate = true;

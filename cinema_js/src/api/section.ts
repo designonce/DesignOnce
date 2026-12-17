@@ -29,8 +29,8 @@ export type SectionOptions = {
   plane: readonly number[];
   /** The models it cuts, by name; every model when left out or `null`. */
   models?: readonly string[] | null;
-  /** The colour of the cap where it cuts a closed body; `null` for no cap. */
-  color?: ColorInput | null;
+  /** Cap colour, `'part'` for each instance's body colour, or `null` for no cap. */
+  color?: ColorInput | 'part' | null;
   /** `cut` (the default) cuts the edges too; `keep` leaves them whole. */
   edges?: 'cut' | 'keep';
   /** Whether the plane is drawn, faintly. */
@@ -40,8 +40,8 @@ export type SectionOptions = {
    * `null` for none. `SECTION_OUTLINE` by default.
    */
   outline?: SectionOutline | null;
-  /** Translation along the normal, rotation about local X/Y, or both. `true` means translate. */
-  handle?: boolean | 'translate' | 'rotate' | 'both';
+  /** Draw the plane's translation arrow and rotation rings. */
+  handle?: boolean;
   /**
    * Hides the surfaces and edges of the models it cuts, so that only its caps and outline show:
    * the slice through the model, alone.
@@ -209,7 +209,9 @@ function read(options: SectionPatch, before: SectionDraw): SectionDraw {
   }
   if (options.color !== undefined) {
     out.cap =
-      options.color === null ? null : parseColor(options.color, 'section.color', CSS_COLORS);
+      options.color === null || options.color === 'part'
+        ? options.color
+        : parseColor(options.color, 'section.color', CSS_COLORS);
   }
   if (options.edges !== undefined) {
     if (options.edges !== 'cut' && options.edges !== 'keep') {
@@ -218,8 +220,8 @@ function read(options: SectionPatch, before: SectionDraw): SectionDraw {
     out.keepEdges = options.edges === 'keep';
   }
   if (options.handle !== undefined) {
-    if (![false, true, 'translate', 'rotate', 'both'].includes(options.handle)) {
-      throw invalid('section.handle', "needs false, true, 'translate', 'rotate' or 'both'");
+    if (typeof options.handle !== 'boolean') {
+      throw invalid('section.handle', 'needs true or false');
     }
     out.handle = options.handle;
   }

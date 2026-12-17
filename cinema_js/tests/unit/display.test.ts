@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Scene, type WebGLRenderer } from 'three';
+import { edgeDisplayStyles } from '../../src/api/display-layer.ts';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { type Instance, Model } from '../../src/api/model.ts';
 import type { CapturedFrame, RenderPort, SectionDraw } from '../../src/api/port.ts';
@@ -30,6 +31,7 @@ import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { createPresenter } from '../../src/present/present.ts';
 import { Sections } from '../../src/render/sections.ts';
+import { nextEdgeDisplay } from '../../src/ui/cube-icons.ts';
 import { golf } from './golf.ts';
 
 const make = () => {
@@ -45,6 +47,41 @@ const make = () => {
   );
   return { viewer, renderer };
 };
+
+test('edge display cycles and wireframe overrides copies of instance and face styles', () => {
+  const modes = ['visible', 'hidden', 'wireframe', 'visible'];
+  for (let i = 0; i < 3; i++)
+    assert.equal(nextEdgeDisplay(modes[i] as 'visible' | 'hidden' | 'wireframe'), modes[i + 1]);
+  const row = {
+    face: { surface: 'shaded', color: '#123456' },
+    faces: [{ id: 'face', style: { surface: 'edges', color: '#abcdef' } }],
+    edge: { visible: true, color: '#111111' },
+    edges: [{ ids: ['edge'], color: '#222222' }],
+    contours: [{ id: 'face', style: { color: '#333333', width: 3 } }],
+    wireframeContours: [
+      { id: 'face', style: { color: '#333333', width: 3 } },
+      { id: 'smooth-face', style: { color: '#444444', width: 1 } },
+    ],
+  } as unknown as Parameters<typeof edgeDisplayStyles>[0][number];
+  const [wire] = edgeDisplayStyles([row], 'wireframe', '#eeeeee');
+  assert.equal(wire.face.surface, 'wireframe');
+  assert.equal(wire.faces[0].style.surface, 'wireframe');
+  assert.equal(wire.edge.visible, true, 'edges remain available for picking');
+  assert.equal(wire.edge.color, '#eeeeee');
+  assert.equal(wire.edges[0].color, '#eeeeee');
+  assert.deepEqual(
+    wire.contours.map(({ id, style }) => [id, style.color, style.width]),
+    [
+      ['face', '#eeeeee', 3],
+      ['smooth-face', '#eeeeee', 1],
+    ],
+  );
+  assert.equal(row.wireframeContours?.[1].style.color, '#444444');
+  assert.equal(row.edge.color, '#111111');
+  assert.equal(row.face.surface, 'shaded');
+  assert.equal(row.faces[0].style.surface, 'edges');
+  assert.equal(edgeDisplayStyles([row], 'visible')[0], row);
+});
 
 test('applyModelDisplay applies a model display', async () => {
   const { viewer } = make();
@@ -771,8 +808,11 @@ test("a render request's clear puts back the styles and hidden edges a page had 
   // The page's own styles: a colour and a hidden part of its own.
   kept.style({ color: '#123456' });
   gone.style({ visible: false, pickable: 'hidden' });
-  viewer.setHiddenEdges(true);
+  viewer.setEdgeDisplay('wireframe');
+  assert.equal(viewer.edgeDisplay, 'wireframe');
   assert.equal(viewer.hiddenEdges, true);
+  viewer.setHiddenEdges(true);
+  assert.equal(viewer.edgeDisplay, 'hidden');
   const { min, max } = kept.bounds();
   const scene = applyRender(viewer, viewer.shown, {
     hidden: ['gone'],

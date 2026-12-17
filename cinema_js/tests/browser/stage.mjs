@@ -132,8 +132,7 @@ export async function run(page) {
     ),
     'empty stage reports ready',
   );
-  // The controls sit over the view or beside it: the follower's Follow agent toggle, the theme
-  // button in the corner and the history. There is no other page to link to.
+  // The controls sit over the view: the Follow agent toggle, the cube's theme button and history.
   check(
     await page.evaluate(() =>
       window.__stageRequests
@@ -161,8 +160,9 @@ export async function run(page) {
       !(await page.locator('#history').isVisible()),
     'the run card says Connected and the history starts closed',
   );
-  // The theme button switches the page and its viewer, and the choice is kept.
-  await page.locator('#theme').click();
+  // The cube's theme button switches the page and its viewer, and the choice is kept.
+  check((await page.locator('#corner #theme').count()) === 0, 'no duplicate corner theme button');
+  await page.locator('.golf-view-cube [data-control=theme]:visible').click();
   check(
     (await page.locator('html').getAttribute('data-theme')) === 'dark',
     'the theme button makes the page dark',
@@ -171,8 +171,31 @@ export async function run(page) {
     (await page.evaluate(() => localStorage.getItem('golf-live-theme'))) === 'dark',
     'the theme is kept',
   );
-  await page.locator('#theme').click();
+  await page.locator('.golf-view-cube [data-control=theme]:visible').click();
   check((await page.locator('html').getAttribute('data-theme')) === 'light', 'and light again');
+  const edges = page.locator('.golf-view-cube [data-control=hidden-edges]:visible');
+  for (const [mode, active] of [
+    ['hidden', 'true'],
+    ['wireframe', 'true'],
+    ['visible', 'false'],
+  ]) {
+    await edges.click();
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector(
+          '.golf-view-cube [data-control=hidden-edges]:not([style*="display: none"])',
+        )?.dataset.mode === expected,
+      mode,
+    );
+    check(
+      (await page.evaluate(() => window.__viewer.edgeDisplay)) === mode &&
+        (await edges.getAttribute('data-mode')) === mode &&
+        (await page
+          .locator('.golf-cube-toolbar [data-tool=hidden-edges]:visible')
+          .getAttribute('data-active')) === active,
+      `wheel selects ${mode} edges`,
+    );
+  }
   const brokenCatalog = (route) => route.fulfill({ status: 503, body: 'unavailable' });
   await page.route('**/golf/project.json', brokenCatalog);
   await page.waitForFunction(
@@ -354,12 +377,11 @@ export async function run(page) {
     });
     window.__treeObserver.observe(list, { childList: true, subtree: true });
   });
-  const treeName = page
-    .locator('#stage .golf-assembly-row[data-model] .golf-assembly-name')
-    .first();
-  const box = await treeName.boundingBox();
+  const treeRow = page.locator('#stage .golf-assembly-row[data-model]').first();
+  const box = await treeRow.boundingBox();
   check(box, 'assembly tree row is visible');
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The leading border is part of the row, rather than its label or an action button.
+  await page.mouse.move(box.x + 1, box.y + box.height / 2);
   await page.waitForTimeout(120);
   check(
     (await page.evaluate(() => window.__treeMutations)) < 4,
@@ -584,7 +606,7 @@ export async function run(page) {
     (await page.locator('.golf-reports pre').textContent()).includes(reports.clearance.command),
     'stale report shows its exact command',
   );
-  // Share a toolbar-only section, move it with the slider, then retain its off plane.
+  // Share a toolbar-only section, update it through the API, then retain its off plane.
   const sharedSectionButton = page
     .locator('#stage .golf-view-cube')
     .last()
@@ -603,29 +625,16 @@ export async function run(page) {
     () =>
       window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0],
   );
-  const sharedOffset = page.locator('#stage [aria-label="Section offset"]');
-  const sharedOffsetBox = await sharedOffset.boundingBox();
-  check(sharedOffsetBox, 'section offset slider is visible');
-  await page.mouse.move(
-    sharedOffsetBox.x + sharedOffsetBox.width * 0.5,
-    sharedOffsetBox.y + sharedOffsetBox.height / 2,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    sharedOffsetBox.x + sharedOffsetBox.width * 0.7,
-    sharedOffsetBox.y + sharedOffsetBox.height / 2,
-    { steps: 6 },
-  );
-  await page.mouse.up();
-  // A selection post from mid-drag may still be in flight. The new toolbar section starts
-  // at the box centre, and its slider gives the signed offset from that centre in mm.
-  const offset = Number(await sharedOffset.inputValue());
-  check(Math.abs(offset) > 1e-6, 'drag changes the section offset');
-  await page.waitForFunction((distance) => {
-    const record = window.__stageRequests.findLast((event) => event.action === 'selection')?.value;
-    const section = record?.sections[0];
-    return section?.on && Math.abs(section.plane[3] - distance) < 1e-6;
-  }, initialSection.plane[3] + offset);
+  const newPlane = [...initialSection.plane];
+  newPlane[3] += 1;
+  await page.evaluate((plane) => {
+    window.__viewer.sections.find((section) => section.name === 'user').set({ plane });
+  }, newPlane);
+  await page.waitForFunction((plane) => {
+    const section = window.__stageRequests.findLast((event) => event.action === 'selection')?.value
+      ?.sections[0];
+    return section?.on && JSON.stringify(section.plane) === JSON.stringify(plane);
+  }, newPlane);
   const movedSection = await page.evaluate(
     () =>
       window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0],
@@ -645,7 +654,7 @@ export async function run(page) {
         ) === JSON.stringify(plane),
       movedSection.plane,
     ),
-    'off section shares the last dragged plane',
+    'off section shares the last updated plane',
   );
 
   // golf-live watches the files each saved model's build read. While the agent edits one, the
@@ -1784,6 +1793,110 @@ export async function run(page) {
     (await referencePath.count()) === 1 && (await cube.isVisible()),
     'rendered ViewCube wheel has references after measurement',
   );
+  const edgeButton = cube.locator('[data-control="hidden-edges"]');
+  await edgeButton.click();
+  await edgeButton.click();
+  check(
+    await page.evaluate(() => {
+      const viewer = window.__boxFixture.viewer;
+      const point = viewer.screenPosition([-10, 0, 2]);
+      const rect = document.querySelector('#box-fixture canvas').getBoundingClientRect();
+      return (
+        viewer.edgeDisplay === 'wireframe' &&
+        viewer
+          .pickAt({ clientX: rect.left + point.x, clientY: rect.top + point.y })
+          .some((hit) => hit.kind === 'edge')
+      );
+    }),
+    'wireframe keeps CAD edges pickable',
+  );
+  // A cylinder has curved contours that ordinary CAD edges cannot supply. The view-wide mode
+  // must enable those contours even when the part has no borderCurves style.
+  check(
+    await page.evaluate(async () => {
+      const { createViewer } = await import('/dist/cinema.js');
+      const { loadGolf } = await import('/dist/internals.js');
+      const golf = await loadGolf();
+      const stage = document.createElement('div');
+      stage.style.cssText = 'position:fixed;top:0;left:0;width:320px;height:240px';
+      document.body.append(stage);
+      const viewer = createViewer(stage, { kernel: 'worker', preloadKernel: false });
+      try {
+        await viewer.load(
+          golf.export_transfer(
+            new golf.Group('root').with_part(golf.Part.cylinder(10, 30)),
+            0.1,
+            15,
+          ),
+        );
+        viewer.camera.fit();
+        const contours = () => {
+          const found = [];
+          viewer.three.scene.traverse((object) => {
+            if (
+              object.visible &&
+              object.material?.uniforms?.contourRadius?.value > 0 &&
+              object.geometry?.instanceCount > 0
+            )
+              found.push(object);
+          });
+          return found;
+        };
+        const drawn = () =>
+          new Promise((resolve) => {
+            const stop = viewer.on('draw', () => {
+              stop();
+              resolve();
+            });
+            viewer.redraw();
+          });
+        await drawn();
+        if (contours().length) return false;
+        for (const [theme, color] of [
+          ['light', '1a1a1f'],
+          ['dark', 'd5dce5'],
+        ]) {
+          viewer.set({ theme });
+          viewer.setEdgeDisplay('wireframe');
+          await drawn();
+          const lines = contours();
+          const edges = [];
+          viewer.three.scene.traverse((object) => {
+            if (
+              object.visible &&
+              object.material?.uniforms?.depthOffset &&
+              !object.material.uniforms.contourRadius?.value &&
+              object.geometry?.instanceCount > 0
+            )
+              edges.push(object);
+          });
+          if (
+            !edges.length ||
+            edges.some((edge) => edge.material.uniforms.color.value.getHexString() !== color) ||
+            !lines.length ||
+            lines.some(
+              (line) =>
+                line.material.uniforms.color.value.getHexString() !== color ||
+                line.material.defines?.CONTOUR_DEPTH,
+            )
+          )
+            return false;
+        }
+        viewer.setEdgeDisplay('visible');
+        await drawn();
+        return contours().length === 0;
+      } finally {
+        viewer.dispose();
+        stage.remove();
+      }
+    }),
+    'wireframe draws unstyled cylinder contours in both themes and restores authored styles',
+  );
+  await edgeButton.click();
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.edgeDisplay === 'visible'),
+    'the ViewCube returns to visible edges',
+  );
   const modelCanvas = await page.locator('#box-fixture canvas').boundingBox();
   await page.mouse.move(
     modelCanvas.x + modelCanvas.width / 2,
@@ -1894,6 +2007,35 @@ export async function run(page) {
   );
   const axisBox = await axisButton.boundingBox();
   const cubeBox = await cube.boundingBox();
+  const toolBox = await cube.getByRole('button', { name: 'References', exact: true }).boundingBox();
+  check(
+    axisBox.width === toolBox.width && axisBox.height === toolBox.height,
+    'reference choices have the same icon button dimensions as the wheel',
+  );
+  check(
+    await page.evaluate(() => {
+      const ring = document.querySelector('#box-fixture');
+      const tool = ring.querySelector('.golf-view-cube [data-tool=references]');
+      const choice = ring.querySelector('.golf-reference-ring [data-reference=axis]');
+      const shape = (path) => {
+        const match = /M([\d.,-]+) A([\d.]+) \2 0 0 1 ([\d.,-]+) L[\d.,-]+ A([\d.]+) \4/.exec(
+          path.getAttribute('d'),
+        );
+        if (!match) return null;
+        const [x, y] = match[1].split(',').map(Number);
+        const [endX, endY] = match[3].split(',').map(Number);
+        return {
+          arc:
+            Number(match[2]) * (Math.atan2(endY - 104, endX - 104) - Math.atan2(y - 104, x - 104)),
+          thickness: Number(match[2]) - Number(match[4]),
+        };
+      };
+      const a = shape(tool),
+        b = shape(choice);
+      return a && b && Math.abs(a.arc - b.arc) < 0.01 && a.thickness === b.thickness;
+    }),
+    'reference ring has the wheel segment arc length and thickness',
+  );
   check(
     axisBox.y + axisBox.height / 2 > cubeBox.y + cubeBox.height,
     'Axis receives real hits below the cube',
@@ -1952,74 +2094,27 @@ export async function run(page) {
   await referencePath.dispatchEvent('click');
   const sectionButton = cube.getByRole('button', { name: 'Section', exact: true });
   await sectionButton.click();
-  const sectionPanel = page.locator('#box-fixture .golf-section-panel');
-  check(await sectionPanel.isVisible(), 'Section opens its panel');
+  check(
+    (await page.locator('#box-fixture .golf-section-panel').count()) === 0,
+    'Section does not open a panel',
+  );
   check(
     await page.evaluate(() => {
       const { viewer } = window.__boxFixture;
       const user = viewer.sections.find((s) => s.name === 'user');
-      const panel = document
-        .querySelector('#box-fixture .golf-section-panel')
-        .getBoundingClientRect();
-      const bottom = Math.max(
-        ...[...document.querySelectorAll('#box-fixture .golf-reference-ring path')].map(
-          (p) => p.getBoundingClientRect().bottom,
-        ),
-      );
-      window.__sectionFinals = [];
-      window.__stopSectionEvents = viewer.on('sectionchange', (event) =>
-        window.__sectionFinals.push(event.final),
-      );
       return (
-        user?.options.handle === 'both' &&
-        user.options.hatch &&
-        user.options.show &&
+        user?.options.handle === true &&
+        user.options.color === 'part' &&
+        !user.options.hatch &&
         !user.options.ghost &&
-        panel.top > bottom &&
+        user.options.show &&
         viewer.referenceTool.on
       );
     }),
-    'user defaults and panel below the active ring',
+    'user defaults with a part-coloured cap and reference-style handles',
   );
-  await sectionPanel.getByRole('button', { name: 'Section X axis', exact: true }).click();
-  await sectionPanel.getByRole('checkbox', { name: 'Section flip', exact: true }).check();
-  check(
-    await page.evaluate(
-      () => window.__boxFixture.viewer.sections.find((s) => s.name === 'user').plane[0] === -1,
-    ),
-    'axis and Flip change the retained half',
-  );
-  await page.evaluate(() => {
-    const tilt = document.querySelector('#box-fixture [aria-label="Section tilt"]');
-    window.__sectionFinals.length = 0;
-    tilt.value = '40';
-    tilt.dispatchEvent(new Event('input', { bubbles: true }));
-    tilt.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  check(
-    await page.evaluate(() => JSON.stringify(window.__sectionFinals) === '[false,true]'),
-    'slider input and change emit non-final then final',
-  );
-  // A real user slider drag survives named presentations; the same agent Section is updated.
-  const offsetSlider = sectionPanel.getByRole('slider', { name: 'Section offset', exact: true });
-  await offsetSlider.scrollIntoViewIfNeeded();
-  const offsetBox = await offsetSlider.boundingBox();
-  const beforeDrag = await page.evaluate(() => window.__boxFixture.viewer.userSectionState.plane);
-  await page.mouse.move(offsetBox.x + offsetBox.width * 0.5, offsetBox.y + offsetBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(offsetBox.x + offsetBox.width * 0.7, offsetBox.y + offsetBox.height / 2, {
-    steps: 4,
-  });
-  await page.mouse.up();
-  check(
-    await page.evaluate(
-      (before) =>
-        JSON.stringify(window.__boxFixture.viewer.userSectionState.plane) !==
-        JSON.stringify(before),
-      beforeDrag,
-    ),
-    'user drag changes the section plane',
-  );
+  // A named presentation leaves the user section unchanged.
+
   check(
     await page.evaluate(async () => {
       const { createPresenter } = await import('/dist/cinema.js');
@@ -2036,17 +2131,17 @@ export async function run(page) {
         viewer.models[0],
       );
       await presenter.present(
-        { sections: [{ name: 'inspection', plane: [1, 0, 0, 0], handle: 'both', union: true }] },
+        { sections: [{ name: 'inspection', plane: [1, 0, 0, 0], handle: true, union: true }] },
         null,
         { skipCamera: true },
       );
       const agent = presenter.sections[0];
       await presenter.present(
-        { sections: [{ name: 'inspection', plane: [0, 1, 0, 0], handle: 'rotate', union: true }] },
+        { sections: [{ name: 'inspection', plane: [0, 1, 0, 0], handle: true, union: true }] },
         null,
         { skipCamera: true },
       );
-      const updated = presenter.sections[0] === agent && agent.options.handle === 'rotate';
+      const updated = presenter.sections[0] === agent && agent.options.handle === true;
       await presenter.present({}, null, { skipCamera: true });
       const removed = presenter.sections.length === 0 && !viewer.sections.includes(agent);
       presenter.dispose();
@@ -2054,72 +2149,20 @@ export async function run(page) {
         updated && removed && viewer.sections.includes(user) && JSON.stringify(user.plane) === plane
       );
     }),
-    'named presentation update and removal preserve the dragged user plane',
-  );
-  await sectionPanel.getByRole('button', { name: 'Reset', exact: true }).click();
-  await sectionPanel.getByRole('button', { name: 'Close section', exact: true }).click();
-  check(
-    (await sectionButton.getAttribute('aria-pressed')) === 'true',
-    'closing the dialog keeps user on',
+    'named presentation update and removal preserve the user plane',
   );
   await sectionButton.click();
   check(
     await page.evaluate(() => window.__boxFixture.viewer.userSectionState?.on === false),
-    'off state remembers user',
+    'off state remembers the user section',
   );
-  await sectionButton.click();
-  check(await sectionPanel.isVisible(), 'restoring user opens the dialog');
-  await sectionPanel.getByRole('button', { name: 'Section Z axis', exact: true }).focus();
-  await page.keyboard.press('Escape');
-  check(await sectionPanel.isHidden(), 'Escape with a focused panel button closes only the dialog');
-  await sectionButton.click();
-  await page.evaluate(() => {
-    const stage = document.querySelector('#box-fixture');
-    window.__sectionSize = [stage.style.width, stage.style.height];
-    stage.style.width = '340px';
-    stage.style.height = '340px';
-    window.__boxFixture.viewer.redraw();
-  });
   await sectionButton.click();
   check(
-    await page.evaluate(() => {
-      const stage = document.querySelector('#box-fixture');
-      const box = stage.getBoundingClientRect(),
-        panel = stage.querySelector('.golf-section-panel').getBoundingClientRect();
-      const ring = Math.max(
-        ...[...stage.querySelectorAll('.golf-reference-ring path')].map(
-          (p) => p.getBoundingClientRect().bottom,
-        ),
-      );
-      return (
-        panel.top >= ring &&
-        panel.left >= box.left &&
-        panel.right <= box.right &&
-        panel.bottom <= box.bottom
-      );
-    }),
-    'a newly opened dialog fits the small viewer below the scaled ring',
-  );
-  const header = sectionPanel.locator('.golf-inspection-header');
-  const grip = await header.boundingBox();
-  await page.mouse.move(grip.x + 25, grip.y + 8);
-  await page.mouse.down();
-  await page.mouse.move(grip.x + 15, grip.y + 18);
-  await page.mouse.up();
-  const dragged = await sectionPanel.boundingBox();
-  await page.evaluate(() =>
-    window.__boxFixture.viewer.sections.find((s) => s.name === 'user').set({ hatch: false }),
-  );
-  const afterUpdate = await sectionPanel.boundingBox();
-  check(
-    Math.abs(dragged.x - afterUpdate.x) < 1 && Math.abs(dragged.y - afterUpdate.y) < 1,
-    'section events retain dragged dialog position',
+    (await sectionButton.getAttribute('aria-pressed')) === 'true',
+    'the section button restores the user section without a panel',
   );
   await sectionButton.click();
   await page.evaluate(() => {
-    const stage = document.querySelector('#box-fixture');
-    [stage.style.width, stage.style.height] = window.__sectionSize;
-    window.__stopSectionEvents();
     window.__boxFixture.viewer.references.forEach((r) => {
       r.remove();
     });
@@ -2152,8 +2195,8 @@ export async function run(page) {
   );
   await page.mouse.click(...at(32));
   check(
-    await page.evaluate(() => window.__boxFixture.viewer.selection.length === 1),
-    'measure click selects the face in the shared selection',
+    await page.evaluate(() => window.__boxFixture.viewer.selection.length === 2),
+    'measure click adds the face to the one already selected, for a pair to measure',
   );
   await page.waitForFunction(
     () =>
@@ -3284,7 +3327,6 @@ body { background: #f2f4f6; }
       card: box('.golf-run-card'),
       tree: box('.golf-assembly-tree'),
       stage: box('#stage'),
-      theme: box('#corner #theme'),
       older: document.querySelector('.golf-history-older button')?.textContent,
     };
   });
@@ -3294,9 +3336,8 @@ body { background: #f2f4f6; }
       oldLayout.history.top >= oldLayout.card.bottom &&
       Math.abs(oldLayout.history.left - oldLayout.card.left) < 1 &&
       (!oldLayout.tree || oldLayout.history.left >= oldLayout.tree.right) &&
-      oldLayout.theme?.width > 0 &&
       oldLayout.older === 'Show older (5)',
-    `an old stage.html shows the history under the run card, the corner and Show older: ${JSON.stringify(oldLayout)}`,
+    `an old stage.html shows the history under the run card and Show older: ${JSON.stringify(oldLayout)}`,
   );
   // Newest first, Show older at the end.
   check(

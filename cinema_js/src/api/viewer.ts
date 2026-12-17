@@ -120,6 +120,7 @@ import type {
   CapturedFrame,
   CubeActions,
   CurveStyle,
+  EdgeDisplay,
   EdgeGroup,
   Hit,
   InputResult,
@@ -267,25 +268,30 @@ export class Viewer implements ModelHost, SectionHost {
   };
   private updateTreeHighlight(): void {
     const entries: DisplayEntry[] = [];
-    const selected = this.tree.state.selected;
-    for (const [target, strength] of [
-      [this.treeState.preview, 0.28],
-      [selected, 0.52],
+    const selected = this.tree.state.selection;
+    for (const [target, hovered] of [
+      [this.treeState.preview, true],
+      ...selected.map((target) => [target, false] as const),
     ] as const) {
       if (!target || !this.showing.has(target.model)) continue;
+      // A hovered row inside a selected one already has its outline.
       if (
-        strength === 0.28 &&
-        selected?.model === target.model &&
-        (selected.path === undefined ||
-          target.path === selected.path ||
-          target.path?.startsWith(`${selected.path}/`))
+        hovered &&
+        selected.some(
+          (row) =>
+            row.model === target.model &&
+            (row.path === undefined ||
+              target.path === row.path ||
+              target.path?.startsWith(`${row.path}/`)),
+        )
       )
         continue;
       const model = new Model(this, target.model);
       try {
         entries.push({
           target: target.path === undefined ? model : model.node(target.path),
-          style: { outline: this.treeOutlineColor(strength) },
+          // Hovered and selected rows both outline their part in orange, over everything.
+          style: { outline: this.highlightOf('orange'), outlineDepth: 'front' },
         });
       } catch {
         // A removed node has no highlight until the tree resolves its next target.
@@ -309,11 +315,10 @@ export class Viewer implements ModelHost, SectionHost {
   }
   private readonly stopReferenceUi: () => void;
   private activeReference: string | null = null;
-  private lastPlacedReference: string | null = null;
   private readonly stopReferences: () => void;
   readonly styles = new StyleTable();
-  /** Whether `setHiddenEdges` turned the edges behind surfaces on. */
-  private hiddenEdgesShown = false;
+  /** The edge display currently requested by the viewer. */
+  private edgeDisplayMode: EdgeDisplay = 'visible';
   readonly colorNames = CSS_COLORS;
   private options: ViewerOptions;
   private readonly bindingState: ReturnType<typeof createBindings>;
@@ -394,7 +399,7 @@ export class Viewer implements ModelHost, SectionHost {
   private currentGroup: GroupColour = 'orange';
   private hoveredFace: SelectionItem | null = null;
   /** The instance whose section caps are highlighted under the pointer. */
-  private hoveredCap: { model: string; path: string } | null = null;
+  private hoveredCap: { model: string; path: string; section: number } | null = null;
   private hoveredCapColor = '';
   private hoveredHit: ViewerHit | null = null;
   private readonly hitOwners = new WeakMap<
@@ -421,13 +426,14 @@ export class Viewer implements ModelHost, SectionHost {
   private showHover(
     face: SelectionItem | null,
     force = false,
-    cap: { model: string; path: string } | null = null,
+    cap: { model: string; path: string; section: number } | null = null,
   ): void {
     const capColor = this.highlightOf(this.selectionGroup);
     if (
       force ||
       cap?.model !== this.hoveredCap?.model ||
       cap?.path !== this.hoveredCap?.path ||
+      cap?.section !== this.hoveredCap?.section ||
       (cap && this.hoveredCapColor !== capColor)
     ) {
       this.hoveredCap = cap;
@@ -444,6 +450,7 @@ export class Viewer implements ModelHost, SectionHost {
       return;
     if (!force && !face && !this.hoveredFace) return;
     this.hoveredFace = face;
+    this.port.setTreeHover?.(face ? { model: face.model, path: face.path } : null);
     const style = face?.entity ? this.curveStyleFor(face.model, face.path, face.entity) : undefined;
     if (face?.entity && style?.shape === 'tube')
       this.port.setHover(
@@ -677,11 +684,12 @@ export class Viewer implements ModelHost, SectionHost {
           name: 'user',
           ...(this.rememberedUser ?? {
             plane: [0, 0, 1, bounds ? boxCentre(bounds)[2] : 0],
-            show: true,
-            handle: 'both',
-            hatch: true,
-            ghost: false,
+            handle: true,
+            color: 'part',
           }),
+          show: this.options.sectionPlane,
+          hatch: false,
+          ghost: false,
         });
         if (!this.focusedSection) this.focusedSection = section;
         this.port.refreshSectionUi?.(true);
@@ -744,7 +752,7 @@ export class Viewer implements ModelHost, SectionHost {
         this.showHover(null);
       },
     });
-    this.stopReferences = this.referenceStore.onChange(() => {
+    this.stopReferences = this.referenceStore.onChange((reference, change) => {
       const handles = this.referenceStore.snapshot();
       for (const ref of [...this.referenceVisibility.keys()])
         if (!handles.includes(ref)) this.referenceVisibility.delete(ref);
@@ -752,11 +760,14 @@ export class Viewer implements ModelHost, SectionHost {
       const list = this.referenceStore.list();
       if (this.activeReference && !list.some((r) => r.name === this.activeReference))
         this.activeReference = null;
-      const last = list.at(-1);
-      if (last?.name !== this.lastPlacedReference) {
-        this.lastPlacedReference = last?.name ?? null;
-        if (last?.kind === 'axis' || last?.kind === 'plane') this.activeReference = last.name;
-      }
+      // Only a newly added reference becomes active. Removing the active reference must not
+      // activate an older one whose gizmo may overlap a section handle.
+      if (
+        change === 'add' &&
+        list.at(-1)?.name === reference.name &&
+        (reference.kind === 'axis' || reference.kind === 'plane')
+      )
+        this.activeReference = reference.name;
       this.refreshReferenceCandidates();
       this.showReferenceGizmo();
     });
@@ -820,6 +831,7 @@ export class Viewer implements ModelHost, SectionHost {
     this.port.onThemeRequest((theme) =>
       this.dispatchWidget({ type: 'setTheme', payload: { theme } }),
     );
+    this.port.onEdgeDisplayRequest?.((mode) => this.setEdgeDisplay(mode));
     this.port.setInspector((faces, options) => this.request('inspectFaces', { faces, options }));
     this.port.onMeasureClear?.(() => this.clearSelection());
     this.port.setMeasure(this.options.measure);
@@ -866,19 +878,21 @@ export class Viewer implements ModelHost, SectionHost {
       measureActive: () => this.measureTool.on,
       measureAt: (at, input) => {
         if (input.type !== 'click') return;
+        const modifiers = {
+          shiftKey: input.shiftKey === true,
+          ctrlKey: input.ctrlKey === true,
+          altKey: input.altKey === true,
+          metaKey: input.metaKey === true,
+        };
+        const mode = this.selectionMode('tap', { device: input.device, buttons: 1, ...modifiers });
         this.selectionAction({
           type: 'selectFace',
           payload: {
             at,
             group: this.selectionGroup,
-            mode: this.selectionMode('tap', {
-              device: input.device,
-              buttons: 1,
-              shiftKey: input.shiftKey === true,
-              ctrlKey: input.ctrlKey === true,
-              altKey: input.altKey === true,
-              metaKey: input.metaKey === true,
-            }),
+            mode,
+            rollingLimit:
+              mode === 'replaceGroup' && !Object.values(modifiers).some(Boolean) ? 2 : undefined,
           },
         });
       },
@@ -1077,11 +1091,13 @@ export class Viewer implements ModelHost, SectionHost {
       next.rulerUnit !== before.rulerUnit ||
       next.grid !== before.grid ||
       next.upAxis !== before.upAxis ||
-      next.sectionPanel !== before.sectionPanel ||
       next.groupDots !== before.groupDots ||
       next.cursor !== before.cursor
     ) {
       this.port.setViewerControls?.({ ...next, bindings: this.bindings.effectiveBindings });
+    }
+    if (next.sectionPlane !== before.sectionPlane) {
+      this.sectionList.find((s) => s.name === 'user')?.update({ show: next.sectionPlane }, true);
     }
     if (next.viewCube !== before.viewCube) {
       this.port.setViewCube(next.viewCube, this.camera, this.cubeActions());
@@ -1668,17 +1684,33 @@ export class Viewer implements ModelHost, SectionHost {
     return annotation;
   }
 
+  /** Sets visible edges, faint hidden edges, or edges alone without surfaces. */
+  setEdgeDisplay(mode: EdgeDisplay): this {
+    this.check();
+    if (mode !== 'visible' && mode !== 'hidden' && mode !== 'wireframe')
+      throw new Error(`Unknown edge display: ${mode}`);
+    this.port.setEdgeDisplay?.(mode);
+    if (!this.port.setEdgeDisplay) this.port.setHiddenEdges?.(mode !== 'visible');
+    this.edgeDisplayMode = mode;
+    return this;
+  }
+
+  /** The current edge display. */
+  get edgeDisplay(): EdgeDisplay {
+    return this.edgeDisplayMode;
+  }
+
   /** Draws every body's edges behind surfaces too, fainter, or stops. */
   setHiddenEdges(on: boolean): this {
     this.check();
     this.port.setHiddenEdges?.(on);
-    this.hiddenEdgesShown = on;
+    this.edgeDisplayMode = on ? 'hidden' : 'visible';
     return this;
   }
 
-  /** Whether the edges behind surfaces are drawn (`setHiddenEdges`). */
+  /** Whether edges behind surfaces are drawn, including in wireframe mode. */
   get hiddenEdges(): boolean {
-    return this.hiddenEdgesShown;
+    return this.edgeDisplayMode !== 'visible';
   }
 
   /**
@@ -1847,22 +1879,44 @@ export class Viewer implements ModelHost, SectionHost {
     group: GroupColour,
     mode: SelectionMode,
     all = false,
+    rollingLimit?: number,
   ): void {
     if (!GROUP_COLOURS.includes(group))
       throw invalid('select.group', 'must be orange, green or blue');
     const items = targets.flatMap((target) => selectionItems(target));
+    const selected = this.selected.filter((item) => item.group === group);
+    const alreadySelected = items.some((item) =>
+      selected.some((current) => sameItem(current, item)),
+    );
+    const roll =
+      mode === 'replaceGroup' && !all && rollingLimit && items.length > 0 && !alreadySelected;
     const next =
       mode === 'add' || mode === 'toggle'
         ? [...this.selected]
-        : all
-          ? []
-          : this.selected.filter((item) => item.group !== group);
-    for (const item of items) {
-      const index = next.findIndex(
-        (selected) => selected.group === group && sameItem(selected, item),
+        : roll
+          ? this.selected.filter((item) => item.group !== group)
+          : all
+            ? []
+            : this.selected.filter((item) => item.group !== group);
+    if (roll) {
+      for (const item of [...selected, ...items]) {
+        if (!next.some((current) => current.group === group && sameItem(current, item)))
+          next.push({ ...item, group });
+      }
+      next.splice(
+        0,
+        next.length,
+        ...next.filter((item) => item.group !== group),
+        ...next.filter((item) => item.group === group).slice(-(rollingLimit ?? 0)),
       );
-      if (mode === 'toggle' && index !== -1) next.splice(index, 1);
-      else if (index === -1) next.push({ ...item, group });
+    } else {
+      for (const item of items) {
+        const index = next.findIndex(
+          (selected) => selected.group === group && sameItem(selected, item),
+        );
+        if (mode === 'toggle' && index !== -1) next.splice(index, 1);
+        else if (index === -1) next.push({ ...item, group });
+      }
     }
     this.setSelection(next);
   }
@@ -3119,6 +3173,7 @@ export class Viewer implements ModelHost, SectionHost {
           group.ids.push(id);
           groups.set(key, group);
         }
+        const contourStyles = new Map(contours.map(({ id, style }) => [id, style]));
         return {
           path: node.path,
           matrix: node.partToWorld ?? node.location ?? IDENTITY,
@@ -3148,6 +3203,14 @@ export class Viewer implements ModelHost, SectionHost {
           duration: durations.get(node.path) ?? 0,
           faces,
           contours,
+          wireframeContours: [...(state?.faces.keys() ?? [])].map((id) => ({
+            id,
+            style: contourStyles.get(id) ?? {
+              color: look.edge,
+              width: s.strokeWidth,
+              shape: 'line',
+            },
+          })),
           edges: [...groups.values()],
           selectedOutline: !!this.outlineGroup(model, node.path),
           render: {
@@ -3186,21 +3249,6 @@ export class Viewer implements ModelHost, SectionHost {
       this.themeName(options) === 'dark' ? '#d5dce5' : '#1a1a1f',
     );
     return { ...look, color: parseColor(look.color, 'surfaceGrid.color', this.colorNames) };
-  }
-
-  private treeOutlineColor(strength: number): string {
-    const base = this.backgroundOf(this.options).color;
-    const primary = this.themeName() === 'dark' ? '#8a91ff' : '#1b1fe6';
-    return `#${[1, 3, 5]
-      .map((i) =>
-        Math.round(
-          parseInt(base.slice(i, i + 2), 16) * (1 - strength) +
-            parseInt(primary.slice(i, i + 2), 16) * strength,
-        )
-          .toString(16)
-          .padStart(2, '0'),
-      )
-      .join('')}`;
   }
 
   /** Sends the background to the drawing layer. */
@@ -3970,6 +4018,8 @@ export class Viewer implements ModelHost, SectionHost {
           hit ? [hit] : cap ? [cap] : [],
           action.payload.group,
           action.payload.mode,
+          false,
+          action.payload.rollingLimit,
         );
         return true;
       }

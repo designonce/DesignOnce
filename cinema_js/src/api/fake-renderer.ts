@@ -69,6 +69,7 @@ export class FakeRenderer implements RenderPort {
   }
   /** Absent, as a port without an assembly tree has it, until a test sets it to count refreshes. */
   declare refreshAssemblyTree?: () => void;
+  setTreeHover(): void {}
   disposed = false;
   private input: InputHandler = () => ({ consumed: false });
   private sections: readonly SectionDraw[] = [];

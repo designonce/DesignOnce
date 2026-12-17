@@ -152,7 +152,7 @@ export async function run(page) {
         .locator('#stage canvas')
         .first()
         .screenshot({ path: join(screenshots, `${name}-${theme}.png`) });
-      await page.locator('#theme').click();
+      await page.locator('.golf-view-cube [data-control=theme]:visible').click();
     }
   };
   /** With GOLF_LOOK_SCREENSHOTS set, the whole stage in the light and the dark theme. */
@@ -165,8 +165,10 @@ export async function run(page) {
       await page
         .locator('#stage')
         .screenshot({ path: join(screenshots, `SC-${name}-${theme}.png`) });
-      // On a phone the open sheet covers the theme button.
-      await page.evaluate(() => document.querySelector('#theme').click());
+      // On a phone the open sheet may cover the cube.
+      await page.evaluate(() =>
+        document.querySelector('.golf-view-cube [data-control=theme]').click(),
+      );
     }
   };
   /** The run card's state, name and parts; `card` is null while it only says Connected. */
@@ -2152,17 +2154,12 @@ export async function run(page) {
       canvas.top + canvas.height / 2,
     );
     const follow = box(document.querySelector('.golf-follow-actions button'));
-    const theme = box(document.querySelector('#corner #theme'));
-    const overlap = (a, b) =>
-      a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     return {
       strip: box(document.querySelector('.golf-run-strip')),
       name: document.querySelector('.golf-run-strip-name').textContent,
       centre: centre?.tagName,
       handle: box(document.querySelector('.golf-sheet-handle')),
       follow,
-      theme,
-      apart: !overlap(follow, theme),
       tree: getComputedStyle(document.querySelector('.golf-assembly-tree')).display,
       card: Boolean(document.querySelector('.golf-sheet .golf-run-card')),
       history: Boolean(document.querySelector('.golf-sheet #history')),
@@ -2175,8 +2172,6 @@ export async function run(page) {
       phone.centre === 'CANVAS' &&
       phone.handle.height >= 44 &&
       phone.follow.height >= 44 &&
-      phone.theme.height >= 44 &&
-      phone.apart &&
       phone.follow.bottom <= phone.handle.top &&
       phone.tree === 'none' &&
       phone.card &&

@@ -4,7 +4,7 @@
 import type { Box } from '../core/views.ts';
 import type { Section, SectionPatch } from './section.ts';
 
-/** The panel reads viewer state; the viewer owns section identity, focus and remembered settings. */
+/** The wheel reads section state; the viewer owns section identity and remembered settings. */
 export type SectionUi = {
   state(): {
     section: Section | null;

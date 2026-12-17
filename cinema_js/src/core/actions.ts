@@ -67,7 +67,7 @@ export interface ActionMap {
   stopMotion: undefined;
   pick: { at: Point2 };
   hoverFace: { at: Point2 | null };
-  selectFace: { at: Point2; mode: SelectionMode; group: GroupColour };
+  selectFace: { at: Point2; mode: SelectionMode; group: GroupColour; rollingLimit?: number };
   selectBox: DragPayload & { mode: 'replaceGroup' | 'add'; group: GroupColour; modes: BoxModes };
   copySelection: undefined;
   placeReference: { at: Point2; modes: ReferenceModes; group: GroupColour };

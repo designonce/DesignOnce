@@ -1,8 +1,16 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import * as THREE from 'three';
-import { CUBE_HOME_ICON, cubeRollArrow } from '../ui/cube-icons.ts';
+import type { EdgeDisplay } from '../api/port.ts';
+import {
+  CUBE_HOME_ICON,
+  cubeRollArrow,
+  EDGE_ICONS,
+  nextEdgeDisplay,
+  THEME_ICONS,
+} from '../ui/cube-icons.ts';
 import { uiToken } from '../ui/theme.ts';
+import { bindWheelHover } from '../ui/wheel-hover.ts';
 
 export type ViewerTheme = 'light' | 'dark';
 
@@ -16,7 +24,8 @@ export interface CubeHost extends EventTarget {
   readonly target: THREE.Vector3;
   flyTo(position: THREE.Vector3, target: THREE.Vector3, duration: number, up: THREE.Vector3): void;
   roll(angle: number): void;
-  readonly scene: { showHiddenEdges: boolean };
+  readonly edgeDisplay: EdgeDisplay;
+  setEdgeDisplay(mode: EdgeDisplay): void;
   readonly renderer: THREE.WebGLRenderer;
   readonly canvas: HTMLCanvasElement;
   readonly disposed: boolean;
@@ -309,13 +318,12 @@ export class ViewCube {
     this.edgesButton.type = 'button';
     this.edgesButton.className = 'golf-ui-button golf-cube-tool';
     this.edgesButton.dataset.control = 'hidden-edges';
-    this.edgesButton.setAttribute('aria-label', 'Hidden edges');
-    this.edgesButton.title = 'Hidden edges';
-    this.edgesButton.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 7 8-4 8 4v10l-8 4-8-4Zm0 0 8 4 8-4M12 11v10"/><path d="m4 17 8-4 8 4M12 3v10" stroke-dasharray="2 2"/></svg>';
+    this.edgesButton.setAttribute('aria-label', 'Visible edges');
+    this.edgesButton.title = 'Visible edges';
+    this.edgesButton.innerHTML = EDGE_ICONS.visible;
     this.edgesButton.addEventListener(
       'click',
-      () => (viewer.scene.showHiddenEdges = !viewer.scene.showHiddenEdges),
+      () => viewer.setEdgeDisplay(nextEdgeDisplay(viewer.edgeDisplay)),
       { signal: this.abort.signal },
     );
     this.toolbar.classList.add('golf-cube-toolbar');
@@ -344,6 +352,8 @@ export class ViewCube {
                 : document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.dataset.tool = tool;
       path.setAttribute('d', `M${a} A98 98 0 0 1 ${b} L${c} A70 70 0 0 0 ${d} Z`);
+      if (i < 2)
+        bindWheelHover(i === 0 ? this.themeButton : this.edgesButton, path, this.abort.signal);
       path.addEventListener(
         'click',
         () =>
@@ -493,6 +503,7 @@ export class ViewCube {
   }
   mountMeasurement(button: HTMLButtonElement): void {
     this.measurementButton = button;
+    bindWheelHover(button, this.measurementTool, this.abort.signal);
     button.classList.add('golf-cube-tool');
     this.placeTool(button, 2);
     this.element.append(button);
@@ -500,6 +511,7 @@ export class ViewCube {
   }
   mountReferences(button: HTMLButtonElement): void {
     this.referenceButton = button;
+    bindWheelHover(button, this.referenceTool, this.abort.signal);
     button.classList.add('golf-cube-tool');
     this.placeTool(button, 3);
     this.element.append(button);
@@ -507,6 +519,7 @@ export class ViewCube {
   }
   mountSection(button: HTMLButtonElement): void {
     this.sectionButton = button;
+    bindWheelHover(button, this.sectionTool, this.abort.signal);
     button.classList.add('golf-cube-tool');
     this.placeTool(button, 4);
     this.element.append(button);
@@ -521,14 +534,19 @@ export class ViewCube {
       this.themeButton.setAttribute('aria-label', 'Dark mode');
       this.themeButton.setAttribute('aria-pressed', String(mode === 'dark'));
       this.themeButton.title = `Switch to ${mode === 'dark' ? 'light' : 'dark'} mode`;
-      const paths =
-        mode === 'light'
-          ? '<circle cx="12" cy="12" r="4"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"/>'
-          : '<path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/>';
-      this.themeButton.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">${paths}</svg>`;
+      this.themeButton.innerHTML = THEME_ICONS[mode];
     }
-    this.edgesButton.setAttribute('aria-pressed', String(this.viewer.scene.showHiddenEdges));
-    this.hiddenEdgesTool.dataset.active = String(this.viewer.scene.showHiddenEdges);
+    const edges = this.viewer.edgeDisplay;
+    if (this.edgesButton.dataset.mode !== edges) {
+      this.edgesButton.dataset.mode = edges;
+      const label =
+        edges === 'wireframe' ? 'Wireframe' : edges === 'hidden' ? 'Hidden edges' : 'Visible edges';
+      this.edgesButton.setAttribute('aria-label', label);
+      this.edgesButton.title = label;
+      this.edgesButton.innerHTML = EDGE_ICONS[edges];
+    }
+    this.edgesButton.setAttribute('aria-pressed', String(edges !== 'visible'));
+    this.hiddenEdgesTool.dataset.active = String(edges !== 'visible');
     this.measurementTool.dataset.active =
       this.measurementButton?.getAttribute('aria-pressed') ?? 'false';
     this.measurementTool.style.display =

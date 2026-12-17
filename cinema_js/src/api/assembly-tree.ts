@@ -6,7 +6,10 @@ import { type Model, Node } from './model.ts';
 /** Tree targets use names and paths, never owner tokens or object identity. */
 export type TreeTarget = { model: string; path?: string };
 export interface TreeState {
+  /** Last clicked target, or the last remaining one after a toggle. */
   selected: TreeTarget | null;
+  /** Every selected target, with the primary target last. */
+  selection: readonly TreeTarget[];
   hidden: readonly TreeTarget[];
 }
 /** A small state mark drawn after a row's name; `kind` is its `data-mark`, `text` its words. */
@@ -35,7 +38,11 @@ export interface AssemblyTree {
   readonly rows: readonly TreeRow[];
   /** The target `isolate` showed alone, until the next `hide` or `isolate`. */
   readonly isolated: TreeTarget | null;
-  select(target: TreeTarget | null): void;
+  /** `add` toggles a target; `range` replaces the selection with visible targets in a range. */
+  select(
+    target: TreeTarget | null,
+    options?: { add?: boolean; range?: readonly TreeTarget[] },
+  ): void;
   hide(target: TreeTarget, hidden: boolean): void;
   /**
    * Hides every listed model and node but `target`, its ancestors and what is under it, and shows
@@ -55,7 +62,7 @@ export const treeKey = (target: TreeTarget): string =>
   JSON.stringify([target.model, target.path ?? null]);
 
 export class ViewerTree implements AssemblyTree {
-  private selected: TreeTarget | null = null;
+  private selection: TreeTarget[] = [];
   private isolatedTarget: TreeTarget | null = null;
   private readonly info = new Map<string, ModelInfo>();
   private readonly marks = new Map<string, { key: string; rows: Map<string, TreeMark[]> }>();
@@ -102,7 +109,11 @@ export class ViewerTree implements AssemblyTree {
         if (node.hidden) hidden.push({ model: model.name, path: node.path });
       });
     }
-    return { selected: this.selected && { ...this.selected }, hidden };
+    return {
+      selected: this.selection.length ? { ...this.selection[this.selection.length - 1] } : null,
+      selection: this.selection.map((target) => ({ ...target })),
+      hidden,
+    };
   }
 
   /** The marks every source gives the row of `target`. */
@@ -186,14 +197,31 @@ export class ViewerTree implements AssemblyTree {
     return this.isolatedTarget && { ...this.isolatedTarget };
   }
 
-  select(target: TreeTarget | null): void {
+  select(
+    target: TreeTarget | null,
+    options: { add?: boolean; range?: readonly TreeTarget[] } = {},
+  ): void {
     this.check();
     if (target && !this.resolve(target)) return;
-    if (treeKey(this.selected ?? { model: '' }) === treeKey(target ?? { model: '' })) return;
-    const previous = this.selected?.model;
-    this.selected = target && { ...target };
+    const previous = this.selection;
+    const before = previous.map(treeKey);
+    if (!target) this.selection = [];
+    else if (options.range) {
+      this.selection = options.range.filter((row) => this.resolve(row)).map((row) => ({ ...row }));
+      // Keep the clicked target primary even when the range runs backwards.
+      this.selection = this.selection.filter((row) => treeKey(row) !== treeKey(target));
+      this.selection.push({ ...target });
+    } else if (options.add) {
+      this.selection = this.selection.filter((row) => treeKey(row) !== treeKey(target));
+      if (this.selection.length === before.length) this.selection.push({ ...target });
+    } else this.selection = [{ ...target }];
+    if (JSON.stringify(before) === JSON.stringify(this.selection.map(treeKey))) return;
     this.changed(
-      [previous, target?.model].filter((m): m is string => !!m),
+      [
+        ...new Set(
+          [...previous.map((row) => row.model), target?.model].filter((m): m is string => !!m),
+        ),
+      ],
       true,
     );
   }
@@ -250,29 +278,33 @@ export class ViewerTree implements AssemblyTree {
     if (JSON.stringify(this.info.get(model) ?? null) === JSON.stringify(info)) return;
     if (info) this.info.set(model, info);
     else this.info.delete(model);
-    const wasSelected = this.selected?.model === model && info?.listed === false;
-    if (wasSelected) this.selected = null;
+    const wasSelected = this.selection.some((row) => row.model === model) && info?.listed === false;
+    if (wasSelected) this.selection = this.selection.filter((row) => row.model !== model);
     if (this.preview?.model === model && info?.listed === false) this.preview = null;
     this.changed([], wasSelected);
   }
 
   remap(model: string, paths?: (path: string) => string[]): void {
-    const old = this.selected;
-    if (old?.model === model) {
+    const old = this.selection.map(treeKey);
+    this.selection = this.selection.flatMap((target) => {
+      if (target.model !== model) return [target];
       const next =
-        old.path === undefined
-          ? old
+        target.path === undefined
+          ? target
           : paths
-            ? (paths(old.path).map((path) => ({ model, path }))[0] ?? null)
-            : old;
-      this.selected = next && this.resolve(next) ? next : null;
-    }
+            ? paths(target.path).map((path) => ({ model, path }))[0]
+            : target;
+      return next && this.resolve(next) ? [next] : [];
+    });
+    this.selection = this.selection.filter(
+      (row, index, rows) => rows.findIndex((other) => treeKey(other) === treeKey(row)) === index,
+    );
     if (this.preview && !this.resolve(this.preview)) this.preview = null;
-    this.changed([], treeKey(old ?? { model: '' }) !== treeKey(this.selected ?? { model: '' }));
+    this.changed([], JSON.stringify(old) !== JSON.stringify(this.selection.map(treeKey)));
   }
 
   clear(): void {
-    this.selected = null;
+    this.selection = [];
     this.isolatedTarget = null;
     this.preview = null;
     this.info.clear();
@@ -280,8 +312,8 @@ export class ViewerTree implements AssemblyTree {
   }
 
   remove(model: string): void {
-    const selected = this.selected?.model === model;
-    if (selected) this.selected = null;
+    const selected = this.selection.some((row) => row.model === model);
+    if (selected) this.selection = this.selection.filter((row) => row.model !== model);
     if (this.preview?.model === model) this.preview = null;
     if (this.isolatedTarget?.model === model) this.isolatedTarget = null;
     this.info.delete(model);

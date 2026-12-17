@@ -11,6 +11,7 @@ test('a box gives six faces, each with its own points and outward normals', () =
   const result = meshByFace(golf.Part.cuboid(10, 20, 30), 0.12, 15);
   assert.equal(result.faces.length, 6);
   assert.equal(result.closed, true);
+  assert.deepEqual(result.openings, new Float32Array());
   assert.deepEqual(result.bounds, { min: [-5, -10, -15], max: [5, 10, 15] });
   for (const face of result.faces) {
     const count = face.positions.length / 3;
@@ -61,7 +62,7 @@ test('a face golf cannot mesh is left out with a warning', () => {
       triangles: () => real.triangles(),
       unique_faces: () => real.unique_faces(),
       triangle_face_indices: () => real.triangle_face_indices(),
-      open_edges: () => new Uint32Array(0),
+      open_edges: () => new Uint32Array([0, 1]),
       issues: () => [
         {
           kind: () => golf.MeshIssueKind.FaceNotMeshed,
@@ -76,6 +77,21 @@ test('a face golf cannot mesh is left out with a warning', () => {
   assert.equal(result.faces.length, 6);
   assert.equal(result.warnings.length, 1);
   assert.ok(result.warnings[0].includes(failing));
+  assert.equal(result.closed, true, 'mesh issues do not change solid ownership');
+  assert.deepEqual(result.openings, Float32Array.from(real.points().slice(0, 6)));
+  real.free();
+  box.free();
+});
+
+test('a sheet has no cap even when its mesh is closed', () => {
+  const box = golf.Part.cuboid(10, 10, 10);
+  const bodies = box.bodies();
+  const [body] = bodies.to_array();
+  body.into_sheet(box).free();
+  assert.equal(meshByFace(box, 0.12, 15).closed, false);
+  body.free();
+  bodies.free();
+  box.free();
 });
 
 test("a cylinder's normals point straight out from its axis, with no bands", () => {

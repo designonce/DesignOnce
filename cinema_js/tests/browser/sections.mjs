@@ -95,6 +95,71 @@ try {
   const capped = picture(sceneWith([0], [halve({})]));
   check(red(capped(200, 150)), `the cap fills the cut in its colour: ${capped(200, 150)}`);
   check(white(capped(230, 150)), `the cap stops at the box: ${capped(230, 150)}`);
+  // The glow lies on the cut plane, including outside the model and from behind it.
+  const glow = sceneWith([0], [halve({ show: true })]);
+  const tinted = ([r, g, b]) => b > r + 10 && b > g + 3;
+  for (const theme of ['light', 'dark']) {
+    const background = theme === 'light' ? '#ffffff' : '#15191f';
+    glow.setTheme(theme);
+    glow.setBackground(background, false);
+    for (const direction of [
+      [0, 1, 0],
+      [0, -1, 0],
+    ]) {
+      glow.setCamera({ direction, up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+      glow.setSections([halve({ show: true })]);
+      const withPlane = picture(glow);
+      glow.setSections([halve({ show: false })]);
+      const without = picture(glow);
+      check(
+        tinted(withPlane(219, 150)),
+        `plane glows outside cut, ${theme}, ${direction}: ${withPlane(219, 150)}`,
+      );
+      check(
+        withPlane(245, 150).every((v, i) => v === without(245, 150)[i]),
+        'plane fully fades far from cut',
+      );
+      check(
+        withPlane(200, 150).every((v, i) => v === without(200, 150)[i]),
+        'plane does not tint cap or front surface',
+      );
+    }
+  }
+  glow.dispose();
+
+  // One unmeshed face does not prevent caps when its hole is entirely cut away.
+  const missing = mesh.faces.find((f) =>
+    f.positions.every((v, i) => i % 3 !== 1 || v === mesh.bounds.min[1]),
+  );
+  check(missing, 'found the front face to omit');
+  const opened = sceneWith([0], [halve({})]);
+  opened.applyChanges({
+    ...changes,
+    faces: mesh.faces.filter((f) => f !== missing),
+    openings: missing.positions,
+    warnings: ['one face could not be meshed'],
+  });
+  check(red(picture(opened)(200, 150)), 'a single mesh caps when its opening is cut away');
+  opened.setSections([halve({ plane: [0, -1, 0, 0] })]);
+  check(!red(picture(opened)(200, 150)), 'a single mesh has no cap while its opening is kept');
+  opened.setSections([halve({})]);
+  const turned = at(40);
+  turned[0] = -1;
+  turned[5] = -1;
+  opened.setInstances('m', 'box', [at(0), turned]);
+  const openPixels = picture(opened);
+  check(red(openPixels(200, 150)), 'the cut-away opening allows a cap');
+  check(!red(openPixels(300, 150)), 'the rotated instance keeps its opening and has no cap');
+  check(opened.bodyCapVisible('m', 'box', 0, 0), 'the drawn cap can be picked');
+  check(!opened.bodyCapVisible('m', 'box', 1, 0), 'the omitted cap cannot be picked');
+  opened.setSections([halve({ plane: [0, -1, 0, 0] })]);
+  opened.setCamera({ direction: [0, -1, 0], up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+  const reversed = picture(opened);
+  check(!red(reversed(200, 150)), 'reversing the plane keeps the first opening: no cap');
+  check(!opened.bodyCapVisible('m', 'box', 0, 0), 'moving the plane also updates cap picking');
+  check(opened.bodyCapVisible('m', 'box', 1, 0), 'the second opening is now cut away');
+  opened.dispose();
+
   const faintBox = sceneWith([0], [halve({})]);
   faintBox.styleInstances('m', 'box', [
     {
@@ -143,6 +208,90 @@ try {
     !red(mixedPixels(200, 150)) && red(mixedPixels(300, 150)),
     'only opaque instances get caps',
   );
+
+  const byPart = sceneWith([0, 40], [halve({ cap: 'part' })]);
+  const styled = (color) => ({
+    face: { color, opacity: 1, visible: true, surface: 'shaded' },
+    faces: [],
+    edge: { strokeWidth: 1, visible: true, showThrough: false },
+    offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+    duration: 0,
+    render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+  });
+  byPart.styleInstances('m', 'box', [styled('#ee2020'), styled('#20ee20')]);
+  let partCaps = picture(byPart);
+  check(
+    red(partCaps(205, 150)) && green(partCaps(305, 150)),
+    `part caps use separate instance colours: ${partCaps(205, 150)}, ${partCaps(305, 150)}`,
+  );
+  byPart.styleInstances('m', 'box', [styled('#20ee20'), styled('#ee2020')]);
+  partCaps = picture(byPart);
+  check(
+    green(partCaps(205, 150)) && red(partCaps(305, 150)),
+    `part caps update with instance colours: ${partCaps(205, 150)}, ${partCaps(305, 150)}`,
+  );
+
+  // A cap hover changes its fill, then leaves it unchanged again when the pointer leaves.
+  // Selection remains visible when hover moves to another instance, including with two selected.
+  const capScene = sceneWith([0, 20, 40], [halve({ cap: 'part' })]);
+  capScene.styleInstances('m', 'box', [styled('#808080'), styled('#808080'), styled('#808080')]);
+  const bodyObject = capScene.bodies.get('m\u0000box').object;
+  const capRow = (instance) => ({ object: bodyObject, instance, section: 0, color: '#ff8000' });
+  const basePixels = picture(capScene);
+  const base = [200, 250, 300].map((x) => basePixels(x, 150));
+  const changed = (p, q) => p[0] > q[0] + 20 && p[2] < q[2] - 10;
+  capScene.sections.setHighlights('hover', [capRow(0)], []);
+  const hoverPixels = picture(capScene);
+  check(
+    changed(hoverPixels(200, 150), base[0]),
+    `hover fills the cap: ${hoverPixels(200, 150)}, ${base[0]}`,
+  );
+  check(!changed(hoverPixels(250, 150), base[1]), 'hover does not fill another cap');
+  const orangeEdge = (px, centre) =>
+    [centre - 15, centre - 14, centre - 13, centre - 12, centre - 11, centre - 10].some((x) => {
+      const [r, g, b] = px(x, 150);
+      return r > 130 && r > g * 1.4 && g > b * 1.2;
+    });
+  check(orangeEdge(hoverPixels, 200), 'hover draws the cap cut outline');
+  capScene.sections.setHighlights('hover', [], []);
+  check(!changed(picture(capScene)(200, 150), base[0]), 'cap hover clears on leave');
+  capScene.sections.setHighlights('selection', [capRow(0), capRow(1)], []);
+  capScene.sections.setHighlights('hover', [capRow(2)], []);
+  const selectedPixels = picture(capScene);
+  check(
+    orangeEdge(selectedPixels, 200) && orangeEdge(selectedPixels, 250),
+    'selected caps draw both outlines',
+  );
+  check(
+    [200, 250, 300].every((x, i) => changed(selectedPixels(x, 150), base[i])),
+    `selected caps stay filled while another cap is hovered: ${[200, 250, 300].map((x) => selectedPixels(x, 150))}`,
+  );
+  capScene.sections.setHighlights('hover', [], []);
+  const afterHover = picture(capScene);
+  check(
+    changed(afterHover(200, 150), base[0]) &&
+      changed(afterHover(250, 150), base[1]) &&
+      !changed(afterHover(300, 150), base[2]),
+    'selection stays visible when hover clears',
+  );
+  // A face under the pointer has a cut outline but does not clear the selected caps.
+  capScene.sections.setHighlights(
+    'hover',
+    [],
+    [{ object: bodyObject, instance: 2, face: 0, color: '#ff8000' }],
+  );
+  const faceHover = picture(capScene);
+  check(
+    changed(faceHover(200, 150), base[0]) && changed(faceHover(250, 150), base[1]),
+    'selection stays visible while a surface is hovered',
+  );
+  // Tree hover highlights every section cap on the hovered instance without a section index.
+  capScene.sections.setHighlights(
+    'hover',
+    [{ object: bodyObject, instance: 2, color: '#ff8000' }],
+    [],
+  );
+  check(changed(picture(capScene)(300, 150), base[2]), 'tree hover still highlights a cap');
 
   // Moving only the plane changes it in place: past the box's back, the box is all cut away;
   // back through the middle, the cap is there again.
@@ -199,7 +348,10 @@ try {
   check(!oldTop.some(green), `no line at the box's old top: ${JSON.stringify(oldTop)}`);
 
   const open = picture(sceneWith([0], [halve({ cap: null })]));
-  check(white(open(200, 150)), `with no cap the cut shows the background: ${open(200, 150)}`);
+  check(
+    !white(open(200, 150)),
+    `without a cap the cut shows its darker interior: ${open(200, 150)}`,
+  );
 
   const other = picture(sceneWith([0], [halve({ models: ['other'] })]));
   check(
@@ -249,6 +401,44 @@ try {
   check(along(outlined), 'the outline runs round the cap');
   check(red(outlined(200, 150)), 'the cap still fills inside the outline');
   check(!along(capped), 'with no outline there is none');
+
+  // Wireframe keeps the cut boundary, in the same colour as its edges, without a filled cap.
+  const wire = sceneWith([0], [halve({ outline: { color: '#10c020', width: 3 } })]);
+  const wireRow = {
+    face: { visible: true, surface: 'wireframe' },
+    faces: [],
+    edge: { strokeWidth: 1, visible: true, showThrough: false },
+    offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+    duration: 0,
+  };
+  wire.styleInstances('m', 'box', [wireRow]);
+  wire.sections.setWireframe('#2020d0');
+  const wirePixels = picture(wire);
+  const blue = ([r, g, b]) => b > 110 && b > r * 1.6 && b > g * 1.6;
+  check(
+    [185, 186, 187, 188, 189, 190].some((x) => blue(wirePixels(x, 150))),
+    'wireframe draws the cut boundary in its edge colour',
+  );
+  check(white(wirePixels(200, 150)), 'wireframe does not fill the cap');
+  wire.setSections([halve({ show: true })]);
+  const wirePlane = picture(wire);
+  check(
+    tinted(wirePlane(200, 150)) && tinted(wirePlane(219, 150)),
+    'plane remains visible over and around the wireframe cut',
+  );
+  check(white(wirePlane(245, 150)), 'wireframe plane fades out away from the cut');
+  wire.setSections([halve({})]);
+  wire.sections.setWireframe(null);
+  wire.styleInstances('m', 'box', [{ ...wireRow, face: { ...wireRow.face, surface: 'shaded' } }]);
+  check(red(picture(wire)(200, 150)), 'leaving wireframe restores the cap');
+
+  const interior = sceneWith([0], [halve({ cap: null })]);
+  check(!white(picture(interior)(200, 150)), 'the back face inside a cut is visible without a cap');
+  interior.setSections([]);
+  check(
+    interior.bodies.get('m\u0000box').styles.sides === 'front',
+    'without a section the authored face side is restored',
+  );
   const pairOutlined = picture(
     sceneWith([0, 40], [halve({ outline: { color: '#10c020', width: 3 } })]),
   );
@@ -258,7 +448,7 @@ try {
   );
 
   const shown = picture(sceneWith([0], [halve({ cap: null, show: true })]));
-  check(!white(shown(240, 150)), `the drawn plane tints beside the box: ${shown(240, 150)}`);
+  check(white(shown(240, 150)), `the drawn plane is clear beside the box: ${shown(240, 150)}`);
 
   // A capture draws the cap too.
   const scene = sceneWith([0], [halve({ outline: { color: '#10c020', width: 3 } })]);
@@ -309,34 +499,7 @@ try {
 
   // The handle can be taken by either half of its arrow, from either side of the plane: the arrow
   // runs along x through pixel (200, 150), and the camera's own position is at the target there.
-  const controls = handled.sections.handles.handles[0].controls[0];
-  const materials = () => {
-    const result = [];
-    controls.getHelper().traverse((part) => {
-      if (part.isMesh && part.material?.isMeshBasicMaterial) result.push(part.material);
-    });
-    return result;
-  };
-  const gridLook = { spacing: 5, color: '#2255aa', dim: 0.35, width: 1.25, highlightFill: true };
-  handled.setSurfaceGrid({ ...gridLook, handleStyle: 'solid' });
-  check(
-    materials().every((m) => !m.wireframe),
-    'the grid look uses solid arrows by default',
-  );
-  handled.setSurfaceGrid({ ...gridLook, handleStyle: 'outline' });
-  check(
-    materials().every((m) => m.wireframe),
-    'outlined arrows use wireframe materials',
-  );
-  handled.setSectionHandleHover('#abcdef');
-  const colors = materials().map((m) => `#${m.color.getHexString()}`);
-  check(colors.includes('#2255aa'), `outlined arrows use the grid line colour: ${colors}`);
-  check(colors.includes('#abcdef'), `outlined arrows use the active highlight colour: ${colors}`);
-  handled.setSurfaceGrid(null);
-  check(
-    materials().every((m) => !m.wireframe),
-    'the standard look restores solid arrows',
-  );
+  const controls = handled.sections.handles.handles[0].gizmo.controls[0];
   const pointer = (type, x, y) => ({
     type,
     id: 1,
@@ -376,7 +539,7 @@ try {
       sectionInput.end(pointer('pointerup', 200 + dx + 10, 150), false);
       check(
         moves.length === 2 && !moves[0].final && moves[1].final,
-        `a drag ${dx} px from the middle, ${direction}, emits a step and a final update`,
+        `a drag ${dx} px from the middle, ${direction}, emits a step and a final update: ${JSON.stringify(moves)}`,
       );
       check(
         moves.every(({ plane }) =>
@@ -450,7 +613,7 @@ try {
   combined.setSections([halve({ plane: [0, Math.SQRT1_2, Math.SQRT1_2, 0], show: true })]);
   const rotated = picture(combined);
   // The tilted cap is more dimly lit than the front-facing caps above; test its colour, not
-  // their brightness threshold. The translucent blue plane still leaves the cap red-dominant.
+  // their brightness threshold. The plane draws beneath the cap and leaves its colour unchanged.
   const [rotatedR, rotatedG, rotatedB] = rotated(200, 150);
   check(
     rotatedR > 2 * rotatedG && rotatedR > 1.5 * rotatedB,
@@ -465,17 +628,26 @@ try {
     Math.abs(quad.getWorldDirection(new quad.position.constructor()).z - Math.SQRT1_2) < 1e-6,
     'drawn quad follows rotation',
   );
+  quad.visible = false;
+  const withoutPlane = picture(combined)(200, 150);
+  check(
+    withoutPlane.every((v, i) => v === rotated(200, 150)[i]),
+    `the plane does not tint caps: ${rotated(200, 150)} / ${withoutPlane}`,
+  );
+  quad.visible = true;
 
   // The ghost draws what is cut away faintly, with no cap of its own.
   const open2 = picture(sceneWith([0], quarter({ cap: null })));
-  check(white(open2(190, 150)), `with no cap the quarter shows the background: ${open2(190, 150)}`);
+  check(
+    !white(open2(190, 150)),
+    `without a cap the quarter shows its interior: ${open2(190, 150)}`,
+  );
   const ghost = picture(sceneWith([0], quarter({ cap: null, ghost: true })));
   const faint = ghost(190, 150);
   check(!white(faint) && !red(faint), `the ghost draws the quarter faintly: ${faint}`);
   check(part(ghost(210, 150)), `the ghost leaves the kept part as it is: ${ghost(210, 150)}`);
-  // With every face highlighted green, the kept part is green and the ghost is not: it draws the
-  // body in its own colour, without the faces' styles. (Double-sided faces would show the inside
-  // of the kept back half through the cut, so the faces keep the front side.)
+  // With every face highlighted green, the kept part is green. Ghost surfaces still use
+  // the body's own colour, but a kept interior face can now cover them through the cut.
   const highlighted = sceneWith([0], quarter({ cap: null, ghost: true }));
   highlighted.styleInstances('m', 'box', [
     {
@@ -494,8 +666,8 @@ try {
   const greenish = ([r, g]) => g > r + 25;
   check(greenish(lit(210, 150)), `the kept part shows the highlight: ${lit(210, 150)}`);
   check(
-    !greenish(lit(190, 150)) && !white(lit(190, 150)),
-    `the ghost has no highlight colour: ${lit(190, 150)}`,
+    greenish(lit(190, 150)) && !white(lit(190, 150)),
+    `the kept interior face shows its highlight through the cut: ${lit(190, 150)}`,
   );
 
   window.__result = { ok: true };

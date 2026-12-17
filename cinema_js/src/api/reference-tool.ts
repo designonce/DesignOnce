@@ -99,15 +99,13 @@ export class ReferenceTool {
     const { snap, chain, kind } = modes;
     const plane = kind === 'plane',
       axis = kind === 'axis';
-    const hit = snap ? this.host.port.snapAt(state, x, y, 8) : null;
     const surface = this.host.port.pickSurface(state, x, y);
+    // A cap has no CAD face ID. Do not snap to an edge behind it.
+    const hit = snap && surface?.id !== '' ? this.host.port.snapAt(state, x, y, 8) : null;
     if (plane || axis) {
-      if (surface && (!snap || hit)) {
+      if (surface && (!snap || hit || !surface.id)) {
         const at = hit?.point ?? surface.point;
-        const on = {
-          path: surface.instance,
-          id: surface.id,
-        };
+        const attachment = surface.id ? { on: { path: surface.instance, id: surface.id } } : {};
         this.add(
           plane
             ? {
@@ -116,7 +114,7 @@ export class ReferenceTool {
                 model: surface.model,
                 origin: at,
                 normal: surface.normal,
-                on,
+                ...attachment,
               }
             : {
                 kind: 'axis',
@@ -124,12 +122,12 @@ export class ReferenceTool {
                 model: surface.model,
                 anchor: at,
                 direction: surface.normal,
-                on,
+                ...attachment,
               },
         );
       }
     } else {
-      if (hit || (!snap && surface)) {
+      if (hit || (surface && (!snap || !surface.id))) {
         const options: Extract<ReferenceOptions, { kind: 'point' }> | null = hit
           ? {
               kind: 'point',
@@ -141,16 +139,13 @@ export class ReferenceTool {
                 ? { on: { path: surface.instance, id: surface.id } }
                 : {}),
             }
-          : surface
+          : surface && (!snap || !surface.id)
             ? {
                 kind: 'point',
                 group,
                 model: surface.model,
                 at: surface.point,
-                on: {
-                  path: surface.instance,
-                  id: surface.id,
-                },
+                ...(surface.id ? { on: { path: surface.instance, id: surface.id } } : {}),
               }
             : null;
         if (options) {
@@ -293,9 +288,9 @@ export class ReferenceTool {
     const { snap, kind } = modes;
     const plane = kind === 'plane',
       axis = kind === 'axis';
-    const edge = snap ? this.host.port.snapAt(state, x, y, 8) : null;
     const surface = this.host.port.pickSurface(state, x, y);
-    if ((edge || !snap) && surface) {
+    const edge = snap && surface?.id !== '' ? this.host.port.snapAt(state, x, y, 8) : null;
+    if ((edge || !snap || !surface?.id) && surface) {
       const at = edge?.point ?? surface.point;
       const color = groupHex(group);
       if (plane) shapes.push(...this.plane(at.toArray(), surface.normal.toArray(), color));

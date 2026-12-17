@@ -273,6 +273,7 @@ import { InputRouter } from '../../src/api/input-router.ts';
 import type { Instance } from '../../src/api/model.ts';
 import type { CubeActions } from '../../src/api/port.ts';
 import { applyRender } from '../../src/api/render-request.ts';
+import { SectionCap } from '../../src/api/section.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import { directTransport } from '../../src/kernel/client.ts';
@@ -987,6 +988,119 @@ test('measure clicks use select-mode group actions for faces, misses and section
     assert.match((renderer.of('setMeasureSelection').at(-1)?.[0] as any[])[0].entityId, /^Cap:/);
     renderer.pickAt = originalPick;
     section.remove();
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('cap hover and clicks select one section and instance with normal group actions', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const instance = viewer.models[0].find('block') as Instance;
+    const a = viewer.addSection({ plane: [0, 0, 1, 0] });
+    const b = viewer.addSection({ plane: [0, 1, 0, 0] });
+    renderer.pickAt = () => [];
+    let hovered: unknown;
+    (renderer as any).setHoverCap = (cap: unknown) => {
+      hovered = cap;
+    };
+    (renderer as any).capAt = () => ({
+      model: instance.model.name,
+      path: instance.path,
+      section: 1,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      button: -1,
+      buttons: 0,
+      x: 200,
+      y: 150,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.tick(1);
+    assert.deepEqual(hovered, {
+      model: instance.model.name,
+      path: instance.path,
+      section: 1,
+    });
+    const click = (shiftKey = false) =>
+      renderer.send({
+        type: 'click',
+        x: 200,
+        y: 150,
+        clientX: 200,
+        clientY: 150,
+        shiftKey,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    click();
+    assert.ok(viewer.selection[0] instanceof SectionCap);
+    assert.equal((viewer.selection[0] as SectionCap).section, b);
+    assert.equal((viewer.selection[0] as SectionCap).instance.path, instance.path);
+    assert.equal(viewer.selectionGroupOf(new SectionCap(a, instance)), undefined);
+    click(true);
+    assert.equal(viewer.selection.length, 0, 'Shift-click toggles the cap off');
+    click(true);
+    assert.equal(viewer.selection.length, 1, 'Shift-click adds the cap back');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('plain measure clicks retain the two most recent selected faces', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const instance = viewer.models[0].find('block') as Instance;
+    const ids = instance.faceIds.slice(0, 3);
+    renderer.pickAt = (_state, clientX) => [
+      {
+        model: instance.model.name,
+        instance: instance.path,
+        kind: 'face',
+        id: ids[Math.round(clientX / 10) - 1] ?? ids[0],
+        point: [0, 0, 0],
+        depth: 0,
+      },
+    ];
+    viewer.measureTool.on = true;
+    const click = (x: number, shiftKey = false) =>
+      renderer.send({
+        type: 'click',
+        id: 1,
+        device: 'mouse',
+        x,
+        y: 150,
+        clientX: x,
+        clientY: 150,
+        button: 0,
+        buttons: 0,
+        shiftKey,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    const selected = () => viewer.selection.flatMap((item) => (item as { ids: string[] }).ids);
+    click(10);
+    assert.deepEqual(selected(), [ids[0]]);
+    click(20);
+    assert.deepEqual(selected(), [ids[0], ids[1]]);
+    click(30);
+    assert.deepEqual(selected(), [ids[1], ids[2]]);
+    click(30);
+    assert.deepEqual(selected(), [ids[2]], 'a selected face retains normal replacement behaviour');
+    click(20);
+    assert.deepEqual(selected(), [ids[2], ids[1]]);
+    click(20, true);
+    assert.deepEqual(selected(), [ids[2]], 'Shift-click retains toggle behaviour');
   } finally {
     viewer.dispose();
   }

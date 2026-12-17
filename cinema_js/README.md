@@ -34,9 +34,10 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   mode, hidden-edge and measure tools;
 - pick faces, edges, marks and vertices with golf ids, measure with golf (`viewer.inspect`), capture
   PNGs, show one model in two viewers and link their cameras;
-- cut models with section planes (`viewer.addSection`), with caps on closed bodies, outlines round
-  the cut, a drawn plane and a drag handle. An optional name is unique in its viewer and cannot be
-  changed with `section.set`; `sectionchange` reports additions, updates and removals;
+- cut models with section planes (`viewer.addSection`), with caps on solids whose mesh openings are
+  cut away, outlines round the cut, a drawn plane and a drag handle. An optional name is unique in
+  its viewer and cannot be changed with `section.set`; `sectionchange` reports additions, updates
+  and removals;
 - draw with a blend mode, depth mode (x-ray, overlay) and side, outline instances, and colour by
   normals, depth or wall thickness (`computedMaterial`); ease colour and opacity changes
   (`duration`) and run keyframes (`viewer.animate`);
@@ -52,15 +53,14 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   surface, with lines behind faces fainter. Lines and paper follow the light or dark theme by
   default; set `surfaceGrid.color` for line colour and the viewer's `background` for paper in both
   looks. Give `background: 'transparent'` when creating the viewer to show the page behind it.
-  Colours and opacity the page sets show on the lines. Section arrows stay solid red, green and blue
-  by default; `surfaceGrid.handleStyle: 'outline'` draws them as outlines in the line colour, with
-  the active group's highlight colour under the pointer (`examples/surface-grid.html`; DESIGN.md
-  section 5.9).
+  Colours and opacity the page sets show on the lines. Section handles use the plane reference's
+  translation arrow and X/Y rotation rings (`examples/surface-grid.html`; DESIGN.md section 5.9).
 
-`sectionPanel`, `groupDots` and `cursor` are boolean viewer options, all `true` by default and
-changeable with `viewer.set({ sectionPanel: false, groupDots: false, cursor: false })`.
-`sectionPanel: false` closes the section panel and prevents it opening; sections and handles still
-work. `groupDots: false` hides the selection group buttons; keys and code can still choose groups.
+`groupDots` and `cursor` are boolean viewer options, both `true` by default and changeable with
+`viewer.set({ groupDots: false, cursor: false })`. The Section button toggles a section without a
+panel; its caps use each part's colour and Hatch is off. Its plane fades out away from the model's
+cross-section; `sectionPlane: false` (default `true`) draws the cut without the plane.
+`groupDots: false` hides the selection group buttons; keys and code can still choose groups.
 `cursor: false` hides the mouse pointer over the viewer and its tools without changing input.
 
 Selection: by default, hover colours the visible part of the face under the cursor and draws its
@@ -90,13 +90,13 @@ that body, and a click selects the cap as a `SectionCap`: its `section` and `ins
 the plane is, so it stays selected while the section moves and goes when the section is removed.
 `viewer.select(new SectionCap(section, instance))` selects one from code. Both selection and group
 lookup require a section that still belongs to that viewer. `highlightColors[g]` sets the colour
-under the pointer (faces, caps, grid lines and outlined section handles) and of the box preview.
-`selectedColors[g]` sets the colour of everything selected in group `g`: faces (including grid
-lines), their edges and contours, selected edges and marks, caps, and instance or node outlines.
-Without `selectedColors[g]`, the standard look keeps the highlight colour for faces, edges and
-outlines and its lighter colour for caps; the grid look uses the lighter highlight colour except for
-instance outlines, which use the highlight colour. Solid section arrows remain red, green and blue,
-turning yellow under the pointer.
+under the pointer (faces, caps and grid lines) and of the box preview. `selectedColors[g]` sets the
+colour of everything selected in group `g`: faces (including grid lines), their edges and contours,
+selected edges and marks, caps, and instance or node outlines. Without `selectedColors[g]`, the
+standard look keeps the highlight colour for faces, edges and outlines and its lighter colour for
+caps; the grid look uses the lighter highlight colour except for instance outlines, which use the
+highlight colour. Section gizmos use the plane reference's normal arrow and X/Y rings; hovered
+handles turn yellow.
 
 For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
 before the kernel loads. The reference carries the assembly root and the ordered placement IDs.
@@ -143,47 +143,49 @@ The reference tool on the view-cube wheel opens Point, Axis and Plane buttons in
 `viewer.referenceTool.kind` is the same choice: Point on activation, retained until the tool closes.
 Shift chains points; Axis and Plane ignore Shift. Ctrl or Cmd snaps any kind. Alt is only a default
 box-selection modifier, not a reference mode. The badges sit below the ring and scroll in short
-viewers. A newly opened Section dialog also sits below it; dragging the dialog keeps its position.
-Held modes require a modifier key (Shift, Ctrl, Alt or Meta) and a binding that requires that
-modifier. A hold on an ordinary key is rejected because the viewer resolves holds from modifier
-snapshots, not the state of ordinary keys. Use a toggle binding for an ordinary key. Escape ends a
-chain. The tool previews the point or datum under the cursor. `viewer.referenceTool.on` uses the
-same tool state as the wheel; turning it off clears temporary holds but keeps placed references.
-References and their previews show at full strength in front of the model and faded where the model
-covers them. They do not hide the model, and covered references stay clickable. Gizmos edit axes and
-planes. Each has two rotation rings, 60 CSS pixels in radius (2.5 times the orbit rings). A ring
-turns yellow on hover. The rings and the plane's normal arrow are solid in front of the model and
-faint behind it. While a handle is hovered or dragged, the placement preview and the selection hover
-are hidden. The datum follows a drag, but its stored value changes only on release. Escape cancels
-the drag. Hold Ctrl (Cmd on macOS) during a ring drag to show 15° ruler ticks and snap to them.
-Badges under the cube count points, axes and planes for each colour. A badge's X removes that kind
-and colour; removing points also removes their lines. Badges use a coloured edge and hide while the
-inspection panel is open. Hiding an attached occurrence (or an ancestor) keeps its reference handles
-but removes their drawings and gizmos. Restoring visibility redraws them. `modelvisibilitychange`
-reports `{ model, paths, revision }` when a model or node's stored `hidden` or `shown` value
-changes, or an attached reference changes effective visibility through styles. The revision
-increases with each event; `paths` contains the changed node paths (`''` for the whole model).
+viewers. The Section button toggles a user plane without opening a dialog. Held modes require a
+modifier key (Shift, Ctrl, Alt or Meta) and a binding that requires that modifier. A hold on an
+ordinary key is rejected because the viewer resolves holds from modifier snapshots, not the state of
+ordinary keys. Use a toggle binding for an ordinary key. Escape ends a chain. The tool previews the
+point or datum under the cursor. `viewer.referenceTool.on` uses the same tool state as the wheel;
+turning it off clears temporary holds but keeps placed references. References and their previews
+show at full strength in front of the model and faded where the model covers them. They do not hide
+the model, and covered references stay clickable. Gizmos edit axes and planes. Each has two rotation
+rings, 60 CSS pixels in radius (2.5 times the orbit rings). A ring turns yellow on hover. The rings
+and the plane's normal arrow are solid in front of the model and faint behind it. While a handle is
+hovered or dragged, the placement preview and the selection hover are hidden. The datum follows a
+drag, but its stored value changes only on release. Escape cancels the drag. Hold Ctrl (Cmd on
+macOS) during a ring drag to show 15° ruler ticks and snap to them. Badges under the cube count
+points, axes and planes for each colour. A badge's X removes that kind and colour; removing points
+also removes their lines. Badges use a coloured edge and hide while the inspection panel is open.
+Hiding an attached occurrence (or an ancestor) keeps its reference handles but removes their
+drawings and gizmos. Restoring visibility redraws them. `modelvisibilitychange` reports
+`{ model, paths, revision }` when a model or node's stored `hidden` or `shown` value changes, or an
+attached reference changes effective visibility through styles. The revision increases with each
+event; `paths` contains the changed node paths (`''` for the whole model).
 
-Sections: the Section button toggles one named `user` plane, initially Z through the shown bounds
-centre with a plane drawing, translation arrow, X/Y rotation rings and hatching. With no usable
-model bounds it stays off. Turning it off remembers its plane and options until reload.
-`viewer.userSectionState` returns a detached `{plane, on}` snapshot, or `null` before first use. The
-draggable Section dialog edits the last pressed handle, or `user`. Its name, X/Y/Z, Flip, offset
-(mm), Tilt/Turn (degrees), Ghost, Hatch and Reset follow section changes. Offset ranges cover the
-shown box and the current plane; offset and Reset are disabled without bounds. Closing the dialog
-does not remove a section. Opening it closes measurement; starting measurement closes the dialog but
-keeps the plane. Reference placement remains independent. Offline bundles have these controls too,
-without selection sharing or copying.
+Sections: the Section button toggles one named `user` plane without opening a panel. It starts at Z
+through the shown bounds centre and caps each cut part in its own colour. Its translucent blue plane
+is visible from either side, strongest over the cross-section and fading smoothly outward within the
+plane, with no hard edge. It remains visible in wireframe and draws beneath caps without tinting
+them. Hatch and Ghost are off. With no usable bounds it stays off. The gizmo uses the plane
+reference's normal arrow and X/Y rotation rings; hold Ctrl (Cmd on macOS) to snap turns at 15°
+steps. Off remembers its plane and options until reload. `viewer.userSectionState` returns a
+detached `{plane, on}` snapshot, or `null` before first use. Offline bundles have the same button
+and gizmo, without selection sharing or copying.
 
-`viewer.addSection({name?, plane, handle: 'both'})` creates the same kind of section from code.
-Names are unique and read-only. `section.set(patch)` and `section.plane = plane` update it;
-`section.options` and `viewer.sections` return snapshots. `handle` accepts `false`, `true`
-(translation), `'translate'`, `'rotate'`, or `'both'`. A point must satisfy every ordinary section
-and at least one union section when any apply to its model. Drawing, caps, edges, ghosts and picks
-use that rule. `sectionchange` carries `{section, change: 'add' | 'update' | 'remove', final}`.
-Handle and slider steps are non-final; release, code changes, adds and removals are final. Cancel
-restores the plane and emits a final update only if it moved. See DESIGN.md for every drawing
-option.
+`viewer.addSection({name?, plane, handle: true})` creates a section from code. Names are unique and
+read-only. `section.set(patch)` and `section.plane = plane` update it; `section.options` and
+`viewer.sections` return snapshots. `handle` accepts `false` or `true`. Page-created sections keep
+grey caps by default; `color:'part'` uses each instance's body colour. A solid with missing mesh
+faces still gets a cap if all its mesh openings are entirely on that plane's cut-away side. Openings
+on or across the plane prevent a cap. This is checked per instance whenever the plane or placement
+moves, for drawing and picking alike. Sheets and open shells never get caps. A point must satisfy
+every ordinary section and at least one union section when any apply to its model. Drawing, caps,
+edges, ghosts and picks use that rule. `sectionchange` carries
+`{section, change: 'add' | 'update' | 'remove', final}`. Drag steps are non-final; release, code
+changes, adds and removals are final. Cancel restores the plane and emits a final update only if it
+moved. See DESIGN.md for every drawing option.
 
 Tools: the measure and reference tools turn each other off. Measurement reads the same selected
 faces, edges, vertices and instances as select mode, with the same group colours, hover and

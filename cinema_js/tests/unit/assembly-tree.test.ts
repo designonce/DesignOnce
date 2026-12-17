@@ -8,6 +8,7 @@ import { Model } from '../../src/api/model.ts';
 import type { InstanceStyle } from '../../src/api/port.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
+import { look } from '../../src/core/look.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
@@ -64,6 +65,25 @@ test('tree defaults on; native groups retain distinct occurrence paths', async (
   viewer.dispose();
 });
 
+test('a hovered tree row outlines its part in orange over everything', async () => {
+  const { viewer, renderer } = setup();
+  await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate');
+  const leaf = viewer.tree.rows[0].children[0];
+  // The tree's DOM calls this when the pointer enters a row.
+  const preview = (viewer as unknown as { previewTree: (target: unknown) => void }).previewTree;
+  preview(leaf.target);
+  await Promise.resolve();
+  assert.equal(lastStyle(renderer, leaf.target.path as string).render.outline, look.highlight);
+  assert.equal(lastStyle(renderer, leaf.target.path as string).render.outlineDepth, 'front');
+  assert.equal(renderer.of('setDisplayLayer').at(-1)?.[0], 'tree-highlight');
+  preview(null);
+  await Promise.resolve();
+  const cleared = renderer.of('setDisplayLayer').at(-1);
+  assert.equal(cleared?.[0], 'tree-highlight');
+  assert.equal(((cleared?.[1] as unknown[] | null) ?? []).length, 0);
+  viewer.dispose();
+});
+
 test('tree hides compose with authored visibility and do not modify face groups', async () => {
   const { viewer, renderer } = setup();
   await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate');
@@ -76,10 +96,8 @@ test('tree hides compose with authored visibility and do not modify face groups'
   viewer.tree.select(leaf.target);
   await Promise.resolve();
   assert.equal(viewer.selection.length, 0);
-  assert.match(
-    lastStyle(renderer, leaf.target.path as string).render.outline ?? '',
-    /^#[0-9a-f]{6}$/,
-  );
+  assert.equal(lastStyle(renderer, leaf.target.path as string).render.outline, look.highlight);
+  assert.equal(lastStyle(renderer, leaf.target.path as string).render.outlineDepth, 'front');
   assert.equal(renderer.of('setDisplayLayer').at(-1)?.[0], 'tree-highlight');
   assert.equal(renderer.of('setDisplayLayer').at(-1)?.[2], false);
   viewer.tree.hide(root.target, true);
@@ -126,10 +144,10 @@ test('tree target and hides are private to each viewer of a shared session', asy
   other.add(first.shownModel);
   first.tree.hide(first.tree.rows[0].target, true);
   first.tree.select(first.tree.rows[0].target);
-  assert.deepEqual(other.tree.state, { selected: null, hidden: [] });
+  assert.deepEqual(other.tree.state, { selected: null, selection: [], hidden: [] });
   assert.equal(other.tree.rows[0].effectiveHidden, false);
   await first.shownModel.remove();
-  assert.deepEqual(first.tree.state, { selected: null, hidden: [] });
+  assert.deepEqual(first.tree.state, { selected: null, selection: [], hidden: [] });
   other.dispose();
   first.dispose();
 });
@@ -157,20 +175,21 @@ test('unlisted models have no rows and are never tree targets', async () => {
   viewer.tree.hide({ model: 'helper' }, true);
   assert.deepEqual(viewer.tree.state, {
     selected: { model: 'helper' },
+    selection: [{ model: 'helper' }],
     hidden: [{ model: 'helper' }],
   });
   const states: unknown[] = [];
   viewer.on('treechange', ({ state }) => states.push(state));
   viewer.tree.setModelInfo('helper', { label: 'revision-0/original', report: 'r', listed: false });
-  assert.deepEqual(viewer.tree.state, { selected: null, hidden: [] });
-  assert.deepEqual(states, [{ selected: null, hidden: [] }]);
+  assert.deepEqual(viewer.tree.state, { selected: null, selection: [], hidden: [] });
+  assert.deepEqual(states, [{ selected: null, selection: [], hidden: [] }]);
   assert.deepEqual(
     viewer.tree.rows.map((row) => row.target.model),
     ['shown'],
   );
   viewer.tree.select({ model: 'helper' });
   viewer.tree.hide({ model: 'helper' }, true);
-  assert.deepEqual(viewer.tree.state, { selected: null, hidden: [] });
+  assert.deepEqual(viewer.tree.state, { selected: null, selection: [], hidden: [] });
   viewer.dispose();
 });
 
@@ -185,9 +204,39 @@ test('removed nodes clear tree state and notify without changing face groups', a
     changes++;
   });
   session.accept({ v: 1, kind: 'tree', payload: { model: 'shown', nodes: [] } });
-  assert.deepEqual(viewer.tree.state, { selected: null, hidden: [] });
+  assert.deepEqual(viewer.tree.state, { selected: null, selection: [], hidden: [] });
   assert.equal(changes, 1);
   assert.deepEqual(viewer.selection, []);
+  viewer.dispose();
+});
+
+test('tree supports toggles and ranges without losing the primary target', async () => {
+  const { viewer, renderer } = setup();
+  await viewer.show(golf.Part.cuboid(2, 2, 2), 'plate', {
+    at: [
+      golf.Location.translation(0, 0, 0),
+      golf.Location.translation(4, 0, 0),
+      golf.Location.translation(8, 0, 0),
+    ],
+  });
+  const leaves = viewer.tree.rows[0].children[0].children;
+  const [first, middle, last] = leaves.map((row) => row.target);
+  viewer.tree.select(first);
+  viewer.tree.select(last, { add: true });
+  assert.deepEqual(viewer.tree.state.selection, [first, last]);
+  await Promise.resolve();
+  for (const target of [first, last]) {
+    const style = lastStyle(renderer, target.path as string).render;
+    assert.equal(style.outline, look.highlight);
+    assert.equal(style.outlineDepth, 'front');
+  }
+  viewer.tree.select(last, { add: true });
+  assert.deepEqual(viewer.tree.state.selection, [first]);
+  viewer.tree.select(first, { range: [first, middle, last] });
+  assert.deepEqual(viewer.tree.state.selection, [middle, last, first]);
+  assert.deepEqual(viewer.tree.state.selected, first);
+  viewer.tree.select(null);
+  assert.deepEqual(viewer.tree.state.selection, []);
   viewer.dispose();
 });
 
@@ -218,12 +267,17 @@ test('tree resolves paths again when the hierarchy changes', async () => {
   viewer.add(new Model(viewer, 'transfer'));
   const target = viewer.tree.rows[0].children[0].target;
   viewer.tree.select(target);
+  viewer.tree.select({ model: 'transfer', path: '/1' }, { add: true });
   viewer.tree.hide(target, true);
   tree([
     { name: 'body', path: '/0', ref: '/1' },
     { name: 'fasteners', path: '/1', ref: '/0' },
   ]);
-  assert.deepEqual(viewer.tree.state.selected, { model: 'transfer', path: '/1' });
+  assert.deepEqual(viewer.tree.state.selection, [
+    { model: 'transfer', path: '/1' },
+    { model: 'transfer', path: '/0' },
+  ]);
+  assert.deepEqual(viewer.tree.state.selected, { model: 'transfer', path: '/0' });
   assert.deepEqual(viewer.tree.rows[0].children[0].target, { model: 'transfer', path: '/0' });
   viewer.tree.select({ model: 'transfer', path: '/1' });
   tree([

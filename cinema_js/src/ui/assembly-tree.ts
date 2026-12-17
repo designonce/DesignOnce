@@ -13,6 +13,8 @@ export class AssemblyTreePanel {
   private readonly preview: (target: TreeTarget | null) => void;
   private folded = false;
   private focusKey: string | null = null;
+  private anchorKey: string | null = null;
+  private hoverKey: string | null = null;
   /** What the rows drew last; `refresh` draws them again only when it changes. */
   private drawn = '';
 
@@ -57,18 +59,63 @@ export class AssemblyTreePanel {
   /** Draws the rows again, when they, the selection or the isolated row changed or `force`. */
   refresh(force = false): void {
     const rows = this.tree.rows;
-    const drawn = JSON.stringify([rows, this.tree.state.selected, this.tree.isolated]);
+    const drawn = JSON.stringify([rows, this.tree.state.selection, this.tree.isolated]);
     if (!force && drawn === this.drawn) return;
     this.drawn = drawn;
     const current = this.focusKey;
-    const hadFocus = this.list.contains(document.activeElement);
+    const active = document.activeElement;
+    const buttonClass =
+      active && this.list.contains(active) && active.tagName === 'BUTTON' ? active.className : null;
+    const hadFocus = this.list.contains(active);
+    const scrollTop = this.list.scrollTop;
     this.list.replaceChildren();
     for (const row of rows) this.add(row, this.list, 1);
+    this.markHover();
     const focused = current && this.items().find((item) => item.dataset.key === current);
     if (focused) {
       focused.tabIndex = 0;
-      if (hadFocus) focused.focus();
+      if (hadFocus) {
+        const button = buttonClass
+          ? [...focused.querySelectorAll('button')].find((b) => b.className === buttonClass)
+          : undefined;
+        (button ?? focused).focus({ preventScroll: true });
+      }
     } else if (this.items()[0]) this.items()[0].tabIndex = 0;
+    this.list.scrollTop = scrollTop;
+  }
+
+  /** Mark the visible row containing the hovered surface, or its closest open ancestor. */
+  setHover(target: TreeTarget | null): void {
+    const key = target && treeKey(target);
+    if (this.hoverKey === key) return;
+    this.hoverKey = key;
+    this.markHover();
+  }
+
+  private markHover(): void {
+    for (const item of this.list.querySelectorAll<HTMLElement>('[data-tree-hover]'))
+      delete item.dataset.treeHover;
+    if (!this.hoverKey) return;
+    const visit = (rows: readonly TreeRow[], ancestors: TreeRow[]): TreeRow[] | null => {
+      for (const row of rows) {
+        const chain = [...ancestors, row];
+        if (treeKey(row.target) === this.hoverKey) return chain;
+        const found = visit(row.children, chain);
+        if (found) return found;
+      }
+      return null;
+    };
+    const chain = visit(this.tree.rows, []);
+    if (!chain) return;
+    for (const row of chain.reverse()) {
+      const item = [...this.list.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
+        (candidate) => candidate.dataset.key === treeKey(row.target),
+      );
+      if (item && item.offsetParent !== null) {
+        item.dataset.treeHover = 'true';
+        return;
+      }
+    }
   }
 
   private items(): HTMLElement[] {
@@ -96,7 +143,7 @@ export class AssemblyTreePanel {
     if (!heading) {
       item.setAttribute(
         'aria-selected',
-        String(treeKey(this.tree.state.selected ?? { model: '' }) === key),
+        String(this.tree.state.selection.some((target) => treeKey(target) === key)),
       );
       item.setAttribute('aria-disabled', String(row.effectiveHidden));
       item.addEventListener('pointerenter', () => this.preview(row.target));
@@ -132,14 +179,9 @@ export class AssemblyTreePanel {
     }
     item.append(count);
     if (!heading) {
-      name.addEventListener('click', () => {
-        this.focusKey = key;
-        this.tree.select(
-          treeKey(this.tree.state.selected ?? { model: '' }) === key ? null : row.target,
-        );
-        this.items()
-          .find((candidate) => candidate.dataset.key === key)
-          ?.focus();
+      item.addEventListener('click', (event) => {
+        if ((event.target as Element).closest('button')) return;
+        this.selectRow(row.target, key, event.shiftKey, event.ctrlKey || event.metaKey);
       });
       const eye = document.createElement('button');
       eye.type = 'button';
@@ -151,6 +193,7 @@ export class AssemblyTreePanel {
       eye.setAttribute('aria-label', `${row.hidden ? 'Show' : 'Hide'} ${row.name}`);
       eye.setAttribute('aria-pressed', String(row.hidden));
       eye.addEventListener('click', () => {
+        this.focusKey = key;
         this.tree.hide(row.target, !row.hidden);
       });
       const isolated = treeKey(this.tree.isolated ?? { model: '' }) === key;
@@ -158,7 +201,7 @@ export class AssemblyTreePanel {
       isolate.type = 'button';
       isolate.className = 'golf-assembly-isolate';
       isolate.innerHTML =
-        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>';
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>';
       isolate.setAttribute(
         'aria-label',
         `${isolated ? 'Show all, not only' : 'Isolate'} ${row.name}`,
@@ -166,6 +209,7 @@ export class AssemblyTreePanel {
       isolate.title = isolate.getAttribute('aria-label') ?? '';
       isolate.setAttribute('aria-pressed', String(isolated));
       isolate.addEventListener('click', () => {
+        this.focusKey = key;
         this.tree.isolate(isolated ? null : row.target);
       });
       item.append(eye, isolate);
@@ -189,6 +233,32 @@ export class AssemblyTreePanel {
     }
   }
 
+  private selectRow(target: TreeTarget, key: string, shift: boolean, add: boolean): void {
+    this.focusKey = key;
+    if (shift && this.anchorKey) {
+      const visible = this.items().filter((item) => item.dataset.model);
+      const start = visible.findIndex((item) => item.dataset.key === this.anchorKey);
+      const end = visible.findIndex((item) => item.dataset.key === key);
+      if (start >= 0 && end >= 0) {
+        this.tree.select(target, {
+          range: visible
+            .slice(Math.min(start, end), Math.max(start, end) + 1)
+            .flatMap((item) => this.find(this.tree.rows, item.dataset.key ?? '')?.target ?? []),
+        });
+      } else this.tree.select(target);
+    } else if (add) this.tree.select(target, { add: true });
+    else {
+      // A plain click on the only selected row clears it; on any other row, selects that row alone.
+      const selection = this.tree.state.selection;
+      const only = selection.length === 1 && treeKey(selection[0]) === key;
+      this.tree.select(only ? null : target);
+    }
+    if (!shift) this.anchorKey = key;
+    this.items()
+      .find((item) => item.dataset.key === key)
+      ?.focus({ preventScroll: true });
+  }
+
   private toggle(key: string): void {
     this.focusKey = key;
     if (this.collapsed.has(key)) this.collapsed.delete(key);
@@ -196,7 +266,7 @@ export class AssemblyTreePanel {
     this.refresh(true);
     this.items()
       .find((item) => item.dataset.key === key)
-      ?.focus();
+      ?.focus({ preventScroll: true });
   }
 
   private keydown(event: KeyboardEvent): void {
@@ -241,7 +311,8 @@ export class AssemblyTreePanel {
           );
         break;
       case 'Enter':
-        if (row.target.model) this.tree.select(row.target);
+        if (row.target.model)
+          this.selectRow(row.target, key, event.shiftKey, event.ctrlKey || event.metaKey);
         else this.toggle(key);
         break;
       case ' ':

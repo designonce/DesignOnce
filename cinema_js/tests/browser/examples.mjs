@@ -2264,15 +2264,14 @@ try {
   sectionButton.click();
   const user = page.viewer.sections.find((s) => s.name === 'user');
   check(
-    user && user.options.handle === 'both' && page.viewer.userSectionState.on,
-    'offline bundle toolbar enables user with both handles',
+    user &&
+      user.options.handle === true &&
+      user.options.color === 'part' &&
+      !user.options.hatch &&
+      page.viewer.userSectionState.on,
+    'offline bundle toolbar enables a part-coloured user section with handles',
   );
-  const sectionPanel = sheet.querySelector('.golf-section-panel');
-  check(sectionPanel.style.display !== 'none', 'offline section dialog opens without a feed');
-  const sectionOffset = sectionPanel.querySelector('[aria-label="Section offset"]');
-  sectionOffset.value = String((Number(sectionOffset.min) + Number(sectionOffset.max)) / 4);
-  sectionOffset.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true }));
-  sectionOffset.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true }));
+  check(!sheet.querySelector('.golf-section-panel'), 'offline section opens without a dialog');
   const savedPlane = JSON.stringify(user.plane);
   sectionButton.click();
   check(
@@ -2379,8 +2378,8 @@ try {
   posts.set('review.questions', { value: ['Should this face move?'] });
   for (const listener of listeners) listener(fakeFeed, { type: 'content_posted' });
   check(
-    postedRoot.querySelector('.stage .golf-section-panel').getClientRects().length === 0,
-    'the Section dialog stays closed while hosted findings appear',
+    !postedRoot.querySelector('.stage .golf-section-panel'),
+    'no Section dialog is added while hosted findings appear',
   );
   check(
     postedRoot.textContent.includes('<img src=x onerror=alert(1)>') &&
@@ -2419,10 +2418,7 @@ try {
     savedSelection.get('golf_context/selection').golf_selection.groups.length === 0,
     'section-only artifact record has no face groups',
   );
-  const reviewOffset = postedRoot.querySelector('[aria-label="Section offset"]');
-  reviewOffset.value = String((Number(reviewOffset.min) + Number(reviewOffset.max)) / 3);
-  reviewOffset.dispatchEvent(new Event('input', { bubbles: true }));
-  reviewOffset.dispatchEvent(new Event('change', { bubbles: true }));
+  check(!postedRoot.querySelector('.golf-section-panel'), 'the posted page has no section dialog');
   const reviewPlane = review.viewer.userSectionState.plane;
   reviewSection.click();
   await until(

@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 import { listenToCanvas } from '../api/canvas-input.ts';
-import { type DisplayRow, displayStyles } from '../api/display-layer.ts';
+import { type DisplayRow, displayStyles, edgeDisplayStyles } from '../api/display-layer.ts';
 import type {
   CurveStyle,
   InputHandler,
@@ -18,6 +18,7 @@ import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { overlayLabels } from '../core/overlay-labels.ts';
 import type { Shape } from '../core/shapes.ts';
+import { Vec3 } from '../core/vec3.ts';
 import { AssemblyTreePanel } from '../ui/assembly-tree.ts';
 import { OverlayControls } from '../ui/controls.ts';
 import { ControlsHint } from '../ui/controls-hint.ts';
@@ -26,6 +27,7 @@ import { ReferenceBadges } from '../ui/reference-badges.ts';
 import { Ruler } from '../ui/ruler.ts';
 import { capture, captureFrame } from './capture.ts';
 import { SceneCubeHost } from './cube-host.ts';
+import { EDGE_COLOR } from './edges.ts';
 import { FaceIdPass } from './face-ids.ts';
 import { OrbitRings } from './orbit-rings.ts';
 import { drawShapes, fitToPixels } from './overlay-shapes.ts';
@@ -103,34 +105,56 @@ export function createRenderPort(
   // cap's stencil counts it, back faces up and front faces down, to other than zero. Hits from its
   // depth on are hidden.
   const capUnder = (state: CameraState, hits: readonly Hit[]) => {
-    const face = hits.find((hit) => hit.kind === 'face');
-    if (!face) return null;
-    const located = picks.locate(face.model, face.instance);
-    if (!located || !scene.bodyClosed(face.model, located.body)) return null;
-    const toward =
-      state.projection === 'perspective'
-        ? face.point.map((v, i) => scene.camera.position.getComponent(i) - v)
-        : [...state.direction].map((v) => -v);
-    const length = Math.hypot(...toward);
-    const found = scene.sections.capAt(
-      face.model,
-      face.point,
-      toward.map((v) => v / length),
-    );
-    if (found === null) return null;
-    const depth = face.depth - found.distance;
-    let count = 0;
-    for (const hit of hits) {
-      if (
-        hit.kind === 'face' &&
-        hit.depth > depth &&
-        hit.model === face.model &&
-        hit.instance === face.instance
-      )
-        count += hit.inside ? 1 : -1;
+    let nearest: {
+      model: string;
+      path: string;
+      body: string;
+      instance: number;
+      section: number;
+      depth: number;
+      point: number[];
+      normal: number[];
+    } | null = null;
+    for (const face of hits) {
+      if (face.kind !== 'face') continue;
+      const located = picks.locate(face.model, face.instance);
+      if (!located) continue;
+      const toward =
+        state.projection === 'perspective'
+          ? face.point.map((v, i) => scene.camera.position.getComponent(i) - v)
+          : [...state.direction].map((v) => -v);
+      const length = Math.hypot(...toward);
+      if (!length) continue;
+      const direction = toward.map((v) => v / length);
+      const found = scene.sections.capAt(face.model, face.point, direction);
+      if (!found || !scene.bodyCapVisible(face.model, located.body, located.instance, found.index))
+        continue;
+      const depth = face.depth - found.distance;
+      if (nearest && depth >= nearest.depth) continue;
+      let count = 0;
+      for (const hit of hits) {
+        if (
+          hit.kind === 'face' &&
+          hit.depth > depth &&
+          hit.model === face.model &&
+          hit.instance === face.instance
+        )
+          count += hit.inside ? 1 : -1;
+      }
+      if (count === 0) continue;
+      nearest = {
+        model: face.model,
+        path: face.instance,
+        ...located,
+        section: found.index,
+        depth,
+        point: face.point.map((v, i) => v + direction[i] * found.distance),
+        normal: scene.sections.sections[found.index].plane.slice(0, 3),
+      };
     }
-    if (count === 0) return null;
-    return { model: face.model, path: face.instance, ...located, section: found.index, depth };
+    return nearest && !hits.some((hit) => hit.kind === 'face' && hit.depth < nearest.depth)
+      ? nearest
+      : null;
   };
   const outside = (hit: Hit): Hit => {
     const copy = { ...hit };
@@ -448,13 +472,19 @@ export function createRenderPort(
   const layers = new Map<string, { rows: readonly DisplayRow[]; capture: boolean }>();
   let capturing = false;
   const authored = new Map<string, { model: string; body: string; rows: InstanceStyle[] }>();
+  let edgeDisplay: 'visible' | 'hidden' | 'wireframe' = 'visible';
+  let edgeDisplayRequest: (mode: 'visible' | 'hidden' | 'wireframe') => void = () => {};
   const applyStyles = (model: string, body: string, instances: InstanceStyle[]) => {
-    const rows = displayStyles(
-      model,
-      instances,
-      [...layers.values()]
-        .filter((layer) => !capturing || layer.capture)
-        .map((layer) => layer.rows),
+    const rows = edgeDisplayStyles(
+      displayStyles(
+        model,
+        instances,
+        [...layers.values()]
+          .filter((layer) => !capturing || layer.capture)
+          .map((layer) => layer.rows),
+      ),
+      edgeDisplay,
+      theme === 'dark' ? '#d5dce5' : EDGE_COLOR,
     );
     faceIds.invalidate();
     scene.setInstances(
@@ -468,14 +498,21 @@ export function createRenderPort(
       body,
       rows.map((i) => ({
         ...i,
-        drawn: i.face.visible && (i.face.opacity ?? 1) > 0 && i.face.surface !== 'wireframe',
+        drawn:
+          i.face.visible &&
+          (i.face.surface === 'wireframe'
+            ? i.edge.visible && (i.edge.opacity ?? 1) > 0
+            : (i.face.opacity ?? 1) > 0),
         shown: i.face.visible,
-        excludedFaces: i.faces
-          .filter(
-            ({ style }) =>
-              style.visible === false || style.opacity === 0 || style.surface === 'wireframe',
-          )
-          .map(({ id }) => id),
+        excludedFaces:
+          i.face.surface === 'wireframe'
+            ? [...(picks.bodies.get(`${model}\u0000${body}`)?.faces.keys() ?? [])]
+            : i.faces
+                .filter(
+                  ({ style }) =>
+                    style.visible === false || style.opacity === 0 || style.surface === 'wireframe',
+                )
+                .map(({ id }) => id),
       })),
     );
     scene.styleInstances(model, body, rows);
@@ -527,7 +564,6 @@ export function createRenderPort(
       picks.removeBody(model, body);
     },
     setViewerControls(options) {
-      controls.setSectionPanel(options.sectionPanel);
       groupDotsVisible = options.groupDots;
       dots?.setVisible(groupDotsVisible);
       holder.classList.toggle('golf-no-cursor', !options.cursor);
@@ -583,7 +619,21 @@ export function createRenderPort(
       return hint.add(options);
     },
     setHiddenEdges(on) {
-      scene.showHiddenEdges = on;
+      port.setEdgeDisplay?.(on ? 'hidden' : 'visible');
+    },
+    setEdgeDisplay(mode) {
+      edgeDisplay = mode;
+      if (host) host.edgeDisplay = mode;
+      scene.showHiddenEdges = mode === 'hidden';
+      scene.sections.setWireframe(
+        mode === 'wireframe' ? (theme === 'dark' ? '#d5dce5' : EDGE_COLOR) : null,
+      );
+      for (const { model, body, rows } of authored.values()) applyStyles(model, body, rows);
+      scene.redraw();
+    },
+    onEdgeDisplayRequest(handler) {
+      edgeDisplayRequest = handler;
+      if (host) host.requestEdgeDisplay = handler;
     },
     setCamera(state: CameraState) {
       faceIds.invalidate();
@@ -605,6 +655,10 @@ export function createRenderPort(
     setTheme(next) {
       theme = next;
       scene.setTheme(next);
+      if (edgeDisplay === 'wireframe')
+        scene.sections.setWireframe(next === 'dark' ? '#d5dce5' : EDGE_COLOR);
+      if (edgeDisplay === 'wireframe')
+        for (const { model, body, rows } of authored.values()) applyStyles(model, body, rows);
       host?.applyTheme(next);
       cube?.setTheme(next);
       controls.setTheme(next);
@@ -689,7 +743,7 @@ export function createRenderPort(
       scene.redraw();
     },
     cancelSection() {
-      return controls.sectionPanel.close();
+      return false;
     },
     sectionPivot(index) {
       scene.prepareSections();
@@ -772,11 +826,16 @@ export function createRenderPort(
     refreshAssemblyTree() {
       assembly?.refresh();
     },
+    setTreeHover(target) {
+      assembly?.setHover(target);
+    },
     setViewCube(on, camera, actions) {
       if (on && !cube) {
         if (!host) {
           host = new SceneCubeHost(holder, scene, camera, actions);
           host.requestTheme = themeRequest;
+          host.requestEdgeDisplay = edgeDisplayRequest;
+          host.edgeDisplay = edgeDisplay;
           host.applyTheme(theme);
         }
         cube = new ViewCube(host);
@@ -833,16 +892,33 @@ export function createRenderPort(
     },
     capAt: (state, x, y) => {
       const cap = capUnder(state, kept(pickAt(picks, state, x, y, port.rect())));
-      return cap && { model: cap.model, path: cap.path, section: cap.section };
+      return (
+        cap && {
+          model: cap.model,
+          path: cap.path,
+          section: cap.section,
+          point: new Vec3(...cap.point),
+          normal: new Vec3(...cap.normal),
+        }
+      );
     },
     setHoverCap(cap, color) {
       const located = cap && picks.locate(cap.model, cap.path);
       scene.setHighlightCaps(
         'hover',
-        cap && located ? [{ model: cap.model, ...located, color }] : [],
+        cap && located ? [{ model: cap.model, ...located, section: cap.section, color }] : [],
       );
     },
     pickSurface: (state, x, y) => {
+      const cap = port.capAt?.(state, x, y);
+      if (cap)
+        return {
+          model: cap.model,
+          instance: cap.path,
+          id: '',
+          point: cap.point,
+          normal: cap.normal,
+        };
       return pickSurface(
         picks,
         state,

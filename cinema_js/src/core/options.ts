@@ -45,9 +45,12 @@ export type ViewerOptions = {
   viewCube: boolean;
   motionGizmo: boolean;
   measure: boolean;
+  /**
+   * The Section button's section draws its plane: a flat, see-through surface at the cut that
+   * fades out with distance from the model's cross-section. False draws the cut without a plane.
+   */
+  sectionPlane: boolean;
   assemblyTree: boolean;
-  /** Show the section panel when a section is activated. Sections and handles still work when false. */
-  sectionPanel: boolean;
   /** Show selection group buttons. Groups remain available through code and keys. */
   groupDots: boolean;
   /** Show the viewer's mouse pointer, including over its tools. Input is unchanged when false. */
@@ -80,8 +83,8 @@ export type ViewerOptions = {
    * Draws every face as lines a fixed distance apart along its own surface, on a plain background,
    * as a CAD program's wireframe does; `null` (the default) draws shaded surfaces. Lines behind
    * surfaces show fainter, and the outline of curved faces and the CAD edges in full. Every key is
-   * optional; the line colour follows the theme unless specified. `handleStyle: 'outline'` draws
-   * section arrows as outlines in the line colour; solid RGB arrows are the default.
+   * optional; the line colour follows the theme unless specified. Section gizmos use the same
+   * normal arrow and rotation rings as plane references in either look.
    */
   surfaceGrid: SurfaceGridOptions | null;
   /**
@@ -90,8 +93,8 @@ export type ViewerOptions = {
    */
   selectedColors: GroupColors;
   /**
-   * The colour under the pointer on faces, caps, grid lines and outlined section handles,
-   * and the box preview. Without an explicit selected colour, selected items retain their
+   * The colour under the pointer on faces, caps and grid lines, and the box preview.
+   * Without an explicit selected colour, selected items retain their
    * existing look-specific colours derived from this highlight colour.
    */
   highlightColors: GroupColors;
@@ -122,8 +125,8 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   viewCube: true,
   motionGizmo: true,
   measure: true,
+  sectionPlane: true,
   assemblyTree: true,
-  sectionPanel: true,
   groupDots: true,
   cursor: true,
   selectOnClick: true,
@@ -162,8 +165,8 @@ const KINDS: Record<keyof ViewerOptions, Kind> = {
   viewCube: 'boolean',
   motionGizmo: 'boolean',
   measure: 'boolean',
+  sectionPlane: 'boolean',
   assemblyTree: 'boolean',
-  sectionPanel: 'boolean',
   groupDots: 'boolean',
   cursor: 'boolean',
   selectOnClick: 'boolean',

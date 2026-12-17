@@ -56,6 +56,8 @@ export class StyleTexture {
   private seeThrough = 0;
   /** How many texels draw each of `SIDES`, kept as texels are written. */
   private sideCounts = [1, 0, 0];
+  /** A section shows the inside of every visible face, regardless of its authored side. */
+  sectioned = false;
 
   /** The band a scan draws, shared by the scene's bodies (`scan.ts`). */
   scan: ScanUniforms = scanUniforms();
@@ -106,6 +108,7 @@ export class StyleTexture {
    */
   get sides(): (typeof SIDES)[number] {
     const total = this.faces * this.instances;
+    if (this.sectioned) return 'double';
     if (this.sideCounts[0] === total) return 'front';
     if (this.sideCounts[1] === total) return 'back';
     return 'double';
@@ -139,6 +142,11 @@ export class StyleTexture {
       ...this.instanceStyles.get(`${instance}:${face}`),
     };
     return style.visible !== false && style.surface !== 'wireframe';
+  }
+
+  /** Whether a face contributes to a section outline, even when drawn without a fill. */
+  sectionOutlineShown(instance: number, face: number): boolean {
+    return this.drawn(instance, face) || this.contourShown(instance, face);
   }
 
   /** Whether this face may show its contour, including when it has no fill in wireframe. */
@@ -325,6 +333,7 @@ export function useStyleTexture(
     styleMap: { value: styles().texture },
     threadMap: { value: styles().threads.texture },
     styleBackground: { value: new Color(1, 1, 1) },
+    sectionInterior: { value: false },
     scanMask: { value: styles().scanTexture },
   };
   material.userData.styleFaces = { styleMap: uniforms.styleMap, pass } satisfies StyleFaces;
@@ -332,6 +341,7 @@ export function useStyleTexture(
     shader.uniforms.styleMap = uniforms.styleMap;
     shader.uniforms.threadMap = uniforms.threadMap;
     shader.uniforms.styleBackground = uniforms.styleBackground;
+    shader.uniforms.sectionInterior = uniforms.sectionInterior;
     shader.uniforms.scanMask = uniforms.scanMask;
     Object.assign(shader.uniforms, styles().scan);
     shader.vertexShader = shader.vertexShader
@@ -350,6 +360,7 @@ vScan = scanKind > 0.5 ? texelFetch(scanMask, ivec2(int(faceIndex + 0.5), styleR
         `#include <common>
 #define STYLE_PASS ${PASS_DEFINE[pass]}
 uniform vec3 styleBackground;
+uniform bool sectionInterior;
 ${STYLE_FRAGMENT_PARS}
 ${THREAD_FRAGMENT_PARS}
 ${SCAN_FRAGMENT_PARS}
@@ -362,11 +373,20 @@ ${SCAN_FACE_TEST}
 ${STYLE_FACE_TEST.replace(
   'if (styleMode > 0.5 || vStyle.a >= 1.0) discard;',
   'if ((styleMode > 0.5 || vStyle.a >= 1.0) && !scanThrough) discard;',
-)}
+)
+  .replace(
+    'if (vSide < 0.5 && !styleFrontSeen) discard;',
+    'if (!sectionInterior && vSide < 0.5 && !styleFrontSeen) discard;',
+  )
+  .replace(
+    'if (vSide > 0.5 && vSide < 1.5 && styleFrontSeen) discard;',
+    'if (!sectionInterior && vSide > 0.5 && vSide < 1.5 && styleFrontSeen) discard;',
+  )}
 #if STYLE_PASS == 1
 if (scanThrough) discard;
 #endif
 if (vStyle.r >= 0.0) diffuseColor.rgb = vStyle.rgb;
+if (sectionInterior && !gl_FrontFacing) diffuseColor.rgb *= 0.65;
 diffuseColor.a *= vStyle.a - 2.0 * styleMode;
 if (scanThrough) diffuseColor.a *= mix(1.0, ${SCAN_OPACITY.toFixed(2)}, scanBandHere);`,
       )
@@ -389,6 +409,7 @@ if (scanThrough) diffuseColor.a *= mix(1.0, ${SCAN_OPACITY.toFixed(2)}, scanBand
     uniforms.styleMap.value = styles().texture;
     uniforms.threadMap.value = styles().threads.texture;
     uniforms.styleBackground.value.set(background());
+    uniforms.sectionInterior.value = styles().sectioned;
     uniforms.scanMask.value = styles().scanTexture;
   };
 }

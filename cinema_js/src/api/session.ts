@@ -31,6 +31,7 @@ export type BodyState = {
   edges: Map<string, EdgeLine>;
   bounds: BodyChanges['bounds'];
   closed: boolean;
+  openings?: BodyChanges['openings'];
 };
 
 /** One model's tree and bodies. */
@@ -332,6 +333,7 @@ export class Session {
     if (changes.points) body.points = changes.points;
     body.bounds = changes.bounds;
     body.closed = changes.closed;
+    body.openings = changes.openings;
     const gone = [...before].filter((id) => !body.faces.has(id));
     return { kind: 'changes', model: changes.model, changes, gone };
   }
@@ -353,6 +355,7 @@ export class Session {
       removedEdges: [],
       bounds: body.bounds,
       closed: body.closed,
+      openings: body.openings,
       warnings: [],
     };
   }

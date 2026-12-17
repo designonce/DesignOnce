@@ -8,14 +8,14 @@ import { createBindings } from '../../src/api/bindings.ts';
 import type { GroupColour } from '../../src/api/groups.ts';
 import type { Model } from '../../src/api/model.ts';
 import { ReferenceStore } from '../../src/api/reference-store.ts';
-import { Section } from '../../src/api/section.ts';
-import type { Box } from '../../src/core/views.ts';
 import { AssemblyTreePanel } from '../../src/ui/assembly-tree.ts';
 import { OverlayControls } from '../../src/ui/controls.ts';
 import { ControlsHint, describeBindings } from '../../src/ui/controls-hint.ts';
+import { EDGE_ICONS, SECTION_ICON, THEME_ICONS } from '../../src/ui/cube-icons.ts';
 import { GroupDots } from '../../src/ui/group-dots.ts';
 import { ReferenceBadges } from '../../src/ui/reference-badges.ts';
 import { RevisionControl } from '../../src/ui/revisions.ts';
+import { bindWheelHover } from '../../src/ui/wheel-hover.ts';
 
 // The unit runner has no browser. These elements implement the DOM operations the widgets use.
 class Element {
@@ -66,9 +66,11 @@ class Element {
     return null;
   }
   querySelectorAll(selector: string): Element[] {
-    return selector === '[role="treeitem"]'
-      ? this.walk().filter((element) => element.getAttribute('role') === 'treeitem')
-      : [];
+    if (selector === '[role="treeitem"]')
+      return this.walk().filter((element) => element.getAttribute('role') === 'treeitem');
+    if (selector === '[data-tree-hover]')
+      return this.walk().filter((element) => element.dataset.treeHover === 'true');
+    return [];
   }
   private walk(): Element[] {
     return this.children.flatMap((child) => [child, ...child.walk()]);
@@ -76,8 +78,9 @@ class Element {
   contains(element: Element | null): boolean {
     return element !== null && (element === this || this.walk().includes(element));
   }
-  get offsetParent(): Element {
-    return this.parent ?? this;
+  get offsetParent(): Element | null {
+    if (this.hidden || this.parent?.hidden) return null;
+    return this.parent?.offsetParent ?? this;
   }
   focus() {
     (globalThis.document as unknown as { activeElement: Element }).activeElement = this;
@@ -122,6 +125,13 @@ class Element {
   getAttribute(key: string) {
     return this.attributes[key] ?? null;
   }
+  toggleAttribute(key: string, on: boolean) {
+    if (on) this.attributes[key] = '';
+    else delete this.attributes[key];
+  }
+  removeAttribute(key: string) {
+    delete this.attributes[key];
+  }
   addEventListener(key: string, listener: () => void) {
     const list = this.listeners.get(key) ?? [];
     list.push(listener);
@@ -164,7 +174,7 @@ function dom(run: (holder: HTMLElement, root: Element) => void | Promise<void>) 
   }
 }
 
-test('section panel synchronizes without writes and sliders distinguish input from release', () =>
+test('section button toggles the user section without opening a panel', () =>
   dom((holder, root) => {
     const controls = new OverlayControls(
       holder,
@@ -172,60 +182,21 @@ test('section panel synchronizes without writes and sliders distinguish input fr
       () => {},
       () => {},
     );
-    const finals: boolean[] = [];
-    const section = new Section(
-      {
-        sectionsChanged: (_s, final) => {
-          finals.push(final);
-          controls.refreshSectionUi();
-        },
-        dropSection: () => {},
-      },
-      { name: 'agent', plane: [0, 0, 1, 0], handle: 'both', hatch: true },
-    );
-    let bounds: Box | null = {
-      min: [-10, -20, -30],
-      max: [10, 20, 30],
-    };
-    let present = true;
+    let on = false;
     controls.setSectionUi({
-      state: () => ({ section: present ? section : null, userOn: false, bounds, pivot: [3, 4, 0] }),
-      toggle: () => true,
-      edit: (patch, final) => section.update(patch, final),
+      state: () => ({ section: null, userOn: on, bounds: null, pivot: [0, 0, 0] }),
+      toggle: () => {
+        on = !on;
+        controls.refreshSectionUi();
+        return true;
+      },
+      edit: () => {},
     });
-    controls.show(true);
-    controls.onMeasureRequest = (on) => controls.setActive(on);
-    controls.setActive(true);
-    controls.refreshSectionUi(true);
-    assert.equal(controls.measuring, false);
-    const panel = root.find('golf-section-panel')[0];
-    assert.equal(panel.style.display, 'flex');
-    assert.equal(panel.children[0].children[0].textContent, 'Section · agent');
-    const sliders = root.find('golf-section-slider');
-    const offset = sliders[0].children[2] as unknown as HTMLInputElement;
-    assert.equal(offset.min, '-30');
-    assert.equal(offset.max, '30');
-    offset.value = '12';
-    for (const listener of (offset as unknown as Element).listeners.get('input') ?? []) listener();
-    for (const listener of (offset as unknown as Element).listeners.get('change') ?? []) listener();
-    assert.deepEqual(finals, [false, true]);
-    assert.equal(section.plane[3], 12);
-    section.set({ plane: [1, 0, 0, 50] });
-    assert.equal(offset.max, '50');
-    assert.equal(offset.value, '50');
-    controls.refreshSectionUi();
-    assert.deepEqual(finals, [false, true, true]);
-    bounds = null;
-    controls.refreshSectionUi();
-    assert.equal(offset.disabled, true);
-    assert.equal(controls.sectionPanel.close(), true);
-    assert.equal(section.plane[3], 50);
-    controls.refreshSectionUi(true);
-    controls.setActive(true);
-    assert.equal(panel.style.display, 'none');
-    present = false;
-    controls.refreshSectionUi(true);
-    assert.equal(panel.style.display, 'none');
+    assert.equal(root.find('golf-section-panel').length, 0);
+    controls.section.click();
+    assert.equal(controls.section.getAttribute('aria-pressed'), 'true');
+    controls.section.click();
+    assert.equal(controls.section.getAttribute('aria-pressed'), 'false');
     controls.dispose();
   }));
 
@@ -242,37 +213,6 @@ test('the viewer cursor rule includes tools and overrides their inline cursor st
       head.children[0].textContent,
       /\.golf-viewer-ui\.golf-no-cursor, \.golf-viewer-ui\.golf-no-cursor \* \{cursor:none !important\}/,
     );
-    controls.dispose();
-  }));
-
-test('disabling the section panel closes it and blocks later openings without removing the section', () =>
-  dom((holder, root) => {
-    const controls = new OverlayControls(
-      holder,
-      {} as HTMLCanvasElement,
-      () => undefined,
-      () => {},
-    );
-    const section = new Section(
-      { sectionsChanged: () => {}, dropSection: () => {} },
-      { name: 'cut', plane: [0, 0, 1, 0] },
-    );
-    controls.setSectionUi({
-      state: () => ({ section, userOn: true, bounds: null, pivot: [0, 0, 0] }),
-      toggle: () => true,
-      edit: () => {},
-    });
-    const panel = root.find('golf-section-panel')[0];
-    controls.refreshSectionUi(true);
-    assert.equal(panel.style.display, 'flex');
-    controls.setSectionPanel(false);
-    assert.equal(panel.style.display, 'none');
-    controls.refreshSectionUi(true);
-    assert.equal(panel.style.display, 'none');
-    assert.equal(controls.section.getAttribute('aria-pressed'), 'true');
-    controls.setSectionPanel(true);
-    controls.refreshSectionUi(true);
-    assert.equal(panel.style.display, 'flex');
     controls.dispose();
   }));
 
@@ -295,7 +235,22 @@ test('reference choices use outer SVG hits below the cube, pressed buttons and t
     const buttons = root.find('golf-reference-choice');
     assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
     assert.ok(Number.parseFloat(buttons[1].style.top) + 13 > 208);
-    assert.match(ring.children[0].children[1].getAttribute('d') ?? '', /A130 130/);
+    const tool = root.find('golf-cube-toolbar')[0].children[1].getAttribute('d') ?? '';
+    const reference = ring.children[0].children[1].getAttribute('d') ?? '';
+    const arc = (d: string) => {
+      const match = /M([\d.,-]+) A([\d.]+) \2 0 0 1 ([\d.,-]+) L[\d.,-]+ A([\d.]+) \4/.exec(d);
+      assert.ok(match, d);
+      const [x, y] = match[1].split(',').map(Number);
+      const [endX, endY] = match[3].split(',').map(Number);
+      const radius = Number(match[2]);
+      const start = Math.atan2(y - 104, x - 104);
+      const end = Math.atan2(endY - 104, endX - 104);
+      return { length: radius * (end - start), thickness: radius - Number(match[4]) };
+    };
+    assert.ok(Math.abs(arc(tool).length - arc(reference).length) < 0.01);
+    assert.equal(arc(tool).thickness, arc(reference).thickness);
+    assert.match(reference, /A130 130/);
+    assert.match(buttons[1].style.left, /px/);
     ring.children[0].children[1].click();
     assert.equal(kind, 'axis');
     assert.equal(buttons[1].getAttribute('aria-pressed'), 'true');
@@ -309,12 +264,86 @@ test('reference choices use outer SVG hits below the cube, pressed buttons and t
     controls.dispose();
   }));
 
+test('wheel segment and icon share pointer hover and keyboard focus', () => {
+  const button = Object.assign(new Element(), { matches: () => true });
+  const path = new Element();
+  bindWheelHover(
+    button as unknown as HTMLButtonElement,
+    path as unknown as SVGPathElement,
+    new AbortController().signal,
+  );
+  const fire = (element: Element, type: string) => {
+    for (const listener of element.listeners.get(type) ?? []) listener();
+  };
+  for (const hovered of [button, path]) {
+    fire(hovered, 'pointerenter');
+    assert.equal(button.getAttribute('data-hover'), '');
+    assert.equal(path.getAttribute('data-hover'), '');
+    fire(hovered, 'pointerleave');
+    assert.equal(button.getAttribute('data-hover'), null);
+    assert.equal(path.getAttribute('data-hover'), null);
+  }
+  fire(button, 'focus');
+  assert.equal(path.getAttribute('data-focus'), '');
+  fire(button, 'blur');
+  assert.equal(path.getAttribute('data-focus'), null);
+});
+
+test('wheel icons distinguish the crescent, cut plane and edge modes', () => {
+  assert.match(THEME_ICONS.dark, /stroke-width="1\.6" d="M20 15\.5A8\.5 8\.5/);
+  assert.match(SECTION_ICON, /stroke-dasharray="2\.5 2" d="M10 3H3v18h7"/);
+  assert.match(SECTION_ICON, /d="M12 1v22"/);
+  assert.match(SECTION_ICON, /d="M14 3h7v18h-7"/);
+  assert.doesNotMatch(EDGE_ICONS.visible, /stroke-dasharray/);
+  assert.match(EDGE_ICONS.hidden, /stroke-dasharray="2\.5 2"/);
+  assert.match(EDGE_ICONS.wireframe, /<g stroke-width="1\.3">/);
+  assert.doesNotMatch(EDGE_ICONS.wireframe, /stroke-dasharray/);
+});
+
+test('tree rows select from names, counts and empty space while retaining modifiers', () =>
+  dom((holder, root) => {
+    const target = { model: 'plate' };
+    const selected: Array<{ target: unknown; options?: unknown }> = [];
+    const tree = {
+      state: { selected: null, selection: [], hidden: [] },
+      rows: [
+        {
+          target,
+          name: 'Plate',
+          count: 2,
+          hidden: false,
+          effectiveHidden: false,
+          children: [],
+          marks: [{ kind: 'warning' }],
+        },
+      ],
+      select: (next: unknown, options?: unknown) => selected.push({ target: next, options }),
+    } as unknown as AssemblyTree;
+    const panel = new AssemblyTreePanel(holder, tree, () => {});
+    const row = root.find('golf-assembly-row')[0];
+    const click = (target: Element, modifiers: Partial<MouseEvent> = {}) =>
+      (row.listeners.get('click')?.[0] as unknown as (event: MouseEvent) => void)({
+        target,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        ...modifiers,
+      } as MouseEvent);
+    click(root.find('golf-assembly-count')[0]);
+    click(row, { ctrlKey: true });
+    assert.deepEqual(selected, [
+      { target, options: undefined },
+      { target, options: { add: true } },
+    ]);
+    panel.dispose();
+  }));
+
 test('the tree eye updates after a queued refresh, and later reads external visibility', () =>
   dom(async (holder, root) => {
     let hidden = false;
     let panel: AssemblyTreePanel;
     const tree = {
-      state: { selected: null, hidden: [] },
+      state: { selected: null, selection: [], hidden: [] },
       get rows() {
         return [
           {
@@ -341,6 +370,46 @@ test('the tree eye updates after a queued refresh, and later reads external visi
     hidden = false;
     panel.refresh();
     assert.equal(root.find('golf-assembly-eye')[0].getAttribute('aria-pressed'), 'false');
+    panel.dispose();
+  }));
+
+test('tree refresh keeps scroll position, and surface hover marks the closest visible row', () =>
+  dom((holder, root) => {
+    const leaf = {
+      target: { model: 'plate', path: '/0' },
+      name: 'Leaf',
+      count: 1,
+      hidden: false,
+      effectiveHidden: false,
+      children: [],
+      marks: [],
+    };
+    const rows = [
+      {
+        target: { model: 'plate' },
+        name: 'Plate',
+        count: 1,
+        hidden: false,
+        effectiveHidden: false,
+        children: [leaf],
+        marks: [],
+      },
+    ];
+    const tree = {
+      state: { selected: null, selection: [], hidden: [] },
+      rows,
+      isolated: null,
+    } as unknown as AssemblyTree;
+    const panel = new AssemblyTreePanel(holder, tree, () => {});
+    const list = root.find('golf-assembly-list')[0];
+    (list as Element & { scrollTop: number }).scrollTop = 37;
+    panel.setHover(leaf.target);
+    assert.equal(root.find('golf-assembly-row')[1].dataset.treeHover, 'true');
+    root.find('golf-assembly-chevron')[0].click();
+    assert.equal(root.find('golf-assembly-row')[0].dataset.treeHover, 'true');
+    assert.equal((list as Element & { scrollTop: number }).scrollTop, 37);
+    panel.setHover(null);
+    assert.equal(root.find('golf-assembly-row')[0].dataset.treeHover, undefined);
     panel.dispose();
   }));
 

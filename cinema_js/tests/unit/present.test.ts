@@ -103,7 +103,7 @@ test('present reconciles named sections in place and resets omitted options', as
         {
           name: 'cut-a',
           plane,
-          handle: 'both',
+          handle: true,
           show: true,
           hatch: true,
           ghost: true,
@@ -117,7 +117,7 @@ test('present reconciles named sections in place and resets omitted options', as
   );
   const [a, b] = presenter.sections;
   assert.deepEqual(a.plane, [0, 0, 1, 2]);
-  assert.equal(a.options.handle, 'both');
+  assert.equal(a.options.handle, true);
   assert.deepEqual(viewer.sections, [a, b]);
   a.set({ plane: [1, 0, 0, 3] });
   assert.deepEqual(presenter.sections[0].plane, [1, 0, 0, 3]);
@@ -451,7 +451,7 @@ test('a model load finishing after dispose is removed, not cached', async () => 
 
 test('user and page sections survive omission, reset, model switch and disposal', async () => {
   const { viewer } = fakeViewer();
-  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 3], handle: 'both' });
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 3], handle: true });
   const page = viewer.addSection({ name: 'page', plane: [1, 0, 0, 0] });
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
   const cut: Presentation = { sections: [{ name: 'cut', plane: [0, 1, 0, 1] }] };
@@ -475,13 +475,10 @@ test('explicit user entries update, remove and enable without agent ownership', 
   const { viewer } = fakeViewer();
   const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
-  await presenter.present(
-    { sections: [{ name: 'user', plane: [1, 0, 0, 2], handle: 'rotate' }] },
-    1,
-  );
+  await presenter.present({ sections: [{ name: 'user', plane: [1, 0, 0, 2], handle: true }] }, 1);
   assert.deepEqual(viewer.sections, [user]);
   assert.deepEqual(user.plane, [1, 0, 0, 2]);
-  assert.equal(user.options.handle, 'rotate');
+  assert.equal(user.options.handle, true);
   assert.deepEqual(presenter.sections, []);
   await presenter.present({ sections: [{ name: 'user', remove: true }] }, 1);
   assert.deepEqual(viewer.sections.slice(), []);

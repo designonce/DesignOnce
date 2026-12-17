@@ -51,6 +51,30 @@ const model = (bytes: Uint8Array): TransferModel => {
   return (file as { model: TransferModel }).model;
 };
 
+test('transfer mesh openings stay in the body frame and missing faces still warn', () => {
+  const box = golf.Part.cuboid(10, 20, 30);
+  const file = model(golf.export_transfer(new golf.Group('').with_part(box), 0.1, 15));
+  const body = file.bodies[0];
+  const complete = modelEvents('box', file).bodies[0];
+  assert.equal(complete.closed, true);
+  assert.deepEqual(complete.openings, new Float32Array());
+  const z = complete.bounds.min[2];
+  const bottom = body.faces?.find((face) =>
+    face.mesh?.positions.every((value, i) => i % 3 !== 2 || value === z),
+  );
+  assert.ok(bottom?.mesh);
+  for (const empty of [null, { ...bottom.mesh, triangles: new Uint32Array() }]) {
+    bottom.mesh = empty;
+    const opened = modelEvents('box', file).bodies[0];
+    assert.equal(opened.closed, true, 'a meshing hole does not turn a solid into a sheet');
+    assert.equal(opened.openings?.length, 12, 'the four open corners are reported once');
+    assert.ok(opened.openings?.every((value, i) => i % 3 !== 2 || value === z));
+    assert.match(opened.warnings[0], /1 faces .* have no mesh/);
+  }
+  body.closed = false;
+  assert.equal(modelEvents('box', file).bodies[0].closed, false);
+});
+
 test('transfer history proves an unchanged face but not its removal and re-addition', () => {
   const plate = golf.Part.cuboid(1, 2, 3);
   const before = plate.fork();
@@ -1677,8 +1701,10 @@ test('a colour change keeps an unmeshed face in the file and the mesh open', asy
   const { viewer, session } = await transferViewer(false);
   try {
     const loaded = await viewer.load(fileBytes([kind, record]));
-    const closed = () => session.models.get(loaded.name)?.bodies.get('plate')?.closed;
-    assert.equal(closed(), false);
+    const state = () => session.wholeChange(loaded.name, 'plate');
+    assert.equal(state()?.closed, true);
+    const openings = state()?.openings;
+    assert.equal(openings?.length, 12);
     assert.equal(loaded.instance('/0').faceIds.length, 5);
     assert.ok(!loaded.instance('/0').faceIds.includes(unmeshed));
     for (const id of [meshed, unmeshed]) {
@@ -1690,7 +1716,8 @@ test('a colour change keeps an unmeshed face in the file and the mesh open', asy
       assert.ok(face, `the part has ${id}`);
       plate.set_face_colour(face, Float64Array.of(1, 0, 0));
       await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
-      assert.equal(closed(), false);
+      assert.equal(state()?.closed, true);
+      assert.deepEqual(state()?.openings, openings);
       assert.ok(!loaded.instance('/0').faceIds.includes(unmeshed));
     }
   } finally {

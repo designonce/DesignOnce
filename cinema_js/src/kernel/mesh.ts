@@ -19,6 +19,8 @@ import {
   unpack,
 } from './golf-types.ts';
 
+import { openingPoints } from './openings.ts';
+
 /** One face's mesh. `triangles` index this face's own points. */
 export type FaceMesh = {
   id: string;
@@ -104,7 +106,10 @@ export type BodyChanges = {
   edges: EdgeLine[];
   removedEdges: string[];
   bounds: { min: number[]; max: number[] };
+  /** Whether the B-rep is a solid, independently of gaps in its mesh. */
   closed: boolean;
+  /** Open triangle-side endpoints in the body's frame; absent means no openings. */
+  openings?: Float32Array;
   warnings: string[];
 };
 
@@ -152,7 +157,7 @@ export function meshByFace(
   angle: number,
   only?: Set<string>,
   next?: Pick<LocalBody, 'scope' | 'owner'>,
-): { faces: FaceMesh[]; closed: boolean; warnings: string[]; bounds: BodyChanges['bounds'] } {
+): Pick<BodyChanges, 'faces' | 'closed' | 'openings' | 'warnings' | 'bounds'> {
   const owner = next?.owner;
   if (owner && !hasMesh(owner)) {
     return {
@@ -184,7 +189,12 @@ export function meshByFace(
           for (const key of keys) key.free();
         }
       });
-    const closed = issues.length === 0 && mesh.open_edges().length === 0;
+    const openings = openingPoints(points, mesh.open_edges());
+    // A sheet can have a closed mesh but has no solid interior to cap.
+    const products = owner ? [] : unpack(part.product_bodies());
+    const sheets = owner ? [] : unpack(part.product_sheets());
+    const closed = owner ? 'into_sheet' in owner : products.length > 0 && sheets.length === 0;
+    for (const handle of [...products, ...sheets]) dispose.push(handle);
 
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
@@ -241,7 +251,7 @@ export function meshByFace(
         surface: surfaceFrame(part, golfFace, positions, normals),
       });
     }
-    return { faces, closed, warnings, bounds: { min, max } };
+    return { faces, closed, openings, warnings, bounds: { min, max } };
   } finally {
     for (const handle of dispose) handle.free();
   }

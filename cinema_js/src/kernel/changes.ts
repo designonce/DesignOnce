@@ -168,7 +168,8 @@ export function bodyChanges(
     bounds: mesh.bounds,
     points,
     threads: threadShades(threads, []),
-    closed: (nextScope?.faces.length ?? next.num_faces()) > 0 && mesh.closed,
+    closed: mesh.closed,
+    openings: mesh.openings,
     warnings: mesh.warnings,
   };
 }

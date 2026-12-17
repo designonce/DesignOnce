@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
+import { look } from '../core/look.ts';
 import { REPORT_THEMES } from './report-theme.ts';
 
 const aliases: Record<string, string> = {
@@ -11,7 +12,7 @@ const aliases: Record<string, string> = {
 };
 export const UI_PROPERTIES = [...Object.keys(REPORT_THEMES.light), ...Object.keys(aliases)]
   .map((name) => `--golf-${name}`)
-  .concat('color-scheme');
+  .concat('--golf-highlight', 'color-scheme');
 export function hasReportTheme(element: HTMLElement): boolean {
   const style = getComputedStyle(element);
   return !!style.getPropertyValue('--paper').trim() && !!style.getPropertyValue('--primary').trim();
@@ -30,6 +31,7 @@ export function applyUiTheme(
   );
   for (const [key, value] of Object.entries(values))
     element.style.setProperty(`--golf-${key}`, value);
+  element.style.setProperty('--golf-highlight', look.highlight);
   for (const [key, value] of Object.entries(aliases))
     element.style.setProperty(`--golf-${key}`, `var(--golf-${value})`);
   element.style.colorScheme = inherit ? style.colorScheme : theme;
@@ -44,13 +46,6 @@ export const REVISION_THUMB = 12;
 
 const styles = /* css */ `
 .golf-viewer-ui.golf-no-cursor, .golf-viewer-ui.golf-no-cursor * {cursor:none !important}
-.golf-viewer-ui .golf-inspection.golf-section-panel {z-index:4;max-width:calc(100% - 16px)}
-.golf-viewer-ui .golf-section-axes,.golf-viewer-ui .golf-section-checks {display:flex;gap:8px;margin:6px 0}
-.golf-viewer-ui .golf-section-checks label {display:flex;align-items:center;gap:4px}
-.golf-viewer-ui .golf-section-slider {display:grid;grid-template-columns:1fr auto;gap:4px;margin:10px 0}
-.golf-viewer-ui .golf-section-slider output {max-width:150px;overflow:auto;font:11px var(--golf-font-mono)}
-.golf-viewer-ui .golf-section-slider input {grid-column:1 / -1;width:100%;margin:0;accent-color:var(--golf-primary)}
-
 .golf-viewer-ui .golf-ui-button {
   box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;
   min-height:34px;padding:6px 10px;border:1.5px solid var(--golf-control-border);border-radius:0;
@@ -84,9 +79,9 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-cube-roll:focus-visible .golf-roll-shape {stroke:var(--golf-primary);stroke-width:2}
 .golf-viewer-ui .golf-cube-toolbar {position:absolute;inset:0;width:208px;height:208px;overflow:visible;pointer-events:none}
 .golf-viewer-ui .golf-cube-toolbar path {fill:var(--golf-surface);stroke:var(--golf-border-panel);stroke-width:1;pointer-events:auto;cursor:pointer}
-.golf-viewer-ui .golf-cube-toolbar path:hover {fill:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-cube-toolbar path:is(:hover,[data-hover],[data-focus]) {fill:var(--golf-surface-hover)}
 .golf-viewer-ui .golf-cube-toolbar path[data-active="true"] {fill:var(--golf-selection);stroke:var(--golf-primary)}
-.golf-viewer-ui .golf-cube-tool:hover {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui .golf-cube-tool:is(:hover,[data-hover],:focus-visible) {background:transparent;color:var(--golf-primary)}
 .golf-viewer-ui .golf-cube-tool[aria-pressed="true"] {background:transparent;color:var(--golf-primary)}
 .golf-viewer-ui .golf-controls-hint {max-width:calc(100% - 24px)}
 .golf-viewer-ui.golf-measuring .golf-controls-hint,
@@ -154,8 +149,11 @@ const styles = /* css */ `
 .golf-viewer-ui.golf-reference-placing .golf-reference-badges {top:var(--golf-reference-bottom, 250px);max-height:calc(100% - var(--golf-reference-bottom, 250px) - 12px)}
 .golf-viewer-ui .golf-reference-ring {position:absolute;top:8px;right:8px;width:208px;height:208px;overflow:visible;pointer-events:none;transform-origin:top right;z-index:3}
 .golf-viewer-ui .golf-reference-ring[hidden] {display:none}
-.golf-viewer-ui .golf-reference-choice {position:absolute;width:36px;height:26px;min-height:26px;padding:0;border:0;box-shadow:none;background:transparent;font-size:10px;pointer-events:auto}
+.golf-viewer-ui .golf-reference-choice {position:absolute;width:26px;height:26px;min-height:26px;min-width:0;padding:3px;border:0;box-shadow:none;background:transparent;pointer-events:auto}
+.golf-viewer-ui .golf-reference-choice svg {width:20px;height:20px;display:block;margin:auto}
+.golf-viewer-ui .golf-reference-choice:is(:hover,[data-hover],:focus-visible) {background:transparent;color:var(--golf-primary)}
 .golf-viewer-ui .golf-reference-choice[aria-pressed="true"] {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui :is(.golf-cube-tool,.golf-reference-choice):focus-visible {outline:0}
 .golf-viewer-ui .golf-reference-badge {
   display:flex;align-items:center;gap:8px;min-height:24px;box-sizing:border-box;
   padding:0 0 0 7px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-reference-colour);
@@ -217,10 +215,11 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-assembly-list {min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--golf-border-control) var(--golf-surface)}
 .golf-viewer-ui .golf-assembly-row {
   box-sizing:border-box;display:flex;align-items:center;min-height:23px;border-bottom:1px solid var(--golf-border-row);
-  border-left:3px solid transparent;white-space:nowrap;cursor:pointer;
+  border-left:3px solid transparent;white-space:nowrap;cursor:pointer;user-select:none;
 }
 .golf-viewer-ui .golf-assembly-row:hover {background:var(--golf-surface-hover)}
-.golf-viewer-ui .golf-assembly-row[aria-selected=true] {background:var(--golf-selection);border-left-color:var(--golf-primary)}
+.golf-viewer-ui .golf-assembly-row[aria-selected=true] {background:var(--golf-selection);border-left-color:var(--golf-highlight)}
+.golf-viewer-ui .golf-assembly-row[data-tree-hover=true] {box-shadow:inset 0 0 0 1px var(--golf-highlight)}
 .golf-viewer-ui .golf-assembly-row[aria-disabled=true] .golf-assembly-name {opacity:.5}
 .golf-viewer-ui .golf-assembly-name {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
 .golf-viewer-ui .golf-assembly-count {color:var(--golf-text-muted);font:10px var(--golf-font-mono);padding:0 4px}

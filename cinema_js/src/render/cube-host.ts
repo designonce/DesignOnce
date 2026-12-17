@@ -4,7 +4,7 @@
 // The Three.js view cube's host: its camera, renderer and navigation actions.
 
 import { Vector3 } from 'three';
-import type { CubeActions } from '../api/port.ts';
+import type { CubeActions, EdgeDisplay } from '../api/port.ts';
 import { type Camera, cameraState } from '../core/camera.ts';
 import type { HomeStep } from '../core/home.ts';
 import { applyUiTheme, installUiStyles } from '../ui/theme.ts';
@@ -20,6 +20,11 @@ export class SceneCubeHost extends EventTarget implements CubeHost {
   private readonly live: Camera;
   /** Asks the viewer for another theme; the viewer then calls `applyTheme`. */
   requestTheme: (theme: ViewerTheme) => void = (theme) => this.applyTheme(theme);
+  edgeDisplay: EdgeDisplay = 'visible';
+  requestEdgeDisplay: (mode: EdgeDisplay) => void = () => {};
+  setEdgeDisplay(mode: EdgeDisplay): void {
+    this.requestEdgeDisplay(mode);
+  }
   private readonly actions: CubeActions;
 
   constructor(element: HTMLElement, scene: Scene, camera: Camera, actions: CubeActions) {

@@ -590,7 +590,7 @@ test('named sections keep their names, reject duplicates and cannot be renamed',
   assert.throws(() => {
     (first as { name: string }).name = 'other';
   }, TypeError);
-  for (const handle of [false, true, 'translate', 'rotate', 'both'] as const) {
+  for (const handle of [false, true] as const) {
     first.set({ handle });
     assert.equal(first.options.handle, handle);
   }
@@ -641,8 +641,9 @@ test('toolbar sections wait for bounds, remember off options and focus editable 
   const user = viewer.sections[0];
   assert.equal(user.name, 'user');
   assert.deepEqual(user.plane, [0, 0, 1, 0]);
-  assert.equal(user.options.handle, 'both');
-  assert.ok(user.options.show && user.options.hatch && !user.options.ghost);
+  assert.equal(user.options.handle, true);
+  assert.equal(user.options.color, 'part');
+  assert.ok(user.options.show && !user.options.hatch && !user.options.ghost);
   const events: boolean[] = [];
   viewer.on('sectionchange', (event) => events.push(event.final));
   ui.edit({ plane: [0, 1, 0, 4], ghost: true }, false);
@@ -655,8 +656,8 @@ test('toolbar sections wait for bounds, remember off options and focus editable 
   snapshot.plane[3] = 99;
   assert.equal(viewer.userSectionState?.plane[3], 4);
   ui.toggle();
-  assert.equal(viewer.sections[0].options.ghost, true);
-  const agent = viewer.addSection({ name: 'agent', plane: [1, 0, 0, 2], handle: 'rotate' });
+  assert.equal(viewer.sections[0].options.ghost, false);
+  const agent = viewer.addSection({ name: 'agent', plane: [1, 0, 0, 2], handle: true });
   viewer.setSection([0, 0, 1, -10]);
   renderer.pressSection?.(2);
   assert.equal(ui.state().section, agent);
@@ -668,13 +669,29 @@ test('toolbar sections wait for bounds, remember off options and focus editable 
   agent.set({ handle: false });
   assert.equal(ui.state().section, null);
   ui.toggle();
-  agent.set({ handle: 'both' });
+  agent.set({ handle: true });
   renderer.pressSection?.(2);
   agent.remove();
   assert.equal(ui.state().section?.name, 'user');
   viewer.sections.find((s) => s.name === 'user')?.remove();
   assert.equal(viewer.userSectionState?.on, false);
   assert.equal(ui.state().section, null);
+  viewer.dispose();
+});
+
+test('sectionPlane sets whether the toolbar section draws its plane', async () => {
+  const { viewer, renderer } = make(new FakeRenderer(), {} as HTMLElement, { sectionPlane: false });
+  const ui = renderer.sectionUi;
+  assert.ok(ui);
+  await viewer.show(golf.Part.cuboid(20, 40, 60), 'block');
+  ui.toggle();
+  const user = () => viewer.sections.find((s) => s.name === 'user');
+  assert.equal(user()?.options.show, false);
+  viewer.set({ sectionPlane: true });
+  assert.equal(user()?.options.show, true);
+  ui.toggle();
+  ui.toggle();
+  assert.equal(user()?.options.show, true);
   viewer.dispose();
 });
 
@@ -1306,46 +1323,26 @@ test('spinchange reports Escape and frame steps only when the spin changes', (t)
 test('viewer chrome options reach the port at creation and on set without changing selection groups', () => {
   const { viewer, renderer } = make();
   assert.deepEqual(
-    [
-      renderer.viewerControls?.sectionPanel,
-      renderer.viewerControls?.groupDots,
-      renderer.viewerControls?.cursor,
-    ],
-    [true, true, true],
+    [renderer.viewerControls?.groupDots, renderer.viewerControls?.cursor],
+    [true, true],
   );
-  viewer.set({ sectionPanel: false, groupDots: false, cursor: false });
+  viewer.set({ groupDots: false, cursor: false });
   assert.deepEqual(
-    [
-      renderer.viewerControls?.sectionPanel,
-      renderer.viewerControls?.groupDots,
-      renderer.viewerControls?.cursor,
-    ],
-    [false, false, false],
+    [renderer.viewerControls?.groupDots, renderer.viewerControls?.cursor],
+    [false, false],
   );
   viewer.selectionGroup = 'green';
   assert.equal(viewer.selectionGroup, 'green');
-  viewer.set({ sectionPanel: true, groupDots: true, cursor: true });
+  viewer.set({ groupDots: true, cursor: true });
   assert.deepEqual(
-    [
-      renderer.viewerControls?.sectionPanel,
-      renderer.viewerControls?.groupDots,
-      renderer.viewerControls?.cursor,
-    ],
-    [true, true, true],
+    [renderer.viewerControls?.groupDots, renderer.viewerControls?.cursor],
+    [true, true],
   );
   viewer.dispose();
-  const initial = make(new FakeRenderer(), {} as HTMLElement, {
-    sectionPanel: false,
-    groupDots: false,
-    cursor: false,
-  });
+  const initial = make(new FakeRenderer(), {} as HTMLElement, { groupDots: false, cursor: false });
   assert.deepEqual(
-    [
-      initial.renderer.viewerControls?.sectionPanel,
-      initial.renderer.viewerControls?.groupDots,
-      initial.renderer.viewerControls?.cursor,
-    ],
-    [false, false, false],
+    [initial.renderer.viewerControls?.groupDots, initial.renderer.viewerControls?.cursor],
+    [false, false],
   );
   initial.viewer.dispose();
 });

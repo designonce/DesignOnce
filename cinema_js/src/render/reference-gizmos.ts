@@ -319,7 +319,9 @@ export class ReferenceGizmos {
       },
       begin: (input) => {
         const event = eventAt(input);
-        ring = !!this.pickRing(event);
+        // The arrow wins where its hit area overlaps a ring.
+        ring =
+          !(ensureArrow()?.hit([event.clientX, event.clientY]) ?? false) && !!this.pickRing(event);
         if (ring) this.chooseControl(event);
         else {
           this.copyHeld = COPY_KEY === 'Cmd' ? input.metaKey : input.ctrlKey;

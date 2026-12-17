@@ -77,7 +77,7 @@ export async function run(page) {
   check((await page.locator('a[href*="live.html"]').count()) === 0, 'no link to another page');
   const fullPage = await page.request.get(new URL('/dist/live.html', page.url()).href);
   check(!fullPage.ok(), 'the Site has no full live page');
-  // The Site's other pages are listed in the corner, beside the theme button.
+  // The Site's other pages are listed in the corner.
   await page.waitForSelector('#site-pages summary');
   check(
     (await page.locator('#site-pages summary').textContent()) === 'Pages (1)' &&

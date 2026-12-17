@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import { createViewer, golf } from '/dist/cinema.js';
+import { createViewer, golf, look, SectionCap } from '/dist/cinema.js';
 import {
   cameraState,
   Plane,
@@ -136,6 +136,86 @@ try {
     'empty section gives a status message',
   );
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
+  viewer.camera.setView('bottom');
+  viewer.camera.height = 40;
+  document.querySelector('#viewer button[aria-label="Section"]').click();
+  const user = viewer.sections.find((s) => s.name === 'user');
+  check(user && user.options.color === 'part', 'the toolbar section has part-coloured caps');
+  const capRect = viewerCanvas.getBoundingClientRect();
+  let capPoint;
+  for (let x = 175; x < 225 && !capPoint; x += 4) {
+    for (let y = 130; y < 170; y += 4) {
+      const at = [capRect.left + x, capRect.top + y];
+      if (
+        viewer.port.capAt(cameraState(viewer.camera), ...at) &&
+        !viewer.port.probeHandle(at)?.length
+      ) {
+        capPoint = at;
+        break;
+      }
+    }
+  }
+  check(capPoint, 'the user section cap is pickable outside its handle');
+  check(
+    !viewer.pickAt({ clientX: capPoint[0], clientY: capPoint[1] }).some((h) => h.kind === 'face'),
+    'a face behind the cap does not receive the pick',
+  );
+  const originalHover = viewer.port.setHoverCap.bind(viewer.port);
+  let hoverCap;
+  let hoverColor;
+  viewer.port.setHoverCap = (cap, color) => {
+    hoverCap = cap;
+    hoverColor = color;
+    originalHover(cap, color);
+  };
+  viewerCanvas.dispatchEvent(
+    new PointerEvent('pointermove', {
+      pointerId: 42,
+      pointerType: 'mouse',
+      button: -1,
+      buttons: 0,
+      clientX: capPoint[0],
+      clientY: capPoint[1],
+      bubbles: true,
+    }),
+  );
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  check(
+    hoverCap?.section === 0 && hoverColor === look.highlight,
+    'hover highlights the user section cap in the active group colour',
+  );
+  const clickCap = () => {
+    for (const type of ['pointerdown', 'pointerup'])
+      viewerCanvas.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 42,
+          pointerType: 'mouse',
+          button: 0,
+          buttons: type === 'pointerdown' ? 1 : 0,
+          clientX: capPoint[0],
+          clientY: capPoint[1],
+          bubbles: true,
+        }),
+      );
+  };
+  clickCap();
+  check(viewer.selection[0] instanceof SectionCap, 'click selects the cap');
+  check(viewer.selection[0].section === user, 'the selected cap belongs to the user section');
+  const capSurface = viewer.port.pickSurface(cameraState(viewer.camera), ...capPoint);
+  check(
+    capSurface?.id === '' && Math.abs(capSurface.point[2]) < 1e-5,
+    'the cap is the nearest surface for reference placement',
+  );
+  check(Math.abs(capSurface.normal[2] - 1) < 1e-5, 'the cap surface has its plane normal');
+  viewer.referenceTool.on = true;
+  viewer.referenceTool.kind = 'axis';
+  clickCap();
+  check(viewer.references.at(-1)?.kind === 'axis', 'an axis can be placed on the cap');
+  check(!viewer.references.at(-1).options.on, 'a cap reference has no CAD face attachment');
+  viewer.referenceTool.on = false;
+  viewer.port.setHoverCap = originalHover;
+  user.remove();
+  viewer.select(null);
   // Six real DOM right drags from different points must not walk an off-centre model away.
   viewer.set({ motionSmoothing: 'none' });
   const orbitRect = viewerCanvas.getBoundingClientRect();
@@ -304,6 +384,10 @@ try {
   // Remove references so the section can be tested alone for capture loss.
   datum.remove();
   second.remove();
+  check(
+    viewer.activeReference === null,
+    'removing the active reference does not activate an older one',
+  );
   viewer.redraw();
   await new Promise((resolve) => requestAnimationFrame(resolve));
   let movedHit;
@@ -340,18 +424,21 @@ try {
     'capture loss did not select or pick',
   );
   check(JSON.stringify(viewer.camera.toJSON()) === camera, 'capture loss left camera unchanged');
-  // Mode changes keep section identity, with and without the legacy plane's index offset.
+  // The same section gizmo stays available with and without the legacy plane's index offset.
   const frame = async () => {
     viewer.redraw();
     await new Promise((resolve) => requestAnimationFrame(resolve));
   };
   const close = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-7);
-  const findHandle = (mode) => {
-    for (let y = rect.top + 8; y < rect.bottom - 8; y += 2)
-      for (let x = rect.left + 8; x < rect.right - 8; x += 2) {
-        const claim = viewer.port.probeHandle([x, y])?.find((h) => h.id.endsWith(`:${mode}`));
-        if (claim) return [x, y];
-      }
+  const findHandle = (mode, index = 1) => {
+    const centre = viewer.screenPosition(viewer.port.sectionPivot(index));
+    const x = rect.left + centre.x,
+      y = rect.top + centre.y;
+    const radius = mode === 'rotate' ? 60 : 25;
+    for (let angle = 0; angle < Math.PI * 2; angle += 0.05) {
+      const at = [x + radius * Math.cos(angle), y + radius * Math.sin(angle)];
+      if (viewer.port.probeHandle(at)?.some((h) => h.kind === 'section')) return at;
+    }
     return null;
   };
   const finish = (kind, p) => {
@@ -369,19 +456,14 @@ try {
   });
   for (const legacy of [false, true]) {
     viewer.setSection(legacy ? [0, 0, 1, -20] : null);
-    for (const mode of ['translate', 'both', 'rotate', 'both', 'translate']) {
-      cut.set({ plane: [1, 0, 0, 0], handle: mode });
-      await frame();
-      for (const kind of ['translate', 'rotate'])
-        check(
-          !!findHandle(kind) === (mode === 'both' || mode === kind),
-          `${mode} exposes ${kind}, legacy=${legacy}`,
-        );
-    }
+    cut.set({ plane: [1, 0, 0, 0], handle: true });
+    await frame();
+    for (const kind of ['translate', 'rotate'])
+      check(findHandle(kind, legacy ? 1 : 0), `${kind} is pickable, legacy=${legacy}`);
   }
   for (const mode of ['translate', 'rotate'])
     for (const cancellation of ['Escape', 'pointercancel', 'lostpointercapture']) {
-      cut.set({ plane: [1, 0, 0, 0], handle: mode });
+      cut.set({ plane: [1, 0, 0, 0], handle: true });
       await frame();
       const start = cut.plane,
         index = 1;
@@ -403,23 +485,14 @@ try {
       sectionEvents.length = 0;
       send('pointerdown', ...p, 1);
       check(
-        document.querySelector('#viewer .golf-section-panel').style.display !== 'none',
-        'press opens section focus before a move',
-      );
-      check(
-        document.querySelector('#viewer .golf-section-panel strong').textContent.includes('cut-a'),
-        'pressed agent section name is shown',
+        !document.querySelector('#viewer .golf-section-panel'),
+        'press keeps the section gizmo without opening a panel',
       );
       send('pointermove', ...end, 1);
       check(!close(cut.plane, start), `${mode} really moves before ${cancellation}`);
       check(
         sectionEvents.length && sectionEvents.every((e) => !e.final),
         'drag steps are non-final',
-      );
-      const tilt = Number(document.querySelector('#viewer [aria-label="Section tilt"]').value);
-      check(
-        Math.abs(Math.cos((tilt * Math.PI) / 180) - cut.plane[2]) < 1e-7,
-        'handle steps update panel angles',
       );
       finish(cancellation, end);
       check(close(cut.plane, start), `${cancellation} restores ${mode} plane`);
@@ -433,7 +506,7 @@ try {
       check(sectionEvents.length === 0, 'unmoved cancel has no section event');
     }
   // Move away from the centre, then rotate twice without a new pivot between rotations.
-  cut.set({ plane: [1, 0, 0, 2], handle: 'rotate' });
+  cut.set({ plane: [1, 0, 0, 2], handle: true });
   await frame();
   const pivot = viewer.port.sectionPivot(1);
   check(Math.abs(pivot[0] - 2) < 1e-7, 'off-centre plane projects the retained pivot');
@@ -480,8 +553,8 @@ try {
   viewer.setSection(null);
   cut.remove();
   check(
-    document.querySelector('#viewer .golf-section-panel').style.display === 'none',
-    'removing focused agent closes panel without user',
+    !document.querySelector('#viewer .golf-section-panel'),
+    'removing the section leaves no panel',
   );
   viewer.camera.fit();
   viewer.redraw();

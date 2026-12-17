@@ -76,6 +76,46 @@ function frontEdge(renderer: FakeRenderer) {
   return edge;
 }
 
+test('a cap places points, axes and planes without attaching to a face behind it', async () => {
+  const { viewer, renderer, click } = await setup();
+  try {
+    const original = renderer.pickSurface.bind(renderer);
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const surface = original(camera, 200, 150);
+    assert.ok(surface);
+    renderer.pickSurface = () => ({
+      ...surface,
+      id: '',
+      point: new Vec3(1, 2, 3),
+      normal: new Vec3(0, 0, 1),
+    });
+    renderer.snapAt = () => {
+      throw new Error('must not snap through a cap');
+    };
+    renderer.pickReference = () => null;
+    for (const kind of ['point', 'axis', 'plane'] as const) {
+      viewer.referenceTool.kind = kind;
+      click(200, 150, { ctrlKey: true });
+      const placed = viewer.references.at(-1);
+      assert.ok(placed);
+      assert.equal(placed.kind, kind);
+      assert.equal(placed.options.on, undefined);
+      if (placed.kind === 'point') assert.deepEqual(placed.options.at.toArray(), [1, 2, 3]);
+      if (placed.kind === 'axis') {
+        assert.deepEqual(placed.options.anchor.toArray(), [1, 2, 3]);
+        assert.deepEqual(placed.options.direction.toArray(), [0, 0, 1]);
+      }
+      if (placed.kind === 'plane') {
+        assert.deepEqual(placed.options.origin.toArray(), [1, 2, 3]);
+        assert.deepEqual(placed.options.normal.toArray(), [0, 0, 1]);
+      }
+    }
+  } finally {
+    viewer.dispose();
+  }
+});
+
 test('a touch tap places a reference through the public viewer input path', async () => {
   const { viewer, renderer } = await setup();
   try {
