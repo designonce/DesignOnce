@@ -131,6 +131,7 @@ pub use edits::Changes;
 pub use edits::Continuation;
 pub use edits::CookieCut;
 pub use edits::Drilled;
+pub use edits::DrilledHole;
 pub use edits::EdgeTreatment;
 pub use edits::EntitySet;
 pub use edits::SheetsEdit;
@@ -192,6 +193,7 @@ pub use golf_surfacing::LoftPath;
 pub use golf_surfacing::PathSegment;
 /// The durable identity and path of a placed part.
 pub use golf_transfer::OccurrenceRef;
+pub use holes::HoleOptions;
 pub use inspect::Measurement;
 pub use inspect::MeasurementDiagnostic;
 pub use inspect::MeasurementDiagnosticKind;

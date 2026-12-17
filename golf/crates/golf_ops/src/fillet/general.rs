@@ -1267,6 +1267,71 @@ fn mitre_joint(
         if t >= 1. {
             return Ok(end);
         }
+        // The intersection can turn back along a tube before it meets
+        // the side face. Slice both tubes normal to the chord instead
+        // of advancing along the first one.
+        if matches!(profile.section, Section::Circle)
+            && matches!(a.geometry.surface.as_geometry(), Surface::Cylinder(_))
+        {
+            let chord = end - touch;
+            let dir = chord.try_normalize_over(exact).ok_or(UNSOLVED)?;
+            // At the common contact both tubes have the same normal.
+            // Start along the bisector in their common tangent plane.
+            let radial = a.normal_at(centre)?;
+            let along = |f: &Face<'_>| -> Result<Vector3, OpError> {
+                let n = f.normal_at(centre)?;
+                (n - radial * n.dot(radial))
+                    .try_normalize_over(rounding::of(1.))
+                    .ok_or(UNSOLVED)
+            };
+            let bisector = along(b)? + along(c)?;
+            let advance = bisector.dot(dir);
+            if advance.abs() <= rounding::of(2.) {
+                return Err(UNSOLVED);
+            }
+            let tangent = bisector * (chord.length() / advance);
+            let mut x = touch + (tangent * (1. - t) + chord * t) * t;
+            let mut balls = [centre; 2];
+            let need = tolerance * between::FIT_SHARE * PATH_SHARE;
+            let surface = &a.geometry.surface;
+            let axis = surface.isometry.rotation() * Vector3::Z;
+            let off = |p: Point3| {
+                let delta = p - surface.isometry.translation();
+                delta - axis * axis.dot(delta)
+            };
+            let major = off(centre).length();
+            for _ in 0..SOLVE_STEPS {
+                balls = [ball_through(1, x, balls[0])?, ball_through(2, x, balls[1])?];
+                // Each tube's residual is (|x - ball|² - r²) / 2 and
+                // its gradient is x - ball. Evaluate the common radial
+                // part once: near contact, subtracting two independently
+                // rounded distances loses the difference between them.
+                let rho = off(x);
+                let distance = rho.length();
+                let unit = rho.try_normalize_over(exact).ok_or(UNSOLVED)?;
+                let h = (distance - major).abs();
+                let common = (h - radius) * (h + radius);
+                let residual = |ball: Point3| -> Result<f64, OpError> {
+                    let diff = unit - off(ball).try_normalize_over(exact).ok_or(UNSOLVED)?;
+                    Ok((common
+                        + distance * major * diff.length_squared()
+                        + (x - ball).dot(axis).powi(2))
+                        / 2.)
+                };
+                let [u, v] = balls.map(|p| x - p);
+                let det = u.dot(v.cross(dir));
+                if det.abs() <= rounding::of_cross(size, u.length(), v.length()) {
+                    return Err(UNSOLVED);
+                }
+                let step =
+                    (v.cross(dir) * residual(balls[0])? + dir.cross(u) * residual(balls[1])?) / det;
+                x -= step;
+                if step.length() <= rounding::stop(need, size) {
+                    return Ok(x);
+                }
+            }
+            return Err(UNSOLVED);
+        }
         let at = centre + (end_centre - centre) * t;
         let ball = match planar {
             true => at,
@@ -2676,12 +2741,13 @@ impl Edge {
         // A pipe runs past an end cut by a face by a share of the reach, short of where the faces
         // stop being carried on, and at least the radius times the tangent of the angle between
         // the face's normal and the spine there, which the cut runs along the spine at most; it
-        // ends at a joint. A strip runs past a joint by that share too, so that the curves it
-        // ends on there are inside its parameters, where its bounds hold.
+        // runs past a mitre by that share too, since the crossing can
+        // turn back before reaching a contact. A strip needs this margin at every joint.
         let past = |u: f64| -> Result<f64, OpError> {
             let mut most = 0_f64;
             for (t, (us, end)) in terminals.iter().zip(&found) {
-                if let (Terminal::Joint(..), Section::Flat) = (t, self.section)
+                if let Terminal::Joint(_, joint) = t
+                    && (matches!(self.section, Section::Flat) || joint.mitre.is_some())
                     && us.contains(&u)
                 {
                     most = most.max(reach * PIPE_MARGIN);
@@ -4870,16 +4936,20 @@ impl<'a> SurfaceBound<'a> {
                 if rounding::params_equal(low, high, rounding::range_size(low, high) + size) {
                     return Ok((f64::INFINITY, false));
                 }
-                let piece = path
-                    .geometry
-                    .spline()
-                    .segment(low, high)
-                    .map(|piece| match va <= vb {
-                        true => piece,
-                        false => piece.reversed(),
-                    })
-                    .and_then(|piece| piece.reparameterized(0., 1.))?;
-                let e = golf_surfacing::tube_error(&piece, piece.domain(), &local, *radius, size)?;
+                // Preserve the path's tangent even when the two feet
+                // nearly coincide. Let tube_error restrict the derivative
+                // of the original spine alongside the spine itself.
+                let mut points = local;
+                if va > vb {
+                    points.reverse();
+                }
+                let e = golf_surfacing::tube_error(
+                    path.geometry.spline(),
+                    (low, high),
+                    &points,
+                    *radius,
+                    size,
+                )?;
                 Ok((e, true))
             }
         }

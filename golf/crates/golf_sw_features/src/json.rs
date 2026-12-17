@@ -152,6 +152,21 @@ pub fn to_json(doc: &Document) -> String {
     w.out
 }
 
+fn stream_read(w: &mut Writer, read: &crate::StreamRead) {
+    w.open('{');
+    w.key("to_end");
+    w.opt_bool(Some(read.to_end));
+    w.key("stopped_at");
+    w.num(read.stopped_at as f64);
+    w.key("stopped_class");
+    w.opt_string(read.stopped_class.as_deref());
+    w.key("error");
+    w.opt_string(read.error.as_ref().map(ToString::to_string).as_deref());
+    w.key("objects");
+    w.num(read.objects as f64);
+    w.close('}');
+}
+
 fn keywords(w: &mut Writer, k: &KeywordList) {
     w.open('{');
     w.key("id");
@@ -238,6 +253,16 @@ fn tree(w: &mut Writer, t: &FeatureTree) {
     w.opt_bool(a.count_confirmed);
     w.key("name_class");
     w.opt_num(a.name_class.map(f64::from));
+    for (k, read) in [
+        ("configuration_read", &a.configuration_read),
+        ("features_read", &a.features_read),
+    ] {
+        w.key(k);
+        match read {
+            Some(read) => stream_read(w, read),
+            None => w.raw("null"),
+        }
+    }
     for (k, v) in [
         ("new_class_tags", a.new_class_tags),
         ("old_class_tags", a.old_class_tags),
@@ -334,6 +359,8 @@ fn hole_wizard(w: &mut Writer, h: &HoleWizard) {
         w.key(k);
         w.num(v);
     }
+    w.key("end_condition");
+    w.opt_num(h.end_condition.map(f64::from));
     w.key("dimension_names");
     w.open('[');
     h.dimension_names.iter().for_each(|n| w.string(n));
@@ -389,6 +416,7 @@ fn record(w: &mut Writer, r: &Record) {
     w.key("class_source");
     w.string(match r.class_source {
         crate::ClassSource::NewTag => "new_tag",
+        crate::ClassSource::Read => "read",
         crate::ClassSource::Counted => "counted",
         crate::ClassSource::Keywords => "keywords",
         crate::ClassSource::Unknown => "unknown",

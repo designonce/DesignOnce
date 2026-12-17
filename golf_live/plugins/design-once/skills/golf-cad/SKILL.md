@@ -14,6 +14,11 @@ assembly, read [project targets and saved models](reference/saved-models.md).
 For supplied models, complete [golf](../golf/SKILL.md)'s first-frame steps before inspection or
 analysis.
 
+For a SolidWorks operation listing, read
+[Rebuild from an operation listing](reference/api.md#rebuild-from-an-operation-listing) before the
+first extrusion. Keep its region handles for later drafts, chamfers and fillets. The examples
+include the `shared` helper, pointed drills and feature mirrors.
+
 ## Build and inspect
 
 Run builders with `golf build NAME` and analyses or checks with `golf analyse NAME`, never with

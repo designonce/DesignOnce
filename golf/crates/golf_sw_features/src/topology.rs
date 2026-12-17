@@ -110,7 +110,13 @@ impl EntityAttributes {
     /// seen), the feature id, a time stamp, 0, and the entity, as in the
     /// `moFR_c` objects that name the same face.
     pub fn face_id(&self) -> Option<FaceId> {
-        let ints = self.attribute("FACE_ID_2001")?.ints();
+        self.attribute("FACE_ID_2001")?.face_id()
+    }
+}
+
+impl XtAttribute {
+    pub(crate) fn face_id(&self) -> Option<FaceId> {
+        let ints = self.ints();
         Some(FaceId {
             kind: *ints.first()?,
             feature_id: *ints.get(1)?,
@@ -124,7 +130,7 @@ impl EntityAttributes {
 /// [`EntityAttributes::face_id`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaceId {
-    /// The first integer, whose meaning is not decoded (40 and 74 seen).
+    /// The identity kind. Examples include end planes (40) and swept walls (74).
     pub kind: i32,
     /// The id of the feature that made the face, as in [`Record::id`](crate::Record::id).
     pub feature_id: i32,
@@ -188,49 +194,7 @@ pub fn read_partition(
             return None;
         }
     };
-    let mut faces = Vec::new();
-    let mut edges = Vec::new();
-    let mut by_owner: std::collections::BTreeMap<u32, Vec<XtAttribute>> = Default::default();
-    for attribute in file.nodes_named("ATTRIBUTE") {
-        let Some(owner) = attribute.pointer("owner").filter(|o| *o != 0) else {
-            continue;
-        };
-        let name = attribute
-            .target("definition")
-            .and_then(|d| d.target("identifier"))
-            .and_then(|i| {
-                i.field("string")
-                    .and_then(Value::as_str)
-                    .map(|s| s.into_owned())
-            })
-            .unwrap_or_else(|| "?".to_string());
-        let values = attribute
-            .field("fields")
-            .and_then(Value::as_pointers)
-            .unwrap_or_default()
-            .iter()
-            .map(|&i| file.node(i).map_or(AttributeValue::Null, field_value))
-            .collect();
-        by_owner
-            .entry(owner)
-            .or_default()
-            .push(XtAttribute { name, values });
-    }
-    for (owner, attributes) in by_owner {
-        let Some(node) = file.node(owner) else {
-            continue;
-        };
-        let entry = EntityAttributes {
-            node: owner,
-            node_id: node.int("node_id"),
-            attributes,
-        };
-        match node.type_name() {
-            "FACE" => faces.push(entry),
-            "EDGE" => edges.push(entry),
-            _ => {}
-        }
-    }
+    let (faces, edges) = attributes(&file);
     let line_edge_lengths = file
         .nodes_named("EDGE")
         .filter(|e| is_line(e.target("curve")))
@@ -286,4 +250,51 @@ fn field_value(node: NodeRef<'_>) -> AttributeValue {
         return AttributeValue::Text(text);
     }
     AttributeValue::Other(node.type_name().to_string())
+}
+
+pub(crate) fn attributes(file: &XtFile) -> (Vec<EntityAttributes>, Vec<EntityAttributes>) {
+    let mut faces = Vec::new();
+    let mut edges = Vec::new();
+    let mut by_owner: std::collections::BTreeMap<u32, Vec<XtAttribute>> = Default::default();
+    for attribute in file.nodes_named("ATTRIBUTE") {
+        let Some(owner) = attribute.pointer("owner").filter(|o| *o != 0) else {
+            continue;
+        };
+        let name = attribute
+            .target("definition")
+            .and_then(|d| d.target("identifier"))
+            .and_then(|i| {
+                i.field("string")
+                    .and_then(Value::as_str)
+                    .map(|s| s.into_owned())
+            })
+            .unwrap_or_else(|| "?".to_string());
+        let values = attribute
+            .field("fields")
+            .and_then(Value::as_pointers)
+            .unwrap_or_default()
+            .iter()
+            .map(|&i| file.node(i).map_or(AttributeValue::Null, field_value))
+            .collect();
+        by_owner
+            .entry(owner)
+            .or_default()
+            .push(XtAttribute { name, values });
+    }
+    for (owner, attributes) in by_owner {
+        let Some(node) = file.node(owner) else {
+            continue;
+        };
+        let entry = EntityAttributes {
+            node: owner,
+            node_id: node.int("node_id"),
+            attributes,
+        };
+        match node.type_name() {
+            "FACE" => faces.push(entry),
+            "EDGE" => edges.push(entry),
+            _ => {}
+        }
+    }
+    (faces, edges)
 }

@@ -922,6 +922,23 @@ class ArtifactTest(unittest.TestCase):
             self.assertAlmostEqual(face.area(part), 4)
         self.assertEqual(len(cavity.faces()), 6)
 
+    def test_drilled_walls_and_rims_bind_only_with_the_saved_part(self):
+        plate = g.Part.cuboid(20, 20, 20)
+        edit = plate.hole([g.Location.translation(x, 0, 10) for x in (0, 30)], 2.5, 10, tip_angle=118)
+        loaded, result = self._saved_twice((plate, edit))
+        (wall,) = result.bore_faces(0)
+        self.assertEqual(wall.resolve(loaded), edit.bore_faces(0)[0].resolve(loaded))
+        self.assertIn(result.entry_rim(0), wall.edges(loaded))
+        self.assertIsNone(result.entry_rim(1))
+        self.assertEqual(len(result.bore_faces(1)), 0)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            save_model(folder, edit, {})
+            artifact = ModelArtifact(folder)
+            definitions, _, _ = artifact.geometry.restore()
+            self.assertEqual(len(definitions), 0)
+            self.assertEqual(artifact.load().entry_rim(0).resolve(plate), [edit.entry_rim(0)])
+
     def test_thread_edit_survives_two_saves_without_owning_geometry(self):
         plate = g.Part.cuboid(30, 20, 10)
         edit = plate.tapped_hole([g.Location.translation(x, 0, 5) for x in (7, -7)], "M6")

@@ -18,6 +18,7 @@ rust_library(
     deps = [
         "oss//golf/crates/golf_xt:golf_xt",
         "oss//golf/crates/golf_xt_extract:golf_xt_extract",
+        "third_party//rust:libm",
         "third_party//rust:thiserror",
     ],
     bin_deps = [

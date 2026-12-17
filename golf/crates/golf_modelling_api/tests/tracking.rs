@@ -66,6 +66,26 @@ fn a_moved_part_keeps_every_face_s_identity() {
 }
 
 #[test]
+fn between_follows_splits_of_both_the_rim_and_the_cap() -> golf_modelling_api::Result<()> {
+    let (mut part, top) = box_and_top();
+    let mut rim = top.edges(&part)?;
+    let sides = part
+        .faces()
+        .filter_out(&part, &golf_modelling_api::Filter::Parallel(Axis::Z))?;
+    part.split_face(&top, &across_top())?;
+    let pieces = rim
+        .iter()
+        .map(|e| e.resolve(&part))
+        .collect::<Result<Vec<_>, _>>()?;
+    let expected = pieces.into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(expected.len(), 8);
+    rim.push(rim[0]);
+    assert_eq!(&rim.between(&part, &[top], &sides)?[..], expected);
+    assert_eq!(part.edges().between(&part, &[top], &[top])?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_split_face_resolves_to_its_pieces_and_a_single_face_edit_gives_the_count() {
     let (mut part, top) = box_and_top();
     let split = part

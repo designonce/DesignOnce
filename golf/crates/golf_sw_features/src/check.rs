@@ -25,7 +25,7 @@ const LENGTH_UNITS: [(&str, f64); 5] = [
 /// Two sketch line and partition edge lengths agree within this, in metres:
 /// both are stored as doubles of the same construction, so far below any
 /// modelling resolution.
-const LENGTH_MATCH: f64 = 1e-7;
+pub(crate) const LENGTH_MATCH: f64 = 1e-7;
 
 /// Counts from one file that compare its decoded data with the file's other sources. Each
 /// `x_matched` and similar field counts among the matching `x`. The tree checked is the active

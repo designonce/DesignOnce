@@ -654,6 +654,9 @@ class SketchCurve:
         where negative.
         """
     @staticmethod
+    def arc_between(start: Sequence[float], end: Sequence[float], centre: Sequence[float], clockwise: bool) -> SketchCurve:
+        """The arc from `start` to `end` about `centre`. Give distinct points with equal radii."""
+    @staticmethod
     def arc_through(a: Sequence[float], b: Sequence[float], c: Sequence[float]) -> SketchCurve:
         """The arc from `a` through `b` to `c`."""
     @staticmethod
@@ -903,6 +906,10 @@ class Drilled:
         """The number of locations supplied to the edit."""
     def faces(self, location_index: int) -> FaceList:
         """Faces of the hole at the given location index, including any surviving caps."""
+    def bore_faces(self, location_index: int) -> FaceList:
+        """Cylinder faces at the drill radius, excluding the drill point and any wider recess."""
+    def entry_rim(self, location_index: int) -> Edge | None:
+        """A circular edge at the entry end of the bore, or None if none survives."""
 
 class ThreadEdit:
     """One threading commit, including any drilling and finishing."""
@@ -1751,8 +1758,10 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def hole(self, locations: Location | Sequence[Location], radius: float, depth: float | None = None) -> Drilled:
-        """A hole of `radius` at each location, along its -z, `depth` deep or through the part.
+    def hole(self, locations: Location | Sequence[Location], radius: float, depth: float | None = None, tip_angle: float | None = None) -> Drilled:
+        """Drills along each location's -z. Give `depth` in millimetres to the end of the cylinder
+        or omit it to drill through. With a depth, `tip_angle` adds a point of that included
+        angle in degrees. Use `bore_faces(i)` and `entry_rim(i)` to thread hole i.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -1780,13 +1789,13 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None, entry: ThreadEnd | None = None) -> ThreadEdit:
+    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None, entry: ThreadEnd | None = None, tip_angle: float | None = None) -> ThreadEdit:
         """A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
         through the part, with the thread recorded from the location for `thread_depth` or all of
         it; returns one group per location in input order. `entry` is how the thread ends at the
         location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
         crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
-        ridge.
+        ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -1834,12 +1843,12 @@ class Part:
         """A copy of the part with every recorded thread's groove cut, as `model_threads` cuts them.
         The part keeps the copy, so asking again cuts nothing.
         """
-    def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None) -> Drilled:
+    def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None, tip_angle: float | None = None) -> Drilled:
         """A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def counter_sink_hole(self, locations: Location | Sequence[Location], radius: float, sink_radius: float, depth: float | None = None, angle: float = 90.0) -> Drilled:
+    def counter_sink_hole(self, locations: Location | Sequence[Location], radius: float, sink_radius: float, depth: float | None = None, angle: float = 90.0, tip_angle: float | None = None) -> Drilled:
         """A hole with a countersink of `sink_radius`, its sides `angle` degrees apart, at each
         location.
 
@@ -2646,6 +2655,8 @@ class EdgeList(Sequence[Edge]):
     def lowest(self, part: Part, axis: Axis) -> EdgeList:
         """The ones least far along the axis."""
     def __repr__(self) -> str: ...
+    def between(self, part: Part, faces_a: Face | Sequence[Face], faces_b: Face | Sequence[Face]) -> EdgeList:
+        """The edges shared by distinct faces from the two sets, in selection order."""
     def parallel_to(self, part: Part, axis: Axis) -> EdgeList:
         """The straight edges along the axis either way."""
     def parallel_to_plane(self, part: Part, plane: Plane) -> EdgeList:

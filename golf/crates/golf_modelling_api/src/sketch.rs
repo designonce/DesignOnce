@@ -88,6 +88,51 @@ pub enum SketchCurve {
 }
 
 impl SketchCurve {
+    /// The arc from `start` to `end` about `centre`, in millimetres.
+    /// It turns anticlockwise unless `clockwise` is true.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](crate::ErrorKind::InvalidArgument) if the points are non-finite,
+    /// coincide or give different radii beyond rounding.
+    pub fn arc_between(
+        start: Point2,
+        end: Point2,
+        centre: Point2,
+        clockwise: bool,
+    ) -> Result<Self> {
+        let (a, b) = (start - centre, end - centre);
+        let (ra, rb) = (a.length(), b.length());
+        let bound = rounding::of(rounding::size_of([start, end, centre]));
+        if !ra.is_finite()
+            || !rb.is_finite()
+            || rounding::sign(ra.min(rb).min((end - start).length()), bound)
+                != rounding::Sign::Positive
+        {
+            return Err(ModelError::invalid(
+                "arc_between",
+                "give three distinct finite points",
+            ));
+        }
+        if rounding::sign(ra - rb, bound) != rounding::Sign::Zero {
+            return Err(ModelError::invalid(
+                "arc_between",
+                "the ends must be equally far from the centre",
+            ));
+        }
+        let turn = real::atan2(a.perp_dot(b), a.dot(b));
+        let sweep = if clockwise {
+            -(-turn).rem_euclid(TAU)
+        } else {
+            turn.rem_euclid(TAU)
+        };
+        Ok(Self::Arc {
+            centre,
+            start,
+            angle: sweep.to_degrees(),
+        })
+    }
+
     /// The arc from `a` through `b` to `c`.
     pub fn arc_through(a: Point2, b: Point2, c: Point2) -> Result<Self> {
         let (ab, ac) = (b - a, c - a);

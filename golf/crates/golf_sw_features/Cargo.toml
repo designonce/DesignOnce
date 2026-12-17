@@ -22,6 +22,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 
 [dependencies]
 # Third party
+libm = { workspace = true }
 thiserror = { workspace = true }
 
 # This repo

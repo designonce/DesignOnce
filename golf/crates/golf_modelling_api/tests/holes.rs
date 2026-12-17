@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::PI;
 
 use golf_modelling_api::ErrorKind;
+use golf_modelling_api::HoleOptions;
 use golf_modelling_api::Keep;
 use golf_modelling_api::Location;
 use golf_modelling_api::Part;
@@ -61,6 +62,149 @@ fn a_hole_goes_down_from_its_location_through_the_part_or_as_deep_as_asked() {
         },
         400. - 10. * PI,
     );
+}
+
+#[test]
+fn drill_depth_excludes_the_point_and_each_location_keeps_its_bore()
+-> golf_modelling_api::Result<()> {
+    let (mut part, _) = plate();
+    let options = HoleOptions {
+        depth: Some(2.),
+        tip_angle: Some(118.),
+    };
+    let locations =
+        [2., 12., -2.].map(|x| Location::translation(x, 0., 2.).expect("finite position"));
+    let cut = part.hole(&locations, 1., options)?;
+    let point = 1. / golf_spaces::real::tan(59_f64.to_radians());
+    volume_is(&part, 400. - 2. * PI * (2. + point / 3.));
+    assert_eq!(cut.holes.len(), 3);
+    assert_eq!(cut.changes.created.faces.len(), 4);
+    let miss = &cut.holes[1];
+    assert!(miss.faces.is_empty() && miss.bore_faces.is_empty() && miss.entry_rim.is_none());
+    for i in [0, 2] {
+        let hole = &cut.holes[i];
+        assert_eq!(hole.faces.len(), 2);
+        assert_eq!(hole.bore_faces.len(), 1);
+        let wall = hole.bore_faces[0];
+        assert!(hole.faces.contains(&wall));
+        assert_eq!(wall.kind(&part)?, golf_modelling_api::SurfaceKind::Cylinder);
+        let bounds = wall.bounding_box(&part)?;
+        assert!(bounds.min.z.abs() <= ROUNDING && (bounds.max.z - 2.).abs() <= ROUNDING);
+        let rim = hole.entry_rim.expect("a circular mouth");
+        assert!(wall.edges(&part)?.contains(&rim));
+        let centre = rim.axis(&part)?.expect("circle").origin();
+        assert!((centre - locations[i].position()).length() <= ROUNDING);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_bore_starts_below_the_recess() -> golf_modelling_api::Result<()> {
+    let (plate, top) = plate();
+    let options = HoleOptions {
+        depth: Some(2.5),
+        tip_angle: Some(90.),
+    };
+    for counterbore in [true, false] {
+        let mut part = plate.fork()?;
+        let edit = if counterbore {
+            part.counter_bore_hole(&[top], 1., 2., 1., options)?
+        } else {
+            // The sink's tip is past the cylinder, inside the drill point.
+            let shallow = HoleOptions {
+                depth: Some(1.5),
+                ..options
+            };
+            part.counter_sink_hole(&[top], 1., 2., shallow, 90.)?
+        };
+        let hole = &edit.holes[0];
+        assert_eq!(hole.bore_faces.len(), 1);
+        let rim = hole.entry_rim.expect("the start of the narrow wall");
+        assert!((rim.radius(&part)?.expect("circle") - 1.).abs() <= ROUNDING);
+        assert!((rim.axis(&part)?.expect("circle").origin().z - 1.).abs() <= ROUNDING);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_side_drill_finds_its_rim_far_from_the_origin() -> golf_modelling_api::Result<()> {
+    let offset = Location::translation(1e6, -1e6, 1e6)?;
+    let mut part = Part::cuboid(10., 10., 10., Some(&offset))?;
+    let side = ((offset * Location::translation(5., 0., 0.)?)? * Location::rotation(0., 90., 0.)?)?;
+    let options = HoleOptions {
+        depth: Some(2.),
+        tip_angle: Some(118.),
+    };
+    let cut = part.hole(&[side], 1., options)?;
+    let rim = cut.holes[0].entry_rim.expect("a circular entry");
+    let centre = rim.axis(&part)?.expect("circle").origin();
+    assert!((centre - side.position()).length() <= ROUNDING);
+    Ok(())
+}
+
+#[test]
+fn a_drill_without_a_circular_entry_does_not_report_the_point_as_its_rim()
+-> golf_modelling_api::Result<()> {
+    let (mut part, top) = plate();
+    let tilted = (top * Location::rotation(0., 25., 0.)?)?;
+    let options = HoleOptions {
+        depth: Some(2.),
+        tip_angle: Some(118.),
+    };
+    let cut = part.hole(&[tilted, tilted], 1., options)?;
+    assert_eq!(cut.holes.len(), 2);
+    assert_eq!(cut.holes[0].bore_faces.len(), 1);
+    assert!(cut.holes[0].entry_rim.is_none());
+    assert!(cut.holes[1].faces.is_empty());
+    assert!(cut.holes[1].bore_faces.is_empty() && cut.holes[1].entry_rim.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_invalid_drill_point_leaves_the_part_unchanged() {
+    let (mut part, top) = plate();
+    let revision = part.part().key();
+    for (depth, angle) in [
+        (None, 118.),
+        (Some(1.), 0.),
+        (Some(1.), 180.),
+        (Some(1.), 180.0_f64.next_down()),
+        (Some(1.), f64::NAN),
+    ] {
+        let options = HoleOptions {
+            depth,
+            tip_angle: Some(angle),
+        };
+        let error = part
+            .hole(&[top], 1., options)
+            .expect_err("invalid drill point");
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+        assert_eq!(part.part().key(), revision);
+    }
+    let options = HoleOptions {
+        depth: Some(1.),
+        tip_angle: Some(118.),
+    };
+    for result in [
+        part.counter_bore_hole(&[top], 1., 2., 1., options),
+        part.counter_sink_hole(&[top], 1., 2., options, 90.),
+        part.counter_sink_hole(
+            &[top],
+            1.,
+            2.,
+            HoleOptions {
+                depth: Some(1.25),
+                ..options
+            },
+            90.,
+        ),
+    ] {
+        assert_eq!(
+            result.expect_err("recess reaches the point").kind,
+            ErrorKind::InvalidArgument
+        );
+    }
+    assert_eq!(part.part().key(), revision);
 }
 
 #[test]
@@ -557,11 +701,11 @@ fn drilling_groups_faces_by_the_locations_that_cut_them() -> golf_modelling_api:
     assert_eq!(
         edit.holes
             .iter()
-            .map(|faces| faces.len())
+            .map(|hole| hole.faces.len())
             .collect::<Vec<_>>(),
         [1, 0, 1]
     );
-    assert_ne!(edit.holes[0][0], edit.holes[2][0]);
+    assert_ne!(edit.holes[0].faces[0], edit.holes[2].faces[0]);
     assert_eq!(edit.changes.created.faces.len(), 2);
     assert!(edit.changes.modified.faces.contains(&before));
     Ok(())

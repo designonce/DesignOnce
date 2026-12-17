@@ -4,21 +4,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Prints the feature tree of SolidWorks parts.
 //!
 //! ```text
-//! sw-features [--json | --summary] [--files LIST] FILE...
+//! sw-features [--json | --summary | --operations | --operation-summary] [--files LIST] FILE...
 //! ```
 //!
-//! Without options it prints each file's tree; `--json` prints everything as
-//! JSON; `--summary` prints one line of checks per file. `--files` reads more
-//! paths, one per line, from LIST.
+//! The default output is each file's tree. `--json` gives the full document.
+//! `--summary` gives one line of checks per file. `--operations` lists the
+//! operations of one configuration per file. `--operation-summary` totals
+//! those features and checks by type. `--files` reads one path per line.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use golf_sw_features::Document;
 use golf_sw_features::FeatureTree;
+use golf_sw_features::OperationCounts;
 use golf_sw_features::StreamName;
+use golf_sw_features::StreamRead;
 use golf_sw_features::check;
+use golf_sw_features::operation_listing;
 use golf_sw_features::read;
 use golf_sw_features::to_json;
 
@@ -27,6 +32,8 @@ enum Mode {
     Tree,
     Json,
     Summary,
+    Operations,
+    OperationSummary,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -35,6 +42,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--operations") => mode = Mode::Operations,
+            Some("--operation-summary") => mode = Mode::OperationSummary,
             Some("--json") => mode = Mode::Json,
             Some("--summary") => mode = Mode::Summary,
             Some("--files") => {
@@ -50,16 +59,57 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if files.is_empty() {
-        return Err("usage: sw-features [--json | --summary] [--files LIST] FILE...".into());
+        return Err(concat!(
+            "usage: sw-features [--json | --summary | --operations | --operation-summary] ",
+            "[--files LIST] [FILE...]"
+        )
+        .into());
     }
+    let operations = matches!(mode, Mode::Operations | Mode::OperationSummary);
+    let mut failed = false;
+    let mut counts = BTreeMap::<_, OperationCounts>::new();
     for path in &files {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
+            Err(e) if operations => {
+                failed = true;
+                eprintln!("{}: {e}", path.display());
+                continue;
+            }
             Err(e) => {
                 println!("{}\terror={e}", path.display());
                 continue;
             }
         };
+        if operations {
+            let extracted = match golf_xt_extract::extract(&bytes) {
+                Ok(e) => e,
+                Err(e) => {
+                    failed = true;
+                    eprintln!("{}: {e}", path.display());
+                    continue;
+                }
+            };
+            let listing = operation_listing(&extracted);
+            if listing.counts.is_empty() {
+                eprintln!("{}: no operations found", path.display());
+            }
+            if mode == Mode::Operations {
+                if files.len() > 1 {
+                    println!("# {path:?}");
+                }
+                print!("{}", listing.text);
+            } else {
+                for (kind, c) in listing.counts {
+                    let total = counts.entry(kind).or_default();
+                    total.emitted += c.emitted;
+                    total.complete += c.complete;
+                    total.compared += c.compared;
+                    total.agreed += c.agreed;
+                }
+            }
+            continue;
+        }
         let doc = match read(&bytes) {
             Ok(d) => d,
             Err(e) => {
@@ -68,22 +118,50 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         };
         match mode {
+            Mode::Operations | Mode::OperationSummary => unreachable!("handled above"),
             Mode::Json => println!("{}", to_json(&doc)),
             Mode::Summary => println!("{}\t{}", path.display(), summary(&doc)),
             Mode::Tree => print_tree(path, &doc),
         }
     }
+    if mode == Mode::OperationSummary {
+        println!("operation\temitted\tcomplete\tagreed\tcompared");
+        let mut ranked = counts.into_iter().collect::<Vec<_>>();
+        ranked.sort_by_key(|(_, c)| std::cmp::Reverse(c.emitted));
+        for (name, c) in ranked {
+            println!(
+                "{name}\t{}\t{}\t{}\t{}",
+                c.emitted, c.complete, c.agreed, c.compared
+            );
+        }
+    }
+    if failed {
+        return Err("could not read one or more input files".into());
+    }
     Ok(())
+}
+
+/// How far the exact reader read a stream: `end`, the class it stopped at (`?` for none), or `-`
+/// when it did not read it.
+fn stream_read(read: Option<&StreamRead>) -> String {
+    match read {
+        None => "-".to_string(),
+        Some(r) if r.to_end => "end".to_string(),
+        Some(r) => r.stopped_class.clone().unwrap_or_else(|| "?".to_string()),
+    }
 }
 
 fn summary(doc: &Document) -> String {
     let c = check(doc);
+    let tree = doc.trees.iter().find(|t| t.active).or(doc.trees.first());
     let mut s = String::new();
     let opt = |v: Option<u32>| v.map_or("-".to_string(), |v| v.to_string());
     let _ = write!(
         s,
-        "release={}\tkw_features={}\tkw_found={}\ttree_features={}\ttree_joined={}\trecords={}\tnamed={}\tnew_tag={}\tconflicts={}\tcount_confirmed={}\tpinned={}\tdims={}\tdims_matched={}\tdims_anywhere={}\tunit={}\tsketches={}\tsketches_decoded={}\tpoints={}\tlines={}\tlines_checked={}\tlines_on_edges={}\tarcs={}\tarcs_checked={}\tarcs_on_circles={}\tfr_parts={}\tfr_known={}\tprofiles_checked={}\tprofiles_consistent={}\tprofiles={}\tprofiles_inputs={}\tprofiles_inputs_checked={}\tprofiles_inputs_consistent={}\tfaces={}\tfaces_face_id={}\tfaces_known={}\tfaces_in_refs={}\trf_bytes={}\trf_structured={}\thole_wizards={}\thole_wizards_read={}\ttapped={}\ttap_drills_checked={}\ttap_drills_matched={}\tthread_depths_checked={}\tthread_depths_matched={}\tcosmetic_threads={}\tcosmetic_threads_read={}\tstandalone_threads={}\tthread_ends_checked={}\tthread_ends_matched={}\tthread_lengths_checked={}\tthread_lengths_matched={}\tthread_diameters_checked={}\tthread_diameters_matched={}\tcomponents={}\tcomponents_rigid={}\tcomponents_suppressed={}\tdims_by_class=",
+        "release={}\tcfg_read={}\trf_read={}\tkw_features={}\tkw_found={}\ttree_features={}\ttree_joined={}\trecords={}\tnamed={}\tnew_tag={}\tconflicts={}\tcount_confirmed={}\tpinned={}\tdims={}\tdims_matched={}\tdims_anywhere={}\tunit={}\tsketches={}\tsketches_decoded={}\tpoints={}\tlines={}\tlines_checked={}\tlines_on_edges={}\tarcs={}\tarcs_checked={}\tarcs_on_circles={}\tfr_parts={}\tfr_known={}\tprofiles_checked={}\tprofiles_consistent={}\tprofiles={}\tprofiles_inputs={}\tprofiles_inputs_checked={}\tprofiles_inputs_consistent={}\tfaces={}\tfaces_face_id={}\tfaces_known={}\tfaces_in_refs={}\trf_bytes={}\trf_structured={}\thole_wizards={}\thole_wizards_read={}\ttapped={}\ttap_drills_checked={}\ttap_drills_matched={}\tthread_depths_checked={}\tthread_depths_matched={}\tcosmetic_threads={}\tcosmetic_threads_read={}\tstandalone_threads={}\tthread_ends_checked={}\tthread_ends_matched={}\tthread_lengths_checked={}\tthread_lengths_matched={}\tthread_diameters_checked={}\tthread_diameters_matched={}\tcomponents={}\tcomponents_rigid={}\tcomponents_suppressed={}\tdims_by_class=",
         opt(c.release),
+        stream_read(tree.and_then(|t| t.archive.configuration_read.as_ref())),
+        stream_read(tree.and_then(|t| t.archive.features_read.as_ref())),
         c.keyword_features,
         c.keyword_features_found,
         c.tree_features,

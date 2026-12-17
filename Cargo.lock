@@ -1276,6 +1276,7 @@ dependencies = [
  "golf_test_data",
  "golf_xt",
  "golf_xt_extract",
+ "libm",
  "thiserror 2.0.21",
 ]
 

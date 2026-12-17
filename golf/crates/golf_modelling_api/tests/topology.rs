@@ -99,6 +99,38 @@ fn filters_choose_faces_and_edges_by_direction_and_kind() {
 }
 
 #[test]
+fn between_keeps_only_shared_edges_in_selection_order() -> golf_modelling_api::Result<()> {
+    let part = plate_with_hole();
+    let caps = part.faces().filter_by(&part, &Filter::Parallel(Axis::Z))?;
+    let walls = part
+        .faces()
+        .filter_by(&part, &Filter::Surface(SurfaceKind::Cylinder))?;
+    let edges = part.edges().reversed();
+    let rims = edges.filter_by(&part, &Filter::Curve(CurveKind::Circle))?;
+    assert_eq!(edges.between(&part, &caps, &walls)?, rims);
+    assert_eq!(edges.between(&part, &walls, &caps)?, rims);
+    assert!(edges.between(&part, &walls, &walls)?.is_empty());
+    assert!(edges.between(&part, &[], &caps)?.is_empty());
+    let top = rims.highest(&part, &Axis::Z)?;
+    assert_eq!(top.between(&part, &caps, &walls)?, top);
+    let foreign = part.fork()?.faces()[0];
+    let error = edges
+        .between(&part, &caps, &[foreign])
+        .expect_err("foreign face");
+    assert_eq!(error.kind, ErrorKind::WrongPart);
+    assert_eq!(error.entities, [Some(foreign.into())]);
+    let mut part = part;
+    part.cut(&Part::cylinder(4., 8., None)?)?;
+    let error = part
+        .edges()
+        .between(&part, &caps, &walls)
+        .expect_err("deleted bore");
+    assert_eq!(error.kind, ErrorKind::NotFound);
+    assert_eq!(error.entities, [Some(walls[0].into())]);
+    Ok(())
+}
+
+#[test]
 fn sorting_and_grouping_follow_the_measure_lowest_first() {
     let part = Part::cuboid(10., 20., 30., None).expect("a box");
     let by_z = part

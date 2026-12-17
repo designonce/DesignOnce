@@ -2102,7 +2102,7 @@ impl Part {
         first.edit_fork(|branch| branch.intersect(second))
     }
 
-    fn edge_keys(
+    pub(crate) fn edge_keys(
         &self,
         operation: &'static str,
         edges: &[ModellingEdge],

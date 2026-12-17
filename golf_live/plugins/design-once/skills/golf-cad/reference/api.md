@@ -1,6 +1,7 @@
 # golf's API in scripts
 
 - [Edit results](#edit-results)
+- [Rebuild from an operation listing](#rebuild-from-an-operation-listing)
 - [Parts](#parts)
 - [Sketches, in their plane (XY unless placed)](#sketches-in-their-plane-xy-unless-placed)
 - [Features](#features)
@@ -104,6 +105,108 @@ seam = [edge for edge in join.intersection_edges()
         if all(abs(point[2] - joint_z) <= tolerance_mm for point in edge.ends(part))]
 rounding = part.fillet(seam, radius)
 rounded_faces = rounding.treatment_faces()
+```
+
+## Rebuild from an operation listing
+
+A SolidWorks listing gives the operations in order. The `F` numbers belong to the source file. Keep
+Golf handles from the start. Use `profile` for the contours and `g.Plane(origin, x, n)` for the
+sketch frame. Keep construction curves and loose lines separate from the solid profile.
+
+**Extrusions and surface limits.** For `dir=-n`, negate a blind depth. For a parallel
+`up_to_surface` end, keep the target face or plane as the reference. Golf takes a distance. Use
+`limit_travel.signed_along_sketch_n` directly for a normal extrusion. The sign already includes the
+direction. A sloping or curved target needs a trim to that surface. A surviving `extent` or a
+distance at one point cannot reproduce that trim.
+
+```python
+import math
+
+import golf_py as g
+
+(b1,) = sk1.extrude(part, thickness).regions()
+(b2,) = sk2.extrude_add(part, b1.body(), signed_distance).regions()
+```
+
+**Chamfers and fillets.** For multiple regions, collect the named faces from all relevant regions.
+Use the listing's `edge_groups` expression with this helper. Resolve the two sets separately just
+before the edit.
+
+```python
+def shared(part, left, right, count):
+    a = set(part.resolve(list(left)))
+    b = set(part.resolve(list(right)))
+    edges = []
+    for edge in part.edges():
+        faces = edge.faces(part)
+        if len(faces) != 2:
+            continue
+        u, v = faces
+        if u != v and ((u in a and v in b) or (v in a and u in b)):
+            edges.append(edge)
+    assert len(edges) == count, (len(edges), count)
+    return edges
+
+
+edges = shared(part, b1.end_faces(), b2.walls(), count=1)
+part.fillet(edges, radius)
+```
+
+The count checks one edge per support pair. A split can change that count. If the check fails, match
+`support_pairs` by their `support_surfaces` and inspect the pieces. Combine all groups for one
+feature before the call. The final `faces` can include extra corner faces.
+
+**Draft.** Resolve the named walls before the edit. For a planar wall, match its outward
+`before_normal` and the plane through `fixed_point`. Allow for rounding in the listed coordinates.
+Pick an in-plane vector for `x`. A positive `signed_angle` leans into the material along `pull_dir`.
+A negative angle leans out. Keep the plane normal in the listed direction.
+
+```python
+(wall,) = [
+    f for f in part.resolve(boss.walls())
+    if f.kind(part) == g.SurfaceKind.Plane
+    and math.dist(f.normal(part), before_normal) <= direction_tolerance
+    and abs(f.plane(part).to_local(fixed_point)[2]) <= tolerance_mm
+]
+part.draft([wall], g.Plane(point, x, pull_dir), signed_angle)
+```
+
+**Hole Wizard.** The hole helpers take no drill point angle. For a pointed blind hole, revolve the
+full section on XY with radius along X and depth along Y. Use the saved radius. The point adds
+`radius / math.tan(math.radians(tip_included_angle) / 2)` beyond `depth_to_cylinder_end`. For a
+simple tapped bore, use this function once per entry. Choose a radial vector perpendicular to the
+drill direction.
+
+```python
+def tap(part, curves, entry, direction, radial, thread, thread_depth):
+    tool = g.Part.empty()
+    section = g.Sketch.from_curves(tool, curves)
+    section.revolve_about(tool, g.Axis(entry, direction), radial)
+    cut = part.cut(tool)
+    (wall,) = cut.tool_faces().of_kind(part, g.SurfaceKind.Cylinder)
+    rims = wall.edges(part).of_kind(part, g.CurveKind.Circle)
+    rim = min(rims, key=lambda e: math.dist(e.axis(part).origin(), entry))
+    part.thread([wall], thread, length=thread_depth, start=rim)
+    return wall
+```
+
+Opposite bores can share an axis. Keep the wall from each cut for the thread and any
+`part.set_face_colour(wall, rgb)` override. For a stepped bore, select the tap cylinder by radius
+within that cut. For a through counterbore, use `counter_bore_hole` with `depth=None`. The
+location's local −Z must point along `dir`.
+
+**Feature mirror.** Copy the placed seed sketch to a separate tool before the original cut. At the
+mirror operation, reflect the tool and save the Boolean result under the listed name. For a mirrored
+drill, reuse the same section at the reflected entry and direction.
+
+```python
+tool = g.Part.empty()
+sketch.copy_to(part, tool).extrude(tool, signed_depth)
+(pocket,) = sketch.extrude_cut(part, body, signed_depth).regions()
+# At the mirror step, after any intervening edits
+tool.mirror_by(mirror_plane)
+reflected = part.cut(tool)
+walls = reflected.tool_faces()
 ```
 
 ## Parts
@@ -312,13 +415,29 @@ rounded_faces = rounding.treatment_faces()
   refuses it. Where they refuse, build the offset shape again from its sketch, offset with
   `sketch.offset(d)`.
 
-- `hole(locations, radius, depth=None)`: a hole at each location, going along the location's -z from
-  its origin, `depth` deep or through the part when `depth` is `None`. Put the locations on the face
-  to drill, such as `Location.translation(x, y, top)`. The result is `Drilled`. Use `num_holes()`
-  for the count and `faces(location_index)` for the faces from a location in input order.
+- `hole(locations, radius, depth=None, tip_angle=None)` drills along each location's -z. Put the
+  locations on the face to drill, such as `Location.translation(x, y, top)`. Omit `depth` to drill
+  through the part. The result is `Drilled`. Use `num_holes()` for the count and
+  `faces(location_index)` for the faces from a location in input order.
 
-- `counter_bore_hole(locations, radius, bore_radius, bore_depth, depth=None)` and
-  `counter_sink_hole(locations, radius, sink_radius, depth=None, angle=90)`, placed the same way.
+  For a drill point, give a depth to the end of the cylinder and an included angle in degrees. The
+  angle must be greater than 0 and less than 180. The point extends beyond that depth. Use
+  `bore_faces(i)` and `entry_rim(i)` to thread just that cylinder, even if another hole shares its
+  axis. The faces exclude the point and any wider recess. If no circular edge survives at the entry,
+  `entry_rim(i)` returns `None`. A location that misses the part has no faces or rim.
+
+  ```python
+  part = Part.cuboid(30, 20, 30)
+  locations = [Location.translation(x, 0, 15) for x in (-7, 7)]
+  drilled = part.hole(locations, radius=2.5, depth=12, tip_angle=118)
+  for i in range(drilled.num_holes()):
+      part.thread(drilled.bore_faces(i), "M6", length=9, start=drilled.entry_rim(i))
+  ```
+
+- `counter_bore_hole(locations, radius, bore_radius, bore_depth, depth=None, tip_angle=None)` and
+  `counter_sink_hole(locations, radius, sink_radius, depth=None, angle=90, tip_angle=None)` use the
+  same placement and result. The bore starts below the recess. For a pointed hole, leave some
+  cylinder below the recess and keep the countersink tip inside the drill point.
 
 - Threads. Each takes a `ThreadSpec` or a designation: `"M6"`, `"M8x1-6g"`, `"1/4-20 UNC-2A"`,
   `"G1/2"`, `"Rp1/2"`, `"Tr20x4"`, `"Tr20x8P4-LH"`. Unlisted sizes and pitches are refused.
@@ -351,11 +470,11 @@ rounded_faces = rounding.treatment_faces()
     threaded all along. Its thread is `rod.threads()[0]`. `ends=ThreadEnd.Chamfer` chamfers both
     ends now.
 
-  - `plate.tapped_hole([Location.translation(0, 0, top)], "M6", depth=None, thread_depth=None, entry=None)`:
-    a hole at the minor diameter placed as `hole` places it, threaded from the location. It gives
-    one group per location. `entry=ThreadEnd.Chamfer` chamfers the hole's mouth now. A rod and a
-    hole of one spec at one location fit: the ridge's middle and the groove's are on the location's
-    +x.
+  - `plate.tapped_hole(locations, "M6", depth=None, thread_depth=None, entry=None, tip_angle=None)`:
+    a hole at the minor diameter placed as `hole` places it, threaded from the location. As with
+    `hole`, `depth` excludes the drill point. The thread stops within the cylinder. It gives one
+    group per location. `entry=ThreadEnd.Chamfer` chamfers the hole's mouth now. A rod and a hole of
+    one spec at one location fit: the ridge's middle and the groove's are on the location's +x.
 
   - `part.thread(faces, "M6")` threads an existing cylinder, outside a shaft or inside a hole, and
     gives one group. `faces` may be a `Hole` from `part.features().holes()`, which threads its
@@ -646,7 +765,9 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   Curves join where their ends meet; loops that cross or touch are refused.
   `SketchCurve.line(a, b)`, `arc(centre, start, angle)` (anticlockwise, clockwise where negative),
   `arc_through(a, b, c)`, `circle(centre, r)`, `spline(points, tangents=None)`, all with `(x, y)`
-  points.
+  points. For endpoints and a known centre, use
+  `SketchCurve.arc_between(start, end, centre, clockwise)`. Give three distinct points. The two
+  radii must agree within rounding. Use `clockwise=False` for an anticlockwise arc.
 
 - Edits change the sketch in place, keep its id (`Sketch(1v1)`) and return its handle, so every
   handle to it sees them; a failed edit leaves it as it was: `translate(part, x, y)`,
@@ -887,6 +1008,11 @@ resolve those handles.
   `of_kind(part, SurfaceKind.Cylinder)` or `of_kind(part, CurveKind.Circle)`,
   `highest(part, Axis.Z)`, `lowest(part, Axis.Z)`, `sort_along(part, Axis.Z)`,
   `group_along(part, Axis.Z)`, `reversed()`.
+- `part.edges().between(part, faces_a, faces_b)` selects edges shared by two distinct faces, one
+  from each set. For a chamfer, use
+  `rim = part.edges().between(part, boss.end_faces(), boss.walls())`, then `part.chamfer(rim, 1)`.
+  The selector expands splits and keeps each matching edge once. For deleted handles, use
+  `part.resolve(handles)` first to keep only the surviving faces.
 - `filter_by(part, filter)` keeps, and `filter_out(part, filter)` drops, what a filter matches. A
   filter is a `Filter`: `Filter.parallel(axis)`, `Filter.parallel_to_plane(plane)`,
   `Filter.surface(SurfaceKind.Plane)`, `Filter.curve(CurveKind.Line)`; or a function of one shape,

@@ -1,7 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! Sketch entities in the 2015-and-later layout of `sgSketch`.
+//! Sketch entities in `sgSketch`.
 
 use crate::Certainty;
 use crate::archive::f64_at;
@@ -17,11 +17,13 @@ const ENTITY: [u8; 17] = [
 /// The double 1.0 that ends the entity's common fields.
 const ONE: [u8; 8] = [0, 0, 0, 0, 0, 0, 0xF0, 0x3F];
 
-/// Bytes after [`ENTITY`] searched for [`ONE`].
-const ONE_WINDOW: usize = 80;
+// A projection can put a whole component reference between the weight and selector.
+const SCALE_OFFSET: usize = 48;
 
 /// Point flags seen in files.
-const POINT_FLAGS: [u16; 4] = [0x0E, 0x0F, 0x1E, 0x1F];
+const POINT_FLAGS: [u16; 11] = [
+    0x06, 0x0A, 0x0E, 0x0F, 0x10, 0x12, 0x13, 0x16, 0x1A, 0x1E, 0x1F,
+];
 
 /// Largest coordinate accepted, in metres.
 const MAX_COORDINATE: f64 = 1e4;
@@ -124,43 +126,69 @@ impl Sketch {
     }
 }
 
+// Returns the offsets of the scale and the start of the entity-specific fields.
+pub(crate) fn entity_tail(entity: &[u8], version: Option<u32>) -> Option<(usize, usize)> {
+    let bytes = entity.get(SCALE_OFFSET..)?;
+    let shift = if version.is_some_and(|v| v >= 11000) {
+        8
+    } else {
+        0
+    };
+    // Projected points can contain several unit vectors. The scale
+    // must be followed by a point or curve tail, within this entity.
+    bytes.windows(ONE.len()).enumerate().find_map(|(i, b)| {
+        if b != ONE {
+            return None;
+        }
+        let tail = i + ONE.len() + shift;
+        // An embedded transform can end with 1, 0, -1. It
+        // would describe a line from point zero to itself.
+        let curve = f64_at(bytes, tail + 8) == Some(-1.)
+            && (u16_at(bytes, tail) != u16_at(bytes, tail + 2)
+                || u16_at(bytes, tail + 16) != Some(0));
+        let point = u16_at(bytes, tail).is_some_and(|f| POINT_FLAGS.contains(&f));
+        (point || curve).then_some((SCALE_OFFSET + i, SCALE_OFFSET + tail))
+    })
+}
+
 /// Decodes the entity records in `data[start..end]`. `version` is the
 /// document version; from 11000 on, 8 more bytes come before the point flags
 /// and line indices. Returns `None` when the range holds no entity record.
 pub fn decode(data: &[u8], start: usize, end: usize, version: Option<u32>) -> Option<Sketch> {
     let end = end.min(data.len());
     let range = data.get(start..end)?;
-    let records: Vec<usize> = (0..range.len().saturating_sub(ENTITY.len()))
-        .filter(|&i| range[i..].starts_with(&ENTITY))
-        .map(|i| start + i)
+    // Older entities keep their flags when the document is saved in a newer release.
+    let records: Vec<usize> = range
+        .windows(ENTITY.len())
+        .enumerate()
+        .filter(|(_, b)| {
+            b[..2] == ENTITY[..2]
+                && matches!(b[2..5], [7 | 31, 0, 1] | [31, 0, 3])
+                && b[5..] == ENTITY[5..]
+        })
+        .map(|(i, _)| start + i)
         .collect();
     if records.is_empty() {
         return None;
     }
-    let shift = match version {
-        Some(v) if v >= 11000 => 8,
-        Some(_) => 0,
-        None => 0,
-    };
     let mut sketch = Sketch {
         certainty: Some(Certainty::Likely),
         ..Sketch::default()
     };
-    for &at in &records {
+    for (index, &at) in records.iter().enumerate() {
         let id = at
             .checked_sub(4)
             .and_then(|p| i32_at(data, p))
             .unwrap_or(-1);
-        let window_end = (at + ENTITY.len() + ONE_WINDOW).min(end);
-        let Some(one) = data
-            .get(at + ENTITY.len()..window_end)
-            .and_then(|w| w.windows(ONE.len()).position(|x| x == ONE))
-        else {
+        let next = records.get(index + 1).copied().unwrap_or(end);
+        let Some((one, tail)) = entity_tail(&data[at..next], version) else {
             sketch.other_entities.push(at);
             continue;
         };
-        let tail = at + ENTITY.len() + one + ONE.len() + shift;
-        let flags = u16_at(data, tail);
+        let tail = at + tail;
+        let data = &data[..next];
+        let curve_tail = f64_at(data, tail + 8) == Some(-1.0);
+        let flags = u16_at(data, tail).filter(|_| !curve_tail);
         let point = flags.filter(|f| POINT_FLAGS.contains(f)).and_then(|f| {
             let x = f64_at(data, tail + 2)?;
             let y = f64_at(data, tail + 10)?;
@@ -181,13 +209,13 @@ pub fn decode(data: &[u8], start: usize, end: usize, version: Option<u32>) -> Op
         let n = sketch.points.len();
         let head = |k: usize| u16_at(data, at + k);
         // The selector moves when an object stands at +35 (a projected record).
-        let selector = head(35).filter(|p| *p == 0).and_then(|_| head(37));
+        let selector = u16_at(data, at + one - 11);
         let construction = selector.is_some_and(|s| s & 8 != 0);
         let in_profile = head(29).is_some_and(|s| s != 0);
         let curve = (|| {
             let a = usize::from(u16_at(data, tail)?);
             let b = usize::from(u16_at(data, tail + 2)?);
-            if a >= n || b >= n || f64_at(data, tail + 8)? != -1.0 {
+            if a >= n || b >= n || !curve_tail {
                 return None;
             }
             let kind = u16_at(data, tail + 16)?;

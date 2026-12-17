@@ -276,6 +276,78 @@ fn a_tapped_hole_takes_the_rod_of_its_spec() {
 }
 
 #[test]
+fn opposite_blind_taps_have_separate_walls() {
+    let mut block = Part::cuboid(20., 20., 30., None).expect("a block");
+    let top = located(0., 0., 15.);
+    let bottom = (located(0., 0., -15.) * Location::rotation(180., 0., 0.).expect("half turn"))
+        .expect("a drill pointing up");
+    for at in [top, bottom] {
+        block
+            .tapped_hole(&[at], "M6", Some(10.), Some(8.), None)
+            .expect("a blind tap clear of the opposite tap");
+    }
+    let walls = block
+        .threads()
+        .iter()
+        .map(|t| {
+            let faces = t.faces(&block).expect("thread walls");
+            assert_eq!(faces.len(), 1);
+            faces[0]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(walls.len(), 2);
+    assert_ne!(walls[0], walls[1]);
+}
+
+#[test]
+fn opposite_drills_on_one_axis_keep_separate_threads() -> golf_modelling_api::Result<()> {
+    let mut part = Part::cuboid(20., 20., 30., None)?;
+    let top = located(0., 0., 15.);
+    let bottom = (located(0., 0., -15.) * Location::rotation(180., 0., 0.)?)?;
+    let options = golf_modelling_api::HoleOptions {
+        depth: Some(10.),
+        tip_angle: Some(118.),
+    };
+    let before = part.part().key();
+    let error = part
+        .tapped_hole(&[bottom], "M6", options, Some(11.), None)
+        .expect_err("the point cannot take part of the thread");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    assert_eq!(part.part().key(), before);
+    let drill = part.hole(&[top], m6()[2] / 2., options)?;
+    let hole = &drill.holes[0];
+    let tap = part.tapped_hole(&[bottom], "M6", options, Some(8.), None)?;
+    let lower = tap.groups[0].thread.expect("lower tap");
+    assert_eq!(tap.groups[0].drill_faces.len(), 2);
+    let upper = part
+        .thread_with(
+            &hole.bore_faces,
+            "M6",
+            &ThreadOptions {
+                start: Some(hole.entry_rim.expect("upper rim")),
+                length: Some(7.),
+                ..ThreadOptions::default()
+            },
+        )?
+        .groups[0]
+        .thread
+        .expect("upper tap");
+    assert_eq!(part.threads().len(), 2);
+    assert_eq!(upper.faces(&part)?.as_slice(), &*hole.bore_faces);
+    let lower_faces = lower.faces(&part)?;
+    assert_eq!(lower_faces.len(), 1);
+    assert!(tap.groups[0].drill_faces.contains(&lower_faces[0]));
+    assert_ne!(lower_faces.as_slice(), &*hole.bore_faces);
+    for (thread, at, length) in [(upper, top, 7.), (lower, bottom, 8.)] {
+        let axis = thread.axis(&part)?;
+        assert!((axis.origin() - at.position()).length() <= RADIUS);
+        assert!((axis.direction() + at.vector(Vector3::Z)).length() <= RADIUS);
+        assert!((thread.length(&part)? - length).abs() <= RADIUS);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_blind_tapped_hole_runs_out_above_its_floor() {
     let spec = ThreadSpec::named("M8x1").expect("M8x1");
     let minor = spec

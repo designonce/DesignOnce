@@ -13,12 +13,10 @@ use crate::Issue;
 use crate::KeywordList;
 use crate::archive::ClassTable;
 use crate::archive::Scan;
-use crate::archive::ScanRules;
 use crate::archive::TagKind;
 use crate::archive::f64_at;
 use crate::archive::i32_at;
 use crate::archive::read_cstring;
-use crate::archive::scan;
 use crate::archive::u16_at;
 use crate::archive::u32_at;
 use crate::holes::HoleWizard;
@@ -27,8 +25,9 @@ use crate::sketch::Sketch;
 use crate::threads::CosmeticThread;
 use crate::topology;
 use crate::topology::FaceRef;
+use crate::walk::StreamRead;
 
-/// Zero bytes between a record's name and its flag byte.
+/// Bytes between a record's name and its flag byte.
 const NAME_PAD: usize = 7;
 
 /// Most input pointers read from one feature block.
@@ -38,11 +37,17 @@ const MAX_INPUTS: usize = 64;
 const MAX_PARAMETER: f64 = 1e6;
 
 /// Classes of features that consume a sketch drawn before them.
-const SKETCH_CONSUMERS: [&str; 9] = [
+const SKETCH_CONSUMERS: &[&str] = &[
     "moExtrusion_c",
+    "moICE_c",
+    "moCutThin_c",
+    "moBossThin_c",
+    "moExtruThin_c",
     "moCut_c",
     "moRevolution_c",
     "moRevCut_c",
+    "moRevolutionThin_c",
+    "moRevCutThin_c",
     "moBoss_c",
     "moSweep_c",
     "moSweepCut_c",
@@ -64,6 +69,9 @@ pub enum StreamName {
 pub enum ClassSource {
     /// The record starts with a new-class tag: certain.
     NewTag,
+    /// The exact reader read the record's tag, or the scanner read it inside an object it read
+    /// with its class's description: certain where the map's count is.
+    Read,
     /// The class index was looked up in the map as counted by the scanner.
     /// Right when the count is right.
     Counted,
@@ -71,6 +79,14 @@ pub enum ClassSource {
     Keywords,
     /// Not found: only the index is known.
     Unknown,
+}
+
+impl ClassSource {
+    /// Whether the class came from a tag the map's count does not decide or one the exact reader
+    /// read: [`NewTag`](Self::NewTag) or [`Read`](Self::Read).
+    pub fn is_certain(self) -> bool {
+        matches!(self, Self::NewTag | Self::Read)
+    }
 }
 
 /// The tree of one configuration.
@@ -113,6 +129,12 @@ pub struct ArchiveInfo {
     pub top_level_count: Option<u16>,
     /// Whether `configuration_count + 1 == features_first_index`.
     pub count_confirmed: Option<bool>,
+    /// How far the exact reader read `Config-<n>`; `None` without the section or the writer's
+    /// document version.
+    pub configuration_read: Option<StreamRead>,
+    /// How far the exact reader read `ResolvedFeatures`; `None` without the section, the
+    /// writer's document version or the top-level count.
+    pub features_read: Option<StreamRead>,
     /// The map index of the name class (`moNodeName_c`), when it was found.
     pub name_class: Option<u32>,
     /// Tags of both streams found as new-class tags ([`TagKind::NewClass`]).
@@ -174,7 +196,7 @@ pub struct Record {
     /// or did not come from a new-class tag. `None` when no finite value of magnitude at most 1e6
     /// is found where parameters keep theirs.
     pub parameter: Option<Parameter>,
-    /// The entities of a sketch record: one whose class name contains `ProfileFeature`.
+    /// The entities of a sketch record: identified by class or `KeyWords`.
     pub sketch: Option<Sketch>,
     /// Indices into [`FeatureTree::records`] of the sketches this feature uses.
     pub profile: Vec<usize>,
@@ -241,7 +263,7 @@ fn read_trees_where(
     issues: &mut Vec<Issue>,
     wanted: impl Fn(u32) -> bool,
 ) -> Vec<FeatureTree> {
-    let mut by_config: BTreeMap<u32, (Option<usize>, Option<usize>)> = BTreeMap::new();
+    let mut by_config: BTreeMap<u32, [Option<usize>; 3]> = BTreeMap::new();
     for (i, section) in extracted.sections.iter().enumerate() {
         let lower = section.name.to_ascii_lowercase();
         let Some(rest) = lower.strip_prefix("contents/config-") else {
@@ -251,16 +273,28 @@ fn read_trees_where(
         let Ok(id) = digits.parse::<u32>() else {
             continue;
         };
-        match &rest[digits.len()..] {
-            "" => by_config.entry(id).or_default().0 = Some(i),
-            "-resolvedfeatures" => by_config.entry(id).or_default().1 = Some(i),
-            _ => {}
-        }
+        let slot = match &rest[digits.len()..] {
+            "" => 0,
+            "-resolvedfeatures" => 1,
+            "-modelheader" => 2,
+            _ => continue,
+        };
+        by_config.entry(id).or_default()[slot] = Some(i);
     }
+    // A file keeps the streams of configurations it no longer lists; `KeyWords` lists the others.
+    let ids = keywords
+        .map(|k| {
+            k.configurations
+                .iter()
+                .filter_map(|c| c.id)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let listed = |id: u32| ids.is_empty() || ids.contains(&i64::from(id));
     by_config
         .into_iter()
-        .filter(|&(id, _)| wanted(id))
-        .map(|(id, (config, features))| {
+        .filter(|&(id, _)| wanted(id) && listed(id))
+        .map(|(id, [config, features, model_header])| {
             let section = |i: Option<usize>| {
                 i.and_then(|i| extracted.sections.get(i))
                     .and_then(|s| s.data.as_deref().map(|d| (s.name.clone(), d)))
@@ -268,6 +302,7 @@ fn read_trees_where(
             let mut tree = read_tree(
                 section(config),
                 section(features),
+                section(model_header).map(|(_, data)| data),
                 extracted.document_version,
                 keywords,
                 issues,
@@ -279,15 +314,20 @@ fn read_trees_where(
         .collect()
 }
 
-struct StreamScan<'a> {
-    name: StreamName,
-    data: &'a [u8],
-    scan: Scan,
+/// One stream with the objects read from it.
+pub(crate) struct StreamScan<'a> {
+    /// Which stream it is.
+    pub name: StreamName,
+    /// Its bytes.
+    pub data: &'a [u8],
+    /// Its objects in stream order.
+    pub scan: Scan,
 }
 
 fn read_tree(
     config: Option<(String, &[u8])>,
     features: Option<(String, &[u8])>,
+    model_header: Option<&[u8]>,
     version: Option<u32>,
     keywords: Option<&KeywordList>,
     issues: &mut Vec<Issue>,
@@ -296,26 +336,25 @@ fn read_tree(
     let mut table = ClassTable::new();
     let mut streams: Vec<StreamScan<'_>> = Vec::new();
     let mut name_class = None;
+    let mut has_trailer = false;
     if let Some((name, data)) = &config {
         info.configuration_section = Some(name.clone());
         info.configuration_bytes = data.len();
-        let mut first = ClassTable::new();
-        let rules = ScanRules {
-            header_entry: true,
-            ..ScanRules::default()
-        };
-        scan(data, &mut first, &rules);
-        name_class = name_class_in(data, 0).or_else(|| first.index_of("moNodeName_c"));
-        let rules = ScanRules {
-            name_class,
-            header_entry: true,
-            root_class: root_class(&first),
-        };
-        let s = scan(data, &mut table, &rules);
+        let walked = crate::walk::configuration(
+            data,
+            model_header,
+            version,
+            &mut table,
+            name_class_in(data, 0),
+        );
+        name_class = name_class_in(data, 0).or_else(|| table.index_of("moNodeName_c"));
+        has_trailer =
+            version.is_some_and(|v| crate::walk::feature_trailer(data, &walked.scan, &table, v));
+        info.configuration_read = walked.read;
         streams.push(StreamScan {
             name: StreamName::Configuration,
             data,
-            scan: s,
+            scan: walked.scan,
         });
     }
     info.configuration_count = table.count();
@@ -355,23 +394,21 @@ fn read_tree(
         if let Some(n) = name_class {
             table.set_class(n, "moNodeName_c");
         }
-        let rules = ScanRules {
+        // Without the count's u16, the stream is not read exactly.
+        let version = version.filter(|_| body > 0);
+        let walked = crate::walk::features(
+            data,
+            body.saturating_sub(2),
+            version,
+            &mut table,
             name_class,
-            header_entry: false,
-            root_class: root_class(&table),
-        };
-        let mut s = scan(data.get(body..).unwrap_or_default(), &mut table, &rules);
-        s.objects.iter_mut().for_each(|o| {
-            o.offset += body;
-            o.data += body;
-        });
-        s.blocks
-            .iter_mut()
-            .for_each(|b| *b = b.start + body..b.end + body);
+            has_trailer,
+        );
+        info.features_read = walked.read;
         streams.push(StreamScan {
             name: StreamName::ResolvedFeatures,
             data,
-            scan: s,
+            scan: walked.scan,
         });
         info.name_class = name_class;
     }
@@ -400,7 +437,7 @@ fn read_tree(
         .collect();
     let mut records = Vec::new();
     for s in &streams {
-        records.extend(stream_records(s, &table, info.name_class));
+        records.extend(stream_records(s, &table, info.name_class, version));
     }
     resolve_owners(&mut records);
     join_keywords(&mut records, keywords);
@@ -408,17 +445,19 @@ fn read_tree(
     for r in records.iter_mut() {
         r.parameter = parameter(r, version);
     }
-    decode_sketches(&mut records, &streams, version);
+    decode_sketches(&mut records, &streams, version, keywords);
     attach_face_refs(&mut records, &streams, &table);
     infer_profiles(&mut records, keywords);
     info.features_bytes_structured = structured_bytes(&records, &streams);
     let stream = feature_stream(&records);
     let mut threads = crate::threads::cosmetic_thread_records(&records, stream, keywords);
-    let cosmetic_threads = crate::threads::cosmetic_threads(&records, stream, &threads);
+    let cosmetic_threads =
+        crate::threads::cosmetic_threads(&records, &streams, &table, version, stream, &threads);
     for thread in &cosmetic_threads {
         threads[thread.record] = true;
     }
-    let hole_wizards = crate::holes::hole_wizards(&records, keywords, &threads);
+    let hole_wizards =
+        crate::holes::hole_wizards(&records, keywords, &threads, &streams, &table, version);
     FeatureTree {
         configuration: 0,
         active: false,
@@ -427,16 +466,6 @@ fn read_tree(
         hole_wizards,
         cosmetic_threads,
     }
-}
-
-/// The document class: the map's first entry when it is the part, assembly or
-/// drawing object.
-fn root_class(table: &ClassTable) -> Option<u32> {
-    (1..=2).find(|&i| {
-        table
-            .class_name(i)
-            .is_some_and(|n| matches!(n, "moPart_c" | "moAssembly_c" | "moDrawing_c"))
-    })
 }
 
 /// The index of the name class from the data alone: the commonest top-bit
@@ -461,7 +490,12 @@ fn name_class_in(data: &[u8], from: usize) -> Option<u32> {
     counts.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
 }
 
-fn stream_records(s: &StreamScan<'_>, table: &ClassTable, name_class: Option<u32>) -> Vec<Record> {
+fn stream_records(
+    s: &StreamScan<'_>,
+    table: &ClassTable,
+    name_class: Option<u32>,
+    version: Option<u32>,
+) -> Vec<Record> {
     let Some(name_class) = name_class else {
         return Vec::new();
     };
@@ -490,9 +524,10 @@ fn stream_records(s: &StreamScan<'_>, table: &ClassTable, name_class: Option<u32
                 tag: owner.kind,
                 class_index: owner.class,
                 object_index: owner.index,
-                inputs: inputs(s.data, end),
+                inputs: inputs(s.data, end, version),
                 class_source: match (owner.kind, &class_name) {
                     (TagKind::NewClass, _) => ClassSource::NewTag,
+                    (TagKind::Read, Some(_)) => ClassSource::Read,
                     (_, Some(_)) => ClassSource::Counted,
                     (_, None) => ClassSource::Unknown,
                 },
@@ -542,22 +577,43 @@ impl FeatureTree {
     }
 }
 
-/// The input pointers of a feature block: after the name string, the
-/// named-object header (u32, u16, two bytes, the id, u32, and from 2017 a
-/// `CString`), then
-/// u32 0, u16, u16 count and that many u16 map indices (bit 15 clear).
-fn inputs(data: &[u8], name_end: usize) -> Vec<u32> {
-    // Files before 2017 have no `CString` in the header.
-    let end = read_cstring(data, name_end + 16).map_or(name_end + 16, |(_, e)| e);
-    if u32_at(data, end) != Some(0) {
+// The named header gained one word in version 6000. Newer headers
+// can also carry a CString before the input list.
+fn input_count(data: &[u8], name_end: usize, version: Option<u32>) -> Option<usize> {
+    let at = name_end
+        + if version.is_some_and(|v| v < 6000) {
+            12
+        } else {
+            16
+        };
+    let end = read_cstring(data, at).map_or(at, |(_, e)| e);
+    (u32_at(data, end)? == 0).then_some(end + 6)
+}
+
+fn inputs(data: &[u8], name_end: usize, version: Option<u32>) -> Vec<u32> {
+    let Some(count) = input_count(data, name_end, version) else {
         return Vec::new();
-    }
-    let n = usize::from(u16_at(data, end + 6).unwrap_or(0));
+    };
+    let n = usize::from(u16_at(data, count).unwrap_or(0));
     (0..n.min(MAX_INPUTS))
-        .map_while(|k| u16_at(data, end + 8 + 2 * k))
+        .map_while(|k| u16_at(data, count + 2 + 2 * k))
         .take_while(|v| *v != 0 && v & 0x8000 == 0)
         .map(u32::from)
         .collect()
+}
+
+// An input may introduce an object. Its name ends the parent record
+// before all input slots have been filled.
+pub(crate) fn inline_input(r: &Record, version: Option<u32>) -> bool {
+    let Some((_, end)) = read_cstring(&r.raw, r.name_offset.saturating_sub(r.offset)) else {
+        return false;
+    };
+    let Some(at) = input_count(&r.raw, end, version) else {
+        return false;
+    };
+    let filled = r.inputs.len();
+    at + 2 + 2 * filled == r.raw.len()
+        && u16_at(&r.raw, at).is_some_and(|n| usize::from(n) > filled)
 }
 
 fn resolve_owners(records: &mut [Record]) {
@@ -614,10 +670,7 @@ fn resolve_classes(records: &mut [Record], keywords: Option<&KeywordList>) {
         Some((f.element.clone(), f.feature_type.clone()))
     };
     let mut by_key: BTreeMap<(String, Option<String>), BTreeMap<String, usize>> = BTreeMap::new();
-    for r in records
-        .iter()
-        .filter(|r| r.class_source == ClassSource::NewTag)
-    {
+    for r in records.iter().filter(|r| r.class_source.is_certain()) {
         if let (Some(k), Some(n)) = (key(r), &r.class_name) {
             *by_key.entry(k).or_default().entry(n.clone()).or_default() += 1;
         }
@@ -660,16 +713,10 @@ fn parameter(r: &Record, version: Option<u32>) -> Option<Parameter> {
         Some("moAngleParameter_c") => ParameterKind::Angle,
         Some(n) if n.contains("Parameter") => ParameterKind::Other(n.to_string()),
         // A counted class may be wrong when the count drifted.
-        Some(_) if r.class_source == ClassSource::NewTag => return None,
+        Some(_) if r.class_source.is_certain() => return None,
         _ => ParameterKind::Unknown,
     };
-    let (_, end) = read_cstring(&r.raw, r.name_offset.checked_sub(r.offset)?)?;
-    let after_id = end + NAME_PAD + 1 + 4;
-    let at = match read_cstring(&r.raw, after_id + 4) {
-        Some((_, e)) if r.raw.get(after_id..after_id + 4) == Some(&[0; 4][..]) => e + 2,
-        _ if version.is_some_and(|v| v >= 6000) || version.is_none() => after_id + 6,
-        _ => after_id + 2,
-    };
+    let at = parameter_offset(r, version)?;
     let value = f64_at(&r.raw, at)?;
     if !value.is_finite() || value.abs() > MAX_PARAMETER {
         return None;
@@ -686,26 +733,39 @@ fn parameter(r: &Record, version: Option<u32>) -> Option<Parameter> {
     })
 }
 
-fn is_sketch(r: &Record, keywords: Option<&KeywordList>) -> bool {
+pub(crate) fn parameter_offset(r: &Record, version: Option<u32>) -> Option<usize> {
+    let (_, end) = read_cstring(&r.raw, r.name_offset.checked_sub(r.offset)?)?;
+    let after_id = end + NAME_PAD + 1 + 4;
+    Some(match read_cstring(&r.raw, after_id + 4) {
+        Some((_, e)) if r.raw.get(after_id..after_id + 4) == Some(&[0; 4][..]) => e + 2,
+        _ if version.is_some_and(|v| v >= 6000) || version.is_none() => after_id + 6,
+        _ => after_id + 2,
+    })
+}
+
+pub(crate) fn is_sketch(r: &Record, keywords: Option<&KeywordList>) -> bool {
     r.class_name
         .as_deref()
         .is_some_and(|n| n.contains("ProfileFeature") && n != "moOriginProfileFeature_c")
         || keywords
             .and_then(|k| k.features.get(r.keyword?))
-            .is_some_and(|f| f.element == "Sketch" && f.feature_type.is_none())
+            .is_some_and(|f| {
+                f.element == "Sketch" && r.class_name.as_deref() != Some("moOriginProfileFeature_c")
+            })
 }
 
-fn decode_sketches(records: &mut [Record], streams: &[StreamScan<'_>], version: Option<u32>) {
+fn decode_sketches(
+    records: &mut [Record],
+    streams: &[StreamScan<'_>],
+    version: Option<u32>,
+    keywords: Option<&KeywordList>,
+) {
     let starts: Vec<(StreamName, usize, bool)> = records
         .iter()
         .map(|r| (r.stream, r.offset, r.id.is_some()))
         .collect();
     for (i, r) in records.iter_mut().enumerate() {
-        if !r
-            .class_name
-            .as_deref()
-            .is_some_and(|n| n.contains("ProfileFeature"))
-        {
+        if !is_sketch(r, keywords) && r.class_name.as_deref() != Some("moOriginProfileFeature_c") {
             continue;
         }
         let Some(s) = streams.iter().find(|s| s.name == r.stream) else {
@@ -731,6 +791,15 @@ fn attach_face_refs(records: &mut [Record], streams: &[StreamScan<'_>], table: &
             }
         }
     }
+}
+
+pub(crate) fn consumes_sketch(r: &Record, keywords: Option<&KeywordList>) -> bool {
+    r.class_name
+        .as_deref()
+        .is_some_and(|n| SKETCH_CONSUMERS.contains(&n))
+        || keywords
+            .and_then(|k| k.features.get(r.keyword?))
+            .is_some_and(|k| matches!(k.element.as_str(), "Extrusion" | "Cut"))
 }
 
 fn infer_profiles(records: &mut [Record], keywords: Option<&KeywordList>) {
@@ -781,14 +850,13 @@ fn infer_profiles(records: &mut [Record], keywords: Option<&KeywordList>) {
             records[i].profile_source = Some(Certainty::Likely);
             continue;
         }
-        let consumer = records[i]
-            .class_name
-            .as_deref()
-            .is_some_and(|n| SKETCH_CONSUMERS.contains(&n));
         let Some(&prev) = k.checked_sub(1).and_then(|p| features.get(p)) else {
             continue;
         };
-        if consumer && is_sketch(&records[prev], keywords) && !used.contains(&prev) {
+        if consumes_sketch(&records[i], keywords)
+            && is_sketch(&records[prev], keywords)
+            && !used.contains(&prev)
+        {
             used.insert(prev);
             records[i].profile = vec![prev];
             records[i].profile_source = Some(Certainty::Guess);

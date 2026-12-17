@@ -43,6 +43,16 @@ impl SketchCurve {
         }
     }
 
+    /// The arc from `start` to `end` about `centre`. Give distinct points with equal radii.
+    fn arc_between(
+        start: Point2,
+        end: Point2,
+        centre: Point2,
+        clockwise: bool,
+    ) -> api::Result<api::SketchCurve> {
+        api::SketchCurve::arc_between(start, end, centre, clockwise)
+    }
+
     /// The arc from `a` through `b` to `c`.
     fn arc_through(a: Point2, b: Point2, c: Point2) -> api::Result<api::SketchCurve> {
         api::SketchCurve::arc_through(a, b, c)

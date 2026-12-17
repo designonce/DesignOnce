@@ -144,6 +144,45 @@ const list = (List, items) => {
   for (const item of items) l.push(item);
   return l;
 };
+{
+  const p = g.Part.empty();
+  const arc = g.SketchCurve.arc_between([1, 0], [0, 1], [0, 0], true);
+  const sketch = g.Sketch.from_curves(p, list(g.SketchCurveList, [arc, g.SketchCurve.line([0, 1], [1, 0])]));
+  const areaRounding = 1e-12;
+  if (Math.abs(sketch.area(p) - (3 * Math.PI / 4 + 0.5)) > areaRounding) throw new Error("wrong arc sweep");
+  try {
+    g.SketchCurve.arc_between([1, 0], [0, 2], [0, 0], false);
+    throw new Error("accepted unequal radii");
+  } catch (error) {
+    if (error.kind !== "InvalidArgument") throw error;
+  }
+}
+{
+  const p = g.Part.cylinder(3, 5);
+  const caps = p.faces().parallel_to(p, g.Axis.Z);
+  const walls = p.faces().of_kind(p, g.SurfaceKind.Cylinder);
+  const rims = p.edges().between(p, caps, walls);
+  if (rims.length !== 2 || rims.between(p, walls, walls).length !== 0) throw new Error("wrong shared edges");
+}
+{
+  const p = g.Part.cuboid(20, 20, 30);
+  const top = g.Location.translation(0, 0, 15);
+  const bottom = g.Location.translation(0, 0, -15).mul(g.Location.rotation(180, 0, 0));
+  const holes = p.hole(list(g.LocationList, [top, bottom]), 2.5, 10, 118);
+  for (const i of [0, 1]) {
+    const walls = holes.bore_faces(i);
+    const rim = holes.entry_rim(i);
+    if (holes.faces(i).length !== 2 || walls.length !== 1 || !rim) throw new Error("missing drill geometry");
+    const tap = p.thread(walls, "M6", 8, undefined, undefined, undefined, rim).groups()[0].thread();
+    if (!tap.faces(p).get(0).equals(walls.get(0))) throw new Error("thread on the wrong bore");
+  }
+  try {
+    p.hole(list(g.LocationList, [top]), 1, 5, 180);
+    throw new Error("accepted a flat drill point");
+  } catch (error) {
+    if (error.kind !== "InvalidArgument") throw error;
+  }
+}
 const draftedRoundedBox = () => {
   const part = built((p) => g.Sketch.rounded_rectangle(p, 20, 12, 3).extrude(p, 5));
   part.draft(part.faces().filter_out(part, g.Filter.parallel(g.Axis.Z)), g.Plane.XY, 3);

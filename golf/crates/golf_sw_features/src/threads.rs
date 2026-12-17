@@ -14,11 +14,13 @@ use crate::HoleWizard;
 use crate::KeywordList;
 use crate::Record;
 use crate::StreamName;
-use crate::archive::f64_at;
-use crate::archive::i32_at;
-use crate::archive::read_cstring;
-use crate::archive::u32_at;
+use crate::archive::ClassTable;
+use crate::archive::Reader;
+use crate::classes::ThreadData;
+use crate::classes::ThreadHead;
+use crate::classes::ThreadText;
 use crate::holes::ThreadLength;
+use crate::tree::StreamScan;
 
 /// The classes of cosmetic thread features: one the user or a Hole Wizard hole adds
 /// (`moCosmeticThread_c`), a copy a pattern or mirror makes (`moDerivedCosmeticThread_c`), and
@@ -29,16 +31,9 @@ pub(crate) const COSMETIC_THREAD_CLASSES: [&str; 3] = [
     "moCThreadInstanceId_c",
 ];
 
-/// The class of the object that holds a cosmetic thread's data.
-const DATA_CLASS: &[u8] = b"moCThreadData_c";
-
 /// A direction SolidWorks writes is a unit vector within this: it writes about 16 significant
 /// digits.
 const UNIT_TOLERANCE: f64 = 1e-9;
-
-/// Where the standard's strings may start after the data's header: after the radius, at the
-/// first offset where they read. Files of 2012 to 2025 put them 258 to 298 bytes after it.
-const STRINGS: [usize; 2] = [177, 420];
 
 /// `5 * sqrt(3) / 8`: an ISO metric thread's minor diameter is its major diameter less this
 /// times its pitch (ISO 68-1).
@@ -271,7 +266,7 @@ pub(crate) fn cosmetic_thread_records(
     };
     let keys = records
         .iter()
-        .filter(|r| r.class_source == ClassSource::NewTag && named(r))
+        .filter(|r| r.class_source.is_certain() && named(r))
         .filter_map(key)
         .collect::<BTreeSet<_>>();
     records
@@ -280,7 +275,7 @@ pub(crate) fn cosmetic_thread_records(
             r.stream == stream
                 && r.id.is_some()
                 && match r.class_source {
-                    ClassSource::NewTag => named(r),
+                    ClassSource::NewTag | ClassSource::Read => named(r),
                     _ => named(r) || key(r).is_some_and(|k| keys.contains(&k)),
                 }
         })
@@ -288,10 +283,15 @@ pub(crate) fn cosmetic_thread_records(
 }
 
 /// The data of the cosmetic thread features among `records` (`threads[i]` for each record), and
-/// of the records of `stream` with an id and an unknown class, from the first header between the
-/// record and the next record with an id.
+/// of the records of `stream` with an id and an unknown class: from the first `moCThreadData_c`
+/// object between the record and the next record with an id whose fields read and hold a thread.
+/// Where no such object's tag names that class, as when the scanner's map count is wrong, the
+/// fields are read after each byte that can end an old-class tag, in order.
 pub(crate) fn cosmetic_threads(
     records: &[Record],
+    streams: &[StreamScan<'_>],
+    table: &ClassTable,
+    version: Option<u32>,
     stream: StreamName,
     threads: &[bool],
 ) -> Vec<CosmeticThread> {
@@ -307,59 +307,74 @@ pub(crate) fn cosmetic_threads(
                 .iter()
                 .position(|r| r.stream != record.stream || r.id.is_some())
                 .map_or(records.len(), |k| i + 1 + k);
-            // Records of one stream are contiguous, so their bytes are the stream's.
-            let bytes = records[i..last]
+            // Records of one stream are contiguous.
+            let end = records[last - 1].end;
+            let s = streams.iter().find(|s| s.name == record.stream)?;
+            let tagged = s
+                .scan
+                .objects
                 .iter()
-                .flat_map(|r| r.raw.iter().copied())
-                .collect::<Vec<_>>();
-            let (at, mut thread) =
-                (0..bytes.len()).find_map(|at| data(&bytes, at).map(|t| (at, t)))?;
+                .filter(|o| {
+                    (record.offset..end).contains(&o.offset)
+                        && table.class_name(o.class) == Some(ThreadData::CLASS)
+                })
+                .map(|o| o.data);
+            // Where the scanner's count is wrong, the data's old-class tag names another class
+            // or none: then each place after a tag-shaped u16 is tried.
+            let untagged = (record.offset + 2..end).filter(|&at| {
+                s.data[at - 1] & 0x80 != 0 || s.data[..at].ends_with(ThreadData::CLASS.as_bytes())
+            });
+            let mut thread = tagged
+                .chain(untagged)
+                .find_map(|at| data(s.data, at, version))?;
             thread.record = i;
-            thread.offset = record.offset + at;
             Some(thread)
         })
         .collect()
 }
 
-/// The data whose header is at `at`, after a `moCThreadData_c` tag: u32 1, u32 0 or 1, u32 0, the
-/// end (u8: 0 blind, 1 through, 2 up to next), the thread depth, the length of a blind thread,
-/// an f64, the side (u8: 1 internal), the face's length, two points on the face, the start twice,
-/// the direction and the radius, as f64; then the standard's strings.
-fn data(bytes: &[u8], at: usize) -> Option<CosmeticThread> {
-    let tagged = bytes.get(..at).is_some_and(|before| {
-        before.ends_with(DATA_CLASS) || before.last().is_some_and(|b| b & 0x80 != 0)
-    });
-    let header = (
-        u32_at(bytes, at)?,
-        u32_at(bytes, at + 4)?,
-        u32_at(bytes, at + 8)?,
+/// The data whose first field is at `at`, read with [`ThreadHead`] and, for a thread without
+/// instances, [`ThreadText`]. `None` where the head does not read or does not hold a thread: an
+/// end other than blind, through or up to next, a side other than 0 or 1, a negative length, a
+/// depth or radius that is not positive, a direction that is not a unit vector, or a shaft
+/// thread at least as deep as its radius. The strings are empty where the text does not read.
+fn data(bytes: &[u8], at: usize, version: Option<u32>) -> Option<CosmeticThread> {
+    let mut r = Reader::new(
+        bytes,
+        at,
+        version.unwrap_or_default(),
+        ClassTable::default(),
+        crate::classes::describe,
     );
-    if !tagged || !matches!(header, (1, 0 | 1, 0)) {
-        return None;
-    }
-    let f = |k: usize| f64_at(bytes, at + k).filter(|v| v.is_finite());
-    let point = |k: usize| Some([f(k)?, f(k + 8)?, f(k + 16)?]);
-    let length = f(21).filter(|l| *l >= 0.)?;
-    let end = match *bytes.get(at + 12)? {
+    let head = ThreadHead::read(&mut r).ok()?;
+    let finite = |v: &f64| v.is_finite();
+    let length = Some(head.length).filter(|l| finite(l) && *l >= 0.)?;
+    let end = match head.end {
         0 => ThreadEnd::Blind(length),
         1 => ThreadEnd::Through,
         2 => ThreadEnd::UpToNext,
         _ => return None,
     };
-    let internal = match *bytes.get(at + 37)? {
+    let internal = match head.internal {
         0 => false,
         1 => true,
         _ => return None,
     };
-    let thread_depth = f(13).filter(|d| *d > 0.)?;
-    let radius = f(169).filter(|r| *r > 0.)?;
-    let direction = point(145)?;
+    let thread_depth = Some(head.depth).filter(|d| finite(d) && *d > 0.)?;
+    let radius = Some(head.radius).filter(|r| finite(r) && *r > 0.)?;
+    let [direction, start] = [head.direction, head.start[0]];
     let norm = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
-    if (norm - 1.).abs() > UNIT_TOLERANCE || (!internal && thread_depth >= radius) {
+    if !start.iter().chain(&direction).all(finite)
+        || (norm - 1.).abs() > UNIT_TOLERANCE
+        || (!internal && thread_depth >= radius)
+    {
         return None;
     }
-    let [standard, kind, size, description] = (STRINGS[0]..STRINGS[1])
-        .find_map(|k| strings(bytes, at + k))
+    let text = (head.instances == 0 && version.is_some())
+        .then(|| ThreadText::read(&mut r).ok())
+        .flatten();
+    let [standard, kind, size, description] = text
+        .map(|t| [t.standard, t.kind, t.size, t.description])
         .unwrap_or_default();
     Some(CosmeticThread {
         record: 0,
@@ -368,7 +383,7 @@ fn data(bytes: &[u8], at: usize) -> Option<CosmeticThread> {
         thread_depth,
         internal,
         radius,
-        start: point(97)?,
+        start,
         direction,
         standard,
         kind,
@@ -377,34 +392,23 @@ fn data(bytes: &[u8], at: usize) -> Option<CosmeticThread> {
     })
 }
 
-/// The standard, type, size and description at `at`: four `CString`s with an i32 between each two.
-/// Files of 2019 and later write an empty `CString` before the description, and those of 2021 and
-/// later zero bytes between the two: 32 in 2021, 36 in 2023.
-fn strings(bytes: &[u8], at: usize) -> Option<[String; 4]> {
-    let (standard, end) = read_cstring(bytes, at)?;
-    i32_at(bytes, end)?;
-    let (kind, end) = read_cstring(bytes, end + 4)?;
-    i32_at(bytes, end)?;
-    let (size, end) = read_cstring(bytes, end + 4)?;
-    i32_at(bytes, end)?;
-    let (first, end) = read_cstring(bytes, end + 4)?;
-    let description = match first.is_empty() {
-        true => {
-            let zeros = bytes.get(end..)?.iter().take_while(|&&b| b == 0).count();
-            read_cstring(bytes, end + zeros).map_or(first, |(description, _)| description)
-        }
-        false => first,
-    };
-    Some([standard, kind, size, description])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The data of a thread `length` long on a shaft of `radius`, written as SolidWorks writes it
-    /// after an old-class tag, with the four strings.
-    fn written(end: u8, length: f64, radius: f64, depth: f64, strings: [&str; 4]) -> Vec<u8> {
+    /// Document versions of 2018, 2019, 2021 and 2022, which write the text differently.
+    const VERSIONS: [u32; 4] = [11000, 12000, 14000, 15000];
+
+    /// The data of a thread `length` long on a shaft of `radius`, after an old-class tag, written
+    /// as document version `version` writes it, with the four strings.
+    fn written(
+        end: u8,
+        length: f64,
+        radius: f64,
+        depth: f64,
+        strings: [&str; 4],
+        version: u32,
+    ) -> Vec<u8> {
         let mut b = vec![0x12, 0x80];
         b.extend([1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, end]);
         for v in [depth, length, 0.006] {
@@ -426,14 +430,30 @@ mod tests {
         {
             b.extend(v.to_le_bytes());
         }
-        b.resize(2 + 282, 0);
-        for (k, s) in strings.iter().enumerate() {
-            if k > 0 {
-                b.extend((-2i32).to_le_bytes());
-            }
+        b.extend([0; 12]);
+        b.extend([1, 9, 3, 0]);
+        b.extend([0; 40]);
+        // No instances; then the text, with no extra values and one f64 after the flag.
+        b.extend([0; 4]);
+        b.extend([0; 4]);
+        b.extend([0; 8]);
+        b.push(0);
+        b.extend([0; 8]);
+        let [standard, kind, size, description] = strings;
+        for s in [standard, kind, size] {
             b.extend(cstring(s));
+            b.extend((-2i32).to_le_bytes());
         }
-        b.resize(b.len() + 64, 0);
+        if version >= 12000 {
+            b.extend(cstring(""));
+        }
+        if version >= 14000 {
+            b.extend([0; 32]);
+        }
+        if version >= 15000 {
+            b.extend([0; 4]);
+        }
+        b.extend(cstring(description));
         b
     }
 
@@ -445,39 +465,32 @@ mod tests {
     }
 
     #[test]
-    fn newer_files_give_the_description_after_an_empty_string() {
-        let separator = (-2i32).to_le_bytes().to_vec();
-        let head = [
-            cstring("ISO"),
-            separator.clone(),
-            cstring("Filetages mécaniques"),
-            separator.clone(),
-            cstring("M1.6"),
-            separator,
-            cstring(""),
-        ]
-        .concat();
-        // 2019, 2021 and 2023.
-        for gap in [0, 32, 36] {
-            let bytes = [
-                head.clone(),
-                vec![0; gap],
-                cstring("M1.6 Filetages mécaniques"),
-                vec![0; 16],
-            ]
-            .concat();
-            let [_, _, size, description] = strings(&bytes, 0).expect("the strings read");
+    fn the_description_reads_after_the_fields_each_version_adds() {
+        let strings = [
+            "ISO",
+            "Filetages mécaniques",
+            "M1.6",
+            "M1.6 Filetages mécaniques",
+        ];
+        for version in VERSIONS {
+            let bytes = written(1, 0.004, 0.0008, 0.0001, strings, version);
+            let mut r = Reader::new(&bytes, 2, version, ClassTable::new(), |_| None);
+            let thread = ThreadData::read(&mut r).expect("the data reads");
+            assert!(r.at_end(), "version {version}");
+            let text = thread
+                .text
+                .expect("a thread without instances has its text");
             assert_eq!(
-                (size.as_str(), description.as_str()),
-                ("M1.6", "M1.6 Filetages mécaniques")
+                [text.standard, text.kind, text.size, text.description],
+                strings
             );
         }
     }
 
     #[test]
     fn a_shaft_thread_reads_its_side_size_and_length() {
-        let bytes = written(0, 0.008, 0.002, 0.000379, ["", "", "", ""]);
-        let thread = data(&bytes, 2).expect("the data reads");
+        let bytes = written(0, 0.008, 0.002, 0.000379, ["", "", "", ""], 11000);
+        let thread = data(&bytes, 2, Some(11000)).expect("the data reads");
         assert_eq!(
             (thread.end, thread.internal, thread.radius, thread.direction),
             (ThreadEnd::Blind(0.008), false, 0.002, [-1., 0., 0.])
@@ -491,8 +504,8 @@ mod tests {
     #[test]
     fn a_thread_with_a_standard_is_named_by_its_size() {
         let strings = ["ISO", "Machine Threads", "M10", "M10 Machine Threads"];
-        let bytes = written(1, 0.034, 0.005, 0.000828, strings);
-        let thread = data(&bytes, 2).expect("the data reads");
+        let bytes = written(1, 0.034, 0.005, 0.000828, strings, 16000);
+        let thread = data(&bytes, 2, Some(16000)).expect("the data reads");
         assert_eq!(
             [
                 &thread.standard,
@@ -514,28 +527,25 @@ mod tests {
 
     #[test]
     fn a_blind_thread_of_length_0_has_no_length() {
-        let bytes = written(0, 0., 0.002, 0.0005, ["", "", "", ""]);
-        let thread = data(&bytes, 2).expect("the data reads");
+        let bytes = written(0, 0., 0.002, 0.0005, ["", "", "", ""], 11000);
+        let thread = data(&bytes, 2, Some(11000)).expect("the data reads");
         assert_eq!((thread.end, thread.length()), (ThreadEnd::Blind(0.), None));
     }
 
     #[test]
     fn a_minor_diameter_off_every_iso_pitch_gives_no_metric_designation() {
         // 4 mm and 3 mm: a pitch of 0.92 mm.
-        let bytes = written(0, 0.015, 0.002, 0.0005, ["", "", "", ""]);
-        let thread = data(&bytes, 2).expect("the data reads");
+        let bytes = written(0, 0.015, 0.002, 0.0005, ["", "", "", ""], 11000);
+        let thread = data(&bytes, 2, Some(11000)).expect("the data reads");
         assert_eq!(thread.metric_designation(), None);
     }
 
     #[test]
-    fn bytes_without_a_tag_or_the_header_are_not_data() {
-        let mut bytes = written(0, 0.008, 0.002, 0.000379, ["", "", "", ""]);
-        bytes[1] = 0x12;
-        assert_eq!(data(&bytes, 2), None);
-        let mut bytes = written(3, 0.008, 0.002, 0.000379, ["", "", "", ""]);
-        assert_eq!(data(&bytes, 2), None);
+    fn data_with_another_header_or_end_is_not_a_thread() {
+        let mut bytes = written(3, 0.008, 0.002, 0.000379, ["", "", "", ""], 11000);
+        assert_eq!(data(&bytes, 2, Some(11000)), None);
         bytes[2 + 12] = 0;
         bytes[2 + 8] = 1;
-        assert_eq!(data(&bytes, 2), None);
+        assert_eq!(data(&bytes, 2, Some(11000)), None);
     }
 }

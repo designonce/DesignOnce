@@ -19,6 +19,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! [`threads`] reads only the threads of the active configuration's tapped holes and cosmetic
 //! threads.
 //!
+//! [`operation_listing`] gives a rough operation sequence with sources and unresolved values.
 //! [`check`] compares the decoded data with the file's other sources and returns [`Checks`].
 //! [`to_json`] writes a [`Document`] as JSON. The [`archive`] module reads the object encoding of
 //! the feature sections.
@@ -47,13 +48,16 @@ mod appearance;
 pub mod archive;
 mod assembly;
 mod check;
+pub mod classes;
 mod holes;
 mod json;
 mod keywords;
+mod listing;
 mod sketch;
 mod threads;
 mod topology;
 mod tree;
+mod walk;
 mod xml;
 
 pub use appearance::Appearance;
@@ -74,6 +78,9 @@ pub use keywords::KeywordConfiguration;
 pub use keywords::KeywordDimension;
 pub use keywords::KeywordFeature;
 pub use keywords::KeywordList;
+pub use listing::OperationCounts;
+pub use listing::OperationListing;
+pub use listing::operation_listing;
 pub use sketch::Sketch;
 pub use sketch::SketchArc;
 pub use sketch::SketchLine;
@@ -97,6 +104,7 @@ pub use tree::Parameter;
 pub use tree::ParameterKind;
 pub use tree::Record;
 pub use tree::StreamName;
+pub use walk::StreamRead;
 
 /// How sure a decoded value is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,12 +175,7 @@ pub fn from_extracted(extracted: &Extracted) -> Document {
         release: extracted.document_version.and_then(release_of),
         ..Document::default()
     };
-    doc.keywords = extracted
-        .sections
-        .iter()
-        .find(|s| s.name.eq_ignore_ascii_case("swXmlContents/KeyWords"))
-        .and_then(|s| s.data.as_deref())
-        .and_then(keywords::parse);
+    doc.keywords = keyword_list(extracted);
     doc.assembly = read_assembly(extracted, None);
     doc.appearances = appearances(extracted);
     let active = extracted.active_configuration().map(|c| c.id);
@@ -196,4 +199,13 @@ pub fn release_of(version: u32) -> Option<u32> {
         v if v >= 5000 && v % 1000 == 0 => Some(2007 + v / 1000),
         _ => None,
     }
+}
+
+fn keyword_list(extracted: &Extracted) -> Option<KeywordList> {
+    extracted
+        .sections
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case("swXmlContents/KeyWords"))
+        .and_then(|s| s.data.as_deref())
+        .and_then(keywords::parse)
 }

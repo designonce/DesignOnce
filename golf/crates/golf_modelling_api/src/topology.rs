@@ -1649,6 +1649,48 @@ impl<T> From<Vec<T>> for ShapeList<T> {
     }
 }
 
+impl ShapeList<ModellingEdge> {
+    /// The selected edges shared by two distinct faces, one from each set, in selection order.
+    /// Resolves all three selections on `part`, expanding splits and keeping each edge once.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongPart`](ErrorKind::WrongPart), [`NotFound`](ErrorKind::NotFound) or
+    /// [`Untracked`](ErrorKind::Untracked) for foreign, deleted or untracked handles.
+    /// [`Failed`](ErrorKind::Failed) if the part cannot supply the incident faces.
+    pub fn between(
+        &self,
+        part: &Part,
+        faces_a: &[ModellingFace],
+        faces_b: &[ModellingFace],
+    ) -> Result<Self> {
+        let operation = "between";
+        let face_set = |faces| {
+            part.face_keys(operation, faces)
+                .map(|(keys, _)| keys.into_iter().collect::<std::collections::HashSet<_>>())
+        };
+        let a = face_set(faces_a)?;
+        let b = face_set(faces_b)?;
+        if self.is_empty() {
+            return Ok(Self::default());
+        }
+        let (edges, _) = part.edge_keys(operation, self)?;
+        edges
+            .into_iter()
+            .filter_map(|key| {
+                let faces = match part.part().edge_faces(key) {
+                    Ok(faces) => faces,
+                    Err(e) => return Some(Err(failed(operation, e))),
+                };
+                faces
+                    .iter()
+                    .any(|x| a.contains(x) && faces.iter().any(|y| x != y && b.contains(y)))
+                    .then(|| ModellingEdge::new(part.part(), key))
+            })
+            .collect()
+    }
+}
+
 impl<T: Shape> ShapeList<T> {
     /// The shapes, in order.
     pub fn into_vec(self) -> Vec<T> {

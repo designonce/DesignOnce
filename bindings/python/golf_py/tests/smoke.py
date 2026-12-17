@@ -15,6 +15,35 @@ import golf_py
 from golf_py.compat import Axis, Box, Helix, Kind, Pos, fillet, mirror, offset
 
 
+def directed_sketch_arc():
+    p = golf_py.Part.empty()
+    curve = golf_py.SketchCurve
+    arc = curve.arc_between((1, 0), (0, 1), (0, 0), clockwise=True)
+    sketch = golf_py.Sketch.from_curves(p, [arc, curve.line((0, 1), (1, 0))])
+    area_rounding = 1e-12
+    assert abs(sketch.area(p) - (3 * math.pi / 4 + 0.5)) <= area_rounding
+    try:
+        curve.arc_between((1, 0), (0, 2), (0, 0), False)
+    except golf_py.InvalidArgumentError as error:
+        assert error.operation == "arc_between"
+    else:
+        raise AssertionError("unequal radii")
+
+
+directed_sketch_arc()
+
+
+def shared_edges():
+    part = golf_py.Part.empty()
+    (boss,) = golf_py.Sketch.circle(part, 3).extrude(part, 5).regions()
+    (rim,) = part.edges().between(part, boss.end_faces(), list(boss.walls()))
+    assert set(rim.faces(part)) == set(boss.end_faces()) | set(boss.walls())
+    assert not part.edges().between(part, boss.walls(), boss.walls())
+
+
+shared_edges()
+
+
 def feature_names_preserve_existing_exports():
     import copy
 
@@ -1152,6 +1181,44 @@ def thread_reports_follow_placements_without_owning_geometry():
 
 
 thread_reports_follow_placements_without_owning_geometry()
+
+
+def a_drill_result_keeps_only_its_own_bore_and_entry():
+    part = golf_py.Part.cuboid(20, 20, 30)
+    top = golf_py.Location.translation(0, 0, 15)
+    bottom = golf_py.Location.translation(0, 0, -15) * golf_py.Location.rotation(180, 0, 0)
+    try:
+        part.hole([top], radius=2.5, tip_angle=118)
+    except golf_py.InvalidArgumentError as error:
+        assert error.operation == "hole"
+    else:
+        raise AssertionError("a drill point needs a depth")
+    drilled = part.hole([top, bottom], radius=2.5, depth=10, tip_angle=118)
+    assert drilled.num_holes() == 2
+    assert [len(drilled.faces(i)) for i in range(2)] == [2, 2]
+    assert drilled.bore_faces(0)[0] != drilled.bore_faces(1)[0]
+    loaded, saved = pickle.loads(pickle.dumps((part, drilled)))
+    for i in range(2):
+        (wall,) = saved.bore_faces(i).resolve(loaded)
+        (rim,) = saved.entry_rim(i).resolve(loaded)
+        assert rim in wall.edges(loaded)
+        edit = loaded.thread([wall], "M6", length=8, start=rim)
+        assert edit.groups()[0].thread().faces(loaded) == [wall]
+    detached = pickle.loads(pickle.dumps(drilled))
+    assert detached.entry_rim(1).resolve(part) == [drilled.entry_rim(1)]
+    for method in (drilled.faces, drilled.bore_faces, drilled.entry_rim):
+        try:
+            method(2)
+        except golf_py.InvalidArgumentError as error:
+            assert error.operation == method.__name__
+        else:
+            raise AssertionError("missing location")
+    ref = weakref.ref(part)
+    del part
+    assert ref() is None
+
+
+a_drill_result_keeps_only_its_own_bore_and_entry()
 
 
 def a_cosmetic_thread_follows_its_part_and_pickles_with_it():

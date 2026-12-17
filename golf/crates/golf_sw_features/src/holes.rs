@@ -3,12 +3,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The data block of each Hole Wizard feature: its standard, type, size, thread and depths.
 
+mod selection;
+
 use crate::KeywordList;
 use crate::Record;
-use crate::archive::f64_at;
-use crate::archive::read_cstring;
-use crate::archive::u32_at;
+use crate::archive::ClassTable;
+use crate::archive::Reader;
+use crate::classes::HoleWizardData;
 use crate::threads::CosmeticThread;
+use crate::tree::StreamScan;
 
 /// The hole type of a blind tapped hole.
 const TAPPED_BLIND: u32 = 243;
@@ -22,6 +25,9 @@ const TAPPED_FAMILY: u32 = 3;
 /// The hole family of a simple hole (Insert > Features > Hole > Simple), named `Hole<n>`, whose
 /// standard, fastener, size and description are empty.
 const SIMPLE_FAMILY: u32 = 5;
+
+/// Bytes of the u32 1 before the block's first `CString`.
+const BLOCK_ONE: usize = 4;
 
 /// Metres in an inch, for the tap drill diameters of inch standards.
 const METRES_PER_INCH: f64 = 0.0254;
@@ -43,6 +49,9 @@ pub struct HoleWizard {
     /// The hole type: 243 for a blind tapped hole, 254 for one through the part; 220, 230, 210,
     /// 234 and others for plain, counterbored and countersunk holes.
     pub hole_type: u32,
+    /// End condition before the depth, if present. Zero is blind, one through all,
+    /// and two up to next.
+    pub end_condition: Option<u32>,
     /// The hole family: 0 plain, 1 counterbored, 2 countersunk, 3 tapped, 5 a simple hole.
     pub family: u32,
     /// The u32 after the family: in the files seen, 3 for the inch standards (`ANSI Inch`,
@@ -138,12 +147,14 @@ fn is_hole_wizard(record: &Record, keywords: Option<&KeywordList>) -> bool {
                 .is_some_and(|k| k.element == "HoleWizard"))
 }
 
-/// The Hole Wizard features of `records` whose data block is found: the first that reads, after
-/// the feature and before the next Hole Wizard feature of the same stream.
+/// Read a hole after the selection of bodies that follows its children.
 pub(crate) fn hole_wizards(
     records: &[Record],
     keywords: Option<&KeywordList>,
     threads: &[bool],
+    streams: &[StreamScan<'_>],
+    table: &ClassTable,
+    version: Option<u32>,
 ) -> Vec<HoleWizard> {
     let stream = crate::tree::feature_stream(records);
     let features = records
@@ -162,16 +173,13 @@ pub(crate) fn hole_wizards(
                     .rposition(|r| r.stream == stream)
                     .map_or(i, |last| last + 1)
             });
-            // Records of one stream are contiguous, so their bytes are the stream's.
-            let start = records[i].offset;
-            let bytes = records[i..last]
-                .iter()
-                .flat_map(|r| r.raw.iter().copied())
-                .collect::<Vec<_>>();
-            let (at, mut hole) =
-                (0..bytes.len()).find_map(|at| block(&bytes, at).map(|h| (at, h)))?;
+            let s = streams.iter().find(|s| s.name == stream)?;
+            let range = records[i].offset..records[last - 1].end;
+            let (mut reader, end_condition) =
+                selection::after_selection(s.data, &s.scan, table, version?, range)?;
+            let mut hole = block(&mut reader)?;
             hole.record = i;
-            hole.offset = start + at;
+            hole.end_condition = end_condition;
             hole.cosmetic_threads = (i + 1..last)
                 .filter(|&j| records[j].offset < hole.offset && threads[j])
                 .collect();
@@ -180,47 +188,35 @@ pub(crate) fn hole_wizards(
         .collect()
 }
 
-/// The block at `at`: two dimension names, the hole type, family and standard index, the
-/// standard, fastener and size, five doubles, a `CString`, two u32, the description and the
-/// thread. `None` where the bytes do not have this layout, a dimension name is empty, or the
-/// standard, fastener, size or description is empty in a hole that is not a simple hole.
-fn block(data: &[u8], at: usize) -> Option<HoleWizard> {
-    let (diameter, end) = read_cstring(data, at)?;
-    let (depth, end) = read_cstring(data, end)?;
-    let hole_type = u32_at(data, end)?;
-    let family = u32_at(data, end + 4)?;
-    let standard_index = u32_at(data, end + 8)?;
-    let (standard, end) = read_cstring(data, end + 12)?;
-    let (fastener, end) = read_cstring(data, end)?;
-    let (size, end) = read_cstring(data, end)?;
-    let values: [f64; 5] = (0..5)
-        .map(|k| f64_at(data, end + 8 * k).filter(|v| v.is_finite()))
-        .collect::<Option<Vec<_>>>()?
-        .try_into()
-        .ok()?;
-    let (_, end) = read_cstring(data, end + 40)?;
-    let (description, end) = read_cstring(data, end + 8)?;
-    let (thread, _) = read_cstring(data, end)?;
-    let named = [&standard, &fastener, &size, &description];
-    if diameter.is_empty()
-        || depth.is_empty()
-        || (family != SIMPLE_FAMILY && named.iter().any(|s| s.is_empty()))
-    {
+/// Read the block at the current position. Return `None` where it does not read,
+/// or where the standard, fastener, size or description is empty in a hole that is not a simple
+/// hole.
+fn block(r: &mut Reader<'_>) -> Option<HoleWizard> {
+    let at = r.pos();
+    let block = HoleWizardData::read(r).ok()?;
+    let named = [
+        &block.standard,
+        &block.fastener,
+        &block.size,
+        &block.description,
+    ];
+    if block.family != SIMPLE_FAMILY && named.iter().any(|s| s.is_empty()) {
         return None;
     }
     Some(HoleWizard {
         record: 0,
-        offset: at,
-        dimension_names: [diameter, depth],
-        hole_type,
-        family,
-        standard_index,
-        standard,
-        fastener,
-        size,
-        values,
-        description,
-        thread,
+        offset: at + BLOCK_ONE,
+        dimension_names: block.dimension_names,
+        hole_type: block.hole_type,
+        end_condition: None,
+        family: block.family,
+        standard_index: block.standard_index,
+        standard: block.standard,
+        fastener: block.fastener,
+        size: block.size,
+        values: block.values,
+        description: block.description,
+        thread: block.thread,
         cosmetic_threads: Vec::new(),
     })
 }
@@ -288,6 +284,7 @@ mod tests {
             offset: 0,
             dimension_names: ["Tap Drill Dia.".to_owned(), "Tap Drill Depth".to_owned()],
             hole_type: TAPPED_BLIND,
+            end_condition: Some(0),
             family: TAPPED_FAMILY,
             standard_index: 3,
             standard: "ANSI Inch".to_owned(),

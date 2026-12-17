@@ -127,11 +127,19 @@ pickled_groups! {
     Drilled, _reduce_drilled, _restore_drilled,
         |e| (
             py::Changes(e.changes.clone()),
-            e.holes.iter().cloned().map(py::FaceList).collect::<Vec<_>>()
+            e.holes.iter().map(|hole| (
+                py::FaceList(hole.faces.clone()),
+                py::FaceList(hole.bore_faces.clone()),
+                hole.entry_rim.map(py::Edge),
+            )).collect::<Vec<_>>()
         ),
-        |changes: py::Changes, holes: Vec<py::FaceList>| api::Drilled {
+        |changes: py::Changes, holes: Vec<(py::FaceList, py::FaceList, Option<py::Edge>)>| api::Drilled {
             changes: changes.0,
-            holes: clones(holes, |v| v.0),
+            holes: clones(holes, |(faces, walls, rim)| api::DrilledHole {
+                faces: faces.0,
+                bore_faces: walls.0,
+                entry_rim: rim.map(|edge| edge.0),
+            }),
         };
     Split, _reduce_split, _restore_split,
         |e| (

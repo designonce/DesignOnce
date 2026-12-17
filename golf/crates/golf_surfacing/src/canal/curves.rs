@@ -155,21 +155,36 @@ pub fn tube_error(
             (a < b).then(|| {
                 let part = bezier_part(x, local(a, (u0, u1)), local(b, (u0, u1)));
                 let c = segment.points.iter().map(|h| h.point()).collect::<Vec<_>>();
-                let c = bezier_part(&c, local(a, segment.domain), local(b, segment.domain));
-                (rounding::params_equal(a, b, size_range), part, c)
+                // Take differences before restricting the spine. At a turn
+                // of the foot, a long section of the curve can project to
+                // a tiny interval. Differencing its endpoints loses the
+                // tangent. Its constant scale cancels in |Γ| / |c'|.
+                let d = c.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+                if d.is_empty() {
+                    return (false, part, c, vec![Vector3::ZERO]);
+                }
+                let restrict = |p: &[Vector3]| {
+                    bezier_part(p, local(a, segment.domain), local(b, segment.domain))
+                };
+                (
+                    rounding::params_equal(a, b, size_range),
+                    part,
+                    restrict(&c),
+                    restrict(&d),
+                )
             })
         })
         .collect::<Vec<_>>();
     let bounds = parts
         .iter()
-        .map(|(sliver, part, c)| (!sliver).then(|| tube_piece_error(part, c, radius, size)))
+        .map(|(sliver, part, c, d)| (!sliver).then(|| tube_piece_error(part, c, d, radius, size)))
         .collect::<Vec<_>>();
     // A part within rounding of one knot, its bounds dominated by rounding, is bounded through a
     // part beside it that is not: its points are within their spread of that part's end.
     let error = parts
         .iter()
         .enumerate()
-        .map(|(i, (_, part, c))| match bounds[i] {
+        .map(|(i, (_, part, c, d))| match bounds[i] {
             Some(bound) => bound,
             None => {
                 let beside = [i.checked_sub(1), Some(i + 1)]
@@ -185,7 +200,7 @@ pub fn tube_error(
                     .fold(0., f64::max);
                 match beside {
                     Some(bound) => bound + spread + rounding::of(size),
-                    None => tube_piece_error(part, c, radius, size),
+                    None => tube_piece_error(part, c, d, radius, size),
                 }
             }
         })
@@ -261,7 +276,8 @@ pub fn implicit_error(surface: Implicit, x: &[Vector3], size: f64) -> f64 {
         Implicit::Plane => largest(&pz) + rounded(&pz, size),
         Implicit::Cylinder { radius } => {
             let g = radial.sum(&Poly2::constant(-radius * radius));
-            (largest(&g) + rounded(&g, size * size + radius * radius)) / radius
+            let radial_size = rounding::size_of(x.iter().map(|p| Vector3::new(p.x, p.y, 0.)));
+            (largest(&g) + rounded(&g, radial_size * radial_size + radius * radius)) / radius
         }
         Implicit::Sphere { radius } => {
             let g = radial
@@ -284,32 +300,44 @@ pub fn implicit_error(surface: Implicit, x: &[Vector3], size: f64) -> f64 {
             (largest(&g) + rounded(&g, size * size * (1. + slope * slope))) / reach
         }
         Implicit::Torus { major, minor } => {
-            let w = radial
-                .sum(&pz.product(&pz, |a, b| a * b))
-                .sum(&Poly2::constant(major * major - minor * minor));
-            let scale = size * size + major * major;
-            let reach = least(&w) - rounded(&w, scale);
+            // Write the same quartic as q² + 4 R² (z² - r²), q = w - 2 R².
+            // Work about a nearby point on the major circle. For a thin
+            // tube the products then have size R² r² instead of R⁴.
+            let origin = Vector3::new(x[0].x, x[0].y, 0.).normalize_or(Vector3::X) * major;
+            let shifted = x.iter().map(|p| *p - origin).collect::<Vec<_>>();
+            let extent = rounding::size_of(shifted.iter().copied());
+            let delta = Poly2::along_u(power(&shifted));
+            let q = delta
+                .dot(&delta)
+                .sum(&delta.product(&Poly2::constant(origin), |a, b| 2. * a.dot(b)))
+                .sum(&Poly2::constant(-minor * minor));
+            let scale = extent * extent + 2. * major * extent + minor * minor;
+            let reach = least(&q) + 2. * major * major - rounded(&q, scale + 2. * major * major);
             if reach.is_nan() || reach <= 0. {
                 return f64::INFINITY;
             }
-            let g = w
-                .product(&w, |a, b| a * b)
-                .sum(&radial.times(-4. * major * major));
-            (largest(&g) + rounded(&g, scale * scale)) / (minor * reach)
+            let z = pz
+                .product(&pz, |a, b| a * b)
+                .sum(&Poly2::constant(-minor * minor));
+            let g = q
+                .product(&q, |a, b| a * b)
+                .sum(&z.times(4. * major * major));
+            let terms = scale * scale + 4. * major * major * (extent * extent + minor * minor);
+            (largest(&g) + rounded(&g, terms)) / (minor * reach) + rounding::over(4, size + major)
         }
     }
 }
 
 /// [`tube_error`]'s bound for the Bézier piece `x` about the Bézier piece `c` of the spine over
 /// the same range.
-fn tube_piece_error(x: &[Vector3], c: &[Vector3], radius: f64, size: f64) -> f64 {
+fn tube_piece_error(x: &[Vector3], c: &[Vector3], d: &[Vector3], radius: f64, size: f64) -> f64 {
     // Worked relative to the piece's first point, so that the rounding is of the pipe's size.
     let origin = x[0];
     let shift =
         |p: &[Vector3]| Poly2::along_u(power(&p.iter().map(|q| *q - origin).collect::<Vec<_>>()));
     let (xp, cp) = (shift(x), shift(c));
     let q = xp.sum(&cp.times(-1.));
-    let dc = cp.du();
+    let dc = Poly2::along_u(power(d));
     let psi = q.dot(&q).sum(&Poly2::constant(-radius * radius));
     let gamma = q.dot(&dc);
     let hodograph = dc.bernstein(dc.degrees().0, 0);
@@ -503,6 +531,36 @@ mod tests {
                 assert!(error <= bound, "{knot} to {end}: {error}");
                 end = end.next_up();
             }
+        }
+    }
+
+    #[test]
+    fn a_short_pipe_interval_retains_its_tangent() {
+        let spine = bent();
+        let a = 0.4;
+        let b = a + rounding::of(1.);
+        let radial = spine.derivatives::<2>(a)[1].cross(Vector3::Z).normalize();
+        let x = [spine.point(a), spine.point(b)].map(|p| p + radial);
+        let error = tube_error(&spine, (a, b), &x, 1., 10.).expect("inside");
+        assert!(error < golf_core::part::BASE_TOLERANCE, "{error}");
+    }
+
+    #[test]
+    fn a_thin_torus_and_a_long_cylinder_keep_local_bounds() {
+        let torus = Implicit::Torus {
+            major: 150.,
+            minor: 5.,
+        };
+        let rim = [Vector3::new(155., 0., 0.); 4];
+        let cylinder = Implicit::Cylinder { radius: 5. };
+        let line = [300., 301., 302., 303.].map(|z| Vector3::new(0., 5., z));
+        for (surface, points) in [(torus, rim), (cylinder, line)] {
+            let size = rounding::size_of(points);
+            let bound = implicit_error(surface, &points, size);
+            assert!(
+                bound < golf_core::part::BASE_TOLERANCE,
+                "{surface:?}: {bound}"
+            );
         }
     }
 

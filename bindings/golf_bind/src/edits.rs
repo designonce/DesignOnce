@@ -177,6 +177,16 @@ impl ThreadGroup {
     }
 }
 
+fn drilled_hole<'a>(
+    edit: &'a api::Drilled,
+    operation: &'static str,
+    index: usize,
+) -> api::Result<&'a api::DrilledHole> {
+    edit.holes.get(index).ok_or_else(|| {
+        crate::__convert::invalid(operation, format!("no drilling location {index}"))
+    })
+}
+
 /// A drilling edit.
 #[class(wraps = api::Drilled, identity_copy)]
 impl Drilled {
@@ -191,9 +201,19 @@ impl Drilled {
 
     /// Faces of the hole at the given location index, including any surviving caps.
     fn faces(&self, location_index: usize) -> api::Result<ShapeList<api::Face>> {
-        self.holes.get(location_index).cloned().ok_or_else(|| {
-            crate::__convert::invalid("faces", format!("no drilling location {location_index}"))
-        })
+        Ok(drilled_hole(self, "faces", location_index)?.faces.clone())
+    }
+
+    /// Cylinder faces at the drill radius, excluding the drill point and any wider recess.
+    fn bore_faces(&self, location_index: usize) -> api::Result<ShapeList<api::Face>> {
+        Ok(drilled_hole(self, "bore_faces", location_index)?
+            .bore_faces
+            .clone())
+    }
+
+    /// A circular edge at the entry end of the bore, or None if none survives.
+    fn entry_rim(&self, location_index: usize) -> api::Result<Option<api::Edge>> {
+        Ok(drilled_hole(self, "entry_rim", location_index)?.entry_rim)
     }
 }
 

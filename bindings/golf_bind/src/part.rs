@@ -1296,15 +1296,18 @@ impl Part {
         self.split_by(tool, keep)
     }
 
-    /// A hole of `radius` at each location, along its -z, `depth` deep or through the part.
+    /// Drills along each location's -z. Give `depth` in millimetres to the end of the cylinder
+    /// or omit it to drill through. With a depth, `tip_angle` adds a point of that included
+    /// angle in degrees. Use `bore_faces(i)` and `entry_rim(i)` to thread hole i.
     #[bind(edit)]
     fn hole(
         &mut self,
         locations: Vec<api::Location>,
         radius: f64,
         depth: Option<f64>,
+        tip_angle: Option<f64>,
     ) -> api::Result<api::Drilled> {
-        self.hole(&locations, radius, depth)
+        self.hole(&locations, radius, api::HoleOptions { depth, tip_angle })
     }
 
     /// Records the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, on the cylinder
@@ -1370,7 +1373,7 @@ impl Part {
     /// it; returns one group per location in input order. `entry` is how the thread ends at the
     /// location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
     /// crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
-    /// ridge.
+    /// ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`.
     #[bind(edit)]
     fn tapped_hole(
         &mut self,
@@ -1379,8 +1382,15 @@ impl Part {
         depth: Option<f64>,
         thread_depth: Option<f64>,
         entry: Option<api::ThreadEnd>,
+        tip_angle: Option<f64>,
     ) -> api::Result<api::ThreadEdit> {
-        self.tapped_hole(&locations, spec, depth, thread_depth, entry)
+        self.tapped_hole(
+            &locations,
+            spec,
+            api::HoleOptions { depth, tip_angle },
+            thread_depth,
+            entry,
+        )
     }
 
     /// A rod of the thread's major diameter with the thread recorded all along: along z, its
@@ -1463,8 +1473,15 @@ impl Part {
         bore_radius: f64,
         bore_depth: f64,
         depth: Option<f64>,
+        tip_angle: Option<f64>,
     ) -> api::Result<api::Drilled> {
-        self.counter_bore_hole(&locations, radius, bore_radius, bore_depth, depth)
+        self.counter_bore_hole(
+            &locations,
+            radius,
+            bore_radius,
+            bore_depth,
+            api::HoleOptions { depth, tip_angle },
+        )
     }
 
     /// A hole with a countersink of `sink_radius`, its sides `angle` degrees apart, at each
@@ -1477,8 +1494,15 @@ impl Part {
         sink_radius: f64,
         depth: Option<f64>,
         #[bind(default = 90.0)] angle: f64,
+        tip_angle: Option<f64>,
     ) -> api::Result<api::Drilled> {
-        self.counter_sink_hole(&locations, radius, sink_radius, depth, angle)
+        self.counter_sink_hole(
+            &locations,
+            radius,
+            sink_radius,
+            api::HoleOptions { depth, tip_angle },
+            angle,
+        )
     }
 
     /// Triangles within `chord` of the faces, each side turning by at most `angle` degrees. A face

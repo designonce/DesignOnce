@@ -174,8 +174,19 @@ pub struct EdgeTreatment {
 pub struct Drilled {
     /// The changes to the part.
     pub changes: Changes,
-    /// Faces from each drilling tool, in location order. A location can have no surviving faces.
-    pub holes: Vec<ShapeList<ModellingFace>>,
+    /// One group per location in input order, including locations that missed the part.
+    pub holes: Vec<DrilledHole>,
+}
+
+/// The surviving geometry from one drilling tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrilledHole {
+    /// All faces from this tool, including any caps, recess and drill point.
+    pub faces: ShapeList<ModellingFace>,
+    /// The cylindrical walls at the drill radius, excluding any wider counterbore.
+    pub bore_faces: ShapeList<ModellingFace>,
+    /// A circular edge at the entry end of the bore, or `None` if none survives.
+    pub entry_rim: Option<ModellingEdge>,
 }
 
 /// A solid split with the remaining bodies on each known side.
@@ -228,6 +239,22 @@ pub(crate) fn edit_handle(part: &Part, entity: Entity) -> Option<EntityHandle> {
         _ => entity.into(),
     };
     part.entity_handle(id)
+}
+
+pub(crate) fn tool_faces<'a>(
+    part: &Part,
+    tools: impl IntoIterator<Item = &'a Part>,
+) -> ShapeList<ModellingFace> {
+    let keys = tools
+        .into_iter()
+        .map(|p| p.part().key())
+        .collect::<std::collections::HashSet<_>>();
+    if keys.is_empty() {
+        return ShapeList::default();
+    }
+    source_faces(part, |key, entity| {
+        keys.contains(&key) && matches!(entity, Entity::Face(_))
+    })
 }
 
 pub(crate) fn source_faces(

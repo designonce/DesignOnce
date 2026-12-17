@@ -47,6 +47,7 @@ use crate::Result;
 use crate::Sketch;
 use crate::SketchCurve;
 use crate::SurfaceKind;
+use crate::edits::tool_faces;
 use crate::placement::ANGULAR_TOLERANCE;
 use crate::sketch::JOIN;
 use crate::sketch::positive;
@@ -604,6 +605,12 @@ impl ThreadFaces for &[ModellingFace] {
     }
 }
 
+impl ThreadFaces for &crate::ShapeList<ModellingFace> {
+    fn thread_faces(self, _: &Part, _: &'static str) -> Result<Vec<ModellingFace>> {
+        Ok(self.to_vec())
+    }
+}
+
 impl ThreadFaces for &Vec<ModellingFace> {
     fn thread_faces(self, _: &Part, _: &'static str) -> Result<Vec<ModellingFace>> {
         Ok(self.clone())
@@ -780,7 +787,8 @@ impl Part {
     /// its thread from the location for `thread_depth`, or for all of the hole where `None`, as
     /// [`thread`](Self::thread) does. `entry` is how the thread ends at the location, as
     /// [`ThreadOptions::ends`] says; [`ThreadEnd::Chamfer`] chamfers each hole's mouth. Returns
-    /// one group per location in input order.
+    /// one group per location in input order. With [`HoleOptions`](crate::HoleOptions), the
+    /// drill point extends beyond the cylinder and adds no thread length.
     ///
     /// On the location's xy plane, the middle of the thread's groove lies along the location's +x,
     /// where [`threaded_rod`](Self::threaded_rod) puts the middle of its ridge: a rod and a hole of
@@ -796,15 +804,16 @@ impl Part {
         &mut self,
         locations: &[Location],
         spec: impl IntoThreadSpec,
-        depth: Option<f64>,
+        depth: impl Into<crate::HoleOptions>,
         thread_depth: Option<f64>,
         entry: Option<ThreadEnd>,
     ) -> Result<ThreadEdit> {
         let operation = "tapped_hole";
+        let options = depth.into();
         let spec = spec.into_thread_spec().map_err(|e| e.during(operation))?;
         if let Some(t) = thread_depth {
             positive(operation, &[t])?;
-            if depth.is_some_and(|d| t > d + JOIN) {
+            if options.depth.is_some_and(|d| t > d + JOIN) {
                 return Err(ModelError::invalid(
                     operation,
                     "the thread cannot be deeper than the hole",
@@ -812,7 +821,7 @@ impl Part {
             }
         }
         let radius = blank_radius(operation, &spec, ThreadSide::Internal)?;
-        let holes = self.hole_tools(operation, locations, radius, depth)?;
+        let holes = self.hole_tools(operation, locations, radius, options)?;
         // The threads are placed in a copy drilled as this part will be, then the holes are cut
         // and the threads recorded on the same faces in one edit.
         let mut drilled = self.fork().map_err(|e| e.during(operation))?;
@@ -821,8 +830,9 @@ impl Part {
             .map_err(ModelError::provisional)?;
         let placed = locations
             .iter()
-            .map(|location| {
-                let faces = drilled.faces_about(operation, location, radius)?;
+            .zip(&holes)
+            .map(|(location, tool)| {
+                let faces = drilled.bore_faces(&tool_faces(&drilled, [tool]), radius)?;
                 drilled.place_thread(
                     operation,
                     &faces,
@@ -866,7 +876,9 @@ impl Part {
         let location = at.copied().unwrap_or(Location::IDENTITY);
         let mut rod =
             Part::cylinder(radius, length, Some(&location)).map_err(|e| e.during(operation))?;
-        let faces = rod.faces_about(operation, &location, radius)?;
+        let faces = rod
+            .faces()
+            .filter_by(&rod, &crate::Filter::Surface(SurfaceKind::Cylinder))?;
         let placed = rod.place_thread(
             operation,
             &faces,
@@ -1037,8 +1049,8 @@ impl Part {
                             )
                         })?,
                     )),
-                    drill_faces: tool_faces(self, holes.get(i)),
-                    chamfer_faces: tool_faces(self, tools),
+                    drill_faces: tool_faces(self, holes.get(i)).into_vec(),
+                    chamfer_faces: tool_faces(self, tools).into_vec(),
                     ..ThreadGroup::default()
                 })
             })
@@ -1056,40 +1068,6 @@ impl Part {
         keys.into_iter()
             .map(|key| ModellingFace::new(self.part(), key))
             .collect()
-    }
-
-    /// The part's cylinder faces of `radius` about the location's z axis.
-    fn faces_about(
-        &self,
-        operation: &'static str,
-        location: &Location,
-        radius: f64,
-    ) -> Result<Vec<ModellingFace>> {
-        let (origin, direction) = (location.position(), location.vector(Vector3::Z));
-        let about = |face: &ModellingFace| -> Result<bool> {
-            if face.kind(self)? != SurfaceKind::Cylinder
-                || face.radius(self)?.is_none_or(|r| (r - radius).abs() > JOIN)
-            {
-                return Ok(false);
-            }
-            Ok(face.axis(self)?.is_some_and(|axis| {
-                let off = axis.origin() - origin;
-                axis.direction().cross(direction).length() <= ANGULAR_TOLERANCE
-                    && (off - direction * off.dot(direction)).length() <= JOIN
-            }))
-        };
-        let faces = self
-            .faces()
-            .into_iter()
-            .filter_map(|face| about(&face).map(|yes| yes.then_some(face)).transpose())
-            .collect::<Result<Vec<_>>>()?;
-        match faces.is_empty() {
-            true => Err(ModelError::invalid(
-                operation,
-                "the location's hole or rod leaves no cylinder face to thread",
-            )),
-            false => Ok(faces),
-        }
     }
 
     /// The thread placed on the faces: every check that does not depend on what the part's later
@@ -1838,7 +1816,7 @@ impl Part {
         let groups = tools
             .iter()
             .map(|group| ThreadGroup {
-                clearance_faces: tool_faces(self, group),
+                clearance_faces: tool_faces(self, group).into_vec(),
                 ..ThreadGroup::default()
             })
             .collect();
@@ -2019,22 +1997,6 @@ pub struct ThreadGroup {
     pub minor_faces: Vec<ModellingFace>,
     /// Faces where the groove rises out of the material.
     pub run_out: Vec<ModellingFace>,
-}
-
-fn tool_faces<'a>(part: &Part, tools: impl IntoIterator<Item = &'a Part>) -> Vec<ModellingFace> {
-    let keys = tools
-        .into_iter()
-        .map(|p| p.part().key())
-        .collect::<HashSet<_>>();
-    if keys.is_empty() {
-        return Vec::new();
-    }
-    crate::edits::source_faces(part, |key, entity| {
-        keys.contains(&key) && matches!(entity, Entity::Face(_))
-    })
-    .iter()
-    .copied()
-    .collect()
 }
 
 /// A thread planned on a part, to cut from it.

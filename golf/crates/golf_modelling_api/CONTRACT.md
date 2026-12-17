@@ -128,6 +128,9 @@ attribution. Repeated materialisations have distinct histories.
 
 ## Sketches
 
+- `SketchCurve::arc_between(start, end, centre, clockwise)` turns in the given direction, including
+  sweeps over 180 degrees. Non-finite or coincident points and radii that differ beyond the rounding
+  of the input coordinates give `InvalidArgument`.
 - A sketch is closed loops of lines, arcs, circles and splines on a plane, held as `golf_sketch`
   wires. A point is inside it where an odd number of its loops are around it: a loop inside another
   is a hole, one inside a hole an island. `curves` gives them back loop by loop.
@@ -524,6 +527,9 @@ attribution. Repeated materialisations have distinct histories.
 - A face's `centre` is integrated over its area. Selectors place a face, and `plane` takes its
   origin, at the centre of its bounding box, so they integrate nothing; a plane's origin is the
   point of the plane nearest that centre. `normal` is at a point inside the face.
+- `edges.between(part, faces_a, faces_b)` keeps edges with two distinct incident faces, one from
+  each set. It resolves all inputs on the part, expands splits and returns each matching edge once
+  in selection order. It rejects deleted, untracked and foreign handles.
 - `filter_by` keeps, in order, the shapes a `Filter` matches: flat faces whose normal, or straight
   edges whose direction, is along an axis either way; flat faces, or lines, circles and ellipses,
   parallel to a plane; or a surface or curve kind. `filter_out` keeps the rest. `filter_by_position`
@@ -887,6 +893,14 @@ attribution. Repeated materialisations have distinct histories.
   deeper than the hole; a countersink widens it by a cone from a radius at the location, its sides
   an angle apart, down to the cone's tip even past the hole's floor. A bore or sink no wider than
   the hole is refused.
+- For a drill point, pass `HoleOptions` in place of the depth. The positive depth in millimetres
+  ends at the cylinder. A point of included angle `tip_angle` extends another
+  `radius / tan(tip_angle / 2)` millimetres. The angle in degrees must be strictly between 0 and
+  180\. A point without a depth gives `InvalidArgument`. A recess must leave a cylinder and must not
+  extend past the drill point.
+- Each `DrilledHole` has the tool's surviving `faces`, its `bore_faces` at the drill radius and an
+  `entry_rim` at the entry end of that cylinder. A missing circular rim gives `None`. A tool that
+  misses the part keeps its place with empty face lists and no rim.
 - `exclusive_or(other)` keeps what is inside exactly one of the parts: this part less `other` and
   `other` less this part, each a solid of its own in the one part, not combined where they touch.
 - `pieces(other)` returns `Pieces`: a new `part` of this part less `other`, what they share, and
@@ -993,6 +1007,8 @@ attribution. Repeated materialisations have distinct histories.
   for a unified one, which refuses `ExtraCoarse`. Other threads and unlisted sizes are refused, the
   latter naming the standard and the nearest sizes it lists. `tap_drill_diameter` is the thread's
   tap drill.
+- `tapped_hole` accepts the same drill point as `hole`. Only the cylinder from that location's tool
+  takes the thread, even when another cylinder shares its axis and radius.
 - `bore_clearance(threads, size)` opens internal threads to clearance holes in one edit: for each,
   every internal cylinder on its axis narrower than the hole, the whole run of them along the axis
   and on past open ends, is bored to the hole, and the record is dropped and listed in

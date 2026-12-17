@@ -115,6 +115,49 @@ fn bad_sizes_are_refused() {
 }
 
 #[test]
+fn arc_between_selects_the_directed_sweep() {
+    let centre = Point2::new(4., 5.);
+    let start = centre + Point2::X;
+    for (end, clockwise, angle) in [
+        (centre + Point2::Y, false, 90.),
+        (centre + Point2::Y, true, -270.),
+        (centre - Point2::Y, false, 270.),
+        (centre - Point2::Y, true, -90.),
+        (centre - Point2::X, true, -180.),
+        (centre - Point2::X, false, 180.),
+    ] {
+        assert_eq!(
+            SketchCurve::arc_between(start, end, centre, clockwise).expect("equal radii"),
+            SketchCurve::Arc {
+                start,
+                centre,
+                angle
+            }
+        );
+    }
+    for end in [start, centre, Point2::NAN] {
+        let error =
+            SketchCurve::arc_between(start, end, centre, false).expect_err("invalid endpoint");
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    }
+}
+
+#[test]
+fn arc_radii_must_agree_to_the_rounding_of_the_coordinates() {
+    for (offset, radius) in [(0., 1.), (0., 0.001), (1e6, 10.)] {
+        let centre = Point2::new(offset, 0.);
+        let start = centre + radius * Point2::X;
+        let bound = golf_spaces::rounding::of(start.x);
+        let arc = |gap| {
+            SketchCurve::arc_between(start, centre + Point2::Y * (radius + gap), centre, false)
+        };
+        arc(0.99 * bound).expect("radii agree within rounding");
+        let error = arc(1.01 * bound).expect_err("radii differ beyond rounding");
+        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    }
+}
+
+#[test]
 fn curves_join_into_loops_in_any_order_and_either_way() {
     let line = |a: [f64; 2], b: [f64; 2]| SketchCurve::Line {
         start: a.into(),

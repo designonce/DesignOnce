@@ -2952,3 +2952,33 @@ fn chamfering_an_edge_of_a_sheet_ends_the_chamfer_where_the_sheet_ends() {
         "{found} {expected}"
     );
 }
+
+#[test]
+fn rounds_on_a_post_meet_over_a_shallow_rib() {
+    // The curved roof meets the flat at a shallow angle. The mitre
+    // doubles back along the curved blend just before it reaches the flat.
+    let mut post = crate::cylinder(24., 20.).expect("post").0;
+    let mut rib = placed(
+        &crate::cuboid(40., 22., 8.5).expect("rib").0,
+        &Isometry3::from_translation(Vector3::new(0., -11., 0.)),
+    );
+    let roof = placed(
+        &crate::cylinder(32., 42.).expect("roof").0,
+        &Isometry3::from_parts(
+            Vector3::new(-1., 0., -23.),
+            Rotation3::from_rotation_y(PI / 2.),
+        ),
+    );
+    crate::boolean(&mut rib, &roof, BooleanOp::Common).expect("clip the roof");
+    crate::boolean(&mut post, &rib, BooleanOp::Fuse).expect("join the rib");
+    let chain = edges(&post, |a, b| {
+        [a, b].iter().all(|p| p.x > 20. && p.x < 25. && p.z < 10.) && (a.z > 0. || b.z > 0.)
+    });
+    assert_eq!(chain.len(), 5);
+    let before = volume(&post);
+    crate::fillet(&mut post, &chain, 1.).expect("round the rib against the post");
+    assert_eq!(post.validate(), Vec::<Issue>::new());
+    assert!(volume(&post) > before);
+    edges_on_faces(&post);
+    mesh_closed(&post);
+}

@@ -856,6 +856,16 @@ selection!(
     /// A selection of edges, with selectors that each give a new selection.
     EdgeList,
     Edge {
+        /// The edges shared by distinct faces from the two sets, in selection order.
+        fn between(
+            &self,
+            part: &api::Part,
+            faces_a: Vec<api::Face>,
+            faces_b: Vec<api::Face>,
+        ) -> api::Result<ShapeList<api::Edge>> {
+            self.between(part, &faces_a, &faces_b)
+        }
+
         /// The straight edges along the axis either way.
         fn parallel_to(&self, part: &api::Part, axis: &api::Axis) -> api::Result<ShapeList<api::Edge>> {
             self.filter_by(part, &api::Filter::Parallel(*axis))
