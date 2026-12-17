@@ -6,33 +6,33 @@ unless the user supplies it. Before republishing to an existing URL, follow
 the entry in `pages/index.html`. Keep nested pages and scripts under `pages/`. Run
 `golf page prepare` for the homepage. To open a different page, run
 `golf page prepare --entry measurements/index.html`. The entry path is relative to `pages/`.
-Republish to the same URL. With Claude Code tools, use
-`Artifact {action:"publish", url:<recorded URL>, file_path:<publish.file_path>, root:<publish.root>, files:<publish.files>, capabilities:<publish.capabilities>}`
-with **exactly** the supporting files prepare returns; do not add runtime files by hand. Publishing
-only a non-HTML support file is refused. With Claude chat tools, use
-`mcp__claude-artifacts__publish_files {slug:<recorded slug>, base_version:<current version>, files:[{as:"index.html", path:<publish.file_path>}, {as:"<changed served path>", path:"<source path>"}, ...]}`;
-patch mode keeps unchanged files and capabilities. Include `shared_live` for an approved shared
-page; if changing capabilities, call
+Republish to the same URL using
+`mcp__claude-artifacts__publish_files {slug:<recorded slug>, base_version:<current version>, files:[{as:"index.html", path:<publish.file_path>}, {as:"<changed served path>", path:"<source path>"}, ...]}`
+with **exactly** the files `golf page prepare` returns; do not add runtime files by hand. Patch mode
+keeps unchanged files and capabilities. Include `shared_live` for an approved shared page; if
+changing capabilities, call
 `mcp__claude-artifacts__declare_capabilities {slug, base_version:<latest version>, capabilities:<whole publish.capabilities>}`
-first, and use its returned version for the publish. For both sets, check the files and audience
-again after publishing using the
+first, and use its returned version for the publish. Check the files and audience again after
+publishing using the
 [first-frame readback calls](../../golf-cad/sessions/claude-artifact.md#first-frame). A publish
-reloads open copies. After a new build or analysis, run `golf page send`. Deliver its uploads and
-documents to update the model and reports. Follow the shared
-[upload procedure](../../golf-cad/sessions/claude-artifact.md#upload-sets) for each `page` reply.
-Use the Claude Code or Claude chat tool calls in that procedure. Reports with overlays above 32 MiB
-each or 64 MiB combined cannot be sent. Reuse one Part at multiple placements instead of creating
-separate copies where the geometry really is the same. Do not start with an offline review/spin
-template unless a static handoff is requested.
+reloads open copies.
+
+Commands that record activity (`golf build`, `golf analyse`, `golf live post`, and the geometry
+commands) attach `page` to their JSON replies automatically. Act on each returned `page.next` using
+the [first-frame tool calls](../../golf-cad/sessions/claude-artifact.md#first-frame) (`upload_asset`
+followed by `golf page deliver`, or `db_write_files`). Reports with overlays above 32 MiB each or 64
+MiB combined cannot be sent. Reuse one Part at multiple placements instead of creating separate
+copies where the geometry really is the same. Do not start with an offline review/spin template
+unless a static handoff is requested.
 
 For the first publication, record and acknowledgement, follow
-[the artifact first-frame order](../../golf-cad/sessions/claude-artifact.md#first-frame): deliver
-prepare's initial send, record the URL, then deliver record's repair send only if returned. For
-later updates, repair and reset, follow the
-[golf-cad artifact procedure](../../golf-cad/sessions/claude-artifact.md). Apply it to every `page`
-send returned by a command, including `golf live post`. Do not claim a page is current until its
-send and readback succeed. Read both `golf_context/runtime` and `golf_context/runtime_failure` as
-the owner, using `ArtifactData` gets or `mcp__claude-artifacts__db_get` as described in the
+[the artifact first-frame order](../../golf-cad/sessions/claude-artifact.md#first-frame): prepare,
+publish, declare capabilities, check the audience, record the URL and slug with `golf page record`,
+act on its `page` reply, then read the acknowledgement. For later updates, repair and reset, follow
+the [golf-cad artifact procedure](../../golf-cad/sessions/claude-artifact.md). Apply it to every
+`page` reply returned by a command, including `golf live post`. Do not claim a page is current until
+its writes and readback succeed. Read both `golf_context/runtime` and `golf_context/runtime_failure`
+as the owner with `mcp__claude-artifacts__db_get` as described in the
 [golf-cad artifact procedure](../../golf-cad/sessions/claude-artifact.md#audience-and-acknowledgement).
 A failure without `recovered_at` is open; a success from another `viewer_id` does not close it. The
 failure document holds only the latest failure. Report each (`viewer_id`, `failed_at`) once; do not

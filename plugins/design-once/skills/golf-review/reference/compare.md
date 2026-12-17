@@ -42,9 +42,10 @@ plate.target = plate.target.fork()
 ## Check the page report
 
 Run the comparison analysis last, after all other builds and analyses. Check `golf context` for
-empty `stale_inputs` and `status: complete` on its report before `golf page prepare` and
-`golf page send`. If either command warns, rerun the report's `command`, then prepare and send
-again. An out-of-date report shows a notice instead of the slider.
+empty `stale_inputs` and `status: complete` on its report before `golf page prepare` and before
+acting on a `page` reply. If prepare's `warnings` or `page.warnings` name the report, rerun the
+report's `command`, act on the `page` reply it returns, and prepare again if prepare warned. An
+out-of-date report shows a notice instead of the slider.
 
 On artifacts and Sites, an assembly comparison report drives the revision slider even across joint
 poses. At every slider position, it moves each matched after part with a reliable local fit onto its

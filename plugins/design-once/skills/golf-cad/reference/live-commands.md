@@ -213,7 +213,8 @@ parts mid-slide.
   and the parts the build did not change are hidden in the assembly tree until the changes go off. A
   part that only moved shows a dashed outline where it was. A part whose comparison failed or took
   more than 15 s gets an outline. Clicks on a changed part select the saved part, which keeps its
-  own colours under the change. `golf page send` makes the same comparisons for an artifact page.
+  own colours under the change. Artifact sends attached to builds (or `golf page send`) make the
+  same comparisons for an artifact page.
 - `golf render` moves the visible camera to the render's view and plays a scan line labelled "Agent
   Viewing Geometry".
 - `golf inspect`, `features`, `contacts`, `validate`, and the geometry queries a build or analysis
@@ -235,10 +236,10 @@ parts mid-slide.
 A page open as a build begins can be a local page or a page of the Site connected with
 `golf live site-connect`. A Site gets the rest as it happens. The local page shows each target's
 state while a build runs; the Site shows it only with `data-run-card`. A Claude artifact page
-changes only when you deliver `golf page send`. Its feed records each run's targets as they ended,
-not their states while the build runs. The artifact stage shows that history only with
-`data-run-card` on `#stage`. `golf live post` sends data and files to custom pages under `pages/`;
-the stage does not show them.
+changes only when you act on the `page` reply returned by each command (or `golf page send`). Its
+feed records each run's targets as they ended, not their states while the build runs. The artifact
+stage shows that history only with `data-run-card` on `#stage`. `golf live post` sends data and
+files to custom pages under `pages/`; the stage does not show them.
 
 ## 3. Ask with a script
 
