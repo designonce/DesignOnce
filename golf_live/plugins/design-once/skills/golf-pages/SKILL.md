@@ -60,10 +60,12 @@ cached prerequisites out of page assets.
    send that image instead of the interactive page. If no page-view tool is available, say
    explicitly that you could not inspect the rendered page and ask the user to confirm its
    appearance. `golf render` draws a model, not the composed artifact page; `golf page prepare`
-   produces stills, not an emulated screenshot. If the stage fails, run `golf live status`, repair
-   or restart the stage, and follow the failure output. A failed artifact view can show prepared
-   still images, but they do not prove that a 3D frame loaded. A static HTTP server alone does not
-   supply a live feed.
+   produces local stills, not an emulated screenshot. If the local stage fails, run
+   `golf live status`, repair or restart it, and report the failure in chat. For an open artifact
+   failure, name the client and phase in chat and show prepared still images there as fixed images,
+   not an interactive view. If a `draw_timeout` stays open, say the 3D view is slow and offer to
+   send less geometry. Neither page shows errors or still images. A static HTTP server alone does
+   not supply a live feed.
 
 Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. For an
 artifact client that cannot load jsDelivr, use the bundled preparation instructions in the

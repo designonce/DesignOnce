@@ -97,18 +97,20 @@ Use `golf render` only for:
    report the outcome. For an artifact client failure, read both `golf_context/runtime` and
    `golf_context/runtime_failure` as described in the
    [artifact session](../golf-cad/sessions/claude-artifact.md); report the affected client and try a
-   supported publication route, not local repair. A failed artifact view can show prepared still
-   images, but they do not replace a working 3D view. For a new model, return geometry from the
-   configured build function, build it and show it through the same route. Start each script with a
-   one- or two-line docstring saying what it does; the live page shows it to the user.
+   supported publication route, not local repair. For an open failure, report its client and phase
+   in chat and show prepared still images there as fixed images, not an interactive view. If a
+   `draw_timeout` stays open, say the 3D view is slow and offer to send less geometry. For a new
+   model, return geometry from the configured build function, build it and show it through the same
+   route. Start each script with a one- or two-line docstring saying what it does; the live page
+   shows it to the user.
 
-   Show every visual result on the renderer stage. Never show screenshots or images instead of a
-   working 3D view. A failed artifact stage can show prepared still images. If the user explicitly
-   asks for an image file, `golf render --out DIR` can make one. After the first frame, compare
-   assemblies with `compare_parts` and show the requested changes in place with `matches.report`.
-   For edits follow saved handles. For independent parts use `compare_entities` to find features.
-   For aligned part revisions use `golf_live_worker.revisions:compare` and show its slider on the
-   stage. See
+   Show visual results on the renderer stage when it works. For an open renderer failure, show
+   prepared still images in chat as fixed images, not an interactive view. Neither the artifact nor
+   the local page shows errors or still images. If the user explicitly asks for an image file,
+   `golf render --out DIR` can make one. After the first frame, compare assemblies with
+   `compare_parts` and show the requested changes in place with `matches.report`. For edits follow
+   saved handles. For independent parts use `compare_entities` to find features. For aligned part
+   revisions use `golf_live_worker.revisions:compare` and show its slider on the stage. See
    [how to select and show a change](../golf-review/reference/compare.md#select-and-show-a-change).
 
 5. After the first stage, read [comparison guidance](../golf-review/reference/compare.md) for STEP

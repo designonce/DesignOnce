@@ -22,15 +22,16 @@ homepage in `pages/index.html`. If the user's client cannot load jsDelivr, run
 `golf page prepare --bundled --out .golf/publish-bundled` instead. A blocked workspace does not
 prove that the user's client is blocked. A developer branch build always bundles (it has no
 published npm package), so plain `golf page prepare` returns `runtime.mode: "bundled"`. The bundled
-runtime adds about 13 MB (more for a developer build) before models and stills: `cinema.js`,
-`golf_js.js`, and base64 WASM text files of at most 8 MiB. Use a new output folder when changing
-runtime mode; prepare refuses a mismatch. Bundling does not fix missing WebGL. Publish exactly the
-files `golf page prepare` returned, including `stills/manifest.json` and its PNG files, and check
-them as the Read back row says. Do not add runtime files by hand. Prepare lists stills it cannot
-make in `stills.omitted` and `warnings`; it does not stop the stage. An invalid page file still
-stops prepare with an error naming the file the host would refuse. If the host refuses one, do not
-drop or replace it: the page needs every file, so report the refusal. For an existing URL, check its
-actual audience before publishing or uploading. Follow
+runtime adds about 13 MB (more for a developer build) before models: `cinema.js`, `golf_js.js`, and
+base64 WASM text files of at most 8 MiB. Use a new output folder when changing runtime mode; prepare
+refuses a mismatch. Bundling does not fix missing WebGL. Publish exactly the files in
+`publish.files` and check them as the Read back row says. Do not publish the local still images or
+add runtime files by hand. Prepare returns absolute paths to 800×600 model and revision-stop images
+in `stills.images`, with their model or report and stop. `stills.manifest` is also local. Prepare
+lists images it cannot make in `stills.omitted` and `warnings`; it does not stop the stage. An
+invalid page file still stops prepare with an error naming the file the host would refuse. If the
+host refuses one, do not drop or replace it: the page needs every file, so report the refusal. For
+an existing URL, check its actual audience before publishing or uploading. Follow
 [audience and acknowledgement](#audience-and-acknowledgement) for the checks that apply to every
 send.
 
@@ -40,7 +41,7 @@ to the `mcp__claude-artifacts__*` server. Every path golf returns in `page` is a
 | Step                 | Tool calls (`mcp__claude-artifacts__*`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Publish              | `mcp__claude-artifacts__publish_files {title:"Golf model", icon:"cube", files:[{as:"index.html", path:<publish.file_path>}, {as:"<served path>", path:"<source path>"}, ...]}` using `publish.files`. Keep its `slug` (UUID) and `url`. Then `mcp__claude-artifacts__read_declaration {slug}` and `mcp__claude-artifacts__declare_capabilities {slug, base_version:<publish result.version>, capabilities:<publish.capabilities>}`; keep its new version.                                                                                                                            |
-| Read back            | `mcp__claude-artifacts__list_files {slug}`: every file in `publish.files` is listed, and each runtime file's hash matches `publish.runtime_hashes`. `read_file` reads at most 4 MiB per file, so read only `index.html` (the host sets its `<title>` to the artifact title, so its hash differs from the local file) and `stills/manifest.json`, never the runtime files. Check `read` and `title` from `mcp__claude-artifacts__get_artifact {slug}` (or `read_declaration`), and the owner-only `golf_context` rule with `mcp__claude-artifacts__db_rules_get {slug}`.              |
+| Read back            | `mcp__claude-artifacts__list_files {slug}`: every file in `publish.files` is listed, and each runtime file's hash matches `publish.runtime_hashes`. `read_file` reads at most 4 MiB per file, so read only `index.html` (the host sets its `<title>` to the artifact title, so its hash differs from the local file), never the runtime files. Check `read` and `title` from `mcp__claude-artifacts__get_artifact {slug}` (or `read_declaration`), and the owner-only `golf_context` rule with `mcp__claude-artifacts__db_rules_get {slug}`.                                         |
 | Record               | Run `golf page record --url <url> --slug <uuid> --audience private` (for `org`, `users` or `public`, add `--confirmed-by-user`, and for `public` also `--title <artifact title>`). `golf setup --page <url>` takes the same flags.                                                                                                                                                                                                                                                                                                                                                   |
 | Act on `page.next`   | When `page.next` is `"upload"`: call `mcp__claude-artifacts__upload_asset` with the first `page.upload` entry's `input`, then run its `then` (`golf page deliver --pending <id> --uploaded -`) at once with that call's JSON reply unchanged on standard input. Each `deliver` reply has a new `page`: act on that one, not on the rest of the earlier upload list (a delivery that leaves files unmapped lists only those files). When `page.next` is `"write"`: call `mcp__claude-artifacts__db_write_files` with each `page.write` entry's `input`, in order, one call at a time. |
 | Acknowledge as owner | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}` and a second get with `path:"golf_context/runtime_failure"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -104,11 +105,12 @@ failure without `recovered_at` is open. A success from a different `viewer_id` d
 The failure document holds only the latest failure: do not assume only one client failed. Report
 each open failure (`viewer_id`, `failed_at`) once; do not ask again on later reads. After the user
 answers, treat it as closed. The artifact stage does not poll: a reload creates a new viewer.
-Storage errors are not renderer failures. For an open artifact failure, tell the user that the named
-`client` cannot show the 3D view. If the page has still images, say that they are on the page.
-Describe them as fixed still images, not an interactive slider or proof that the 3D model loaded.
-Model and revision-stop stills are available; changed-region stills are not yet supported. Suggest
-opening the page in a browser with WebGL 2. Do not treat `renderer_message` as repair steps, run
+Storage errors are not renderer failures. For an open failure, tell the user in chat which `client`
+and `phase` failed. Show the prepared `stills.images` in chat as fixed images, not an interactive
+view; the page shows neither errors nor still images. A `draw_timeout` means the first frame took
+over 15 seconds while visible, not a failed view. The finished frame clears it with `recovered_at`.
+If it stays open, say the 3D view is slow and offer to send less geometry. Suggest a browser with
+WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair steps or run
 `golf live` commands or `golf setup diagnose` for this client failure.
 
 ## Post and send changes
@@ -149,9 +151,9 @@ opening the page in a browser with WebGL 2. Do not treat `renderer_message` as r
   updates it. For comparisons, follow the
   [last-analysis and stale-report checks](../../golf-review/reference/compare.md#check-the-page-report)
   before prepare and before acting on a `page` reply.
-- After each new revision analysis, run `golf page prepare` again and republish every returned file
-  to the same URL after checking its audience. This adds revision-stop stills to the page; data
-  sends alone cannot publish new page files. Changed-region stills are not yet made.
+- After each new revision analysis, run `golf page prepare` again for local revision-stop images.
+  Republish only if page structure or runtime files changed. Data sends update the analysis without
+  publishing new page files.
 - **Failed uploads and lost replies:**
   - If an `upload_asset` call fails or is refused, report the tool error unchanged and call the same
     upload entry again. The pending send stays open and `golf page status` lists the unmapped files.

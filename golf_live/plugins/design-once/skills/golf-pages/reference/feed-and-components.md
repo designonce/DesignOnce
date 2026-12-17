@@ -101,14 +101,14 @@ ended.
 
 A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
 Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user
-to sign in. Show loading and errors until the model succeeds. The stage shows an alert when WebGL 2
-cannot start or a draw fails. For a local stage failure, run `golf live status`, repair or restart
-it, and follow the failure output. For an artifact, read both owner-only records
-`golf_context/runtime` (latest viewer state) and `golf_context/runtime_failure` (latest failure);
-follow the [artifact session](../sessions/claude-artifact.md) for advice to the affected client. For
-a Site, ask the user to report a failed view to the agent. Avoid concurrent presentations when
-updates arrive during model loading; dispose on a generation change. For selection, dispose its
-handle **before** the viewer.
+to sign in. Show loading until the model succeeds. The stage shows no renderer error or still image.
+For a local stage failure, run `golf live status`, repair or restart it, and report the failure in
+chat. For an artifact, read both owner-only records `golf_context/runtime` (latest viewer state) and
+`golf_context/runtime_failure` (latest failure); follow the
+[artifact session](../sessions/claude-artifact.md) to report the client and phase in chat and show
+prepared still images there as fixed images. For a Site failure, tell the user in chat what failed.
+Avoid concurrent presentations when updates arrive during model loading; dispose on a generation
+change. For selection, dispose its handle **before** the viewer.
 
 | Feed API                     | Meaning                                                                                                                                   |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |

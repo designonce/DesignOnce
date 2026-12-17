@@ -136,6 +136,28 @@ export async function run(page) {
     copied.includes(picked.face),
     `the copied line names the picked face: ${copied} (${JSON.stringify(picked)})`,
   );
+  await page.evaluate(() =>
+    document
+      .querySelector('#stage canvas')
+      .dispatchEvent(new Event('webglcontextlost', { cancelable: true })),
+  );
+  await page.waitForFunction(() => document.querySelector('#stage').dataset.renderer === 'failed');
+  check(
+    (await page.evaluate(() =>
+      document.querySelector('#stage').dataset.rendererMessage?.includes('lost its WebGL context'),
+    )) && (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0,
+    'Site records context loss without adding an alert or still images',
+  );
+  await page.evaluate(() =>
+    document.querySelector('#stage canvas').dispatchEvent(new Event('webglcontextrestored')),
+  );
+  await page.waitForFunction(() => document.querySelector('#stage').dataset.renderer === 'ready');
+  check(
+    (await page.evaluate(
+      () => document.querySelector('#stage').dataset.rendererMessage === undefined,
+    )) && (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0,
+    'Site recovery clears the failure message without adding an alert',
+  );
   const model = await page.request.get(new URL('/dist/models/1.golf-transfer', page.url()).href);
   const bytes = await model.body();
   const digest = createHash('sha256').update(bytes).digest('hex');

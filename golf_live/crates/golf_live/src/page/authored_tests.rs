@@ -5,7 +5,7 @@ use super::*;
 use crate::runtime::Runtime;
 
 #[test]
-fn prepare_publishes_an_empty_stills_manifest_without_built_models() {
+fn prepare_keeps_an_empty_stills_manifest_local_without_built_models() {
     let dir = tempfile::tempdir().expect("project");
     let project = Project::new(dir.path());
     let assets = dir.path().join("assets");
@@ -28,12 +28,20 @@ fn prepare_publishes_an_empty_stills_manifest_without_built_models() {
         assert_eq!(reply["publish"]["files"]["renamed.jpg"], published);
         assert_eq!(
             reply["stills"],
-            json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]})
+            json!({"count":0,"bytes":0,"manifest":out.join("stills/manifest.json"),"images":[],"omitted":[]})
         );
         assert_eq!(reply["warnings"], json!([]));
-        assert_eq!(
-            reply["publish"]["files"]["stills/manifest.json"],
-            json!(out.join("stills/manifest.json"))
+        assert!(
+            reply["publish"]["files"]
+                .get("stills/manifest.json")
+                .is_none()
+        );
+        assert!(
+            reply["publish"]["files"]
+                .as_object()
+                .expect("published files")
+                .keys()
+                .all(|name| !name.starts_with("stills/"))
         );
         assert_eq!(
             serde_json::from_slice::<Value>(
@@ -50,7 +58,6 @@ fn a_failed_still_is_omitted_without_publishing_an_old_image() {
     let dir = tempfile::tempdir().expect("image folder");
     let out = dir.path();
     fs::create_dir(out.join("stills")).expect("stills");
-    let mut files = BTreeMap::new();
     let mut omitted = Vec::new();
     let id = "model:stand";
     let fingerprint = "0".repeat(64);
@@ -62,14 +69,13 @@ fn a_failed_still_is_omitted_without_publishing_an_old_image() {
     assert_eq!(
         still_image(
             (None, None),
-            (out, &mut files, &mut omitted),
+            (out, &mut omitted),
             id,
             (out, false, &fingerprint)
         ),
         None
     );
     assert!(!out.join(name).exists());
-    assert!(files.is_empty());
     assert_eq!(
         omitted,
         vec![json!({"id":id,"reason":"CPU renderer is unavailable"})]

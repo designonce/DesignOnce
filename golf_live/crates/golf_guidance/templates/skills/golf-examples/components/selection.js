@@ -790,6 +790,8 @@ export function boundedRendererReason(error) {
 export function rendererFailureMessage(reason, host, phase = 'other') {
   if (phase === 'context_lost')
     return 'The 3D view lost its WebGL context. Wait for it to recover, or reload the page.';
+  if (phase === 'draw_timeout')
+    return 'The 3D view is slow to draw these models. Wait for it, or reload the page.';
   if (phase !== 'context_create')
     return 'The 3D view failed. Reload the page. If it fails again, tell the agent.';
   if (host === 'artifact')
@@ -844,7 +846,7 @@ export function runtimeAcknowledgement(feed) {
   }
   /**
    * @param {{ status: string, error: string | null } | null} [renderer] The stage's health.
-   * @param {string} [phase] Where a renderer failure happened: `context_create`, `context_lost` or `other`.
+   * @param {string} [phase] Where a renderer failure happened: `context_create`, `context_lost`, `draw_timeout` or `other`.
    * @param {{ available: boolean | null, status_message: string | null }} [webgl2] The WebGL 2 check's result.
    */
   function acknowledge(version, catalog, models, expectedCount, renderer = null, generation = feed.state.generation ?? null,

@@ -10,36 +10,6 @@ const GEOMETRY_STALL_MS = 15000;
 const DRAW_WAIT_MS = 15000;
 const DEFAULT_CLOCK = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
 
-// The manifest is a page file, not geometry in the feed. A failed image is removed from the list.
-function stillsForCatalog(manifest, catalog) {
-  if (manifest?.schema !== 1 || !catalog) return [];
-  const images = [];
-  const add = (entry, label) => {
-    if (typeof entry?.image === 'string' && /^stills\/[a-f0-9]{64}\.png$/.test(entry.image))
-      images.push({ image: entry.image, label });
-  };
-  for (const [name, model] of Object.entries(manifest.models ?? {})) {
-    if (catalog.models?.[name]?.fingerprint === model.fingerprint)
-      add(model, `Model ${name}`);
-  }
-  for (const [name, reportStills] of Object.entries(manifest.reports ?? {})) {
-    const report = catalog.reports?.[name];
-    if (report?.status !== 'complete' || (report.stale_inputs ?? []).length ||
-        !reportStills.inputs || !report.inputs ||
-        JSON.stringify(reportStills.inputs) !== JSON.stringify(report.inputs)) continue;
-    const stops = reportStills.stops ?? [];
-    const regions = (reportStills.pairs ?? []).flatMap((pair) =>
-      ['added', 'removed'].map((role) => pair[role]).filter(Boolean));
-    if (![...stops, ...regions].every((entry) =>
-      report.overlays?.[entry.overlay]?.fingerprint === entry.fingerprint)) continue;
-    for (const stop of stops) add(stop, `Revision ${name}, ${stop.key}`);
-    for (const pair of reportStills.pairs ?? []) for (const role of ['added', 'removed']) {
-      if (pair[role]) add(pair[role], `Revision ${name}, ${pair.from} to ${pair.to}, ${role} region`);
-    }
-  }
-  return images;
-}
-
 function probeWebGL2() {
   const canvas = document.createElement('canvas');
   let statusMessage = null;
@@ -150,43 +120,6 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     (feed.siteSaved || feed.status?.kind === 'not-live' ||
       (feed.state.catalog && !feed.cursor && feed.status?.kind !== 'live'));
   let localOutput;
-  let failurePanel;
-  let failed = false;
-  const stills = feed.host === 'artifact'
-    ? fetch(new URL('stills/manifest.json', feed.resourceBase), { cache: 'no-store' })
-      .then((response) => response.ok ? response.json() : null).catch(() => null)
-    : Promise.resolve(null);
-  const showStills = async () => {
-    const manifest = await stills;
-    if (disposed || !failed || !failurePanel) return;
-    const images = stillsForCatalog(manifest, feed.state.catalog);
-    failurePanel.querySelector('.golf-stills')?.remove();
-    if (!images.length) return;
-    const list = document.createElement('ul');
-    list.className = 'golf-stills';
-    for (const { image, label } of images) {
-      const item = document.createElement('li');
-      const figure = document.createElement('figure');
-      const img = document.createElement('img');
-      img.alt = `${label} still image`;
-      img.src = new URL(image, feed.resourceBase).href;
-      img.style.cssText = 'max-width:100%;height:auto';
-      const caption = document.createElement('figcaption');
-      caption.textContent = `${label} (still image; not an interactive view)`;
-      img.onerror = () => {
-        item.remove();
-        if (!list.childElementCount) {
-          list.remove();
-          if (failurePanel) failurePanel.firstChild.textContent = stage.dataset.rendererMessage;
-        }
-      };
-      figure.append(img, caption);
-      item.append(figure);
-      list.append(item);
-    }
-    failurePanel.firstChild.textContent = 'This app or browser cannot show the 3D view. Still images of the models are shown below. Open this page in a browser with WebGL 2 to rotate and inspect them.';
-    failurePanel.append(list);
-  };
   const deliver = async () => {
     if (disposed || !pendingDisplay || pendingDisplay === lastDisplay || staticSite()) return;
     const display = pendingDisplay;
@@ -215,29 +148,12 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     const payload = { action: 'project_display', generation: identity.generation ?? feed.state.generation,
       page, catalog_id: identity.catalog_id ?? feed.state.catalog_id ?? null, models: visible, renderer };
     if (renderer.status === 'failed') {
-      failed = true;
       stage.dataset.rendererMessage = phase === 'overlay_load'
         ? `The 3D overlay failed to load: ${renderer.error}. Reload the page or tell the agent.`
         : rendererFailureMessage(renderer.error, feed.host, phase);
-      if (!viewer || phase === 'overlay_load') {
-        failurePanel ??= (() => {
-          const element = document.createElement('aside');
-          element.className = 'golf-renderer-failure';
-          element.setAttribute('role', 'alert');
-          element.style.cssText = 'position:absolute;top:3rem;left:1rem;z-index:10;max-width:25rem;padding:1rem;background:#fff;color:#263747;border:1px solid #a33;font:14px system-ui,sans-serif';
-          stage.after(element);
-          return element;
-        })();
-        failurePanel.replaceChildren(document.createElement('p'));
-        failurePanel.firstChild.textContent = stage.dataset.rendererMessage;
-        if (feed.host === 'artifact' && phase !== 'overlay_load') void showStills();
-      }
       console.error('Renderer stage failed', renderer.error);
     } else {
-      failed = false;
       delete stage.dataset.rendererMessage;
-      failurePanel?.remove();
-      failurePanel = null;
     }
     if (feed.host === 'artifact') {
       ownedAck(null, payload.catalog_id, visible, Object.keys(feed.state.catalog?.models ?? {}).length, renderer, payload.generation, phase, webgl2);
@@ -296,7 +212,6 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     controller?.abort();
     ownedAck.dispose?.();
     localOutput?.container.remove();
-    failurePanel?.remove();
     stop();
   };
 }
@@ -351,9 +266,18 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     identity.catalog_id === (feed.state.catalog_id ?? null);
   const cancelFrame = () => {
     clock.clearTimeout(drawTimer);
+    frameTimeout = null;
     frameWaiter?.(new Error('Frame superseded'));
     frameWaiter = null;
   };
+  // A browser does not draw a hidden page, so the wait for a frame counts only while the page is
+  // visible, and starts again when the page is shown.
+  let frameTimeout = null;
+  const armDraw = () => {
+    clock.clearTimeout(drawTimer);
+    if (frameTimeout && globalThis.document?.hidden !== true) drawTimer = clock.setTimeout(frameTimeout, drawMs);
+  };
+  globalThis.document?.addEventListener?.('visibilitychange', armDraw);
   let visible = {};
   let revisionView;
   let comparisonView;
@@ -397,7 +321,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
         failedByViewer = false;
         health(null);
       }
-      if (frameWaiter) clock.clearTimeout(drawTimer);
+      if (frameWaiter) {
+        clock.clearTimeout(drawTimer);
+        frameTimeout = null;
+      }
       frameWaiter?.(event.error);
       frameWaiter = null;
     }));
@@ -495,10 +422,12 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   let requested = false;
   const frame = () => new Promise((resolve, reject) => {
     frameWaiter = (error) => error ? reject(error) : resolve();
-    drawTimer = clock.setTimeout(() => {
+    frameTimeout = () => {
       frameWaiter = null;
-      reject(new Error(`Final draw timed out after ${drawMs} ms`));
-    }, drawMs);
+      frameTimeout = null;
+      reject(Object.assign(new Error(`Final draw timed out after ${drawMs} ms`), { drawTimeout: true }));
+    };
+    armDraw();
     viewer.redraw();
   });
   function failure(error) {
@@ -782,7 +711,11 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
             health(null);
           }
         } catch (error) {
-          if (current(identity)) health(error);
+          if (current(identity)) {
+            // The frame can still finish: the draw listener then reports the view ready.
+            if (error.drawTimeout) failedByViewer = true;
+            health(error, error.drawTimeout ? 'draw_timeout' : 'other');
+          }
         }
       }
       // Model fingerprints decide whether a comparison is presented or listed here.
@@ -836,6 +769,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     loadSerial++;
     loadController?.abort(new Error('Geometry load superseded'));
     cancelFrame();
+    globalThis.document?.removeEventListener?.('visibilitychange', armDraw);
     window.clearTimeout(timer);
     revisionView?.dispose();
     comparisonView?.dispose();

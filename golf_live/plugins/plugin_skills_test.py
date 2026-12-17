@@ -177,9 +177,10 @@ class PluginSkillsTest(unittest.TestCase):
     def test_visual_results_use_the_viewer_and_render_fallback_stays_in_the_error(self):
         skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
         rule = (
-            "Show every visual result on the renderer stage. Never show screenshots or images instead of a "
-            "working 3D view. A failed artifact stage can show prepared still images. "
-            "If the user explicitly asks for an image file, `golf render --out DIR` can make one. "
+            "Show visual results on the renderer stage when it works. For an open renderer failure, show "
+            "prepared still images in chat as fixed images, not an interactive view. Neither the artifact nor "
+            "the local page shows errors or still images. If the user explicitly asks for an image file, "
+            "`golf render --out DIR` can make one. "
             "After the first frame, compare assemblies with `compare_parts`"
         )
         self.assertIn(rule, " ".join((skills / "golf/SKILL.md").read_text().split()))
@@ -208,7 +209,6 @@ class PluginSkillsTest(unittest.TestCase):
         guide = (Path(os.environ["AGENT_GUIDE"]) / "index.html").read_text()
         for phrase in (
             "give an image first",
-            "images in chat",
             "continue in chat with screenshots",
             "Capture images",
         ):

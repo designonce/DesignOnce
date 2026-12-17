@@ -802,11 +802,14 @@ with _locked(folder, shared=True):
         "runtime",
         "stills",
     }
-    stills = json.loads(Path(manifest["files"]["stills/manifest.json"]).read_text())
+    # Still images are for the agent's chat: the reply gives their paths, and the page does not get them.
+    assert not any(name.startswith("stills/") for name in manifest["files"]), manifest["files"]
+    stills = json.loads(Path(prepared["stills"]["manifest"]).read_text())
     assert stills["schema"] == 1
     assert stills["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
-    image = stills["models"][catalog["default"]]["image"]
-    png = Path(manifest["files"][image]).read_bytes()
+    [image] = prepared["stills"]["images"]
+    assert image["model"] == catalog["default"], image
+    png = Path(image["path"]).read_bytes()
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     assert png[12:16] == b"IHDR" and all(int.from_bytes(png[i : i + 4], "big") > 0 for i in (16, 20))
     assert png.endswith(b"IEND\xaeB`\x82")

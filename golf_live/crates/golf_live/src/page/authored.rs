@@ -251,12 +251,12 @@ fn check_still_png(image: &Path) -> io::Result<()> {
 
 fn still_image(
     renderer: (Option<&mut worker::Worker>, Option<&settings::Settings>),
-    publication: (&Path, &mut BTreeMap<String, PathBuf>, &mut Vec<Value>),
+    output: (&Path, &mut Vec<Value>),
     id: &str,
     geometry: (&Path, bool, &str),
 ) -> Option<String> {
     let (worker, settings) = renderer;
-    let (out, files, omitted) = publication;
+    let (out, omitted) = output;
     let (source, overlay, fingerprint) = geometry;
     let key = live::site_push::sha256_hex(format!("{id}:{fingerprint}").as_bytes());
     let name = format!("stills/{key}.png");
@@ -288,10 +288,7 @@ fn still_image(
         check_still_png(&image)
     })();
     match result {
-        Ok(()) => {
-            files.insert(name.clone(), image);
-            Some(name)
-        }
+        Ok(()) => Some(name),
         Err(error) => {
             let _ = fs::remove_file(image);
             omitted.push(json!({"id":id,"reason":error.to_string()}));
@@ -304,23 +301,18 @@ fn report_has_current_inputs(report: &Value) -> bool {
     report["status"] == "complete" && report["stale_inputs"].as_array().is_some_and(Vec::is_empty)
 }
 
-fn prepare_stills(
-    project: &Project,
-    out: &Path,
-    subsequent: bool,
-    files: &mut BTreeMap<String, PathBuf>,
-) -> io::Result<Value> {
+fn prepare_stills(project: &Project, out: &Path, subsequent: bool) -> io::Result<Value> {
     let catalog = model_artifacts::Catalog::read(&project.root)?;
     let mut manifest = json!({"schema":1,"catalog_id":null,"models":{},"reports":{}});
     let mut omitted = Vec::new();
+    let mut images = Vec::new();
     let mut count = 0_usize;
     let mut bytes = 0_u64;
     let Some(catalog) = catalog else {
         ensure_directory(out, &out.join("stills"))?;
         let path = out.join("stills/manifest.json");
         write_json(&path, &manifest)?;
-        files.insert("stills/manifest.json".into(), path);
-        return Ok(json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]}));
+        return Ok(json!({"count":0,"bytes":0,"manifest":path,"images":[],"omitted":[]}));
     };
     let digest = catalog.digest()?;
     manifest["catalog_id"] = json!(digest);
@@ -350,7 +342,7 @@ fn prepare_stills(
         |id: &str, source: &Path, overlay: bool, fingerprint: &str, omitted: &mut Vec<Value>| {
             let image = still_image(
                 (worker.as_mut(), settings.as_ref()),
-                (out, files, omitted),
+                (out, omitted),
                 id,
                 (source, overlay, fingerprint),
             )?;
@@ -367,6 +359,7 @@ fn prepare_stills(
             match model_artifacts::model_folder(&project.root, Some(Path::new(name))) {
                 Ok(source) => {
                     if let Some(image) = draw(&id, &source, false, fingerprint, &mut omitted) {
+                        images.push(json!({"model":name,"path":out.join(&image)}));
                         manifest["models"][name] = json!({"fingerprint":fingerprint,"image":image});
                     }
                 }
@@ -413,6 +406,7 @@ fn prepare_stills(
                     }
                 };
                 if let (Some(image), Some(fingerprint)) = (image, fingerprint) {
+                    images.push(json!({"report":name,"stop":key,"path":out.join(&image)}));
                     stops.push(json!({"key":key,"artifact":stop["source"]["artifact"],"overlay":overlay,"geometry":report["overlays"][overlay]["geometry"],"fingerprint":fingerprint,"image":image}));
                 }
             }
@@ -436,7 +430,7 @@ fn prepare_stills(
         .transpose()?
         != Some(digest)
     {
-        files.retain(|name, _| !name.starts_with("stills/"));
+        images.clear();
         manifest["models"] = json!({});
         manifest["reports"] = json!({});
         omitted.push(json!({"id":"catalog","reason":"catalog changed during still rendering"}));
@@ -450,8 +444,7 @@ fn prepare_stills(
         ));
     }
     write_json(&path, &manifest)?;
-    files.insert("stills/manifest.json".into(), path);
-    Ok(json!({"count":count,"bytes":bytes,"manifest":"stills/manifest.json","omitted":omitted}))
+    Ok(json!({"count":count,"bytes":bytes,"manifest":path,"images":images,"omitted":omitted}))
 }
 
 pub(super) fn prepare(
@@ -641,9 +634,8 @@ pub(super) fn prepare(
     let state = out.join("state.json");
     write_json(&state, &snapshot)?;
     files.insert("state.json".to_owned(), state);
-    let stills = prepare_stills(project, &out, !prior.is_null(), &mut files).unwrap_or_else(|error| {
-        files.retain(|name, _| !name.starts_with("stills/"));
-        json!({"count":0,"bytes":0,"manifest":null,"omitted":[{"id":"stills","reason":error.to_string()}]})
+    let stills = prepare_stills(project, &out, !prior.is_null()).unwrap_or_else(|error| {
+        json!({"count":0,"bytes":0,"manifest":null,"images":[],"omitted":[{"id":"stills","reason":error.to_string()}]})
     });
     // Publish copies without private render data. Keep authored images pickable locally.
     for source in files.values_mut() {

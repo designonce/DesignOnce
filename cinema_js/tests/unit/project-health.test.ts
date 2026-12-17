@@ -52,7 +52,16 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
   const listeners = new Set<any>();
   const events: Record<string, (event: any) => void> = {};
   const writes: any[] = [];
-  const stage: any = { id: 'stage', dataset: {}, removeAttribute() {}, after() {}, append() {} };
+  const added: any[] = [];
+  const stage: any = {
+    id: 'stage',
+    dataset: {},
+    removeAttribute() {},
+    after(node: any) {
+      added.push(node);
+    },
+    append() {},
+  };
   const feed: any = {
     host,
     resourceBase: 'https://example.invalid/',
@@ -102,10 +111,12 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
       _count: any,
       renderer: any,
       generation: string,
-    ) => writes.push({ catalogId, models, renderer, generation }),
+      phase: string,
+    ) => writes.push({ catalogId, models, renderer, generation, phase }),
   });
   return {
     stage,
+    added,
     feed,
     viewer,
     events,
@@ -158,6 +169,33 @@ test('ready requires a successful frame, and failed frames report failure', asyn
   }
 });
 
+test('artifact failures stay in records and never create a page alert or request stills', async () => {
+  const oldFetch = globalThis.fetch;
+  const requests: string[] = [];
+  (globalThis as any).fetch = async (url: URL | string) => {
+    requests.push(String(url));
+    throw Error('unexpected fetch');
+  };
+  const f = fixture();
+  try {
+    await tick();
+    f.events.contextchange({ lost: true });
+    assert.equal(f.writes.at(-1)?.phase, 'context_lost');
+    assert.equal(f.stage.dataset.renderer, 'failed');
+    assert.match(f.stage.dataset.rendererMessage, /lost its WebGL context/);
+    assert.deepEqual(f.added, []);
+    assert.deepEqual(requests, []);
+    f.events.contextchange({ lost: false });
+    await tick();
+    assert.equal(f.stage.dataset.renderer, 'ready');
+    assert.equal(f.stage.dataset.rendererMessage, undefined);
+    assert.deepEqual(f.added, []);
+  } finally {
+    f.stop();
+    (globalThis as any).fetch = oldFetch;
+  }
+});
+
 test('hosted catalog failure is not hidden by a cached catalog', async () => {
   const f = fixture();
   try {
@@ -165,6 +203,7 @@ test('hosted catalog failure is not hidden by a cached catalog', async () => {
     f.notify({ type: 'error', source: 'catalog', error: Error('catalog checksum mismatch') });
     await tick();
     assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
+    assert.deepEqual(f.added, []);
     f.notify({ type: 'snapshot' });
     await tick();
     assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
@@ -284,6 +323,63 @@ test('a draw timeout releases refresh so a new catalog can draw', async () => {
     assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
   } finally {
     f.stop();
+  }
+});
+
+test('a slow frame is reported as slow, and its later completion reports the view ready', async () => {
+  const clock = fakeClock();
+  const f = fixture(
+    'artifact',
+    { models: {}, reports: {} },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  f.viewer.redraw = () => {};
+  try {
+    await tick();
+    clock.advance(21);
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'failed');
+    assert.equal(f.writes.at(-1)?.phase, 'draw_timeout');
+    assert.deepEqual(f.added, []);
+    // The frame finishes without a new refresh.
+    f.events.draw({ error: null });
+    await tick();
+    assert.equal(f.writes.at(-1)?.renderer.status, 'ready');
+  } finally {
+    f.stop();
+  }
+});
+
+test('the wait for a frame counts only while the page is visible', async () => {
+  const clock = fakeClock();
+  const oldDocument = (globalThis as any).document;
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  (globalThis as any).document = page;
+  const f = fixture(
+    'artifact',
+    { models: {}, reports: {} },
+    { timing: { clock, stallMs: 20, drawMs: 20 } },
+  );
+  f.viewer.redraw = () => {};
+  try {
+    await tick();
+    clock.advance(100);
+    await tick();
+    assert.ok(
+      !f.writes.some((entry: any) => entry.renderer?.status === 'failed'),
+      'a hidden page does not time out',
+    );
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    clock.advance(19);
+    await tick();
+    assert.ok(!f.writes.some((entry: any) => entry.renderer?.status === 'failed'));
+    clock.advance(2);
+    await tick();
+    assert.equal(f.writes.at(-1)?.phase, 'draw_timeout', 'the wait starts when the page is shown');
+  } finally {
+    f.stop();
+    (globalThis as any).document = oldDocument;
   }
 });
 
@@ -494,12 +590,14 @@ test('static Site gives a copyable structured health record without posting', as
     await tick();
     assert.equal(posts.length, 0);
     assert.equal(JSON.parse(output.children[0].textContent).golf_runtime.renderer.status, 'ready');
+    assert.equal(output.children[1].textContent, 'Copy renderer status');
     f.events.contextchange({ lost: true });
     assert.match(
       JSON.parse(output.children[0].textContent).golf_runtime.renderer_message,
       /lost its WebGL context/,
     );
     assert.equal(posts.length, 0);
+    assert.equal(output.children.length, 2, 'only the static Site status box is added');
   } finally {
     f.stop();
     (globalThis as any).document = oldDocument;

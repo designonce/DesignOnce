@@ -1354,34 +1354,11 @@ export async function run(page) {
       return original.call(this, kind, options);
     };
   });
-  const stillImage = `stills/${'a'.repeat(64)}.png`;
-  const stillManifest = {
-    schema: 1,
-    catalog_id: 'older-catalog',
-    models: {
-      stand: { fingerprint: sha, image: stillImage },
-      bracket: { fingerprint: 'bracket-unchanged', image: stillImage },
-    },
-    reports: {
-      revisions: {
-        inputs: { before: 'input-old' },
-        stops: [
-          { key: 'before', overlay: 'original', fingerprint: 'overlay-old', image: stillImage },
-        ],
-        pairs: [],
-      },
-    },
-  };
-  await page.route('**/stills/manifest.json', (route) => route.fulfill({ json: stillManifest }));
-  await page.route(`**/${stillImage}`, (route) =>
-    route.fulfill({
-      contentType: 'image/png',
-      body: Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==',
-        'base64',
-      ),
-    }),
-  );
+  let stillRequests = 0;
+  await page.route('**/stills/**', (route) => {
+    stillRequests++;
+    return route.abort();
+  });
   let geometryRequests = 0;
   await page.route('**/_blob/probe-model', (route) => {
     geometryRequests++;
@@ -1394,12 +1371,13 @@ export async function run(page) {
       window.catalogAck?.status === 'failed',
   );
   check(
-    await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
-    'failed probe has an alert',
+    (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0 &&
+      stillRequests === 0,
+    'failed probe shows no alert or stills and requests no stills',
   );
   check(
-    (await page.locator('.golf-renderer-failure').textContent()).includes('browser with WebGL 2'),
-    'artifact alert gives host advice',
+    await page.evaluate(() => window.catalogAck.renderer_message?.includes('browser with WebGL 2')),
+    'artifact failure record gives host advice',
   );
   check(
     await page.evaluate(
@@ -1478,22 +1456,13 @@ export async function run(page) {
     { sha, length: transfer.length },
   );
   await page.waitForFunction(() => window.catalogAck?.catalog_id === 'probe');
-  // An image element exists before its picture loads.
-  await page.waitForFunction(() => {
-    const images = [...document.querySelectorAll('.golf-stills img')];
-    return images.length === 3 && images.every((img) => img.complete && img.naturalWidth > 0);
-  });
   check(
-    await page.evaluate(() =>
-      [...document.querySelectorAll('.golf-stills img')].every((img) =>
-        img.alt.includes('still image'),
-      ),
+    await page.evaluate(
+      () =>
+        window.catalogAck.status === 'failed' &&
+        document.querySelectorAll('.golf-renderer-failure, .golf-stills').length === 0,
     ),
-    'failed artifact shows captioned model and revision still images',
-  );
-  check(
-    await page.evaluate(() => window.catalogAck.status === 'failed'),
-    'stills do not count as a shown model',
+    'failed artifact records failure without showing an alert or stills',
   );
   await page.evaluate(
     (sha) =>
@@ -1547,12 +1516,12 @@ export async function run(page) {
   );
   await page.waitForFunction(
     () =>
-      window.catalogAck?.catalog_id === 'probe-changed' &&
-      document.querySelectorAll('.golf-stills img').length === 1,
+      window.catalogAck?.catalog_id === 'probe-changed' && window.catalogAck.status === 'failed',
   );
   check(
-    (await page.locator('.golf-stills img').getAttribute('alt')).includes('Model bracket'),
-    'changed model and report inputs refuse their stills without hiding unchanged models',
+    (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0 &&
+      stillRequests === 0,
+    'changed catalog keeps failure in records and does not request stills',
   );
   check(geometryRequests === 0, 'failed probe requests no geometry despite a model');
   const failedViewer = await page.evaluate(() =>
@@ -1608,7 +1577,10 @@ export async function run(page) {
     { sha, length: transfer.length },
   );
   await page.waitForFunction(() => window.catalogAck?.status === 'model_shown');
-  check((await page.locator('.golf-renderer-failure').count()) === 0, 'alert clears after frame');
+  check(
+    (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0,
+    'recovery adds no alert or stills',
+  );
   await page.waitForFunction(
     () => window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.recovered_at,
   );
@@ -1631,8 +1603,15 @@ export async function run(page) {
       'context_lost',
   );
   check(
-    await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
-    'context loss shows alert',
+    (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0 &&
+      (await page.evaluate(
+        () =>
+          document.querySelector('#stage').dataset.renderer === 'failed' &&
+          document
+            .querySelector('#stage')
+            .dataset.rendererMessage?.includes('lost its WebGL context'),
+      )),
+    'context loss records failure without adding an alert or stills',
   );
   await page.evaluate(() =>
     document.querySelector('#stage canvas').dispatchEvent(new Event('webglcontextrestored')),
@@ -1641,8 +1620,11 @@ export async function run(page) {
     () => window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.recovered_at,
   );
   check(
-    (await page.locator('.golf-renderer-failure').count()) === 0,
-    'restored frame clears alert',
+    (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0 &&
+      (await page.evaluate(
+        () => document.querySelector('#stage').dataset.rendererMessage === undefined,
+      )),
+    'restored frame clears failure message without adding an alert or stills',
   );
   check(
     await page.evaluate(
@@ -3623,14 +3605,22 @@ body { background: #f2f4f6; }
       );
     }
     check(
-      await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
-      `${scenario} overlay failure is visible`,
+      (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0,
+      `${scenario} overlay failure shows no alert or stills`,
     );
-    const alert = await page.locator('.golf-renderer-failure').textContent();
-    check(alert.includes('region'), `${scenario} alert identifies the overlay`);
+    const failure = await page.evaluate(() => ({
+      record: window.runtimeDocuments['golf_context/runtime_failure'].golf_runtime,
+      message: document.querySelector('#stage').dataset.rendererMessage,
+    }));
+    check(
+      failure.record.renderer.error.includes('region'),
+      `${scenario} record identifies the overlay`,
+    );
+    check(failure.message.includes('region'), `${scenario} stage records the overlay message`);
     if (scenario === 'stall') {
       check(
-        alert.includes('timed out') && !alert.includes('superseded'),
+        failure.record.renderer.error.includes('timed out') &&
+          !failure.record.renderer.error.includes('superseded'),
         'the stalled overlay reports timeout rather than cancellation',
       );
     }
