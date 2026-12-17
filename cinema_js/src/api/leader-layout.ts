@@ -40,6 +40,14 @@ function overlaps(a: LeaderBox, b: LeaderBox): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
+/** Full weight inside the box or on the line, falling to zero at the edge of the padding. */
+function weight(distance: number, pad: number): number {
+  if (distance >= pad) return 0;
+  if (distance <= 0) return 1;
+  const t = 1 - distance / pad;
+  return t * t * (3 - 2 * t);
+}
+
 /** Place ordered leaders without changing the inputs, obstacles or prior choices. */
 export function layoutLeaders(
   leaders: readonly LeaderInput[],
@@ -60,6 +68,10 @@ export function layoutLeaders(
     size(leader.height, 'layoutLeaders.height');
     let best: LeaderPlace | undefined;
     let bestCost = Infinity;
+    let previous: LeaderPlace | undefined;
+    let previousCost = Infinity;
+    let totalCost = 0;
+    let candidates = 0;
     for (const [sx, sy] of DIRECTIONS) {
       for (const k of RUNS) {
         const run = unit * k;
@@ -81,34 +93,43 @@ export function layoutLeaders(
           continue;
         }
         const key = `${sx},${sy},${k}`;
-        const covered = avoid.filter(
-          (p) =>
-            p.x > box.x - pad &&
-            p.x < box.x + box.width + pad &&
-            p.y > box.y - pad &&
-            p.y < box.y + box.height + pad,
-        ).length;
         const dx = x - leader.x;
         const dy = y - leader.y;
         const len2 = dx * dx + dy * dy;
-        const crossed = avoid.filter((p) => {
-          // A zero-length line has no segment to cover a point.
-          if (len2 === 0) return false;
-          const u = ((p.x - leader.x) * dx + (p.y - leader.y) * dy) / len2;
-          if (u < 0.2 || u > 1) return false;
-          return Math.hypot(leader.x + u * dx - p.x, leader.y + u * dy - p.y) < pad;
-        }).length;
-        const cost =
-          covered * 10 +
-          crossed * 4 +
-          (taken.some((other) => overlaps(other, box)) ? 1000 : 0) +
-          k -
-          (key === leader.previous ? 3 : 0);
+        let cost = k;
+        for (const p of avoid) {
+          const outside = Math.max(
+            box.x - p.x,
+            p.x - (box.x + box.width),
+            box.y - p.y,
+            p.y - (box.y + box.height),
+          );
+          cost += 10 * weight(outside, pad);
+          if (len2 === 0 || pad === 0) continue;
+          // Measure to the last 80% of the segment, including its ends.
+          const px = p.x - leader.x;
+          const py = p.y - leader.y;
+          const u = Math.max(0.2, Math.min(1, (px * dx + py * dy) / len2));
+          cost += 4 * weight(Math.hypot(px - u * dx, py - u * dy), pad);
+        }
+        totalCost += cost;
+        candidates++;
+        if (taken.some((other) => overlaps(other, box))) cost += 1000;
+        if (key === leader.previous) {
+          previous = { x, y, right, box, key };
+          previousCost = cost;
+        }
         if (!best || cost < bestCost) {
           bestCost = cost;
           best = { x, y, right, box, key };
         }
       }
+    }
+    // In a crowded view even the best places can differ by several points from frame to frame.
+    // Scale the margin by the mean cost, excluding the fixed penalty for overlapping labels.
+    if (previous) {
+      const margin = Math.min(0.5 * (totalCost / candidates), 0.8 * previousCost);
+      if (previousCost - bestCost <= Math.max(1, margin)) best = previous;
     }
     const place = best ?? {
       x: leader.x + unit * RUNS[0],

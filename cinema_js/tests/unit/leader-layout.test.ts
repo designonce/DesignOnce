@@ -22,7 +22,7 @@ test('a single leader uses the first upper-right run, or turns left or down near
     box: { x: 140, y: 144, width: 64, height: 16 },
     key: '1,-1,1.6',
   });
-  const [left] = layoutLeaders([{ ...anchor, x: 330 }], { bounds });
+  const [left] = layoutLeaders([{ ...anchor, x: 330, previous: first.key }], { bounds });
   assert.deepEqual([left.x, left.y, left.right, left.key], [290, 160, false, '-1,-1,1.6']);
   const [down] = layoutLeaders([{ ...anchor, y: 30 }], { bounds });
   assert.deepEqual([down.x, down.y, down.right, down.key], [140, 70, true, '1,1,1.6']);
@@ -34,7 +34,10 @@ test('obstacles near text and line, and a taken box, move a leader', () => {
   assert.notEqual(byText.key, first.key);
   const [byLine] = layoutLeaders([anchor], { bounds, avoid: [{ x: 120, y: 180 }] });
   assert.notEqual(byLine.key, first.key);
-  const [byBox] = layoutLeaders([anchor], { bounds, taken: [first.box] });
+  const [byBox] = layoutLeaders([{ ...anchor, previous: first.key }], {
+    bounds,
+    taken: [first.box],
+  });
   assert.notEqual(byBox.key, first.key);
   assert.ok(!overlap(byBox.box, first.box));
 });
@@ -48,6 +51,53 @@ test('earlier leaders reserve their boxes in input order', () => {
 test('the previous key keeps a candidate when its cost is close', () => {
   const [place] = layoutLeaders([{ ...anchor, previous: '1,-1,2.4' }], { bounds });
   assert.equal(place.key, '1,-1,2.4');
+});
+
+test('a small movement across the padding of the box or line keeps the same place', () => {
+  const pad = 6;
+  const offset = pad / Math.SQRT2;
+  for (const point of [
+    { x: 175, y: 160 + pad },
+    { x: 120 + offset, y: 180 + offset },
+  ]) {
+    const [first] = layoutLeaders([anchor], {
+      bounds,
+      pad,
+      avoid: [{ ...point, y: point.y + 0.1 }],
+    });
+    const [next] = layoutLeaders([{ ...anchor, previous: first.key }], {
+      bounds,
+      pad,
+      avoid: [{ ...point, y: point.y - 0.1 }],
+    });
+    assert.equal(first.key, '1,-1,1.6');
+    assert.equal(next.key, first.key);
+  }
+});
+
+test('a crowded view needs a clear improvement to change the previous place', () => {
+  // Only the shortest upper-right and lower-right runs fit.
+  const bounds = { x: 8, y: 144, width: 384, height: 96 };
+  const input = { ...anchor, previous: '1,-1,1.6' };
+  const above = [150, 160, 170, 180].map((x) => ({ x, y: 150 }));
+  const below = [150, 160, 170].map((x) => ({ x, y: 230 }));
+  const [close] = layoutLeaders([input], { bounds, avoid: [...above, ...below] });
+  assert.equal(close.key, input.previous);
+  const [clear] = layoutLeaders([input], { bounds, avoid: above });
+  assert.equal(clear.key, '1,1,1.6');
+});
+
+test('expensive alternatives cannot keep a label over a point when a clear place fits', () => {
+  const avoid = [{ x: 175, y: 150 }, ...Array(50).fill({ x: 190, y: 130 })];
+  const [place] = layoutLeaders([{ ...anchor, previous: '1,-1,1.6' }], { bounds, avoid });
+  assert.equal(place.key, '1,1,1.6');
+});
+
+test('zero padding still counts points inside the text box and ignores the line', () => {
+  const [place] = layoutLeaders([anchor], { bounds, pad: 0, avoid: [{ x: 120, y: 180 }] });
+  assert.equal(place.key, '1,-1,1.6');
+  const [moved] = layoutLeaders([anchor], { bounds, pad: 0, avoid: [{ x: 175, y: 150 }] });
+  assert.notEqual(moved.key, place.key);
 });
 
 test('overlap is allowed when every candidate overlaps a taken box', () => {

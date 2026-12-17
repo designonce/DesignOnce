@@ -306,6 +306,7 @@ can call `show` again: each call replaces the last one with that name, in the or
   have `final:false`; release, adds, removals and code changes have `final:true`. Names are accepted
   only at creation; `SectionPatch` and the detached `options` exclude `name`. Picks skip removed
   portions using the same ordinary/union rule as drawing.
+
 - `handle` accepts `false` (default), `true` or `'translate'` (local Z arrow), `'rotate'` (local X/Y
   rings), or `'both'`. Two TransformControls share a proxy in both mode, with distinct pointer
   claims; only one receives a pointer and reference gizmos have priority at overlaps. Controls are
@@ -317,13 +318,16 @@ can call `show` again: each call replaces the last one with that name, in the or
   and plane; a moved drag emits one final restoration, an unmoved drag emits nothing. Captures omit
   handles. Touch and pen presses test them directly, without requiring hover. `capMetalness` and
   `capRoughness` (0 to 1; 0.16 and 0.7 by default) set how the cap reflects light.
+
 - `sliceOnly: true` hides the surfaces and edges of the models the section cuts, so that only its
   caps and outline show: the slice alone. The stencil passes still count the hidden bodies, so the
   caps are drawn as before. Picks skip the hidden models, and instance outlines are not drawn round
   them.
+
 - `viewer.setSection([nx, ny, nz, d])` sets one more plane for every model, with no cap; `null`
   removes it. While every section is of that kind, the planes cut overlays too, as they did before
   `addSection`: Three.js then clips everything once a frame, which is faster on many bodies.
+
 - `union: true` joins the other union sections that cut a model: together they remove only what is
   below all of them, not what is below any. A point must satisfy every ordinary plane and at least
   one union plane, if any apply to its model. Per-material shader tests combine the groups,
@@ -334,6 +338,7 @@ can call `show` again: each call replaces the last one with that name, in the or
   of each body in each instance's own colour at `look.faintOpacity`, and of its edges at
   `look.faintEdges`, using the complement of the same test, with no cap and no highlights (no face's
   colour, opacity or sides). `hatch:true` adds diagonal cap marks (default false).
+
 - The fifth inner toolbar slot toggles the named `user` section. Initially it is Z through the shown
   box centre, with `show:true`, `handle:'both'`, `hatch:true`, `ghost:false`. No usable box leaves
   the button off with a status message. Off remembers the last options until reload, including when
@@ -350,6 +355,7 @@ can call `show` again: each call replaces the last one with that name, in the or
   measurement closes the dialog, not the section. References remain independent. The dialog is
   draggable and retains its position. Offline bundles have the toolbar and panel without selection
   sharing or copying.
+
 - A render request's `section` (up to three planes) and `section_ghost`, in `applyRender` and in a
   transfer file's display record (`applyDisplay`, `applyModelDisplay`), are section views, as
   golf_render draws them: purely visual, one union section per plane on the request's model, capped
@@ -364,15 +370,18 @@ can call `show` again: each call replaces the last one with that name, in the or
   projection and lens. A request's `frame` or `frame_box` fits the box's projected width and height
   to the request's size, as golf_render does; under perspective it fits the box's bounding sphere,
   as `camera.fit` does, so the near side of the box stays in the picture.
+
 - `captureRender` gives PNGs of a request's `views` (`iso` by default), or with `sheet` one image of
   them tiled (`top`, `front`, `right` and `iso` by default). `drawRender` loads a model, captures it
   so, and removes the model and the request's styles again. The stage and the headless browsers
   golf-live runs (the one `golf live open` keeps and the one-off one `golf render` starts) draw
   golf-live's renders with it.
+
 - `renderCamera(viewer, model, request, view = 'iso')` gives the camera of one view of a request,
   framed as `applyRender`'s scene frames it, without styling anything or moving the viewer's camera.
   The stage uses it to frame a render's thumbnail; to show the user a render as the agent saw it, it
   applies the whole request with `applyRender` and moves its camera to the scene's camera.
+
 - `layoutLeaders(leaders, options)` is a pure exported function for drafting-leader placement. Its
   inputs are `{ x, y, width, height, previous? }` entries and
   `{ bounds, avoid?, taken?, unit?, pad? }`. All lengths use one caller-chosen CSS-pixel coordinate
@@ -380,11 +389,20 @@ can call `show` again: each call replaces the last one with that name, in the or
   avoid; `taken` is text boxes they try not to overlap. `unit` defaults to 25 and `pad` to one
   quarter of `unit`. It returns one `{ x, y, right, box, key }` per input in order: `x` and `y`
   start the shoulder, `right` gives its direction, `box` is the text box, and `key` can be used as
-  the same leader's `previous` value on the next layout. It scores candidates inside `bounds` and
-  penalizes overlap rather than forbidding it. If no candidate fits, it returns the upper-right
-  fallback outside `bounds`. Negative or non-finite sizes throw `InvalidValue`. A page that draws
-  leaders on its own canvas calls this function with its measured text sizes and draws the returned
-  places itself.
+  the same leader's `previous` value on the next layout. If no candidate fits, the function returns
+  the upper-right fallback outside `bounds`. Negative or non-finite sizes throw `InvalidValue`. A
+  page can supply its own text sizes and draw the leaders on its canvas.
+
+  The layout tries five runs in each of four diagonal directions. Each candidate inside `bounds`
+  costs its run in units plus penalties for each point in `avoid`. A point inside the text box adds
+  10\. A point on the last 80% of the sloping line adds 4. Both penalties decrease smoothly to zero
+  across `pad`. With zero padding, only points strictly inside the box count. Overlap with any
+  reserved box adds 1000 once.
+
+  If the previous place still fits, the layout keeps it unless the cost improvement exceeds a
+  margin. The margin is half the mean candidate cost before overlap penalties, capped at 80% of the
+  previous place's current cost. The minimum margin is 1.
+
 - `annotate({ kind: 'leader', point, content })` draws a drafting leader instead of a note. With no
   `position`, all visible automatic leaders in one viewer use `layoutLeaders` together in creation
   order, so their text boxes are considered together. A leader with `position` keeps its shoulder
@@ -393,21 +411,27 @@ can call `show` again: each call replaces the last one with that name, in the or
   The text has the page's font; the line and text have `color`. A leader takes no pointer events,
   hides while its point is not visible, and refuses `title`, `closable`, `headerActions`, `maxWidth`
   and element `content` with `InvalidValue`.
+
 - Models and scripts have `remove()`, and an annotation has `dispose()`. `viewer.dispose()` removes
   everything.
+
 - Errors are `ViewerError` with a `code` from Cinema's list where one fits (`InvalidValue`,
   `NotFound`, `CapabilityMissing`), or golf's own `GolfError` from a golf call. `applyChange`
   refuses a change from a part version the model does not have with `WrongBase`, and one that alters
   the owners of a part the model places body by body with `RefreshRequired`; the model is unchanged,
   and the caller loads the full model.
+
 - `instance.feature(name)` selects the entities that `features.json` gives that name. A feature can
   hold faces, edges and vertices; each id says its kind (`Face(...)`, `Edge(...)`, `Vertex(...)`).
+
 - A model can be shown in several viewers: `other.add(model)`. The golf values and the GPU meshes
   are shared. Styles, sections and notes belong to each viewer.
+
 - In worker mode, `instance.part` is a handle to the part in the worker.
   `await instance.part.toPage()` copies it to the page's own `golf` as a golf `Part`, and
   `viewer.show(pagePart, name)` copies a page part to the worker. Both copies go through STEP bytes
   (`export_step`, `import_step`), so a copy's face ids are golf's import keys.
+
 - `load` reads STEP and STL files with golf's importers, and OBJ files with Three.js's, without golf
   (section 7.2). Other formats can be drawn through `viewer.three` (section 5.8). `load` also reads
   golf transfer files (`.golf-transfer`), drawn from their meshes without the kernel until a kernel

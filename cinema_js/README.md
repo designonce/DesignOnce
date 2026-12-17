@@ -417,12 +417,15 @@ is an optional list of text boxes that new text tries not to overlap. `unit` is 
 `pad` is one quarter of `unit` by default. Negative or non-finite sizes throw `InvalidValue`.
 
 It returns one `{ x, y, right, box, key }` for each input, in input order. `x` and `y` are the
-shoulder's start, `right` says which way the shoulder runs, `box` is the text box, and `key` can be
-passed back as `previous` to favour the same place on the next layout. The function chooses places
-inside `bounds` where possible and tries to avoid the supplied points and boxes. If no candidate
-fits, it returns the upper-right fallback outside `bounds`; overlap is penalized, not forbidden. A
-page that draws leaders in its own canvas can call it with its measured text sizes and draw the
-returned places itself.
+shoulder's start, `right` gives its direction, and `box` is the text box. A page can draw these
+places on its own canvas. If no candidate fits inside `bounds`, the function returns the upper-right
+fallback outside `bounds`.
+
+Shorter lines cost less. Each point in `avoid` adds up to 10 to the cost for the text box and up to
+4 for the line. Both penalties decrease smoothly to zero across `pad`. Overlap with a reserved box
+adds 1000. To keep labels stable as the camera turns, pass each `key` back as `previous` on the next
+layout. If that place still fits, another place must beat its cost by a margin that increases with
+the average candidate cost.
 
 `viewer.annotate({ kind: 'leader' })` uses the same layout when `position` is omitted. Visible
 automatic leaders in one viewer are placed together in creation order. A leader with `position`
