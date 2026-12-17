@@ -62,9 +62,10 @@ unclear. `labels` is optional: without it, each stop is named by its input name.
 with no letter or number prefix. Run `golf analyse NAME` and show the renderer stage's slider; it
 shows actual catalog source models at stops. No page JavaScript is required. Each pair in the
 report's `revision_slider` has `skipped`: the regions golf could not draw as parts, which the slider
-leaves out but the totals keep. Report a nonzero `skipped` with the pair's findings. If an artifact
-view fails, its prepared still images show fixed revision stops, not the slider or changed regions.
-Run `golf page prepare` again and republish after the analysis to add these images.
+leaves out but the totals keep. Report a nonzero `skipped` with the pair's findings. If the renderer
+fails, show prepared revision-stop images in chat as fixed images, not the slider or changed
+regions. Run `golf page prepare` again after analysis to get the local image paths; do not publish
+them.
 
 For a slider about a single component, verify that `part` in `params` names the intended placed part
 in each revision: one name for every revision, or a list with one name per revision in `order`. Use

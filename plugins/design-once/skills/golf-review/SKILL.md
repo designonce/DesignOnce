@@ -5,6 +5,10 @@ description: Reviews an initialized golf model or two revisions for fit, clash, 
 
 # Reviewing with golf
 
+Keep stable IDs with their placement when reporting a finding. Use the
+[selection context](../golf-cad/reference/ids.md#pick-one-placement) of the saved result. For a
+missing entity, report the diagnostic and leave its slot empty.
+
 For supplied models, finish [golf](../golf/SKILL.md)'s first-frame steps before any comparison,
 analysis or feature check. If golf is not installed or the project is not initialized, start there.
 
@@ -63,10 +67,9 @@ For a full review, use a separate reviewer when the session supports one; otherw
 against their sources yourself and state that independent review was unavailable. For a narrower
 check, use a separate reviewer only when requested. Quote the supporting golf command result for
 every number or pass/fail claim; label estimates, assumptions and untested pairs. Show each finding
-in the viewer, framed on its faces or section, not as an image. On a failed artifact view, describe
-prepared revision-stop still images as fixed views, not evidence of an interactive diff.
-Changed-region stills are not yet supported. Do not create persistent tests unless the user wants
-the check kept.
+in the viewer, framed on its faces or section. For an open renderer failure, show prepared
+revision-stop still images in chat as fixed images, not an interactive diff. Changed-region stills
+are not supported. Do not create persistent tests unless the user wants the check kept.
 
 For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing. Ask
 questions in chat, with the subject on the stage

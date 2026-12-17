@@ -395,12 +395,21 @@ walls = reflected.tool_faces()
 
 - `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss, pocket, slot
   breaking across edges or corners, fillet, chamfer, or fillet ring (including split or seamed
-  neighbours), and the faces beside each opening extend to meet and close over where it was. It
-  raises `UnsupportedError` (naming the blocking faces in `entities`) when a neighbouring surface
-  cannot be extended, an opening does not close, a neighbour would shrink outside a cut-off corner
-  region, neighbours meet tangentially, the closure is ambiguous, a grown face would cross another
-  face, coincident neighbours have opposite sense, a seam cannot be removed, or an intersection
-  trace fails.
+  neighbours), and the faces beside each opening extend to meet and close over where it was. A
+  neighbour keeps its area, except it may lose a cut-off region bounded only by its edges against
+  the removed faces and its own new or lengthened edges, as at the end caps of a concave fillet.
+  That cut-off region may also include the shortened end of a kept edge between two neighbours where
+  a third neighbour crosses strictly inside it, as where a convex fillet ends under a ceiling or on
+  a floor. One of those two neighbours must grow across the cut-off span, and the shortened edge
+  cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop, or
+  mark may lie inside the lost region, and the face must stay one non-empty piece. A torus or sphere
+  corner patch may also be removed with another fillet while an adjacent cylindrical fillet keeps
+  running. It raises `UnsupportedError` (naming the blocking faces in `entities`) when a
+  neighbouring surface cannot be extended, an opening does not close, a neighbour would shrink
+  outside those rules, neighbours meet tangentially (or a partial fillet chain is removed outside
+  that corner-patch case), the closure is ambiguous, a grown face would cross another face,
+  coincident neighbours have opposite sense, a seam cannot be removed, or an intersection trace
+  fails.
 
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
@@ -493,7 +502,7 @@ walls = reflected.tool_faces()
     options of `thread`, and gives one group. `thread` refuses a custom groove.
 
   - `part.threads()` lists the part's cosmetic threads. A `CosmeticThread`, such as
-    `CosmeticThread(1v1)`, follows its cylinder through later edits, as a face handle does:
+    `Thread#1@<history>`, follows its cylinder through later edits, as a face handle does:
     `resolve(part)`, `spec(part)`, `side(part)`, `faces(part)`, `axis(part)`, `band(part)` (a tuple:
     where it starts and stops along the axis) and `length(part)`.
 
@@ -725,15 +734,17 @@ walls = reflected.tool_faces()
   face that is removed or moved off its surface, as by `offset`, is dropped, and so is one that
   becomes part of a new edge. Marks are written to STEP files as curves, not linked to their faces.
 
-- `record()` gives a `Record` of the accepted operation, or `None` where no operation report is
-  attached. For debugging, read the volatile keys it `made()`, `changed()` and `removed()`, and
-  `sources()`. Each `RecordSource` gives its `entity()`, the source part's `revision_id()` as
-  `part()`, and `from_entity()`. Use `made_handles()` and `changed_handles()` for the aligned
-  optional handles. `source_handle(operand)` needs the exact input revision. Prefer the operation
-  result for edits. A rename or part colour edit replaces the previous record with an empty entity
-  report. A face recolour advances the part version and lists the face under its existing id. Face
-  and shell handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the
-  source bodies in operand order. Each row names its result body and the contributing input body.
+- Use the operation result to follow an edit. `changes.removed()` holds handles that resolve to
+  nothing. Check `changes.unresolved()` separately. A face can lose its record key and survive. For
+  diagnostics, `part.debug_record()` gives a `Record` or `None`. Read `made_keys()` and
+  `changed_keys()` on the output revision and `removed_keys()` on the input. Follow `sources()`.
+  Each `RecordSource` gives its `entity()`, the source part's `revision_id()` as `part()`, and
+  `from_entity()`. Use `made_handles()` and `changed_handles()` for the aligned optional handles.
+  `source_handle(operand)` needs the exact input revision. Prefer the operation result for edits. A
+  rename or part colour edit replaces the previous record with an empty entity report. A face
+  recolour advances the part version and lists the face under its existing id. Face and shell
+  handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the source
+  bodies in operand order. Each row names its result body and the contributing input body.
   `dropped_marks()` lists the faces whose marks the operation dropped, as `RecordSource`s, and
   `dropped_mark_counts()` how many each lost, in the same order.
 
@@ -763,6 +774,32 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   `slot(part, centre_distance, width)`, `slot_overall(part, length, width)`,
   `trapezoid(part, w, h, left_angle, right_angle)` add a sketch to `part` and return its handle. A
   polygon's repeated corners are left out. `Part.empty()` is a part with nothing in it.
+
+- `Sketch.text(part, "NIST", font="DejaVu Sans", height=12.7)` adds one line of left-to-right Latin
+  text. The baseline starts at the XY origin. The positive, finite height sets the capital height in
+  millimetres. If the font omits that metric, Golf uses the height of H. The spacing uses character
+  advances and simple horizontal kerning pairs. Golf does no complex shaping.
+
+  Give an installed family name or a font file path as a string. For repeatable builds, use the same
+  font file on each machine. Golf prefers the regular face of a family and uses the first face of a
+  file. A missing family or character raises `NotFoundError`. Golf JS takes the font bytes as a
+  `Uint8Array` in `Sketch.text(part, "NIST", fontBytes, 12.7)`.
+
+  To engrave a plate, centre the visible outlines on its top plane and cut into the body.
+
+  ```python
+  from golf_py import Align, Part, Plane, Sketch
+
+  part = Part.cuboid(60, 24, 6)
+  label = Sketch.text(part, "NIST", font="DejaVu Sans", height=12.7)
+  label.align(part, Align.Centre, Align.Centre)
+  label.place_on(part, Plane.XY.offset(3))
+  engraving = label.extrude_cut(part, part.bodies()[0], -0.8)
+  ```
+
+  For raised letters, use `label.extrude_add(part, part.bodies()[0], 0.8)` in place of the cut. For
+  separate solids, use `label.extrude(part, 2)`. Each connected region makes one body. The centre of
+  O stays open. The dot and stem of i make two bodies.
 
 - `Sketch.from_curves(part, [curve, ...])`: the regions closed loops of `SketchCurve`s bound, on XY.
   Curves join where their ends meet; loops that cross or touch are refused.
@@ -1258,8 +1295,10 @@ function), `name`, `args`, the script's `file` and `line`, `millis`, `made` or `
 parts it took (`inputs`) and made (`output`) as indexes into `recorded_parts()`. A failed edit has
 no output. Each call to `recorded_parts()` gives fresh editable forks of the recorded states.
 
-Errors raise `GolfError` with `kind`, `operation` and `entities` (ids). Each kind has its own
-subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartError`,
+Errors raise `GolfError` with `kind`, `operation` and three aligned lists. For each diagnostic,
+`entities` gives the handle or `None` when its history is unknown, `debug_record_keys` gives the
+exact record key and `operand_indices` gives the zero-based input index or `None`. Each kind has its
+own subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartError`,
 `NotFoundError`, `AmbiguousError` (a handle that resolves to more than one entity), `UntrackedError`
 (an edit could not say what the entity became), `IoError`, and from `apply_transfer_change`
 `WrongBaseError` (the change is from a version the model does not have) and `RefreshRequiredError`
@@ -1514,7 +1553,7 @@ Totals support the explanation. They do not replace the revision report and its 
   M6x0.75 in M6, a left-hand rod in a right-hand hole, or a rod off the axis clashes. For the mesh
   method a region is a thread fit only where all of it is within that length. `show(clash, name)`
   shows only the clash's regions, as `name[0]` and so on; the run's reply lists the clash under
-  `clashes` with `thread_fits`, each its `threads` (record keys such as `Thread(1v1)`) and `volume`.
+  `clashes` with `thread_fits`, each its `threads` (stable IDs in operand order) and `volume`.
 
 - `uncertainty()` is how far the volume may be from what the faces enclose: none for the exact
   method; for the mesh method, each triangle's area times its face's mesh deviation, none for flat
