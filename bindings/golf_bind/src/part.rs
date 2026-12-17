@@ -67,7 +67,7 @@ impl JsPart {
         let id = crate::__convert::entity_id("display_entity", text).map_err(crate::__js::error)?;
         self.0
             .borrow()
-            .entity_handle(id)
+            .debug_entity_by_record_key(id)
             .map(crate::__js::entity)
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("missing display entity"))
     }
@@ -204,9 +204,15 @@ fn display_owner(part: &api::Part, key: golf::part::Owner) -> api::Result<wasm_b
     use crate::topology::JsSheet;
     use crate::topology::JsWireframe;
     Ok(match key {
-        golf::part::Owner::Body(key) => JsBody::from(part.body(&key.into())?).into(),
-        golf::part::Owner::Sheet(key) => JsSheet::from(part.sheet(&key.into())?).into(),
-        golf::part::Owner::Wireframe(key) => JsWireframe::from(part.wireframe(&key.into())?).into(),
+        golf::part::Owner::Body(key) => {
+            JsBody::from(part.debug_body_by_record_key(&key.into())?).into()
+        }
+        golf::part::Owner::Sheet(key) => {
+            JsSheet::from(part.debug_sheet_by_record_key(&key.into())?).into()
+        }
+        golf::part::Owner::Wireframe(key) => {
+            JsWireframe::from(part.debug_wireframe_by_record_key(&key.into())?).into()
+        }
     })
 }
 
@@ -426,7 +432,10 @@ impl Part {
             .map(|c| c.chain(self))
             .collect::<api::Result<Vec<_>>>()?;
         let made = api::Part::loft_open_chains(&geometry, loft_matching(match_curves))?;
-        let inputs = sections.iter().map(api::Chain::id).collect::<Vec<_>>();
+        let inputs = sections
+            .iter()
+            .map(api::Chain::debug_record_key)
+            .collect::<Vec<_>>();
         self.add_made("loft_open_chains", &inputs, &made)
     }
 
@@ -633,7 +642,7 @@ impl Part {
     }
 
     fn debug_body_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Body> {
-        self.body(id)
+        self.debug_body_by_record_key(id)
     }
 
     /// How many sheets the part holds: connected face shells, open or closed, with no inside.
@@ -647,7 +656,7 @@ impl Part {
     }
 
     fn debug_sheet_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Sheet> {
-        self.sheet(id)
+        self.debug_sheet_by_record_key(id)
     }
 
     /// How many wireframes the part holds: wires and lone points.
@@ -664,7 +673,7 @@ impl Part {
         &self,
         id: &api::VolatileRecordKey,
     ) -> api::Result<api::Wireframe> {
-        self.wireframe(id)
+        self.debug_wireframe_by_record_key(id)
     }
 
     fn num_faces(&self) -> usize {
@@ -723,23 +732,24 @@ impl Part {
         self.vertex_by_stable_id(&stable_id("vertex_by_id", &id)?)
     }
 
-    /// The face with this id, such as `"Face(3v1)"`.
+    /// Look up a volatile face record in this exact revision, such as `"Face(3v1)"`.
     fn debug_face_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Face> {
-        self.face(id)
+        self.debug_face_by_record_key(id)
     }
 
     fn debug_edge_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Edge> {
-        self.edge(id)
+        self.debug_edge_by_record_key(id)
     }
 
     fn debug_vertex_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Vertex> {
-        self.vertex(id)
+        self.debug_vertex_by_record_key(id)
     }
 
-    /// The accepted operation's made, changed and removed entities and qualified sources.
-    /// None where no operation report is attached.
-    fn record(&self) -> Option<api::Record> {
-        self.record()
+    /// The accepted operation's made, changed and removed record keys and qualified sources, for
+    /// inspecting this revision and its input. None where no operation report is attached. Use
+    /// `Changes` or the operation's result to follow entities across edits.
+    fn debug_record(&self) -> Option<api::Record> {
+        self.debug_record()
     }
 
     fn colour(&self) -> Option<Colour> {
@@ -1623,7 +1633,7 @@ fn section_geometry(
 }
 
 fn ids(sections: &[api::Sketch]) -> Vec<api::EntityId> {
-    sections.iter().map(api::Sketch::id).collect()
+    sections.iter().map(api::Sketch::debug_record_key).collect()
 }
 
 /// The stable id `text` writes, as `stable_id()` gives it.

@@ -134,6 +134,29 @@ LANGUAGE_ARGUMENTS = {
 }
 # JavaScript's `equals` for Python's `==`, and wasm-bindgen's `free`.
 JS_ONLY_MEMBERS = {"equals", "free"}
+# Classes whose JavaScript toString gives the text of Python's __repr__: each handle's stable ID.
+IDENTITY_TEXT_CLASSES = {
+    "Distance",
+    "ThreadFit",
+    "Piece",
+    "SharedFaces",
+    "Extruded",
+    "FaceMatch",
+    "RegionFace",
+    "Body",
+    "Sheet",
+    "Wireframe",
+    "Face",
+    "Edge",
+    "Vertex",
+    "Mark",
+    "Sketch",
+    "Chain",
+    "CosmeticThread",
+    "FaceList",
+    "EdgeList",
+    "VertexList",
+}
 # What JavaScript's list classes have for Python's `len` and `[]`, and to fill one.
 JS_ONLY_LIST_MEMBERS = {"new", "push", "get", "to_array", "length"}
 
@@ -216,7 +239,7 @@ def javascript(text):
             | JS_CLASS_MEMBERS.get(name, set())
             | (JS_ONLY_LIST_MEMBERS if name.endswith("List") else set())
         )
-        if name in {"Face", "Edge", "Vertex", "CosmeticThread"}:
+        if name in IDENTITY_TEXT_CLASSES:
             drop = drop | {"toString"}  # Python exposes the same text through __repr__.
         # Both placement types expose Python properties as zero-argument JS methods.
         accessors = {

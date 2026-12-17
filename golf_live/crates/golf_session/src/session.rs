@@ -30,6 +30,7 @@ use crate::listing;
 use crate::listing::ListingError;
 use crate::measure;
 use crate::mesh_files;
+use crate::model_error;
 use crate::report;
 use crate::run::Run;
 use crate::run::Shown;
@@ -384,7 +385,13 @@ impl Session {
             events.progress(Phase::Mesh);
             let mesh = shown.mesh();
             events.progress(Phase::Validate);
-            let report = report::report(&shown.part, shown.location, mesh, shown.expected);
+            let report = report::report(
+                &shown.part,
+                shown.names(),
+                shown.location,
+                mesh,
+                shown.expected,
+            );
             // A diff's regions show a change; they are not parts the script makes.
             valid &= report.valid || shown.region.is_some();
             events.progress(Phase::Step);
@@ -509,7 +516,7 @@ impl Session {
             SessionMethod::Inspect(p) => self.inspect_request(&p),
             SessionMethod::Features(p) => match self.features(&p.part, p.version) {
                 Ok(analysis) => Reply::ok(json!(analysis), Vec::new()),
-                Err(e) => Reply::error(ErrorReply::new(feature_error_kind(&e), e.to_string())),
+                Err(e) => Reply::error(self.feature_reply(&p.part, &e)),
             },
             SessionMethod::Validate(p) => self.validate(&p.part, p.chord, events),
             SessionMethod::Contacts(p) => self.contacts(&p, events),
@@ -568,33 +575,20 @@ impl Session {
             .iter()
             .find(|s| s.name == part)
             .ok_or_else(|| FeatureLookupError::UnknownPart(part.into()))?;
-        let mut analysis = FeatureAnalysis::build(shown.world_part()?.as_ref(), part, version)?;
-        if let Some(source) = &shown.source {
-            // The moved or chosen-bodies part keeps the definition's record keys.
-            let stable = |faces: &[String]| {
-                faces
-                    .iter()
-                    .map(|face| {
-                        face.parse::<EntityId>()
-                            .ok()
-                            .and_then(|id| source.definition.entity_handle(id))
-                            .map(|handle| crate::listing::stable_id(handle).to_string())
-                            .ok_or_else(|| FeatureLookupError::NotInDefinition {
-                                part: part.into(),
-                                face: face.clone(),
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            };
-            for hole in &mut analysis.holes {
-                hole.stable_faces = stable(&hole.faces)?;
-            }
-            for wall in &mut analysis.thin_walls {
-                wall.stable_faces = stable(&wall.faces)?;
-            }
-        }
+        // The moved or chosen-bodies part keeps its owner's record keys.
+        let mut analysis =
+            FeatureAnalysis::build(shown.world_part()?.as_ref(), shown.owner(), part, version)?;
+        analysis.selection_context = self.context_of(shown).ok();
         self.feature_cache.insert(part.into(), analysis.clone());
         Ok(analysis)
+    }
+
+    fn feature_reply(&self, part: &str, error: &FeatureLookupError) -> ErrorReply {
+        if let FeatureLookupError::Model(model) = error {
+            let shown = self.parts.shown.iter().find(|s| s.name == part);
+            return model_error::reply(model, shown.as_slice());
+        }
+        ErrorReply::new(feature_error_kind(error), error.to_string())
     }
 
     pub fn resolve(&self, part: &str, id: &str) -> Result<FeatureRef<'_>, FeatureLookupError> {
@@ -615,47 +609,28 @@ impl Session {
             .resolve(id)
     }
 
-    /// `inspect` of the part with the ids and selections asked for. Each selection must be of the
-    /// part asked about.
-    fn inspect_request(&self, p: &protocol::Inspect) -> Reply {
-        if p.selections.is_empty() {
-            return self.inspect(&p.part, p.ids.as_deref(), p.summary);
-        }
-        let resolved = p
-            .selections
-            .iter()
-            .map(|selection| {
-                let resolved = self.resolve_selection(selection)?;
-                match resolved.part == p.part {
-                    true => Ok(resolved.entity.to_string()),
-                    false => Err(SelectionError::OtherPart {
-                        selected: resolved.part,
-                        asked: p.part.clone(),
-                    }),
-                }
-            })
-            .collect::<Result<Vec<_>, _>>();
-        match resolved {
-            Ok(records) => {
-                let ids = p
-                    .ids
-                    .iter()
-                    .flatten()
-                    .cloned()
-                    .chain(records)
-                    .collect::<Vec<_>>();
-                self.inspect(&p.part, Some(&ids), p.summary)
-            }
-            Err(error) => Reply::error(error.reply()),
-        }
+    /// The part's entities, or those `ids` names by stable id, or counts by kind. For a part of a
+    /// saved model, the listing has the selection context, and each entity asked for has its
+    /// selection.
+    pub fn inspect(&self, name: &str, ids: Option<&[String]>, summary: bool) -> Reply {
+        self.inspect_request(&protocol::Inspect {
+            part: name.to_owned(),
+            ids: ids.map(<[String]>::to_vec),
+            debug_record_keys: Vec::new(),
+            selections: Vec::new(),
+            summary,
+            version: None,
+        })
     }
 
-    /// The part's entities, or those `ids` names by stable id or record, or counts by kind. For a
-    /// part of a saved model, entities are named by their saved definition's stable ids, and each
-    /// entity asked for by id has its selection.
-    pub fn inspect(&self, name: &str, ids: Option<&[String]>, summary: bool) -> Reply {
+    /// `inspect` of the part with the stable ids, record keys and selections asked for. Each
+    /// selection must be of the part asked about. A record key in `ids` is refused.
+    fn inspect_request(&self, p: &protocol::Inspect) -> Reply {
+        let name = p.part.as_str();
+        let targeted =
+            p.ids.is_some() || !p.selections.is_empty() || !p.debug_record_keys.is_empty();
         if self.parts.diffs.iter().any(|d| d.name == name) {
-            if ids.is_some() {
+            if targeted {
                 return bad_request(format!(
                     "{name:?} is a diff; give ids with one of its regions, such as \
                      \"{name}/removed[0]\""
@@ -673,51 +648,74 @@ impl Session {
             Ok(s) => s,
             Err(reply) => return reply,
         };
-        let only = match ids
-            .map(|ids| {
-                ids.iter()
-                    .map(|text| shown.entity(text))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()
-        {
+        let only = match targeted.then(|| self.inspected(shown, p)).transpose() {
             Ok(only) => only,
             Err(error) => return Reply::error(error.reply()),
         };
-        let value = match summary {
-            true => Ok(listing::summary(&shown.part)),
-            false => listing::listing(&shown.part, shown.location, shown.names(), only.as_deref()),
+        let context = self.context_of(shown).ok();
+        let names = listing::Names {
+            context: context.as_ref(),
+            ..shown.names()
         };
-        let mut value = match value {
-            Ok(v) => json!({ "part": name, "entities": v }),
+        let value = match p.summary {
+            true => Ok(listing::summary(&shown.part)),
+            false => listing::listing(&shown.part, shown.location, names, only.as_deref()),
+        };
+        let value = match value {
+            Ok(v) => v,
             Err(e @ (ListingError::Missing(_) | ListingError::NoThread(_))) => {
                 return not_found(e.to_string());
             }
             Err(e) => return bad_request(e.to_string()),
         };
+        let mut value = json!({ "part": name, "entities": value });
         if let Some(source) = &shown.source {
             value["definition"] = json!(source.definition.part().key().to_string());
         }
-        if summary || self.artifact.is_none() || shown.source.is_none() {
-            return Reply::ok(value, Vec::new());
-        }
-        // Each entity asked for by id with the selection that finds it again.
-        for (kind, list) in value["entities"].as_object_mut().into_iter().flatten() {
-            if ids.is_none() || kind == "bodies" {
-                continue;
-            }
-            for entity in list.as_array_mut().into_iter().flatten() {
-                let record = entity
-                    .get("debug_record")
-                    .or_else(|| entity.get("id"))
-                    .and_then(Value::as_str)
-                    .and_then(|text| text.parse::<EntityId>().ok());
-                if let Some(selection) = record.and_then(|id| self.selection_for(name, id).ok()) {
-                    entity["selection"] = json!(selection);
-                }
-            }
+        if let (Some(context), false, None) = (&context, p.summary, &only) {
+            value["selection_context"] = json!(context);
         }
         Reply::ok(value, Vec::new())
+    }
+
+    /// The records of `shown` that the request's stable ids, selections and record keys name, in
+    /// that order. Text is checked before any of it is resolved.
+    fn inspected(
+        &self,
+        shown: &Shown,
+        p: &protocol::Inspect,
+    ) -> Result<Vec<EntityId>, SelectionError> {
+        let stable = p
+            .ids
+            .iter()
+            .flatten()
+            .map(|text| crate::selection::public_entity_id(text))
+            .collect::<Result<Vec<_>, _>>()?;
+        let debug = p
+            .debug_record_keys
+            .iter()
+            .map(|text| crate::selection::debug_record_key(text))
+            .collect::<Result<Vec<_>, _>>()?;
+        let selected = p
+            .selections
+            .iter()
+            .map(|selection| {
+                let resolved = self.resolve_selection(selection)?;
+                match resolved.part == p.part {
+                    true => Ok(resolved.entity),
+                    false => Err(SelectionError::OtherPart {
+                        selected: resolved.part,
+                        asked: p.part.clone(),
+                    }),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        stable
+            .iter()
+            .map(|id| shown.entity(id))
+            .chain(selected.into_iter().map(Ok))
+            .chain(debug.into_iter().map(Ok))
+            .collect()
     }
 
     pub fn validate(&self, name: &str, chord: Option<f64>, events: &mut dyn Events) -> Reply {
@@ -741,15 +739,22 @@ impl Session {
             }
         };
         events.progress(Phase::Validate);
-        let report = report::report(&shown.part, shown.location, mesh, shown.expected);
-        Reply::ok(
-            json!({
-                "part": name,
-                "chord": chord.unwrap_or_else(|| measure::run_chord(shown)),
-                "validation": report,
-            }),
-            Vec::new(),
-        )
+        let report = report::report(
+            &shown.part,
+            shown.names(),
+            shown.location,
+            mesh,
+            shown.expected,
+        );
+        let mut value = json!({
+            "part": name,
+            "chord": chord.unwrap_or_else(|| measure::run_chord(shown)),
+            "validation": report,
+        });
+        if let Ok(context) = self.context_of(shown) {
+            value["selection_context"] = json!(context);
+        }
+        Reply::ok(value, Vec::new())
     }
 
     pub fn contacts(&self, params: &protocol::Contacts, events: &mut dyn Events) -> Reply {
@@ -767,16 +772,31 @@ impl Session {
             events.progress(Phase::Mesh);
             let (meshed, mut warnings) = contacts::meshed(&chosen);
             warnings.extend(contacts::thread_warnings(&chosen));
+            let contexts = meshed
+                .iter()
+                .map(|(shown, _)| self.context_of(shown).ok())
+                .collect::<Vec<_>>();
             events.progress(Phase::Measure);
             return Reply::ok(
-                contacts::survey(&meshed, params.within, params.all, warnings),
+                contacts::survey(&meshed, &contexts, params.within, params.all, warnings),
                 Vec::new(),
             );
         };
         if params.parts.is_some() {
             return bad_request("give `parts` or `between`, not both");
         }
-        let chosen = match (self.side(a), self.side(b)) {
+        // Every face id is checked before any selection is resolved.
+        let stable = match [a, b].map(|side| {
+            side.faces
+                .iter()
+                .flatten()
+                .map(|text| crate::selection::public_entity_id(text))
+                .collect::<Result<Vec<_>, _>>()
+        }) {
+            [Ok(a), Ok(b)] => [a, b],
+            [Err(error), _] | [_, Err(error)] => return Reply::error(error.reply()),
+        };
+        let chosen = match (self.side(a, &stable[0]), self.side(b, &stable[1])) {
             (Ok(a), Ok(b)) => [a, b],
             (Err(reply), _) | (_, Err(reply)) => return reply,
         };
@@ -791,7 +811,7 @@ impl Session {
         let meshed = |(shown, faces): &(&Shown, Option<Vec<EntityId>>)| {
             let mesh = shown
                 .mesh()
-                .map_err(|e| Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())))?;
+                .map_err(|e| Reply::error(model_error::reply(e, &[*shown])))?;
             shown
                 .world_part()
                 .and_then(|part| {
@@ -799,41 +819,47 @@ impl Session {
                         .as_ref()
                         .map(|ids| {
                             ids.iter()
-                                .map(|id| part.face(id))
+                                .map(|id| part.debug_face_by_record_key(id))
                                 .collect::<api::Result<Vec<_>>>()
                         })
                         .transpose()?;
                     api::MeshedFaces::from_world_mesh(&shown.part, &part, mesh, only.as_deref())
                 })
-                .map_err(|e| match e.kind {
-                    api::ErrorKind::NotFound => not_found(e.to_string()),
-                    _ => Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())),
-                })
+                .map_err(|e| Reply::error(model_error::reply(&e, &[*shown])))
         };
         let sides = match (meshed(&chosen[0]), meshed(&chosen[1])) {
             (Ok(a), Ok(b)) => [a, b],
             (Err(reply), _) | (_, Err(reply)) => return reply,
         };
         events.progress(Phase::Measure);
+        let contexts = [*a_part, *b_part].map(|shown| self.context_of(shown).ok());
+        let names = [(*a_part, &contexts[0]), (*b_part, &contexts[1])].map(|(shown, context)| {
+            listing::Names {
+                context: context.as_ref(),
+                ..shown.names()
+            }
+        });
         match api::contacts(&sides[0], &sides[1], params.within) {
             Ok(c) => Reply::ok(
                 contacts::pair(
                     [a_part.name.as_str(), b_part.name.as_str()],
-                    [a_part.names(), b_part.names()],
+                    names,
                     &c,
                     None,
                 ),
                 Vec::new(),
             ),
-            Err(e) => Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())),
+            Err(e) => Reply::error(model_error::reply(&e, &[chosen[0].0, chosen[1].0])),
         }
     }
 
     /// The drawn part a contacts side names and the faces it measures from, all of them where
-    /// `None`. Selections must all be of one drawn part, and of `part` where it is given.
+    /// `None`: `stable`, the side's face ids read, then its selections. Selections must all be of
+    /// one drawn part, and of `part` where it is given.
     fn side(
         &self,
         selection: &protocol::Selection,
+        stable: &[golf::modelling_api::StableEntityId],
     ) -> Result<(&Shown, Option<Vec<EntityId>>), Reply> {
         let resolved = selection
             .selections
@@ -856,11 +882,9 @@ impl Session {
             ));
         }
         let shown = self.part(&name)?;
-        let named = selection
-            .faces
+        let named = stable
             .iter()
-            .flatten()
-            .map(|text| shown.entity(text))
+            .map(|id| shown.entity(id))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| Reply::error(error.reply()))?;
         let faces: Option<Vec<EntityId>> = match (selection.faces.is_some(), resolved.is_empty()) {

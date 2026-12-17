@@ -102,9 +102,9 @@ macro_rules! owner_handle {
                 Self(OwnerHandle::restored(read_at, key, tracked))
             }
 
-            /// Its id when it was selected, the same on every run of the same script.
-            pub fn id(&self) -> EntityId {
-                self.0.id()
+            /// The diagnostic record key in the revision where the handle was selected.
+            pub fn debug_record_key(&self) -> EntityId {
+                self.0.debug_record_key()
             }
 
             /// The history of the part it is used on without `resolve`: the part it was loaded
@@ -317,7 +317,7 @@ impl ModellingSheet {
             .into_tolerance()
             .map_err(|e| crate::ModelError::invalid("into_solid", e.to_string()))?;
         let mut body = None;
-        let changes = part.edit_tracked("into_solid", &[self.id()], |op| {
+        let changes = part.edit_tracked("into_solid", &[self.debug_record_key()], |op| {
             body = Some(golf_ops::apply_into_solid(op, key, tolerance)?);
             Ok(())
         })?;
@@ -355,7 +355,7 @@ impl ModellingSheet {
         let projection = part.projection_of(operation, sketch)?;
         let curves = sketch.free_curves()?;
         let mut sheets = Vec::new();
-        let changes = part.edit_tracked(operation, &[self.id()], |op| {
+        let changes = part.edit_tracked(operation, &[self.debug_record_key()], |op| {
             let cuts = crate::part::projected_cuts(op.part()?, &keys, &curves, projection)?;
             sheets =
                 golf_ops::apply_trim_sheet(op, sheet, &cuts, golf_ops::TrimKeep::Containing(keep))?;
@@ -439,7 +439,7 @@ impl Part {
     ) -> Result<Part> {
         let operation = "fillet_between";
         let (a_key, b_key) = (a.key_at(first, operation)?, b.key_at(second, operation)?);
-        let ids = [a.id(), b.id()];
+        let ids = [a.debug_record_key(), b.debug_record_key()];
         let options = golf_ops::FilletBetween {
             radius,
             sides,
@@ -562,7 +562,7 @@ mod tests {
         let ids = opened
             .sheets
             .iter()
-            .map(ModellingSheet::id)
+            .map(ModellingSheet::debug_record_key)
             .collect::<Vec<_>>();
         assert_eq!(
             ids,
@@ -571,7 +571,10 @@ mod tests {
         let part = &opened.part;
         assert_eq!((part.num_solids(), part.num_sheets()), (0, 1));
         assert_eq!(opened.sheets[0].faces(part).map(|f| f.len()), Ok(6));
-        let made = part.record().expect("the operation's record").made;
+        let made = part
+            .debug_record()
+            .expect("the operation's record")
+            .made_keys;
         assert!(made.contains(&ids[0]), "{made:?}");
     }
 
@@ -593,7 +596,7 @@ mod tests {
             opened
                 .sheets
                 .iter()
-                .map(ModellingSheet::id)
+                .map(ModellingSheet::debug_record_key)
                 .collect::<Vec<_>>(),
             sheets.into_iter().map(EntityId::from).collect::<Vec<_>>()
         );

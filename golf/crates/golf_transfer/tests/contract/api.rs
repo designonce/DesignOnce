@@ -119,8 +119,8 @@ fn a_recoloured_face_gives_a_change() -> Result {
     assert_eq!(
         update.face_colours[0].0,
         golf_transfer::Id {
-            index: face.id().index,
-            version: face.id().version
+            index: face.debug_record_key().index,
+            version: face.debug_record_key().version
         }
     );
     Ok(())
@@ -215,7 +215,13 @@ fn a_forked_cut_accepts_only_its_recorded_operand_version() -> Result {
         assert_eq!(error.kind, api::ErrorKind::InvalidArgument);
     }
     after.set_name("cut")?;
-    assert!(after.record().expect("the rename record").made.is_empty());
+    assert!(
+        after
+            .debug_record()
+            .expect("the rename record")
+            .made_keys
+            .is_empty()
+    );
     replay(&before, &after)?;
     assert_eq!(
         api::transfer_change(&next, &after, 0.1, 15.)
@@ -321,7 +327,7 @@ fn replaying_cleared_colours_restores_inheritance() -> Result {
         let row = read
             .entity_rows(0)?
             .iter()
-            .find(|row| row.file_id == face.id().to_string())
+            .find(|row| row.file_id == face.debug_record_key().to_string())
             .expect("original face id");
         let api::EntityHandle::Face(face) = row.entity else {
             panic!("expected the original face");

@@ -87,10 +87,58 @@ if (!chosen.product_is_automatic() || chosen.product_bodies().length !== 2) {
   throw new Error("the automatic product is not both bodies");
 }
 refusedBody(block, "Ambiguous");
+function checkText(result, ...handles) {
+  for (const handle of handles) {
+    if (String(handle) !== handle.stable_id() || !String(result).includes(handle.stable_id())) {
+      throw new Error("missing stable identity in " + String(result));
+    }
+  }
+}
+{
+  const p = g.Part.empty();
+  const sketch = g.Sketch.rectangle(p, 10, 20);
+  const chain = g.Chain.polyline(p, [0, 0, 1, 1]);
+  const [region] = sketch.extrude(p, 5).regions().to_array();
+  checkText(sketch, sketch);
+  checkText(chain, chain);
+  checkText(region, region.body());
+  const sheet = g.Part.cuboid(1, 1, 1);
+  const [skin] = sheet.bodies().get(0).into_sheet(sheet).sheets().to_array();
+  checkText(skin, skin);
+  const a = g.Part.cuboid(10, 20, 30);
+  const b = a.fork();
+  const [match] = a.match_faces(b);
+  if (!String(match).includes(a.faces().get(0).stable_id().split("@")[1])) throw new Error("missing match history");
+  b.move_by(g.Location.translation(5, 0, 0));
+  const pieces = a.pieces(b);
+  const [piece] = pieces.pieces();
+  const [shared] = pieces.shared();
+  checkText(piece, piece.body());
+  checkText(shared, shared.a(), shared.b());
+  const [source] = a.diff(b, 1, 15, "mesh").removed()[0].part_with_sources().sources();
+  checkText(source, source.face());
+  b.move_by(g.Location.translation(20, 0, 0));
+  const distance = a.distance_to(b);
+  checkText(distance, ...distance.faces().to_array());
+}
 const firstFace = firstBox.faces().get(0);
 const secondFace = secondBox.faces().get(0);
-for (const handle of [firstFace, firstBox.edges().get(0), firstBox.vertices().get(0)]) {
-  if (String(handle) !== handle.debug_record_key().text()) throw new Error("handle text differs from its id");
+for (const handle of [firstFace, firstBox.edges().get(0), firstBox.vertices().get(0), firstBox.bodies().get(0)]) {
+  if (String(handle) !== handle.stable_id()) throw new Error("handle text differs from its stable id");
+}
+{
+  // A list keeps its order and repeats, and shows one history once or every stable ID in full.
+  const history = (face) => face.stable_id().split("@").slice(1).join("@");
+  const number = (face) => "#" + face.stable_id().split("#")[1].split("@")[0];
+  const repeated = new g.FaceList();
+  for (const face of [firstFace, firstBox.faces().get(1), firstFace]) repeated.push(face);
+  const oneHistory = `FaceList([${repeated.to_array().map(number).join(", ")}], history=${history(firstFace)})`;
+  const mixed = new g.FaceList();
+  for (const face of [secondFace, firstFace, secondFace]) mixed.push(face);
+  const everyId = `FaceList([${mixed.to_array().map((f) => f.stable_id()).join(", ")}])`;
+  if (String(repeated) !== oneHistory || String(mixed) !== everyId || String(new g.FaceList()) !== "FaceList([])") {
+    throw new Error(`list text: ${repeated}, ${mixed}, ${new g.FaceList()}`);
+  }
 }
 if (firstFace.equals(secondFace) || !firstFace.equals(firstBox.debug_face_by_record_key(firstFace.debug_record_key()))) {
   throw new Error("handle equality lost its stream or entity");
@@ -647,7 +695,7 @@ const oldKey = unpainted.revision_id();
 const oldFace = unpainted.faces().get(0);
 const result = unpainted.set_face_colour(oldFace, [1, 0, 0]);
 if (result !== undefined || unpainted.revision_id() === oldKey || !unpainted.faces().debug_record_keys().map((key) => key.text()).includes(oldFace.debug_record_key().text())
-    || JSON.stringify(unpainted.record().changed().map(k=>k.text())) !== JSON.stringify([oldFace.debug_record_key().text()])) {
+    || JSON.stringify(unpainted.debug_record().changed_keys().map(k=>k.text())) !== JSON.stringify([oldFace.debug_record_key().text()])) {
   failures.push("recolouring must advance the part and report the selected face under its existing id");
 }
 

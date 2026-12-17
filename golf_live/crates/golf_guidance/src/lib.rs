@@ -319,7 +319,7 @@ pub const SECTIONS: [Section; 7] = [
     },
     Section {
         name: "ids",
-        about: "Entity ids such as Face(3v1), and how to use them",
+        about: "Stable IDs, handles and selections for repeated parts",
         text: include_str!("../../../plugins/design-once/skills/golf-cad/reference/ids.md"),
     },
     Section {

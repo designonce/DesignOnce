@@ -312,12 +312,15 @@ fn a_block_on_another_faces_it_and_one_beside_it_meets_it_at_an_edge() {
     let on = cube(2., [0.5, 0.5, 2.]);
     let c = contacts(&meshed(&a), &meshed(&on), 0.).expect("the blocks are measured");
     assert_eq!(c.state, State::Touch);
-    let top: [EntityId; 2] = [facing(&a, Vector3::Z).id(), facing(&on, -Vector3::Z).id()];
+    let top: [EntityId; 2] = [
+        facing(&a, Vector3::Z).debug_record_key(),
+        facing(&on, -Vector3::Z).debug_record_key(),
+    ];
     let (seated, edges): (Vec<_>, Vec<_>) = c.faces.iter().partition(|f| f.how != How::Edge);
     let [seat] = seated.as_slice() else {
         panic!("one pair of faces is seated: {seated:?}");
     };
-    assert_eq!(seat.faces.map(|f| f.id()), top);
+    assert_eq!(seat.faces.map(|f| f.debug_record_key()), top);
     assert_eq!(
         seat.how,
         How::Facing {
@@ -531,10 +534,10 @@ fn a_small_patch_where_one_block_sits_on_another_faces_it() {
         .find(|f| matches!(f.how, How::Facing { .. }))
         .expect("the patch faces the block below");
     assert_eq!(
-        seat.faces.map(|f| f.id()),
+        seat.faces.map(|f| f.debug_record_key()),
         [
-            facing(&a, Vector3::Z).id(),
-            facing(&corner, -Vector3::Z).id()
+            facing(&a, Vector3::Z).debug_record_key(),
+            facing(&corner, -Vector3::Z).debug_record_key()
         ]
     );
 }
@@ -633,8 +636,11 @@ fn meshed_faces_hold_only_the_parts_product() {
     let view = pair.product_part().expect("the product resolves");
     // The view is a copy, so its bodies keep their ids but are of its own history.
     assert_eq!(
-        view.bodies().iter().map(|b| b.id()).collect::<Vec<_>>(),
-        vec![first.id()]
+        view.bodies()
+            .iter()
+            .map(|b| b.debug_record_key())
+            .collect::<Vec<_>>(),
+        vec![first.debug_record_key()]
     );
     let bounds = view.bounding_box().expect("a box");
     assert_eq!(
@@ -666,18 +672,22 @@ fn contacts_of_a_moved_copy_of_a_chosen_product_name_the_faces_of_its_source() {
     assert_eq!(c.state, State::Touch);
     // Every contact names a face of the chosen cube as the source part has it, the top among them.
     let source = pair.with_only_bodies(&[first]).expect("the first cube");
-    let ids = source.faces().ids();
+    let ids = source.faces().debug_record_keys();
     assert!(
-        c.faces.iter().all(|f| ids.contains(&f.faces[0].id())),
+        c.faces
+            .iter()
+            .all(|f| ids.contains(&f.faces[0].debug_record_key())),
         "{:?}",
         c.faces
     );
     let pair_ids = [
-        facing(&source, Vector3::Z).id(),
-        facing(&plate, -Vector3::Z).id(),
+        facing(&source, Vector3::Z).debug_record_key(),
+        facing(&plate, -Vector3::Z).debug_record_key(),
     ];
     assert!(
-        c.faces.iter().any(|f| f.faces.map(|f| f.id()) == pair_ids),
+        c.faces
+            .iter()
+            .any(|f| f.faces.map(|f| f.debug_record_key()) == pair_ids),
         "{:?}",
         c.faces
     );

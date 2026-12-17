@@ -8,6 +8,7 @@ use golf::modelling_api::How;
 use golf::modelling_api::MeshedFaces;
 use golf::modelling_api::Overlap;
 use golf::modelling_api::State;
+use golf_live_protocol::SelectionContext;
 use serde_json::Value;
 use serde_json::json;
 
@@ -110,9 +111,11 @@ pub fn thread_warnings(shown: &[&Shown]) -> Vec<String> {
 }
 
 /// Each pair of the parts that touch, overlap, or are within `within` of each other, with how: with
-/// `all`, every pair of their faces, and otherwise at most [`FACE_PAIRS`].
-pub fn survey(
+/// `all`, every pair of their faces, and otherwise at most [`FACE_PAIRS`]. `contexts` gives each
+/// meshed part's selection context, where it is of a saved model.
+pub(crate) fn survey(
     meshed: &[(&Shown, MeshedFaces)],
+    contexts: &[Option<SelectionContext>],
     within: f64,
     all: bool,
     mut warnings: Vec<String>,
@@ -120,20 +123,19 @@ pub fn survey(
     let mut found = meshed
         .iter()
         .enumerate()
-        .flat_map(|(i, a)| meshed[i + 1..].iter().map(move |b| (a, b)))
-        .filter(|((_, a), (_, b))| a.may_be_within(b, within))
-        .filter_map(|((sa, a), (sb, b))| {
+        .flat_map(|(i, a)| (i + 1..meshed.len()).map(move |j| ((i, a), (j, &meshed[j]))))
+        .filter(|((_, (_, a)), (_, (_, b)))| a.may_be_within(b, within))
+        .filter_map(|((i, (sa, a)), (j, (sb, b)))| {
             let names = [sa.name.as_str(), sb.name.as_str()];
+            let ids = [(sa, i), (sb, j)].map(|(shown, at)| Names {
+                context: contexts.get(at).and_then(Option::as_ref),
+                ..shown.names()
+            });
             match api::contacts_within(a, b, within) {
                 Ok(None) => None,
                 Ok(Some(c)) => Some((
                     rank(c.state),
-                    pair(
-                        names,
-                        [sa.names(), sb.names()],
-                        &c,
-                        (!all).then_some(FACE_PAIRS),
-                    ),
+                    pair(names, ids, &c, (!all).then_some(FACE_PAIRS)),
                 )),
                 Err(e) => {
                     warnings.push(format!("{} and {}: {e}", names[0], names[1]));
@@ -158,9 +160,10 @@ pub fn survey(
     })
 }
 
-/// A pair of parts or sets of faces as a reply gives it. With a `limit`, at most that many pairs
-/// of faces, leaving out those that meet only at an edge and the nearest points of parts that
-/// touch or overlap; without one, everything.
+/// A pair of parts or sets of faces as a reply gives it, with each part's selection context in
+/// `selection_contexts` where either has one. With a `limit`, at most that many pairs of faces,
+/// leaving out those that meet only at an edge and the nearest points of parts that touch or
+/// overlap; without one, everything.
 pub(crate) fn pair(
     names: [&str; 2],
     ids: [Names<'_>; 2],
@@ -172,6 +175,9 @@ pub(crate) fn pair(
         "state": state(c.state),
         "distance": round(c.nearest.distance),
     });
+    if ids.iter().any(|names| names.context.is_some()) {
+        value["selection_contexts"] = json!(ids.map(|names| names.context));
+    }
     if limit.is_none() || c.state == State::Gap {
         value["points"] = json!(c.nearest.points.map(point));
         set_faces(&mut value, ids, c.nearest.faces);
@@ -190,7 +196,12 @@ pub(crate) fn pair(
         Overlap::Failed {
             error,
             estimate: None,
-        } => value["overlap"] = json!({ "error": error.to_string() }),
+        } => {
+            value["overlap"] = json!({
+                "error": error.to_string(),
+                "golf": crate::model_error::detail(error, &ids.map(|names| names.owner)),
+            });
+        }
         Overlap::Failed {
             error,
             estimate: Some(e),
@@ -201,6 +212,7 @@ pub(crate) fn pair(
                 "uncertainty": round(e.uncertainty),
                 "bounding_box": e.bounding_box.as_ref().map(box_value),
                 "error": error.to_string(),
+                "golf": crate::model_error::detail(error, &ids.map(|names| names.owner)),
             });
         }
         _ => {}
@@ -226,11 +238,14 @@ pub(crate) fn pair(
     value
 }
 
+/// The faces' stable ids in `faces`, `null` where one has none, and their exact records in
+/// `debug_records`.
 fn set_faces(value: &mut Value, ids: [Names<'_>; 2], faces: [api::ModellingFace; 2]) {
-    value["faces"] = json!([ids[0].of(faces[0].id()), ids[1].of(faces[1].id())]);
-    if ids.iter().any(|names| names.definition.is_some()) {
-        value["debug_records"] = json!(faces.map(|f| f.id().to_string()));
-    }
+    value["faces"] = json!([
+        ids[0].of(faces[0].debug_record_key()),
+        ids[1].of(faces[1].debug_record_key())
+    ]);
+    value["debug_records"] = json!(faces.map(|f| f.debug_record_key().to_string()));
 }
 
 fn face_pair(f: &api::FaceContact, ids: [Names<'_>; 2], points: bool) -> Value {
@@ -285,7 +300,7 @@ mod tests {
     fn an_overlap_estimated_from_the_meshes_gives_its_volume_uncertainty_box_and_error() {
         let part = api::Part::cuboid(1., 1., 1., None).expect("a box");
         let face = |id: &str| {
-            part.face(&id.parse::<EntityId>().expect("face id"))
+            part.debug_face_by_record_key(&id.parse::<EntityId>().expect("face id"))
                 .expect("box face")
         };
         let contacts = api::Contacts {
@@ -325,6 +340,13 @@ mod tests {
                         "size": [1.0, 2.0, 0.5],
                     },
                     "error": "intersect: the faces did not close",
+                    "golf": {
+                        "kind": "Failed",
+                        "operation": "intersect",
+                        "entities": [],
+                        "debug_record_keys": [],
+                        "operand_indices": [],
+                    },
                 },
                 "contacts": [],
             })

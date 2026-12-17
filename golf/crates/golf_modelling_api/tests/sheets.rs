@@ -56,9 +56,13 @@ fn a_body_turned_into_a_sheet_is_listed_and_measured_as_one()
         (0, 1, 0)
     );
     let sheet = sheets[0];
-    assert_eq!(part.sheet(&sheet.id())?, sheet);
     assert_eq!(
-        part.body(&body.id()).map_err(|e| e.kind),
+        part.debug_sheet_by_record_key(&sheet.debug_record_key())?,
+        sheet
+    );
+    assert_eq!(
+        part.debug_body_by_record_key(&body.debug_record_key())
+            .map_err(|e| e.kind),
         Err(ErrorKind::NotFound)
     );
     assert_eq!(
@@ -69,7 +73,10 @@ fn a_body_turned_into_a_sheet_is_listed_and_measured_as_one()
         ),
         (6, 12, 8)
     );
-    assert_eq!(sheet.faces(&part)?.ids(), part.faces().ids());
+    assert_eq!(
+        sheet.faces(&part)?.debug_record_keys(),
+        part.faces().debug_record_keys()
+    );
     assert!(near(sheet.area(&part)?, 52.));
     assert!(sheet.is_closed(&part)?);
     assert_eq!(sheet.colour(&part)?, None);
@@ -83,7 +90,10 @@ fn a_body_turned_into_a_sheet_is_listed_and_measured_as_one()
     assert_eq!(moved.placement(&part)?, (up * placed)?);
     assert_eq!(part.sheets(), [moved]);
     assert_eq!(sheet, moved);
-    assert_eq!(sheet.faces(&part)?.ids(), moved.faces(&part)?.ids());
+    assert_eq!(
+        sheet.faces(&part)?.debug_record_keys(),
+        moved.faces(&part)?.debug_record_keys()
+    );
     let bounds = moved.bounding_box(&part)?;
     assert!(near_point(bounds.min, Point3::new(9., -1.5, 3.)));
     Ok(())
@@ -99,8 +109,11 @@ fn faces_copied_into_sheets_make_a_new_part_and_leave_theirs()
     let sheet = open.sheets()[0];
     assert!(!sheet.is_closed(&open)?);
     assert_eq!(
-        sheet.faces(&open)?.ids(),
-        faces[..5].iter().map(|f| f.id()).collect::<Vec<_>>()
+        sheet.faces(&open)?.debug_record_keys(),
+        faces[..5]
+            .iter()
+            .map(|f| f.debug_record_key())
+            .collect::<Vec<_>>()
     );
     assert!(near(sheet.area(&open)?, 20.));
     assert_eq!(open.validate(), []);
@@ -146,7 +159,10 @@ fn a_wireframe_gives_its_point_colour_and_box() -> Result<(), Box<dyn std::error
     let part = Part::from_part(op.commit()?.0)?;
     assert_eq!((part.num_wireframes(), part.sheets().len()), (1, 0));
     let wireframe = part.wireframes()[0];
-    assert_eq!(part.wireframe(&wireframe.id())?, wireframe);
+    assert_eq!(
+        part.debug_wireframe_by_record_key(&wireframe.debug_record_key())?,
+        wireframe
+    );
     assert_eq!(
         (
             wireframe.edges(&part)?.len(),
@@ -210,12 +226,12 @@ fn a_sheet_s_edges_along_its_opening_are_boundaries_and_a_wire_s_edge_is_free()
     let around_opening = missing
         .edges(&part)?
         .iter()
-        .map(|e| e.id())
+        .map(|e| e.debug_record_key())
         .collect::<Vec<_>>();
     let expected = open
         .edges()
         .iter()
-        .map(|e| (around_opening.contains(&e.id()), false))
+        .map(|e| (around_opening.contains(&e.debug_record_key()), false))
         .collect::<Vec<_>>();
     assert_eq!(expected.iter().filter(|(boundary, _)| *boundary).count(), 4);
     assert_eq!(boundary_and_free(&open)?, expected);
@@ -251,7 +267,10 @@ fn a_wireframe_of_an_edge_gives_the_box_round_it_and_moves()
     let moved = wireframe.move_by(&mut part, &up)?;
     assert_eq!(moved.placement(&part)?, up);
     assert_eq!(part.wireframes(), [moved]);
-    assert_eq!(wireframe.edges(&part)?.ids(), moved.edges(&part)?.ids());
+    assert_eq!(
+        wireframe.edges(&part)?.debug_record_keys(),
+        moved.edges(&part)?.debug_record_keys()
+    );
     let bounds = moved.bounding_box(&part)?;
     assert!(
         near_point(bounds.min, Point3::new(-1., 0., 5.)),
@@ -295,13 +314,13 @@ fn a_sheet_s_queries_name_themselves_in_its_errors() -> Result<(), Box<dyn std::
     ];
     assert_eq!(
         queries(&other),
-        names.map(|name| Err((ErrorKind::WrongPart, name, vec![sheet.id()])))
+        names.map(|name| Err((ErrorKind::WrongPart, name, vec![sheet.debug_record_key()])))
     );
     sheet.move_by(&mut part, &Location::translation(1., 0., 0.)?)?;
     sheet.into_solid(&mut part, SEWING)?;
     assert_eq!(
         queries(&part),
-        names.map(|name| Err((ErrorKind::NotFound, name, vec![sheet.id()])))
+        names.map(|name| Err((ErrorKind::NotFound, name, vec![sheet.debug_record_key()])))
     );
     Ok(())
 }
@@ -381,7 +400,10 @@ fn a_closed_sheet_has_a_closed_mesh_and_only_open_sheets_keep_one_from_being_clo
         .expect_err("the open sheet has free edges");
     assert_eq!(
         (refused.kind, refused.debug_record_keys),
-        (ErrorKind::Failed, vec![sheets.sheets()[1].id()])
+        (
+            ErrorKind::Failed,
+            vec![sheets.sheets()[1].debug_record_key()]
+        )
     );
     Ok(())
 }
@@ -444,11 +466,14 @@ fn a_closed_sheet_becomes_a_solid_and_an_open_one_is_given_back()
         .expect_err("an open sheet does not close");
     assert_eq!(
         (error.kind, error.debug_record_keys.clone()),
-        (ErrorKind::Opened, vec![sheet.id()])
+        (ErrorKind::Opened, vec![sheet.debug_record_key()])
     );
     let opened = error.opened.expect("an opened result");
     assert_eq!(opened.sheets.len(), 1);
-    assert_eq!(opened.sheets[0].id(), sheet.id());
+    assert_eq!(
+        opened.sheets[0].debug_record_key(),
+        sheet.debug_record_key()
+    );
     assert_eq!(open.sheets(), [sheet]);
     Ok(())
 }
@@ -555,7 +580,7 @@ fn sewing_limited_refuses_a_vertex_of_another_part() -> Result<(), Box<dyn std::
         .expect_err("the vertex is of no part sewn");
     assert_eq!(
         (error.kind, error.debug_record_keys),
-        (ErrorKind::WrongPart, vec![vertex.id()])
+        (ErrorKind::WrongPart, vec![vertex.debug_record_key()])
     );
     Ok(())
 }
@@ -754,7 +779,7 @@ fn a_fillet_between_two_faces_is_a_new_part_of_one_sheet_where_the_faces_are_pla
     assert!((normal - Vector3::Z).length() <= BOX_ROUNDING, "{normal:?}");
     let other = Part::cuboid(2., 3., 4., None)?;
     let side = facing(&other, Vector3::Z)?;
-    assert_eq!(top.id(), side.id());
+    assert_eq!(top.debug_record_key(), side.debug_record_key());
     assert_ne!(top, side);
     let refused = Part::fillet_between(
         &part,
@@ -777,7 +802,10 @@ fn a_fillet_between_two_faces_is_a_new_part_of_one_sheet_where_the_faces_are_pla
     );
     assert_eq!(
         (refused.kind, refused.debug_record_keys),
-        (ErrorKind::InvalidArgument, vec![top.id(), side.id()])
+        (
+            ErrorKind::InvalidArgument,
+            vec![top.debug_record_key(), side.debug_record_key()]
+        )
     );
     Ok(())
 }
@@ -1184,12 +1212,15 @@ fn faces_copied_from_a_chosen_product_make_a_part_of_their_own_product()
     ])?;
     let [first, _]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
     cubes.set_product(&[first], &[], &[])?;
-    let ids = cubes.with_only_bodies(&[first])?.faces().ids();
+    let ids = cubes
+        .with_only_bodies(&[first])?
+        .faces()
+        .debug_record_keys();
     let faces = cubes
         .faces()
         .into_vec()
         .into_iter()
-        .filter(|face| ids.contains(&face.id()))
+        .filter(|face| ids.contains(&face.debug_record_key()))
         .collect::<Vec<_>>();
     let shell = ModellingSheet::from_faces(&cubes, &faces)?;
     assert_eq!(first.resolve(&shell)?, Vec::new());

@@ -229,7 +229,7 @@ impl ModellingSketch {
         let (key, profile) = self.record(part, operation)?;
         let changed = change(&Sketch::from_profile(profile)?).map_err(|e| e.during(operation))?;
         let profile = changed.profile(ProfileKind::Sketch)?;
-        let key = part.edit_profile(operation, &[self.id()], |batch| {
+        let key = part.edit_profile(operation, &[self.debug_record_key()], |batch| {
             batch.replace_profile(key, profile)
         })?;
         Self::new(part.part(), key)
@@ -261,7 +261,7 @@ impl ModellingSketch {
     /// Those of [`sketch`](Self::sketch).
     pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let (key, _) = self.record(part, "remove")?;
-        part.edit_tracked("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.debug_record_key()], |op| {
             let mut batch = op.batch()?;
             batch.remove_profile(key)?;
             batch.materialize().map(|_| ())?;
@@ -282,7 +282,7 @@ impl ModellingSketch {
         build: impl FnOnce(&Sketch) -> Result<Part>,
     ) -> Result<Made> {
         let made = build(&self.sketch(part)?).map_err(|e| e.during(operation))?;
-        part.add_made(operation, &[self.id()], &made)
+        part.add_made(operation, &[self.debug_record_key()], &made)
     }
 
     /// Adds to `part` the solid each region of the sketch sweeps moving `distance` along its
@@ -297,7 +297,7 @@ impl ModellingSketch {
         let operation = "extrude";
         let tools = self.tools(part, operation, distance)?;
         let mut groups = Vec::new();
-        let changes = part.edit_tracked(operation, &[self.id()], |op| {
+        let changes = part.edit_tracked(operation, &[self.debug_record_key()], |op| {
             golf_ops::apply_gather(op, &tools.iter().map(|(t, _)| t).collect::<Vec<_>>())?;
             groups = grouped(op, &tools)?;
             Ok(())
@@ -351,7 +351,7 @@ impl ModellingSketch {
         op: BooleanOp,
         operation: &'static str,
     ) -> Result<Extrusion> {
-        let inputs = [self.id(), target.id()];
+        let inputs = [self.debug_record_key(), target.debug_record_key()];
         let tools = self.tools(part, operation, distance)?;
         let key = single_body(target, part, operation)?;
         // Cut regions that leave no face but each remove material alone, which happens where one
@@ -436,7 +436,9 @@ impl ModellingSketch {
             .map(|region| {
                 golf_ops::extrude_ends(region, plane.raw(), distance)
                     .map(|(tool, _, ends)| (tool, ends))
-                    .map_err(|error| ModelError::kernel(operation, error, &[self.id()]))
+                    .map_err(|error| {
+                        ModelError::kernel(operation, error, &[self.debug_record_key()])
+                    })
             })
             .collect()
     }
@@ -444,7 +446,11 @@ impl ModellingSketch {
 
 /// The one body `target` names in `part`.
 fn single_body(target: &ModellingBody, part: &Part, operation: &'static str) -> Result<BodyKey> {
-    crate::topology::single(&target.keys_at(part, operation)?, target.id(), operation)
+    crate::topology::single(
+        &target.keys_at(part, operation)?,
+        target.debug_record_key(),
+        operation,
+    )
 }
 
 /// The tools, by index, whose faces are only in bodies of the edit's result apart from the one the
@@ -606,7 +612,7 @@ impl ModellingChain {
         let (key, _) = self.record(part, operation)?;
         let changed = change(&self.chain(part)?).map_err(|e| e.during(operation))?;
         let profile = changed.sketch.profile(ProfileKind::Chain)?;
-        let key = part.edit_profile(operation, &[self.id()], |batch| {
+        let key = part.edit_profile(operation, &[self.debug_record_key()], |batch| {
             batch.replace_profile(key, profile)
         })?;
         Self::new(part.part(), key)
@@ -638,7 +644,7 @@ impl ModellingChain {
     /// Those of [`chain`](Self::chain).
     pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let (key, _) = self.record(part, "remove")?;
-        part.edit_tracked("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.debug_record_key()], |op| {
             let mut batch = op.batch()?;
             batch.remove_profile(key)?;
             batch.materialize().map(|_| ())?;
@@ -659,7 +665,7 @@ impl ModellingChain {
         build: impl FnOnce(&Chain) -> Result<Part>,
     ) -> Result<Made> {
         let made = build(&self.chain(part)?).map_err(|e| e.during(operation))?;
-        part.add_made(operation, &[self.id()], &made)
+        part.add_made(operation, &[self.debug_record_key()], &made)
     }
 
     /// Adds to `part` the curves `distance` from the chain, to its left where positive, as
@@ -691,7 +697,7 @@ impl ModellingChain {
             )
             .collect::<Result<Vec<_>>>()?;
         let mut keys = Vec::new();
-        let changes = part.edit_tracked("offset", &[self.id()], |op| {
+        let changes = part.edit_tracked("offset", &[self.debug_record_key()], |op| {
             let mut batch = op.batch()?;
             for profile in profiles {
                 batch.add_profile(profile)?;

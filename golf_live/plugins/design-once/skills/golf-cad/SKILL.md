@@ -70,12 +70,14 @@ Run builders with `golf build NAME` and analyses or checks with `golf analyse NA
 
 3. Use `golf inspect plate --model plate --summary`, `golf features plate --model plate`, or
    `golf validate plate --model plate`. The part name comes from `set_name("plate")`. For a variant,
-   use `--model build/thick`. Inspect IDs again after a rebuild. The page shows only the model and
-   the commands you run: an inspect query highlights its faces on the user's stage, and
-   `golf render --part plate --highlight '<face ID>'` moves the user's camera to that view. To ask
-   about geometry, run a script that shows only the subject, with the question as its docstring
-   ending with `?`, and ask the same in chat (see [live commands](reference/live-commands.md)). For
-   assemblies, use `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
+   use `--model build/thick`. Inspect IDs again after a rebuild. For repeated parts, combine the
+   placement's `selection_context` with one stable ID as in [keeping a selection](reference/ids.md).
+   The page shows only the model and the commands you run: an inspect query highlights its faces on
+   the user's stage, and `golf render --part plate --highlight '<face ID>'` moves the user's camera
+   to that view. To ask about geometry, run a script that shows only the subject, with the question
+   as its docstring ending with `?`, and ask the same in chat (see
+   [live commands](reference/live-commands.md)). For assemblies, use `golf contacts --within 0.5`.
+   See [the modelling API](reference/api.md).
 
 4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Use
    `golf export step --model plate --part plate` for this part.

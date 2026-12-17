@@ -667,8 +667,14 @@ fn a_split_cuts_only_solids_and_leaves_sheets_and_wires_as_they_are() {
             );
             let ids = |part: &Part| {
                 (
-                    part.sheets().iter().map(|s| s.id()).collect::<Vec<_>>(),
-                    part.wireframes().iter().map(|w| w.id()).collect::<Vec<_>>(),
+                    part.sheets()
+                        .iter()
+                        .map(|s| s.debug_record_key())
+                        .collect::<Vec<_>>(),
+                    part.wireframes()
+                        .iter()
+                        .map(|w| w.debug_record_key())
+                        .collect::<Vec<_>>(),
                 )
             };
             assert_eq!(ids(&found), ids(&part), "{keep:?}");

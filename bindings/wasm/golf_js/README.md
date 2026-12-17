@@ -29,7 +29,9 @@ too.
 - Pass the part to read a handle or filter a selection, as in `edge.length(part)`. Face distance and
   coaxiality take an optional last argument for the other part. For a JavaScript map use the
   handle's `stable_id()` within one history. Use `equals` for equality. A fork can have the same
-  printed ids.
+  printed ids. `toString()` of a handle gives its complete `stable_id()`. A face, edge or vertex
+  list gives `FaceList([#1, #2], history=…)` for one history and every complete stable ID for
+  several. The text is for reading only: never parse it to compare or find handles.
 - Named axes, planes and other values are static properties: `Axis.Z`, `Plane.XY`, `SortBy.AREA`.
 - An error of the API is thrown as an `Error` named `GolfError`, with `kind`, `operation` and
   `entities` (optional handles), `debug_record_keys` and `operand_indices`. One of kind `Opened`, a
@@ -56,7 +58,10 @@ too.
   `undefined` is no colour.
 - Every value is a method, `part.name()` and `box.min()` as much as `part.volume()`. Only named
   values and a list's `length` are properties.
-- `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
+- `Part.debug_record()` gives a `Record` of the edit that made the revision, for diagnostics. Its
+  `made_keys()`, `changed_keys()` and `removed_keys()` are record keys of the output or input
+  revision only; follow entities across edits with `Changes` or the operation's result.
+  `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
   `part()`, and `from_entity()`. `Part.revision_id()` gives the corresponding identity for an input
   part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
   build and part, which edits keep.

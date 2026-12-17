@@ -1632,6 +1632,18 @@ class SavedInputs(SavedProject):
             _, error = wrong.communicate(timeout=30)
             self.assertNotEqual(wrong.returncode, 0)
             self.assertIn(part, error)
+        missing = "Face#999999@" + one["id"].split("@")[1]
+        failed = self.start("inspect", "spacer", *model, "--id", missing)
+        _, error = failed.communicate(timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        detail = json.loads(error.strip().splitlines()[-1])["golf"]
+        self.assertEqual(detail["operation"], "entity_by_id")
+        for field in ("entities", "debug_record_keys", "operand_indices"):
+            self.assertEqual(detail[field], [])
+        rejected = self.start(*render, "--highlight", json.dumps(dict(one, id=missing)))
+        _, error = rejected.communicate(timeout=30)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(json.loads(error.strip().splitlines()[-1])["golf"], detail)
         # A bare stable id is in both placements, so render refuses it; a selection names one.
         ambiguous = self.start(*render, "--highlight", one["id"], "--out", "build/highlights")
         _, error = ambiguous.communicate(timeout=60)
@@ -1640,7 +1652,7 @@ class SavedInputs(SavedProject):
         highlighted = self.command(*render, "--highlight", encoded["spacer_2"], "--out", "build/highlights")
         drawn = highlighted["resolved_render"]["highlight"]
         self.assertEqual(drawn["spacer"], [])
-        self.assertEqual(len(drawn["spacer_2"]), 1)
+        self.assertEqual(drawn["spacer_2"], [one["id"]])
         between = self.command("contacts", *model, "--between", encoded["spacer"], "--between", "spacer_2")
         self.assertEqual(between["parts"], ["spacer", "spacer_2"])
         self.assertEqual(between["distance"], 10.0)
@@ -1656,6 +1668,77 @@ class SavedInputs(SavedProject):
         _, error = refused.communicate(timeout=30)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("render and pick again", error)
+        # Bulk results give one context per placement; with a stable id it is the selection.
+        for part in ("spacer", "spacer_2"):
+            listing = self.command("inspect", part, *model)
+            context = listing["selection_context"]
+            self.assertNotIn("id", context)
+            self.assertEqual(dict(context, id=one["id"]), json.loads(encoded[part]))
+            self.assertEqual(self.command("validate", part, *model)["selection_context"], context)
+        # A record key is refused alone, in a list, in a selection, for contacts and for render,
+        # each time with the diagnostic route.
+        record = self.command("inspect", "spacer", *model, "--id", one["id"])["entities"]["faces"][0]["debug_record"]
+        raw_selection = json.dumps(dict(json.loads(encoded["spacer"]), id=record))
+        for args in (
+            ("inspect", "spacer", *model, "--id", record),
+            ("inspect", "spacer", *model, "--id", one["id"], "--id", record),
+            ("inspect", "spacer", *model, "--id", raw_selection),
+            ("contacts", *model, "--between", f"spacer:{one['id']},{record}", "--between", "spacer_2"),
+            (*render, "--highlight", record, "--out", "build/highlights"),
+        ):
+            with self.subTest(args=args):
+                refused = self.start(*args)
+                _, error = refused.communicate(timeout=60)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("record key", error)
+        debug = self.command("inspect", "spacer_2", *model, "--debug-record-key", record)["entities"]["faces"][0]
+        self.assertEqual(debug["id"], one["id"])
+        self.assertEqual(debug["selection"], json.loads(encoded["spacer_2"]))
+        unknown = self.start("inspect", "spacer", *model, "--debug-record-key", "Face(999v1)")
+        _, error = unknown.communicate(timeout=30)
+        self.assertNotEqual(unknown.returncode, 0)
+
+    def test_saved_feature_faces_are_stable_ids_that_inspect_and_render_find_on_each_placement(self):
+        (self.root / "reader.py").write_text(
+            "import golf_py as g\ndef build():\n"
+            "    block = g.Part.cuboid(10, 10, 10)\n"
+            "    cutters = [g.Part.cylinder(r, h, at=g.Location.translation(0, 0, z)) "
+            "for r, h, z in [(1, 4, 3), (2, 2, 4)]]\n"
+            "    drilled = g.Part.difference(block, cutters)\n"
+            "    pair = g.Assembly('pair')\n"
+            "    pair.place(drilled, 'drilled')\n"
+            "    pair.place(drilled, 'drilled', g.Location.translation(30, 0, 0))\n"
+            "    return {'pair': pair}\n"
+        )
+        built = self.build()
+        model = ("--model", built["model"])
+        found = {part: self.command("features", part, *model) for part in ("drilled", "drilled_2")}
+        first, second = found["drilled"], found["drilled_2"]
+        # One definition: the same faces; each placement its own context.
+        self.assertEqual([hole["faces"] for hole in first["holes"]], [hole["faces"] for hole in second["holes"]])
+        self.assertEqual(first["selection_context"]["definition"], second["selection_context"]["definition"])
+        self.assertNotEqual(first["selection_context"]["occurrence"], second["selection_context"]["occurrence"])
+        (hole,) = first["holes"]
+        self.assertNotIn("stable_faces", hole)
+        step_faces = [face for step in hole["steps"] for face in step["faces"]]
+        self.assertTrue(step_faces)
+        self.assertTrue(set(step_faces) <= set(hole["faces"]), (step_faces, hole["faces"]))
+        for part, result in found.items():
+            context = result["selection_context"]
+            for face in step_faces:
+                selection = json.dumps(dict(context, id=face))
+                listed = self.command("inspect", part, *model, "--id", selection)["entities"]["faces"][0]
+                self.assertEqual(listed["id"], face)
+                self.assertEqual(listed["selection"], json.loads(selection))
+            # The placement's world measurements: drilled_2 is 30 mm along x.
+            centre = self.command("inspect", part, *model, "--id", hole["faces"][0])["entities"]["faces"][0]["centre"]
+            self.assertAlmostEqual(centre[0], 0.0 if part == "drilled" else 30.0, places=6)
+        selection = json.dumps(dict(second["selection_context"], id=hole["faces"][0]))
+        render = ("render", *model, "--view", "top", "--renderer", "cpu", "--cpu-fallback", "--size", "64x32")
+        drawn = self.command(*render, "--highlight", selection, "--out", "build/highlights")["resolved_render"][
+            "highlight"
+        ]
+        self.assertEqual((drawn["drilled"], drawn["drilled_2"]), ([], [hole["faces"][0]]))
 
     def test_inspect_selections_resolve_in_an_analysis_and_ids_in_a_modifier(self):
         (self.root / "reader.py").write_text(
@@ -2014,6 +2097,27 @@ class SavedAnalyses(SavedProject):
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("AssertionError", err)
         self.assertIn('broken.py", line 2', err)
+
+    def test_a_golf_error_prints_its_aligned_entities_as_one_json_line(self):
+        (self.root / "foreign.py").write_text(
+            "import sys\nfrom golf_py import Part\n"
+            "def build():\n"
+            "    a, b = Part.cuboid(6, 6, 6), Part.cuboid(6, 6, 6)\n"
+            "    top = a.faces()[0]\n"
+            "    print('STABLE', top.stable_id(), top.debug_record_key().text(), file=sys.stderr)\n"
+            "    top.plane(b)\n"
+        )
+        process = self.start("build", "foreign.py:build", "--out", "build/foreign")
+        _, err = process.communicate(timeout=30)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn("WrongPartError", err)
+        (stable, key) = next(line.split()[1:] for line in err.splitlines() if line.startswith("STABLE "))
+        (detail,) = [json.loads(line)["golf"] for line in err.splitlines() if line.startswith('{"golf"')]
+        self.assertEqual(
+            (detail["kind"], detail["entities"], detail["debug_record_keys"], detail["operand_indices"]),
+            ("WrongPart", [stable], [key], [0]),
+            err,
+        )
 
     def test_builder_subprocess_stdout_does_not_corrupt_the_cli_reply(self):
         (self.root / "noisy.py").write_text(

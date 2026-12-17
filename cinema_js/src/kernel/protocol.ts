@@ -45,7 +45,9 @@ export type ErrorRecord = {
   stack?: string;
   kind?: string;
   operation?: string;
-  entities?: string[];
+  entities?: (string | null)[];
+  debug_record_keys?: string[];
+  operand_indices?: (number | null)[];
   code?: ViewerErrorCode;
 };
 
@@ -64,7 +66,17 @@ export function errorRecord(error: unknown): ErrorRecord {
     if (record.name === 'GolfError') {
       record.kind = String(e.kind);
       record.operation = String(e.operation);
-      record.entities = Array.isArray(e.entities) ? e.entities.map(String) : [];
+      record.entities = Array.isArray(e.entities)
+        ? e.entities.map((v) => (v == null ? null : String(v)))
+        : [];
+      record.debug_record_keys = Array.isArray(e.debug_record_keys)
+        ? e.debug_record_keys.map((key) =>
+            typeof key?.text === 'function' ? key.text() : String(key),
+          )
+        : [];
+      record.operand_indices = Array.isArray(e.operand_indices)
+        ? e.operand_indices.map((v) => v ?? null)
+        : [];
     }
     return record;
   }
@@ -87,6 +99,8 @@ export function rebuildError(record: ErrorRecord): Error {
     error.kind = record.kind;
     error.operation = record.operation;
     error.entities = record.entities;
+    error.debug_record_keys = record.debug_record_keys;
+    error.operand_indices = record.operand_indices;
   }
   return error;
 }

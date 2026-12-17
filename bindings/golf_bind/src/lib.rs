@@ -37,6 +37,7 @@ mod part;
 mod path;
 mod placement;
 mod possible_threads;
+mod printed;
 mod recording;
 mod results;
 mod session;

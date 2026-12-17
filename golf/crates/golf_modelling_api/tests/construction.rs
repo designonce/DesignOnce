@@ -105,16 +105,16 @@ fn every_region_of_a_sketch_is_extruded_with_its_holes() {
     volume_is(&part, 2. * (100. - 4. * PI + 4.));
     assert!(part.is_valid(), "{:?}", part.validate());
     // Made from nothing, as an extrusion of one region is: every face of either region is made.
-    let record = part.record().expect("a record");
+    let record = part.debug_record().expect("a record");
     let faces = record
-        .made
+        .made_keys
         .iter()
         .filter(|id| id.kind == EntityKind::Face)
         .copied()
         .collect::<Vec<_>>();
-    assert_eq!(faces, part.faces().ids());
+    assert_eq!(faces, part.faces().debug_record_keys());
     assert_eq!(
-        (record.changed, record.removed, record.sources),
+        (record.changed_keys, record.removed_keys, record.sources),
         (vec![], vec![], vec![])
     );
 }

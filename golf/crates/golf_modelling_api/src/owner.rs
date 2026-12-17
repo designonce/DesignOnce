@@ -162,7 +162,7 @@ where
         self
     }
 
-    pub(crate) fn id(&self) -> EntityId {
+    pub(crate) fn debug_record_key(&self) -> EntityId {
         self.key.into()
     }
 
@@ -178,7 +178,7 @@ where
     pub(crate) fn stable_entity_id(&self) -> crate::StableEntityId {
         crate::StableEntityId {
             history: self.read_at.stream(),
-            kind: self.id().kind,
+            kind: self.debug_record_key().kind,
             number: self.tracked.value(),
         }
     }
@@ -232,7 +232,7 @@ where
         Ok(tracked_keys(
             part,
             self.read_at,
-            (self.key.record_key(), self.id()),
+            (self.key.record_key(), self.debug_record_key()),
             (self.tracked, self.loaded),
             explicit,
             operation,
@@ -244,8 +244,12 @@ where
     }
 
     pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<K> {
-        single(&self.keys_at(part, false, operation)?, self.id(), operation)
-            .map_err(|error| error.selection(K::selection(*self)))
+        single(
+            &self.keys_at(part, false, operation)?,
+            self.debug_record_key(),
+            operation,
+        )
+        .map_err(|error| error.selection(K::selection(*self)))
     }
 
     pub(crate) fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
@@ -305,7 +309,7 @@ where
             return Ok(*self);
         }
         let mut key = self.key_at(part, "move_by")?;
-        part.edit_session("move_by", &[self.id()], |op| {
+        part.edit_session("move_by", &[self.debug_record_key()], |op| {
             let change = op.move_owner_by(owner, location.pose().raw())?;
             key = K::replacement(change.changes(), key)?.ok_or(OperationError::Removed)?;
             Ok(())
@@ -353,7 +357,7 @@ mod tests {
             .resolve(&isolated)?
             .try_into()
             .expect("the sheet resolves to one sheet of its isolated part");
-        assert_eq!(there.id(), sheet.id());
+        assert_eq!(there.debug_record_key(), sheet.debug_record_key());
         assert!(!isolated.product_is_automatic());
         assert_eq!(isolated.product_sheets()?, [there]);
         assert_eq!(isolated.sheets(), [there]);

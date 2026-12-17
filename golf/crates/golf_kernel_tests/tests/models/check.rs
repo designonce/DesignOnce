@@ -46,7 +46,11 @@ pub fn check_part(path: &str, part: &Part, solids: usize) {
     let mesh = part.mesh(CHORD, ANGLE).expect("the part meshes");
     assert_eq!(mesh.open_edges, Vec::<[u32; 2]>::new(), "{path}: open mesh");
     let meshed = mesh.triangle_record_keys().collect::<BTreeSet<_>>();
-    let faces = part.faces().ids().into_iter().collect::<BTreeSet<_>>();
+    let faces = part
+        .faces()
+        .debug_record_keys()
+        .into_iter()
+        .collect::<BTreeSet<_>>();
     assert_eq!(meshed, faces, "{path}: faces with no triangles");
 }
 

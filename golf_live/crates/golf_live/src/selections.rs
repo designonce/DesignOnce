@@ -9,18 +9,22 @@ use golf_live_protocol::EntitySelection;
 use golf_live_protocol::PlacedHighlight;
 use serde_json::Value;
 
-/// Why a command-line selection could not be read.
+/// Why a command-line entity could not be read.
 #[derive(Debug, thiserror::Error)]
-#[error("{text:?} is not a selection as golf pick and inspect write it: {source}")]
-pub(crate) struct ReadError {
-    text: String,
-    source: serde_json::Error,
+pub(crate) enum ReadError {
+    #[error("{text:?} is not a selection as golf pick and inspect write it: {source}")]
+    Json {
+        text: String,
+        source: serde_json::Error,
+    },
+    #[error(transparent)]
+    Id(#[from] golf_session::SelectionError),
 }
 
 /// The selections `text` gives, as one JSON object or a list of them; `None` where it is not JSON.
 pub(crate) fn read(text: &str) -> Option<Result<Vec<EntitySelection>, ReadError>> {
     let trimmed = text.trim_start();
-    let error = |source| ReadError {
+    let error = |source| ReadError::Json {
         text: text.to_owned(),
         source,
     };
@@ -35,14 +39,18 @@ pub(crate) fn read(text: &str) -> Option<Result<Vec<EntitySelection>, ReadError>
     }
 }
 
-/// The ids that are not JSON, and the selections the others give.
+/// The stable ids that are not JSON, and the selections the others give. A record key, alone or
+/// in a list, is refused with how to give the entity instead.
 pub(crate) fn split(texts: Vec<String>) -> Result<(Vec<String>, Vec<EntitySelection>), ReadError> {
     texts.into_iter().try_fold(
         (Vec::new(), Vec::new()),
         |(mut ids, mut selections), text| {
             match read(&text) {
                 Some(read) => selections.extend(read?),
-                None => ids.push(text),
+                None => {
+                    golf_session::public_entity_id(&text)?;
+                    ids.push(text);
+                }
             }
             Ok((ids, selections))
         },
@@ -75,7 +83,7 @@ pub(crate) fn place_highlights(
         .map(|selection| {
             let resolved = session
                 .resolve_selection(selection)
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
+                .map_err(|error| error.reply())?;
             Ok(PlacedHighlight {
                 part: resolved.drawn_key,
                 id: resolved.entity.to_string(),
@@ -99,18 +107,44 @@ mod tests {
             "definition": "d", "id": "Face#3@h", "occurrence": {"root": "r", "path": ["p"]}})
     }
 
+    /// Stable face ids numbered `numbers`, of one part's history.
+    fn stable<const N: usize>(numbers: [u32; N]) -> [String; N] {
+        let id = golf::modelling_api::Part::cuboid(1., 1., 1., None)
+            .expect("a box")
+            .faces()[0]
+            .stable_entity_id();
+        numbers.map(|n| format!("Face#{n}@{}", id.history))
+    }
+
     #[test]
     fn ids_and_json_selections_are_told_apart() {
+        let [three, four] = stable([3, 4]);
         let (ids, selections) = split(vec![
-            "Face(3v1)".into(),
+            three.clone(),
             selection().to_string(),
             json!([selection(), selection()]).to_string(),
-            "Face#4@h".into(),
+            four.clone(),
         ])
         .expect("ids and selections");
-        assert_eq!(ids, ["Face(3v1)", "Face#4@h"]);
+        assert_eq!(ids, [three, four]);
         assert_eq!(selections.len(), 3);
         assert_eq!(selections[0].id, "Face#3@h");
+    }
+
+    #[test]
+    fn a_record_key_among_stable_ids_is_refused_with_the_diagnostic_route() {
+        let [three] = stable([3]);
+        let error = split(vec![three, "Face(3v1)".into()])
+            .expect_err("a record key is not a public id")
+            .to_string();
+        assert!(
+            error.contains("--debug-record-key 'Face(3v1)'") && error.contains("stable id"),
+            "{error}"
+        );
+        assert!(matches!(
+            split(vec!["Face#x".into()]),
+            Err(ReadError::Id(golf_session::SelectionError::Id(_)))
+        ));
     }
 
     #[test]

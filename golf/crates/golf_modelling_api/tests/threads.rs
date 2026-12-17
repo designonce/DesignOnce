@@ -813,11 +813,11 @@ fn thread_refuses_faces_that_do_not_take_the_thread() {
             "thread",
             format!(
                 "the faces to thread must make one cylinder: {} is a plane, not a cylinder",
-                planes[0].id()
+                planes[0].debug_record_key()
             )
         )
     );
-    assert_eq!(error.debug_record_keys, vec![planes[0].id()]);
+    assert_eq!(error.debug_record_keys, vec![planes[0].debug_record_key()]);
     assert_eq!(error.entities, [Some(planes[0].into())]);
     // thread_with's errors name the operation Python and JavaScript call it by.
     let error = rod
@@ -1499,14 +1499,14 @@ fn a_thread_whose_cylinder_is_removed_is_dropped() {
         .expect("its bore");
     rod.cut(&tube).expect("the rod turned down");
     assert_eq!(rod.threads(), vec![]);
-    let record = rod.record().expect("a record");
+    let record = rod.debug_record().expect("a record");
     assert_eq!(
         record
             .dropped_threads
             .iter()
             .map(|d| d.from)
             .collect::<Vec<_>>(),
-        [thread.id()]
+        [thread.debug_record_key()]
     );
     assert_eq!(thread.resolve(&rod).expect("resolved"), vec![]);
     let error = rod.model_threads(&[thread]).expect_err("a dropped thread");
@@ -1519,7 +1519,14 @@ fn a_thread_whose_cylinder_is_removed_is_dropped() {
     let bore = faces_of(&plate, SurfaceKind::Cylinder);
     plate.remove_faces(&bore).expect("the hole filled");
     assert_eq!(plate.threads(), vec![]);
-    assert_eq!(plate.record().expect("a record").dropped_threads.len(), 1);
+    assert_eq!(
+        plate
+            .debug_record()
+            .expect("a record")
+            .dropped_threads
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1656,7 +1663,10 @@ fn a_thread_through_a_thin_wall_is_recorded_and_refused_when_modelled() {
         .expect_err("a groove through the wall");
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
     assert!(error.message.contains("cuts through a wall"), "{error}");
-    assert!(error.debug_record_keys.contains(&thread.id()), "{error:?}");
+    assert!(
+        error.debug_record_keys.contains(&thread.debug_record_key()),
+        "{error:?}"
+    );
     assert_eq!(tube.threads(), vec![thread]);
     assert_eq!(tube.faces().len(), faces);
     assert_eq!(tube.volume().ok(), Some(volume));
@@ -1758,10 +1768,7 @@ fn features_report_cosmetic_threads_and_the_holes_they_tap() {
             .radius(&plate)
             .expect("a face")
             .expect("a radius"),
-    )
-    .iter()
-    .map(ModellingFace::id)
-    .collect::<Vec<_>>();
+    );
     assert_eq!(thread.kind, ThreadKind::Cosmetic);
     assert_eq!(thread.designation, spec.designation());
     assert_eq!(
@@ -1779,7 +1786,7 @@ fn features_report_cosmetic_threads_and_the_holes_they_tap() {
     assert_eq!(hole.thread.as_ref(), Some(thread));
     assert_eq!(
         thread.cosmetic,
-        Some(plate.threads()[0].id()),
+        Some(plate.threads()[0]),
         "the record the thread was read from"
     );
     // Modelled, it is found from its faces, without its class.
@@ -1833,8 +1840,11 @@ fn a_rod_in_a_tapped_hole_of_its_size_and_pitch_is_a_thread_fit_not_a_clash() {
         );
         let found = &clash.thread_fits[0];
         assert_eq!(
-            found.threads.map(|t| t.id()),
-            [the_thread(a).id(), the_thread(b).id()]
+            found.threads.map(|t| t.debug_record_key()),
+            [
+                the_thread(a).debug_record_key(),
+                the_thread(b).debug_record_key()
+            ]
         );
         assert_eq!(found.regions.len(), 1);
         assert!(
@@ -1960,12 +1970,16 @@ fn assert_mates(part: &Part, from: &Part, designation: &str, side: ThreadSide, r
         ),
         (Some(designation), side, radius)
     );
-    let made = part.record().expect("a record").made_threads;
+    let made = part.debug_record().expect("a record").made_threads;
     assert_eq!(
         made.iter()
             .map(|m| (m.entity, m.part, m.from))
             .collect::<Vec<_>>(),
-        [(thread.id(), from.part().key(), the_thread(from).id())]
+        [(
+            thread.debug_record_key(),
+            from.part().key(),
+            the_thread(from).debug_record_key()
+        )]
     );
 }
 
@@ -2595,6 +2609,27 @@ fn thread_takes_a_hole_and_threads_its_narrowest_cylinder() {
     let [hole] = &found.holes[..] else {
         panic!("one hole: {:?}", found.holes);
     };
+    use golf_modelling_api::FeatureRow;
+    use golf_modelling_api::Hole;
+    let mut row = hole.clone();
+    let mut saved_part = plate.pickle_bytes().unwrap();
+    for _ in 0..2 {
+        let bytes = row.saved().unwrap();
+        let detached = Hole::from_saved(&bytes, None).unwrap();
+        assert_eq!(hole, &detached);
+        assert!(detached.faces.iter().all(|face| face.history().is_none()));
+        let mut loaded = Part::from_pickle_bytes(&saved_part).unwrap();
+        row = Hole::from_saved(&bytes, Some(&loaded)).unwrap();
+        assert_eq!(hole, &row);
+        saved_part = loaded.pickle_bytes().unwrap();
+        loaded
+            .thread(&row, "M6")
+            .expect("thread the saved narrow bore");
+    }
+    let (data, mut roles) = hole.pack().unwrap();
+    assert!(Hole::unpack(&data[1..], &roles).is_err());
+    roles.faces.pop();
+    assert!(Hole::unpack(&data, &roles).is_err());
     let mut other = Part::cuboid(20., 20., 10., None).expect("another plate");
     other
         .counter_bore_hole(&[located(0., 0., 5.)], minor, 5., 3., None)
@@ -2827,7 +2862,7 @@ fn bore_clearance_refuses_what_it_cannot_open() {
         error.message,
         "a clearance hole of diameter 6 is not larger than M6's major diameter, 6"
     );
-    assert_eq!(error.debug_record_keys, vec![threads[0].id()]);
+    assert_eq!(error.debug_record_keys, vec![threads[0].debug_record_key()]);
     assert_eq!((plate.faces().len(), plate.threads().len()), (faces, 2));
 
     let mut rod = Part::threaded_rod("M6", 10., None, None).expect("an M6 rod");
@@ -2840,7 +2875,7 @@ fn bore_clearance_refuses_what_it_cannot_open() {
         format!(
             "{} is an external thread; bore_clearance opens internal threads, the holes a bolt \
              passes through",
-            thread.id()
+            thread.debug_record_key()
         )
     );
 }

@@ -1864,8 +1864,9 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
     selected = cli("inspect", "drilled", "--model", str(saved_drill), "--id", expected_ids[-1])
     assert [face["id"] for face in selected["entities"]["faces"]] == [expected_ids[-1]]
     record = selected["entities"]["faces"][0]["debug_record"]
-    debug = cli("inspect", "drilled", "--model", str(saved_drill), "--id", record)
+    debug = cli("inspect", "drilled", "--model", str(saved_drill), "--debug-record-key", record)
     assert debug["entities"]["faces"][0]["id"] == expected_ids[-1]
+    assert debug["entities"]["faces"][0]["selection"]["id"] == expected_ids[-1]
     listing = cli("inspect", "drilled", "--model", str(saved_drill))
     assert {face["id"] for face in listing["entities"]["faces"]} == set(expected_ids)
     (project / "assembly.py").write_text(

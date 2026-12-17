@@ -614,11 +614,11 @@ impl Attribution {
         part: &Part,
         at: &ModellingFace,
     ) {
-        match part.face(&at.id()) {
+        match part.debug_face_by_record_key(&at.debug_record_key()) {
             Ok(face) => {
                 for f in faces {
                     self.sources
-                        .entry(f.id())
+                        .entry(f.debug_record_key())
                         .or_default()
                         .push(SourceFace { side, member, face });
                 }
@@ -687,14 +687,14 @@ fn region_faces(
                 faces.iter().flat_map(|face| {
                     united
                         .sources
-                        .get(&face.id())
+                        .get(&face.debug_record_key())
                         .into_iter()
                         .flatten()
                         .cloned()
                 })
             })
             .collect::<Vec<_>>();
-        found.sources.insert(row.face.id(), sources);
+        found.sources.insert(row.face.debug_record_key(), sources);
     }
     Ok((part, found))
 }
@@ -726,16 +726,16 @@ impl Gathered {
                 let faces = part
                     .faces()
                     .iter()
-                    .map(|face| (face.id(), face.id()))
+                    .map(|face| (face.debug_record_key(), face.debug_record_key()))
                     .collect::<Vec<_>>();
                 self.part = Some(part);
-                (body.id(), faces)
+                (body.debug_record_key(), faces)
             }
             Some(part) => {
                 let before = part
                     .bodies()
                     .iter()
-                    .map(ModellingBody::id)
+                    .map(ModellingBody::debug_record_key)
                     .collect::<BTreeSet<_>>();
                 let mut next = part.fork()?;
                 next.edit_session(MATERIAL, &[], |op| {
@@ -744,7 +744,7 @@ impl Gathered {
                 let bodies = next.bodies();
                 let mut added = bodies
                     .iter()
-                    .map(ModellingBody::id)
+                    .map(ModellingBody::debug_record_key)
                     .filter(|id| !before.contains(id));
                 let (Some(body), None) = (added.next(), added.next()) else {
                     return Err(failed("a region did not add one body"));
@@ -772,7 +772,7 @@ impl Gathered {
             .part
             .as_ref()
             .ok_or_else(|| failed("no part was made"))?;
-        let body = part.body(&body)?;
+        let body = part.debug_body_by_record_key(&body)?;
         let Attribution {
             sources,
             unknown: mut reasons,
@@ -780,7 +780,7 @@ impl Gathered {
         // The region is in the part now: a face without a handle loses only its sources.
         let mut faces = Vec::with_capacity(made_faces.len());
         for (made, from) in made_faces {
-            match part.entity_handle(made) {
+            match part.debug_entity_by_record_key(made) {
                 Some(EntityHandle::Face(face)) => faces.push(MaterialFace {
                     face,
                     sources: sources.get(&from).cloned().unwrap_or_default(),
@@ -805,10 +805,10 @@ impl Gathered {
         };
         for region in regions.iter_mut() {
             if let Some(body) = &mut region.body {
-                *body = part.body(&body.id())?;
+                *body = part.debug_body_by_record_key(&body.debug_record_key())?;
             }
             for face in &mut region.faces {
-                face.face = part.face(&face.face.id())?;
+                face.face = part.debug_face_by_record_key(&face.face.debug_record_key())?;
             }
         }
         Ok(part)

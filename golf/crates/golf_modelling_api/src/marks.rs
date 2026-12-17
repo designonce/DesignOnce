@@ -140,7 +140,7 @@ impl Part {
         // The pcurves of the marks made from the curves: a later curve may split them, and each
         // piece keeps its pcurve.
         let mut made = Vec::<golf_core::geometry::Pcurve>::new();
-        self.edit_session(operation, &[face.id()], |op| {
+        self.edit_session(operation, &[face.debug_record_key()], |op| {
             for (curve, range) in &curves {
                 let (marked, new) = golf_ops::apply_add_mark(
                     op,

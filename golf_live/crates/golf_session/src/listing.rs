@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::BTreeMap;
 
 use golf::modelling_api::Axis;
-use golf::modelling_api::EntityHandle;
 use golf::modelling_api::EntityId;
 use golf::modelling_api::EntityKind;
 use golf::modelling_api::Location;
@@ -17,54 +16,43 @@ use golf::modelling_api::ModellingThread;
 use golf::modelling_api::ModellingVertex;
 use golf::modelling_api::Part;
 use golf::modelling_api::SurfaceKind;
+use golf_live_protocol::SelectionContext;
 use serde_json::Value;
 use serde_json::json;
 
-/// How a listing names a drawn part's entities: by their stable ids in the saved definition the
-/// part was drawn from, else by record key.
+/// How a listing names a drawn part's entities: by their stable ids in the part that owns the
+/// drawn part's records, its saved definition or the part itself.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Names<'a> {
-    pub definition: Option<&'a Part>,
+    /// `None` names nothing: every stable id is `null`.
+    pub owner: Option<&'a Part>,
+    /// With it, each entity listed by itself has its selection.
+    pub context: Option<&'a SelectionContext>,
 }
 
 impl Names<'_> {
-    /// The entity's stable id where the part has a saved definition, else its record key.
-    pub fn of(&self, id: EntityId) -> String {
-        self.definition
-            .and_then(|definition| definition.entity_handle(id))
-            .map_or_else(|| id.to_string(), |handle| stable_id(handle).to_string())
+    /// The entity's stable id, or `None` where its record is not in the owner.
+    pub fn of(&self, id: EntityId) -> Option<String> {
+        self.owner
+            .and_then(|owner| owner.debug_entity_by_record_key(id))
+            .map(|handle| handle.stable_entity_id().to_string())
     }
 
-    fn list(&self, list: impl IntoIterator<Item = EntityId>) -> Vec<String> {
+    /// Each entity's stable id, `null` where its record is not in the owner, in order.
+    pub fn list(&self, list: impl IntoIterator<Item = EntityId>) -> Vec<Option<String>> {
         list.into_iter().map(|id| self.of(id)).collect()
     }
 
-    /// `value` with the entity's `id`, and its record key as `debug_record` where the id is
-    /// stable.
+    /// `value` with the entity's stable `id`, its exact `debug_record` and, with a context, its
+    /// `selection`.
     fn with_id(&self, id: EntityId, mut value: Value) -> Value {
         let name = self.of(id);
-        let record = id.to_string();
-        if name != record {
-            value["debug_record"] = json!(record);
+        value["debug_record"] = json!(id.to_string());
+        if let (Some(context), Some(name)) = (self.context, &name) {
+            value["selection"] = json!(context.select(name.clone()));
         }
         value["id"] = json!(name);
         value
-    }
-}
-
-/// The handle's identity in its part's history.
-pub(crate) fn stable_id(handle: EntityHandle) -> golf::modelling_api::StableEntityId {
-    match handle {
-        EntityHandle::Face(h) => h.stable_entity_id(),
-        EntityHandle::Edge(h) => h.stable_entity_id(),
-        EntityHandle::Vertex(h) => h.stable_entity_id(),
-        EntityHandle::Body(h) => h.stable_entity_id(),
-        EntityHandle::Sheet(h) => h.stable_entity_id(),
-        EntityHandle::Wireframe(h) => h.stable_entity_id(),
-        EntityHandle::Sketch(h) => h.stable_entity_id(),
-        EntityHandle::Chain(h) => h.stable_entity_id(),
-        EntityHandle::Mark(h) => h.stable_entity_id(),
-        EntityHandle::Thread(h) => h.stable_entity_id(),
     }
 }
 
@@ -77,7 +65,7 @@ fn threads_by_face(part: &Part) -> BTreeMap<EntityId, Vec<EntityId>> {
                 .faces(part)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|face| (face.id(), thread.id()))
+                .map(|face| (face.debug_record_key(), thread.debug_record_key()))
         })
         .fold(BTreeMap::new(), |mut map, (face, thread)| {
             map.entry(face).or_insert_with(Vec::new).push(thread);
@@ -135,7 +123,7 @@ pub(crate) fn face(
         },
         "radius": m.keep(f.radius(part)),
         "axis": m.keep(f.axis(part).map(|a| a.map(|axis_value| axis(at, axis_value)))),
-        "edges": m.keep(f.edges(part).map(|e| names.list(e.ids()))),
+        "edges": m.keep(f.edges(part).map(|e| names.list(e.debug_record_keys()))),
     });
     if !threads.is_empty() {
         value["threads"] = json!(names.list(threads.iter().copied()));
@@ -149,7 +137,7 @@ pub(crate) fn face(
     if marks.as_array().is_none_or(|marks| !marks.is_empty()) {
         value["marks"] = marks;
     }
-    m.with_errors(names.with_id(f.id(), value))
+    m.with_errors(names.with_id(f.debug_record_key(), value))
 }
 
 /// An edge's kind, length, ends, radius, axis and faces in world millimetres.
@@ -161,16 +149,20 @@ pub(crate) fn edge(part: &Part, at: Location, names: Names, e: &ModellingEdge) -
         "ends": m.keep(e.ends(part).map(|[a, b]| json!([at.point(a).to_array(), at.point(b).to_array()]))),
         "radius": m.keep(e.radius(part)),
         "axis": m.keep(e.axis(part).map(|a| a.map(|axis_value| axis(at, axis_value)))),
-        "faces": m.keep(e.faces(part).map(|f| names.list(f.ids()))),
+        "faces": m.keep(e.faces(part).map(|f| names.list(f.debug_record_keys()))),
     });
-    let mut value = names.with_id(e.id(), value);
-    if value.get("debug_record").is_some() {
-        // Pages draw faces by record.
-        let records = e
-            .faces(part)
-            .map(|faces| json!(Names::default().list(faces.ids())));
-        value["debug_face_records"] = m.keep(records);
-    }
+    let mut value = names.with_id(e.debug_record_key(), value);
+    // Pages draw faces by record.
+    let records = e.faces(part).map(|faces| {
+        json!(
+            faces
+                .debug_record_keys()
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+        )
+    });
+    value["debug_face_records"] = m.keep(records);
     m.with_errors(value)
 }
 
@@ -180,7 +172,7 @@ pub(crate) fn vertex(part: &Part, at: Location, names: Names, v: &ModellingVerte
     let value = json!({
         "point": m.keep(v.point(part).map(|p| json!(at.point(p).to_array()))),
     });
-    m.with_errors(names.with_id(v.id(), value))
+    m.with_errors(names.with_id(v.debug_record_key(), value))
 }
 
 /// A cosmetic thread: its spec, side, cylinder faces, axis in world millimetres, and where along
@@ -192,12 +184,12 @@ pub(crate) fn thread(part: &Part, at: Location, names: Names, t: &ModellingThrea
         "spec": m.keep(spec.as_ref().map(|s| json!(s.designation())).map_err(Clone::clone)),
         "pitch": m.keep(spec.as_ref().map(|s| s.pitch()).map_err(Clone::clone)),
         "side": m.keep(t.side(part).map(|side| format!("{side:?}").to_lowercase())),
-        "faces": m.keep(t.faces(part).map(|f| names.list(f.iter().map(ModellingFace::id)))),
+        "faces": m.keep(t.faces(part).map(|f| names.list(f.iter().map(ModellingFace::debug_record_key)))),
         "axis": m.keep(t.axis(part).map(|a| axis(at, a))),
         "band": m.keep(t.band(part).map(|band| json!(band))),
         "length": m.keep(t.length(part)),
     });
-    m.with_errors(names.with_id(t.id(), value))
+    m.with_errors(names.with_id(t.debug_record_key(), value))
 }
 
 /// Why the entities asked for could not be listed.
@@ -230,11 +222,18 @@ pub(crate) fn listing(
     only: Option<&[EntityId]>,
 ) -> Result<Value, ListingError> {
     let threads = threads_by_face(part);
-    let on = |face: &ModellingFace| threads.get(&face.id()).map_or(&[][..], Vec::as_slice);
-    let body = |id: EntityId| names.with_id(id, json!({}));
+    let on = |face: &ModellingFace| {
+        threads
+            .get(&face.debug_record_key())
+            .map_or(&[][..], Vec::as_slice)
+    };
     let Some(only) = only else {
+        let names = Names {
+            context: None,
+            ..names
+        };
         let mut value = json!({
-            "bodies": part.bodies().iter().map(|b| body(b.id())).collect::<Vec<_>>(),
+            "bodies": part.bodies().iter().map(|b| names.with_id(b.debug_record_key(), json!({}))).collect::<Vec<_>>(),
             "faces": part.faces().iter().map(|f| face(part, at, names, on(f), f)).collect::<Vec<_>>(),
             "edges": part.edges().iter().map(|e| edge(part, at, names, e)).collect::<Vec<_>>(),
             "vertices": part.vertices().iter().map(|v| vertex(part, at, names, v)).collect::<Vec<_>>(),
@@ -248,31 +247,33 @@ pub(crate) fn listing(
     let mut out = BTreeMap::<&str, Vec<Value>>::new();
     for &id in only {
         match id.kind {
-            EntityKind::Body => out
-                .entry("bodies")
-                .or_default()
-                .push(body(part.body(&id)?.id())),
+            EntityKind::Body => out.entry("bodies").or_default().push(names.with_id(
+                part.debug_body_by_record_key(&id)?.debug_record_key(),
+                json!({}),
+            )),
             EntityKind::Face => {
-                let f = part.face(&id)?;
+                let f = part.debug_face_by_record_key(&id)?;
                 out.entry("faces")
                     .or_default()
                     .push(face(part, at, names, on(&f), &f))
             }
-            EntityKind::Edge => {
-                out.entry("edges")
-                    .or_default()
-                    .push(edge(part, at, names, &part.edge(&id)?))
-            }
-            EntityKind::Vertex => {
-                out.entry("vertices")
-                    .or_default()
-                    .push(vertex(part, at, names, &part.vertex(&id)?))
-            }
+            EntityKind::Edge => out.entry("edges").or_default().push(edge(
+                part,
+                at,
+                names,
+                &part.debug_edge_by_record_key(&id)?,
+            )),
+            EntityKind::Vertex => out.entry("vertices").or_default().push(vertex(
+                part,
+                at,
+                names,
+                &part.debug_vertex_by_record_key(&id)?,
+            )),
             EntityKind::Thread => {
                 let t = part
                     .threads()
                     .into_iter()
-                    .find(|t| t.id() == id)
+                    .find(|t| t.debug_record_key() == id)
                     .ok_or(ListingError::NoThread(id))?;
                 out.entry("threads")
                     .or_default()

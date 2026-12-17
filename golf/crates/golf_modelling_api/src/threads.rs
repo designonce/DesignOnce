@@ -625,22 +625,7 @@ impl<const N: usize> ThreadFaces for &[ModellingFace; N] {
 
 impl ThreadFaces for &crate::Hole {
     fn thread_faces(self, _: &Part, operation: &'static str) -> Result<Vec<ModellingFace>> {
-        self.thread_step(operation)?
-            .into_iter()
-            .map(|id| {
-                self.face_handles
-                    .iter()
-                    .find(|f| f.id() == id)
-                    .copied()
-                    .ok_or_else(|| {
-                        ModelError::invalid(
-                            operation,
-                            "detect the hole on the part before threading it",
-                        )
-                        .with_entities([id])
-                    })
-            })
-            .collect()
+        self.thread_step(operation)
     }
 }
 
@@ -652,7 +637,7 @@ impl crate::Hole {
     ///
     /// [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the hole has no cylinder
     /// step.
-    pub fn thread_step(&self, operation: &'static str) -> Result<Vec<EntityId>> {
+    pub fn thread_step(&self, operation: &'static str) -> Result<Vec<ModellingFace>> {
         let narrowest = |section: &&crate::HoleSection| {
             section.kind == crate::HoleSectionKind::Cylinder
                 && section
@@ -673,9 +658,9 @@ impl crate::Hole {
                     mm(self.diameter)
                 ),
             )
-            .with_entities(self.faces.iter().copied()));
+            .selections(self.faces.iter().copied().map(Into::into)));
         }
-        faces.sort();
+        faces.sort_by_key(ModellingFace::debug_record_key);
         faces.dedup();
         Ok(faces)
     }
@@ -737,7 +722,10 @@ impl Part {
             ));
         }
         let faces = self.thread_selection(operation, faces)?;
-        let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
+        let inputs = faces
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect::<Vec<_>>();
         let placed = self.place_thread(operation, &faces, spec, Placement::Options(options))?;
         self.record_placed(operation, &inputs, &[], vec![placed])
     }
@@ -776,7 +764,10 @@ impl Part {
             ));
         }
         let faces = self.thread_selection(operation, faces)?;
-        let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
+        let inputs = faces
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect::<Vec<_>>();
         let placed = self.place_thread(operation, &faces, spec, Placement::Options(options))?;
         let cuts = self.cut_plan(operation, &placed)?;
         self.cut_threads(operation, &inputs, &[(None, cuts)], &[])
@@ -890,7 +881,10 @@ impl Part {
                 ends: [ends, ends],
             },
         )?;
-        let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
+        let inputs = faces
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect::<Vec<_>>();
         rod.record_placed(operation, &inputs, &[], vec![placed])?;
         Ok(rod)
     }
@@ -1079,7 +1073,10 @@ impl Part {
         spec: ThreadSpec,
         placement: Placement<'_>,
     ) -> Result<Placed> {
-        let inputs = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
+        let inputs = faces
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect::<Vec<_>>();
         let with_inputs = |e: ModelError| e.input_records(self, inputs.iter().copied());
         if spec.is_taper() {
             return Err(with_inputs(ModelError::unsupported(
@@ -1269,7 +1266,7 @@ impl Part {
                     selected: faces
                         .iter()
                         .copied()
-                        .filter(|f| bore.faces.contains(&f.id()))
+                        .filter(|f| bore.faces.contains(&f.debug_record_key()))
                         .collect(),
                     // A near-nominal shaft or bore keeps its measured radius unless turned.
                     crest: profile.turn.unwrap_or(profile.face),
@@ -1364,8 +1361,12 @@ impl Part {
         let edges = faces
             .iter()
             .map(|face| {
-                face.edges(self)
-                    .map(|edges| edges.iter().map(ModellingEdge::id).collect::<HashSet<_>>())
+                face.edges(self).map(|edges| {
+                    edges
+                        .iter()
+                        .map(ModellingEdge::debug_record_key)
+                        .collect::<HashSet<_>>()
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         let mut reached = vec![false; faces.len()];
@@ -1394,7 +1395,10 @@ impl Part {
 
     /// The cylinder the faces make.
     pub(crate) fn bore(&self, operation: &'static str, faces: &[ModellingFace]) -> Result<Bore> {
-        let ids = faces.iter().map(ModellingFace::id).collect::<HashSet<_>>();
+        let ids = faces
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect::<HashSet<_>>();
         let not_one = |why: &str| {
             ModelError::invalid(
                 operation,
@@ -1498,7 +1502,7 @@ impl Part {
                 beyond.extend(
                     edge.faces(self)?
                         .iter()
-                        .filter(|f| !ids.contains(&f.id()))
+                        .filter(|f| !ids.contains(&f.debug_record_key()))
                         .copied(),
                 );
             }
@@ -1530,7 +1534,9 @@ impl Part {
         let (mut ends, mut past) = (Vec::new(), Vec::new());
         let mut beyond: f64 = 0.;
         while let Some(face) = queue.pop() {
-            if bore.faces.contains(&face.id()) || !seen.insert(face.id()) {
+            if bore.faces.contains(&face.debug_record_key())
+                || !seen.insert(face.debug_record_key())
+            {
                 continue;
             }
             match face.kind(self)? {
@@ -1678,7 +1684,7 @@ fn not_cylinder(operation: &'static str, part: &Part, face: &ModellingFace) -> R
         operation,
         format!(
             "the faces to thread must make one cylinder: {} is a {kind}, not a cylinder",
-            face.id()
+            face.debug_record_key()
         ),
     )
     .selection(*face))
@@ -2835,7 +2841,7 @@ impl ModellingThread {
         let key = self.key_at(part, "band")?;
         part.part()
             .thread_extent(key)
-            .map_err(|e| failed("band", e).with_entities([self.id()]))
+            .map_err(|e| failed("band", e).selection(*self))
     }
 
     /// How far along its axis the thread runs, in millimetres.

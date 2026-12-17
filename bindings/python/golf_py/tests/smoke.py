@@ -90,6 +90,21 @@ def feature_names_preserve_existing_exports():
     counterbored = block.fork()
     counterbored.counter_bore_hole(top, 1, 2, 1)
     bored = counterbored.features()
+    import copyreg
+
+    restore, (payload,) = copyreg.dispatch_table[type(bored)](bored)
+    try:
+        restore(((2).to_bytes(4, "little"), *payload[1:5]))
+    except ValueError as error:
+        assert "Rebuild" in str(error)
+    else:
+        raise AssertionError("a version 2 report was accepted")
+    try:
+        restore((payload[0], [], *payload[2:]))
+    except golf_py.GolfError:
+        pass
+    else:
+        raise AssertionError("a report without its face roles was accepted")
     bore, shaft = bored.holes()[0].steps()
     assert bore.kind() == "Counterbore"
     assert abs(bore.start()) < 1e-6
@@ -456,7 +471,7 @@ faces = alias.faces()
 face, untouched = faces[0], faces[1]
 assert alias.set_face_colour(face, (1, 0, 0)) is None
 assert before != alias.revision_id()
-assert alias.record().changed() == [face.debug_record_key()]
+assert alias.debug_record().changed_keys() == [face.debug_record_key()]
 assert alias.set_face_colour(face, (0, 0, 1)) is None
 assert face.colour(alias) == (0, 0, 1, None)
 assert alias.set_face_colour(untouched, (0, 0, 1)) is None
@@ -478,7 +493,7 @@ def body_inputs(part):
 
 
 def check_body_history(part, targets, tools):
-    record = part.record()
+    record = part.debug_record()
     for body, expected in zip(part.bodies(), targets, strict=True):
         for rows, inputs in [(record.target_bodies(), expected), (record.tool_bodies(), tools)]:
             assert [
@@ -501,7 +516,7 @@ group.place(alias, "base")
 group.place(tool, "link")
 assert len(group.placements) == 2 and group.placements[0].target is alias
 assert group.placements[1].target is tool and union.volume() < alias.volume() + tool.volume()
-assert {s.part() for s in cut.record().sources()} == set(source_keys)
+assert {s.part() for s in cut.debug_record().sources()} == set(source_keys)
 for result in (union, cut, common):
     check_body_history(result, [body_inputs(alias)], body_inputs(tool))
 
@@ -509,8 +524,8 @@ for result in (golf_py.Part.union([alias, alias]), golf_py.Part.intersection(ali
     check_body_history(result, [body_inputs(alias)], body_inputs(alias))
 empty = golf_py.Part.difference(alias, [alias])
 assert empty.bodies() == []
-assert empty.record().target_bodies() == []
-assert empty.record().tool_bodies() == []
+assert empty.debug_record().target_bodies() == []
+assert empty.debug_record().tool_bodies() == []
 
 pieces = compound_cubes((20, 30, 21, 40))
 stock = golf_py.Part.cuboid(32, 10, 10, golf_py.Location.translation(30, 0, 0))
@@ -691,7 +706,7 @@ def placed_primitives():
             placed.faces().debug_record_keys()
             + placed.edges().debug_record_keys()
             + placed.vertices().debug_record_keys()
-        ) <= set(placed.record().made())
+        ) <= set(placed.debug_record().made_keys())
 
 
 def imported_parts_are_independent():
@@ -840,7 +855,7 @@ def boolean_body_frames():
     cube = golf_py.Part.cuboid(6, 6, 6)
     small = golf_py.Part.cuboid(2, 2, 2)
     for query, tool in [(cube.intersection_at, cube), (cube.intersection_at, small), (cube.difference_at, small)]:
-        record = query(identity, tool, identity).record()
+        record = query(identity, tool, identity).debug_record()
         assert [(s.part(), s.from_entity()) for s in record.target_bodies()] == [
             (cube.revision_id(), cube.bodies()[0].debug_record_key())
         ]
@@ -863,7 +878,7 @@ def boolean_body_frames():
     before = keys(a)
     a.cut(b)
     assert keys(a) == before
-    assert not list(a.record().tool_bodies())
+    assert not list(a.debug_record().tool_bodies())
 
     pair = golf_py.Part.cuboid(10, 4, 4)
     pair.split(golf_py.Plane.YZ, golf_py.Keep.Both)
@@ -1162,6 +1177,52 @@ def a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten():
 
 
 a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten()
+
+
+def handles_print_their_complete_stable_ids():
+    part = golf_py.Part.cuboid(10, 20, 30)
+    other = golf_py.Part.cuboid(10, 20, 30)
+    top = part.faces().highest(part, golf_py.Axis.Z)[0]
+    wire = part.revolve_entities([], [], [part.vertices()[0]], golf_py.Axis.Z, 90).part().wireframes()[0]
+    profile = golf_py.Part.empty()
+    sketch = golf_py.Sketch.rectangle(profile, 4, 5)
+    chain = golf_py.Chain.polyline(profile, [(0, 0), (1, 1)])
+    (region,) = sketch.extrude(profile, 5).regions()
+    assert region.body().stable_id() in repr(region)
+    singles = [top, part.edges()[0], part.vertices()[0], part.bodies()[0], wire, sketch, chain]
+    assert top.stable_id().split("@")[1] in repr(part.match_faces(other)[0])
+    moved = part.fork()
+    moved.move_by(golf_py.Location.translation(5, 0, 0))
+    pieces = part.pieces(moved)
+    piece = pieces.pieces()[0]
+    shared = pieces.shared()[0]
+    assert piece.body().stable_id() in repr(piece)
+    assert all(f.stable_id() in repr(shared) for f in (shared.a(), shared.b()))
+    source = part.diff(moved, 1, 15, "mesh").removed()[0].part_with_sources().sources()[0]
+    assert source.face().stable_id() in repr(source)
+    moved.move_by(golf_py.Location.translation(20, 0, 0))
+    distance = part.distance_to(moved)
+    assert all(f.stable_id() in repr(distance) for f in distance.faces())
+    assert [repr(h) for h in singles] == [h.stable_id() for h in singles]
+    part.mirror_by(golf_py.Plane.XY)
+    (mirrored,) = top.resolve(part)
+    assert repr(mirrored) == repr(top) and mirrored.debug_record_key() != top.debug_record_key()
+    history = top.stable_id().split("@", 1)[1]
+    faces = part.faces()
+    numbers = ", ".join("#" + f.stable_id().split("#", 1)[1].split("@", 1)[0] for f in faces)
+    assert repr(faces) == f"FaceList([{numbers}], history={history})"
+    assert repr(faces - faces) == "FaceList([])"
+    mixed = part.faces().highest(part, golf_py.Axis.Z) + other.faces().lowest(other, golf_py.Axis.Z)
+    assert repr(mixed) == f"FaceList([{', '.join(mixed.stable_ids())}])"
+    assert mixed.stable_ids() == [f.stable_id() for f in mixed]
+    (sheet,) = other.bodies()[0].into_sheet(other).sheets()
+    assert repr(sheet) == sheet.stable_id() and repr(other.sheets()) == f"[{sheet.stable_id()}]"
+    tapped = golf_py.Part.cuboid(20, 10, 10)
+    thread = tapped.tapped_hole([golf_py.Location.translation(0, 0, 5)], "M4").groups()[0].thread()
+    assert repr(thread) == thread.stable_id() and thread.stable_id().startswith("Thread#")
+
+
+handles_print_their_complete_stable_ids()
 
 
 def thread_reports_follow_placements_without_owning_geometry():
@@ -2055,8 +2116,8 @@ def check_tracked_analysis(g):
     assert a.resolve(list(faces)) == list(faces.resolve(a))
     assert len(faces.resolve(a)) == 10
     assert all(f.area(a) > 0 for f in faces.resolve(a))
-    assert a.record().output_revision_id() == a.revision_id()
-    assert len(a.record().made()) == len(a.record().made_handles())
+    assert a.debug_record().output_revision_id() == a.revision_id()
+    assert len(a.debug_record().made_keys()) == len(a.debug_record().made_handles())
     empty = g.Part.empty().mesh(0.1, 15)
     assert empty.unique_faces() == [] and empty.triangle_face_indices() == []
 

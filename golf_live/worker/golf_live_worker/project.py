@@ -22,6 +22,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import golf_errors
 from .artifact import ModelArtifact, _replace, file_module_name, input_parts, save_model
 from .report import Publication
 from .targets import logical_path
@@ -681,11 +682,9 @@ def main(argv=None):
             write({"result": result}, flush=False)
         except Exception as error:
             traceback.print_exception(error, file=sys.stderr)
-            if all(hasattr(error, field) for field in ("kind", "operation", "debug_record_keys")):
-                print(
-                    f"Golf {error.kind}, operation {error.operation}, entities {[key.text() for key in error.debug_record_keys]}",
-                    file=sys.stderr,
-                )
+            if golf_errors.is_golf_error(error):
+                # The same JSON line golf-live prints for a modelling error of its own.
+                print(json.dumps({"golf": golf_errors.detail(error)}), file=sys.stderr)
             if args.job:
                 write({"result": {"error": f"{type(error).__name__}: {error}"}}, flush=False)
             else:

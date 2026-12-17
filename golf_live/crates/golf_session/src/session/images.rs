@@ -25,7 +25,6 @@ use super::Output;
 use super::OutputKind;
 use super::Reply;
 use super::Session;
-use super::feature_error_kind;
 use super::read_request;
 use crate::features::FeatureLookupError;
 use crate::features::parse_feature_id;
@@ -44,8 +43,8 @@ use crate::section::MAX_SECTION_PLANES;
 /// Why the parts could not be drawn.
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
-    #[error("{0:?} is neither a stable id such as Face#3@<history> nor a record such as Face(3v1)")]
-    Id(String),
+    #[error(transparent)]
+    Id(#[from] crate::selection::SelectionError),
     #[error("vertices cannot be highlighted; highlight the edges or faces at them instead: {0:?}")]
     Vertices(Vec<String>),
     #[error("no drawn part has {0:?}")]
@@ -211,7 +210,7 @@ impl Session {
             }
             let analysis = self
                 .features(&reference.part, None)
-                .map_err(|error| ErrorReply::new(feature_error_kind(&error), error.to_string()))?;
+                .map_err(|error| self.feature_reply(&reference.part, &error))?;
             let feature = analysis.resolve(&reference.id).map_err(|error| {
                 ErrorReply::new(
                     match error {
@@ -224,8 +223,8 @@ impl Session {
             })?;
             let placed = part
                 .world_part()
-                .map_err(|e| ErrorReply::new(ErrorKind::Golf, e.to_string()))?;
-            let view = crate::render::feature_view::view_for_feature(&placed, feature)?;
+                .map_err(|e| crate::model_error::reply(&e, &[part]))?;
+            let view = crate::render::feature_view::view_for_owner(&placed, part.owner(), feature)?;
             highlights
                 .entry(reference.part.clone())
                 .or_default()
@@ -279,7 +278,7 @@ impl Session {
             Ok(rendered) => rendered,
             Err(error) => return Reply::error(error),
         };
-        let resolved_render = rendered.resolved_render();
+        let resolved_render = rendered.draw_request();
         if planned {
             let names = match rendered.resolved.sheet {
                 true => vec![json!({"file": "sheet.png", "views": rendered.views.iter().map(|view| &view.label).collect::<Vec<_>>()})],
@@ -358,8 +357,8 @@ impl Session {
 
 fn can_highlight(shown: &Shown, id: EntityId) -> bool {
     match id.kind {
-        api::EntityKind::Face => shown.part.face(&id).is_ok(),
-        api::EntityKind::Edge => shown.part.edge(&id).is_ok(),
+        api::EntityKind::Face => shown.part.debug_face_by_record_key(&id).is_ok(),
+        api::EntityKind::Edge => shown.part.debug_edge_by_record_key(&id).is_ok(),
         api::EntityKind::Thread => shown
             .part
             .part()
@@ -401,26 +400,25 @@ fn place_highlights(
     })
 }
 
-/// Each id of `highlight`, a stable id or a record, with the one drawn part that has it and its
-/// record there.
+/// Each stable id of `highlight` with the one drawn part that has it and its record there. A record
+/// key is refused.
 pub(crate) fn highlight_owners(
     shown: &[Shown],
     highlight: &[String],
 ) -> Result<Vec<(usize, EntityId)>, SceneError> {
-    if let Some(text) = highlight.iter().find(|text| {
-        text.parse::<EntityId>().is_err() && text.parse::<api::StableEntityId>().is_err()
-    }) {
-        return Err(SceneError::Id(text.clone()));
-    }
-    let vertices = highlight
+    let ids = highlight
         .iter()
-        .filter(|text| text.starts_with("Vertex"))
-        .cloned()
+        .map(|text| crate::selection::public_entity_id(text))
+        .collect::<Result<Vec<_>, _>>()?;
+    let vertices = ids
+        .iter()
+        .filter(|id| id.kind == api::EntityKind::Vertex)
+        .map(ToString::to_string)
         .collect::<Vec<_>>();
     if !vertices.is_empty() {
         return Err(SceneError::Vertices(vertices));
     }
-    let owners = highlight
+    let owners = ids
         .iter()
         .map(|text| {
             let owners = shown
@@ -471,14 +469,14 @@ pub(crate) fn scene(
                 .iter()
                 .filter_map(|e| match edge_points(&s.part, e) {
                     Ok(points) => Some((
-                        e.id(),
+                        e.debug_record_key(),
                         points
                             .into_iter()
                             .map(|p| s.location.point(p))
                             .collect::<Vec<_>>(),
                     )),
                     Err(error) => {
-                        warnings.push(format!("{} is not drawn: {error}", e.id()));
+                        warnings.push(format!("{} is not drawn: {error}", e.debug_record_key()));
                         None
                     }
                 })
@@ -518,7 +516,11 @@ pub(crate) fn scene(
                     .filter_map(|(_, shell)| match shell.contents() {
                         golf::part::ShellContents::Point(v) => {
                             let id = v.key.into();
-                            match s.part.vertex(&id).and_then(|vertex| vertex.point(&s.part)) {
+                            match s
+                                .part
+                                .debug_vertex_by_record_key(&id)
+                                .and_then(|vertex| vertex.point(&s.part))
+                            {
                                 Ok(point) => Some((id, s.location.point(point))),
                                 Err(error) => {
                                     warnings.push(format!("{} marker is not drawn: {error}", id));
@@ -553,12 +555,18 @@ pub(crate) fn scene(
     // face has no triangles.
     let drawn_as = |i: usize, id: &EntityId| -> Option<Vec<EntityId>> {
         let p = &parts[i];
-        if p.mesh.unique_faces.iter().any(|f| f.id() == *id) || p.edges.iter().any(|(e, _)| e == id)
+        if p.mesh
+            .unique_faces
+            .iter()
+            .any(|f| f.debug_record_key() == *id)
+            || p.edges.iter().any(|(e, _)| e == id)
         {
             return Some(vec![*id]);
         }
-        let face = shown[i].part.face(id).ok()?;
-        face.edges(&shown[i].part).ok().map(|edges| edges.ids())
+        let face = shown[i].part.debug_face_by_record_key(id).ok()?;
+        face.edges(&shown[i].part)
+            .ok()
+            .map(|edges| edges.debug_record_keys())
     };
     let styled = shown
         .iter()
@@ -866,7 +874,12 @@ mod tests {
         let (scene, warnings) = scene(
             std::slice::from_ref(&shown),
             &BTreeMap::new(),
-            &[thread.to_string()],
+            &[shown
+                .part
+                .debug_entity_by_record_key(*thread)
+                .expect("the rod has its thread")
+                .stable_entity_id()
+                .to_string()],
             false,
         )
         .expect("the rod is drawn");

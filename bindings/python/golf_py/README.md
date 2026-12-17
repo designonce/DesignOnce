@@ -49,7 +49,13 @@ the rules for how values are passed; the API's
 - An argument with a default takes it only where it is left out: `None` is not the default.
 - Every value is a method, `part.name()` and `box.min()` as much as `part.volume()`. Only named
   values, such as `Axis.Z`, are class attributes.
-- `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
+- `repr` of a handle gives its complete `stable_id()`. A `FaceList`, `EdgeList` or `VertexList`
+  gives `FaceList([#1, #2], history=…)` for one history and every complete stable ID for several.
+  The text is for reading only: compare handles with `==` and look them up with `stable_id()`.
+- `Part.debug_record()` gives a `Record` of the edit that made the revision, for diagnostics. Its
+  `made_keys()`, `changed_keys()` and `removed_keys()` are record keys of the output or input
+  revision only; follow entities across edits with `Changes` or the operation's result.
+  `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
   `part()`, and `from_entity()`. `Part.revision_id()` gives the corresponding identity for an input
   part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
   build and part, which edits keep. Each call of a `Mesh`'s `points()`, `triangles()`,
@@ -61,9 +67,10 @@ the rules for how values are passed; the API's
   Multiple views, including the default section views, tile by default. `sheet=False` accepts one
   resolved view only. `Image.save(path)` writes the PNG. `Image` also has `png`, `views`, `renderer`
   `warnings` and `resolved_render`. The latter gives the effective section planes, views, frame and
-  highlighted faces. Images are drawn on the CPU by `Renderer.cpu()`; `Renderer.unavailable()` draws
-  none. The first call takes `cpu` or `none` from `GOLF_RENDERER`, then `GOLF_LIVE_RENDERER`, else
-  `cpu`. `set_default_renderer` overrides it. `Image.renderer` is `{"name": "golf_render"}`.
+  highlighted entities by stable ID, grouped by drawn part. Images are drawn on the CPU by
+  `Renderer.cpu()`; `Renderer.unavailable()` draws none. The first call takes `cpu` or `none` from
+  `GOLF_RENDERER`, then `GOLF_LIVE_RENDERER`, else `cpu`. `set_default_renderer` overrides it.
+  `Image.renderer` is `{"name": "golf_render"}`.
 - `Part.features()` gives holes and thin walls from that part. Pass the returned `Hole` or
   `ThinWall` objects to `render(..., show_features=[...])`, not versioned feature ids. The render
   selects a section plane, view, frame and highlighted faces. Explicit views and frame take

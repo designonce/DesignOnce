@@ -49,6 +49,13 @@ fn entity_id(entity: golf_core::geometry::Entity) -> EntityId {
     }
 }
 
+fn records<T: Copy + Into<golf_modelling_api::EntityHandle>>(handles: &[T]) -> Vec<EntityId> {
+    handles
+        .iter()
+        .map(|&h| h.into().debug_record_key())
+        .collect()
+}
+
 fn assert_matches(part: &Part, chord: f64, angle: f64) {
     let inner = part.part();
     let hints = source::Hints::build(inner);
@@ -56,10 +63,23 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
     let mesh = MeshedBody::new(inner, &MeshTolerance::new(chord, angle.to_radians()))
         .expect("fixture must mesh for independent analysis");
     let approaches = source::Approaches::build(inner, &mesh);
-    let expected = source::Machined::build(inner, &hints, &groups, &approaches);
+    let mut expected = source::Machined::build(inner, &hints, &groups, &approaches);
     let actual = part
         .features(chord, angle)
         .expect("fixture analysis must succeed");
+    expected
+        .thin_walls
+        .sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
+    expected.holes.sort_by(|a, b| {
+        a.axis
+            .origin()
+            .to_array()
+            .into_iter()
+            .zip(b.axis.origin().to_array())
+            .map(|(x, y)| x.total_cmp(&y))
+            .find(|order| !order.is_eq())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let mut all_ids = Vec::new();
     assert_eq!(actual.thin_walls.len(), expected.thin_walls.len());
     actual
@@ -67,10 +87,10 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.thin_walls)
         .for_each(|(a, e)| {
-            assert_eq!(a.faces, e.faces.map(EntityId::from));
+            assert_eq!(records(&a.faces), e.faces.map(EntityId::from));
             assert_eq!(a.thickness, e.thickness);
             assert_eq!(a.points, e.points);
-            all_ids.extend(&a.faces);
+            all_ids.extend(records(&a.faces));
         });
     assert_eq!(actual.holes.len(), expected.holes.len());
     actual.holes.iter().zip(&expected.holes).for_each(|(a, e)| {
@@ -84,13 +104,13 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
             a.thread.as_ref(),
             e.thread.and_then(|i| actual.threads.get(i))
         );
-        assert_eq!(a.faces, ids(e.faces()));
-        all_ids.extend(&a.faces);
+        assert_eq!(records(&a.faces), ids(e.faces()));
+        all_ids.extend(records(&a.faces));
         assert_eq!(a.sections.len(), e.sections.len());
         a.sections.iter().zip(&e.sections).for_each(|(a, e)| {
             use source::HoleSection as S;
-            assert_eq!(a.faces, ids(e.faces()));
-            all_ids.extend(&a.faces);
+            assert_eq!(records(&a.faces), ids(e.faces()));
+            all_ids.extend(records(&a.faces));
             let (kind, diameter, min, max, depth, tip, half, fillet, base) = match e {
                 S::Cylinder { diameter, .. } => (
                     HoleSectionKind::Cylinder,
@@ -196,13 +216,13 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
                     a.depth,
                     a.tip_angle_radians,
                     a.half_angle_radians,
-                    a.fillet.clone(),
-                    a.base.clone()
+                    a.fillet.as_deref().map(records),
+                    a.base.as_deref().map(records)
                 ),
                 (kind, diameter, min, max, depth, tip, half, fillet, base)
             );
-            all_ids.extend(a.fillet.iter().flatten());
-            all_ids.extend(a.base.iter().flatten());
+            all_ids.extend(a.fillet.iter().flatten().map(|f| f.debug_record_key()));
+            all_ids.extend(a.base.iter().flatten().map(|f| f.debug_record_key()));
         });
     });
     assert_eq!(actual.threads.len(), expected.threads.len());
@@ -215,16 +235,16 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
             assert_eq!(a.axis, e.axis);
             assert_eq!(a.major_diameter, e.major_diameter);
             assert_eq!(a.minor_diameter, e.minor_diameter);
-            assert_eq!(a.major_faces, ids(e.major_faces.iter().copied()));
-            assert_eq!(a.minor_faces, ids(e.minor_faces.iter().copied()));
-            assert_eq!(a.flanks, ids(e.flanks.iter().copied()));
+            assert_eq!(records(&a.major_faces), ids(e.major_faces.iter().copied()));
+            assert_eq!(records(&a.minor_faces), ids(e.minor_faces.iter().copied()));
+            assert_eq!(records(&a.flanks), ids(e.flanks.iter().copied()));
             assert_eq!(
                 (a.side, a.hand, a.pitch, a.starts, a.taper, a.length),
                 (e.side, e.hand, e.pitch, e.starts, e.taper, e.length)
             );
             assert_eq!(a.designation, e.designation.map(|d| d.to_string()));
-            assert_eq!(a.faces, ids(e.faces()));
-            all_ids.extend(&a.faces);
+            assert_eq!(records(&a.faces), ids(e.faces()));
+            all_ids.extend(records(&a.faces));
         });
     assert_eq!(actual.pockets.len(), expected.pockets.len());
     actual
@@ -233,14 +253,14 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .zip(&expected.pockets)
         .for_each(|(a, e)| {
             assert_eq!(a.region, e.region);
-            assert_eq!(a.floors, ids(e.floors.iter().copied()));
+            assert_eq!(records(&a.floors), ids(e.floors.iter().copied()));
             assert_eq!(a.up, e.up);
             assert_eq!(
-                a.faces,
+                records(&a.faces),
                 ids(groups.regions.regions[e.region].faces.iter().copied())
             );
-            all_ids.extend(&a.faces);
-            all_ids.extend(&a.floors);
+            all_ids.extend(records(&a.faces));
+            all_ids.extend(records(&a.floors));
         });
     assert_eq!(actual.fillets.len(), expected.fillets.len());
     actual
@@ -248,11 +268,11 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.fillets)
         .for_each(|(a, e)| {
-            assert_eq!(a.faces, ids(e.faces.iter().copied()));
+            assert_eq!(records(&a.faces), ids(e.faces.iter().copied()));
             assert_eq!(a.min_radius, e.min_radius);
             assert_eq!(a.max_radius, e.max_radius);
             assert_eq!(a.convex, e.bend == golf_modelling_api::Curvature::Convex);
-            all_ids.extend(&a.faces);
+            all_ids.extend(records(&a.faces));
         });
     assert_eq!(actual.chamfers.len(), expected.chamfers.len());
     actual
@@ -260,9 +280,9 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.chamfers)
         .for_each(|(a, e)| {
-            assert_eq!(a.faces, ids(e.faces.iter().map(|face| face.face)));
+            assert_eq!(records(&a.faces), ids(e.faces.iter().map(|face| face.face)));
             assert_eq!(a.width, e.width);
-            all_ids.extend(&a.faces);
+            all_ids.extend(records(&a.faces));
         });
     assert_eq!(actual.occluded.len(), expected.occluded.len());
     actual
@@ -270,8 +290,8 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.occluded)
         .for_each(|(a, e)| {
-            assert_eq!(a.faces, ids(e.iter().copied()));
-            all_ids.extend(&a.faces);
+            assert_eq!(records(&a.faces), ids(e.iter().copied()));
+            all_ids.extend(records(&a.faces));
         });
     assert_eq!(actual.sharp_corners.len(), expected.sharp_corners.len());
     actual
@@ -279,12 +299,12 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.sharp_corners)
         .for_each(|(a, e)| {
-            assert_eq!(a.faces, ids(e.faces.iter().copied()));
-            assert_eq!(a.edges, ids(e.edges.iter().copied()));
-            assert_eq!(a.vertices, ids(e.vertices.iter().copied()));
-            all_ids.extend(&a.faces);
-            all_ids.extend(&a.edges);
-            all_ids.extend(&a.vertices);
+            assert_eq!(records(&a.faces), ids(e.faces.iter().copied()));
+            assert_eq!(records(&a.edges), ids(e.edges.iter().copied()));
+            assert_eq!(records(&a.vertices), ids(e.vertices.iter().copied()));
+            all_ids.extend(records(&a.faces));
+            all_ids.extend(records(&a.edges));
+            all_ids.extend(records(&a.vertices));
         });
     assert_eq!(actual.skipped.len(), expected.skipped.len());
     actual
@@ -324,21 +344,21 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
     );
     all_ids.iter().for_each(|id| match id.kind {
         EntityKind::Face => assert_eq!(
-            part.face(id)
+            part.debug_face_by_record_key(id)
                 .expect("feature face must belong to original part")
-                .id(),
+                .debug_record_key(),
             *id
         ),
         EntityKind::Edge => assert_eq!(
-            part.edge(id)
+            part.debug_edge_by_record_key(id)
                 .expect("feature edge must belong to original part")
-                .id(),
+                .debug_record_key(),
             *id
         ),
         EntityKind::Vertex => assert_eq!(
-            part.vertex(id)
+            part.debug_vertex_by_record_key(id)
                 .expect("feature vertex must belong to original part")
-                .id(),
+                .debug_record_key(),
             *id
         ),
         EntityKind::Body
@@ -404,9 +424,9 @@ fn features_match_machined_on_the_same_part() {
 fn featureless_box_returns_empty_results() {
     let part = Part::cuboid(10., 10., 10., None).expect("fixture cube");
     let before = (
-        part.faces().ids(),
-        part.edges().ids(),
-        part.vertices().ids(),
+        part.faces().debug_record_keys(),
+        part.edges().debug_record_keys(),
+        part.vertices().debug_record_keys(),
     );
     let found = part.features(0.1, 15.).expect("cube analysis");
     assert_eq!(found.status, FeatureStatus::Complete);
@@ -427,9 +447,9 @@ fn featureless_box_returns_empty_results() {
     );
     assert_eq!(
         (
-            part.faces().ids(),
-            part.edges().ids(),
-            part.vertices().ids()
+            part.faces().debug_record_keys(),
+            part.edges().debug_record_keys(),
+            part.vertices().debug_record_keys()
         ),
         before
     );
@@ -475,10 +495,10 @@ fn recognition_uses_the_current_product_and_preserves_source_face_keys()
         panic!("one wall between the plate's large faces");
     };
     assert!((wall.thickness - 1.).abs() <= golf_spaces::rounding::of(12.));
-    let plate_faces = part.product_part()?.faces().ids();
+    let plate_faces = part.product_part()?.faces().debug_record_keys();
     for face in &wall.faces {
-        assert_eq!(part.face(face)?.id(), *face);
-        assert!(plate_faces.contains(face));
+        assert_eq!(face.resolve(&part)?, [*face]);
+        assert!(plate_faces.contains(&face.debug_record_key()));
     }
 
     part.set_product(&[], &[], &[])?;
@@ -897,8 +917,7 @@ fn split_bore_reports_no_fillet_and_rounded_split_bore_reports_only_the_ring()
     assert!(ring.convex);
     assert!((ring.min_radius - 1.).abs() <= FEATURE_TOL);
     assert!((ring.max_radius - 1.).abs() <= FEATURE_TOL);
-    for id in &ring.faces {
-        let face = rounded.face(id)?;
+    for face in &ring.faces {
         assert_eq!(face.kind(&rounded)?, SurfaceKind::Torus);
     }
     Ok(())
@@ -912,12 +931,7 @@ fn removing_reported_pocket_fillet_chain_gives_sharp_pocket() -> golf_modelling_
         let [chain] = &found.fillets[..] else {
             panic!("one pocket fillet chain");
         };
-        let faces = chain
-            .faces
-            .iter()
-            .map(|id| rounded.face(id))
-            .collect::<golf_modelling_api::Result<Vec<_>>>()?;
-        rounded.remove_faces(&faces)?;
+        rounded.remove_faces(&chain.faces)?;
         assert_same_shape(&rounded, &sharp)?;
         let after = rounded.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
         assert!(after.fillets.is_empty(), "{:?}", after.fillets);
@@ -925,7 +939,7 @@ fn removing_reported_pocket_fillet_chain_gives_sharp_pocket() -> golf_modelling_
             panic!("one restored sharp pocket: {:?}", after.pockets);
         };
         assert_eq!(pocket.floors.len(), 1);
-        let floor = rounded.face(&pocket.floors[0])?;
+        let floor = pocket.floors[0];
         let floor_box = floor.bounding_box(&rounded)?;
         assert!((floor_box.min.x + 8.).abs() <= FEATURE_TOL);
         assert!((floor_box.max.x - 8.).abs() <= FEATURE_TOL);
@@ -970,7 +984,12 @@ fn removing_each_reported_fillet_and_chamfer_gives_part_without_it()
     let fillet_faces = fillet
         .faces
         .iter()
-        .map(|id| without_fillet.face(id))
+        .map(|face| {
+            face.resolve(&without_fillet).map(|v| {
+                assert_eq!(v.len(), 1);
+                v[0]
+            })
+        })
         .collect::<golf_modelling_api::Result<Vec<_>>>()?;
     without_fillet.remove_faces(&fillet_faces)?;
     assert_same_shape(&without_fillet, &only_chamfer)?;
@@ -980,10 +999,10 @@ fn removing_each_reported_fillet_and_chamfer_gives_part_without_it()
         panic!("one surviving chamfer: {:?}", after.chamfers);
     };
     assert!((kept_chamfer.width - slant).abs() <= FEATURE_TOL);
-    let kept_face = without_fillet.face(&kept_chamfer.faces[0])?;
+    let kept_face = kept_chamfer.faces[0];
     let kept_box = kept_face.bounding_box(&without_fillet)?;
     let ref_chamfer = only_chamfer.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
-    let ref_face = only_chamfer.face(&ref_chamfer.chamfers[0].faces[0])?;
+    let ref_face = ref_chamfer.chamfers[0].faces[0];
     let ref_box = ref_face.bounding_box(&only_chamfer)?;
     assert!((kept_box.min - ref_box.min).length() <= FEATURE_TOL);
     assert!((kept_box.max - ref_box.max).length() <= FEATURE_TOL);
@@ -997,7 +1016,12 @@ fn removing_each_reported_fillet_and_chamfer_gives_part_without_it()
     let chamfer_faces = chamfer
         .faces
         .iter()
-        .map(|id| without_chamfer.face(id))
+        .map(|face| {
+            face.resolve(&without_chamfer).map(|v| {
+                assert_eq!(v.len(), 1);
+                v[0]
+            })
+        })
         .collect::<golf_modelling_api::Result<Vec<_>>>()?;
     without_chamfer.remove_faces(&chamfer_faces)?;
     assert_same_shape(&without_chamfer, &only_fillet)?;
@@ -1009,13 +1033,9 @@ fn removing_each_reported_fillet_and_chamfer_gives_part_without_it()
     assert!(kept_fillet.convex);
     assert!((kept_fillet.min_radius - 1.5).abs() <= FEATURE_TOL);
     assert!((kept_fillet.max_radius - 1.5).abs() <= FEATURE_TOL);
-    let kept_box = without_chamfer
-        .face(&kept_fillet.faces[0])?
-        .bounding_box(&without_chamfer)?;
+    let kept_box = kept_fillet.faces[0].bounding_box(&without_chamfer)?;
     let ref_fillet = only_fillet.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
-    let ref_box = only_fillet
-        .face(&ref_fillet.fillets[0].faces[0])?
-        .bounding_box(&only_fillet)?;
+    let ref_box = ref_fillet.fillets[0].faces[0].bounding_box(&only_fillet)?;
     assert!((kept_box.min - ref_box.min).length() <= FEATURE_TOL);
     assert!((kept_box.max - ref_box.max).length() <= FEATURE_TOL);
 
@@ -1025,7 +1045,12 @@ fn removing_each_reported_fillet_and_chamfer_gives_part_without_it()
         .faces
         .iter()
         .chain(&chamfer.faces)
-        .map(|id| without_both.face(id))
+        .map(|face| {
+            face.resolve(&without_both).map(|v| {
+                assert_eq!(v.len(), 1);
+                v[0]
+            })
+        })
         .collect::<golf_modelling_api::Result<Vec<_>>>()?;
     without_both.remove_faces(&all_faces)?;
     assert_same_shape(&without_both, &plain)?;
@@ -1054,12 +1079,7 @@ fn removing_reported_torus_ring_perimeter_bevel_and_bore_cone_restores_sharp_geo
     let [ring] = &found.fillets[..] else {
         panic!("one torus ring: {:?}", found.fillets);
     };
-    let ring_faces = ring
-        .faces
-        .iter()
-        .map(|id| rounded_hole.face(id))
-        .collect::<golf_modelling_api::Result<Vec<_>>>()?;
-    rounded_hole.remove_faces(&ring_faces)?;
+    rounded_hole.remove_faces(&ring.faces)?;
     assert_same_shape(&rounded_hole, &sharp_hole)?;
     let after = rounded_hole.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
     assert!(after.fillets.is_empty());
@@ -1078,12 +1098,7 @@ fn removing_reported_torus_ring_perimeter_bevel_and_bore_cone_restores_sharp_geo
         panic!("one perimeter bevel: {:?}", found.chamfers);
     };
     assert_eq!(bevel.faces.len(), 4);
-    let bevel_faces = bevel
-        .faces
-        .iter()
-        .map(|id| perimeter.face(id))
-        .collect::<golf_modelling_api::Result<Vec<_>>>()?;
-    perimeter.remove_faces(&bevel_faces)?;
+    perimeter.remove_faces(&bevel.faces)?;
     assert_same_shape(&perimeter, &plain)?;
     let after = perimeter.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
     assert!(after.chamfers.is_empty());
@@ -1103,12 +1118,7 @@ fn removing_reported_torus_ring_perimeter_bevel_and_bore_cone_restores_sharp_geo
     let [cone] = &found.chamfers[..] else {
         panic!("one bore cone chamfer: {:?}", found.chamfers);
     };
-    let cone_faces = cone
-        .faces
-        .iter()
-        .map(|id| chamfered_hole.face(id))
-        .collect::<golf_modelling_api::Result<Vec<_>>>()?;
-    chamfered_hole.remove_faces(&cone_faces)?;
+    chamfered_hole.remove_faces(&cone.faces)?;
     assert_same_shape(&chamfered_hole, &sharp_hole)?;
     let after = chamfered_hole.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
     assert!(after.chamfers.is_empty());
@@ -1334,4 +1344,41 @@ fn refused_remove_faces_returns_unsupported_with_named_entities() -> golf_modell
     assert_eq!(named.resolve(&rounded)?, vec![sphere]);
     assert_eq!(rounded.num_faces(), 10);
     Ok(())
+}
+
+#[test]
+fn skipped_entities_keep_their_issued_keys_through_two_saves() {
+    use golf_modelling_api::FeatureDetails;
+    use golf_modelling_api::FeatureDiagnostic;
+    use golf_modelling_api::FeatureRow;
+    use golf_modelling_api::FeatureSkipped;
+
+    let mut part = Part::cuboid(4., 5., 6., None).expect("box");
+    let mut row = part.features(0.1, 0.3).expect("features");
+    let key = part.faces()[0].debug_record_key();
+    let entity = part.debug_entity_by_record_key(key);
+    assert!(entity.is_some());
+    row.skipped.push(FeatureSkipped {
+        debug_record_key: key,
+        entity,
+        message: "face".into(),
+    });
+    row.preparation_skipped.push(FeatureDiagnostic {
+        stage: FeatureStage::Hints,
+        debug_record_key: key,
+        entity,
+        message: "hint".into(),
+    });
+    let original = row.clone();
+    for _ in 0..2 {
+        let bytes = row.saved().expect("save");
+        let detached = FeatureDetails::from_saved(&bytes, None).expect("detached");
+        assert_eq!(detached, original);
+        part = Part::from_pickle_bytes(&part.pickle_bytes().expect("part bytes")).expect("part");
+        row = FeatureDetails::from_saved(&bytes, Some(&part)).expect("paired");
+        assert_eq!(row, original);
+        for handle in [row.skipped[0].entity, row.preparation_skipped[0].entity] {
+            assert_eq!(handle.expect("diagnostic").debug_record_key(), key);
+        }
+    }
 }

@@ -1,10 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
 use golf::modelling_api as model;
 use golf::part::PartKey;
 use golf::part::PartStreamKey;
@@ -47,155 +43,10 @@ impl Source {
     }
 }
 
-/// Keys here index roles in the original measurements. Never look them up in a later part.
-#[derive(Default)]
-pub(crate) struct Handles {
-    pub faces: BTreeMap<api::EntityId, api::Face>,
-    pub edges: BTreeMap<api::EntityId, api::Edge>,
-    pub vertices: BTreeMap<api::EntityId, api::Vertex>,
-    pub threads: BTreeMap<api::EntityId, api::CosmeticThread>,
-}
-
-/// Use the same ordered set for capture and both pickle directions.
-#[derive(Default)]
-pub(crate) struct Ids {
-    pub faces: BTreeSet<api::EntityId>,
-    pub edges: BTreeSet<api::EntityId>,
-    pub vertices: BTreeSet<api::EntityId>,
-    pub threads: BTreeSet<api::EntityId>,
-}
-
-pub(crate) trait Roles {
-    fn collect_ids(&self, ids: &mut Ids);
-
-    fn roles(&self) -> Ids {
-        let mut ids = Ids::default();
-        self.collect_ids(&mut ids);
-        ids
-    }
-}
-
-macro_rules! face_roles {
-    ($($name:ident: $($role:ident),+;)*) => {
-        $(
-            impl Roles for model::$name {
-                fn collect_ids(&self, ids: &mut Ids) {
-                    $(ids.faces.extend(&self.$role);)+
-                }
-            }
-        )*
-    }
-}
-
-face_roles! {
-    HoleSection: faces;
-    ThinWall: faces;
-    Pocket: faces, floors;
-    Fillet: faces;
-    Chamfer: faces;
-    FeatureFaces: faces;
-}
-
-impl Roles for model::Thread {
-    fn collect_ids(&self, ids: &mut Ids) {
-        ids.faces.extend(&self.faces);
-        ids.faces.extend(&self.major_faces);
-        ids.faces.extend(&self.minor_faces);
-        ids.faces.extend(&self.flanks);
-        ids.threads.extend(self.cosmetic);
-    }
-}
-
-impl Roles for model::Hole {
-    fn collect_ids(&self, ids: &mut Ids) {
-        ids.faces.extend(&self.faces);
-        for step in &self.sections {
-            step.collect_ids(ids);
-        }
-        if let Some(thread) = &self.thread {
-            thread.collect_ids(ids);
-        }
-    }
-}
-
-impl Roles for model::SharpCorner {
-    fn collect_ids(&self, ids: &mut Ids) {
-        ids.faces.extend(&self.faces);
-        ids.edges.extend(&self.edges);
-        ids.vertices.extend(&self.vertices);
-    }
-}
-
-impl Roles for model::FeatureSkipped {
-    fn collect_ids(&self, ids: &mut Ids) {
-        collect_diagnostic(ids, self.tracked, self.debug_record_key);
-    }
-}
-
-impl Roles for model::FeatureDiagnostic {
-    fn collect_ids(&self, ids: &mut Ids) {
-        collect_diagnostic(ids, self.tracked, self.debug_record_key);
-    }
-}
-
-fn collect_diagnostic(ids: &mut Ids, tracked: bool, key: api::EntityId) {
-    if !tracked {
-        return;
-    }
-    match key.kind {
-        model::EntityKind::Face => {
-            ids.faces.insert(key);
-        }
-        model::EntityKind::Edge => {
-            ids.edges.insert(key);
-        }
-        model::EntityKind::Vertex => {
-            ids.vertices.insert(key);
-        }
-        _ => {}
-    }
-}
-
-impl Roles for model::FeatureDetails {
-    fn collect_ids(&self, ids: &mut Ids) {
-        for d in &self.skipped {
-            d.collect_ids(ids);
-        }
-        for d in &self.preparation_skipped {
-            d.collect_ids(ids);
-        }
-        for h in &self.holes {
-            h.collect_ids(ids);
-        }
-        for w in &self.thin_walls {
-            w.collect_ids(ids);
-        }
-        for t in &self.threads {
-            t.collect_ids(ids);
-        }
-        for p in &self.pockets {
-            p.collect_ids(ids);
-        }
-        for f in &self.fillets {
-            f.collect_ids(ids);
-        }
-        for c in &self.chamfers {
-            c.collect_ids(ids);
-        }
-        for c in &self.sharp_corners {
-            c.collect_ids(ids);
-        }
-        for o in &self.occluded {
-            o.collect_ids(ids);
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct Finding<T> {
     pub(crate) source: Source,
     pub(crate) info: T,
-    pub(crate) handles: Arc<Handles>,
 }
 
 impl<T> Finding<T> {
@@ -207,12 +58,7 @@ impl<T> Finding<T> {
         Finding {
             source: self.source,
             info: info.clone(),
-            handles: self.handles.clone(),
         }
-    }
-
-    pub(crate) fn face_handles(&self, ids: &[api::EntityId]) -> Vec<api::Face> {
-        ids.iter().map(|id| self.handles.faces[id]).collect()
     }
 }
 
@@ -258,41 +104,8 @@ impl Finding<model::FeatureDetails> {
     }
 
     pub fn build(part: &api::Part, chord: f64, angle: f64, occlusion: bool) -> api::Result<Self> {
-        let mut info = part.features_with_occlusion(chord, angle, occlusion)?;
+        let info = part.features_with_occlusion(chord, angle, occlusion)?;
         let capture = part.part().key();
-        info.holes.sort_by(|a, b| {
-            a.axis
-                .origin()
-                .to_array()
-                .iter()
-                .zip(b.axis.origin().to_array())
-                .map(|(x, y)| x.total_cmp(&y))
-                .find(|order| !order.is_eq())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        info.thin_walls
-            .sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
-        let mut handles = Handles::default();
-        let ids = info.roles();
-        for id in ids.faces {
-            handles.faces.insert(id, part.face(&id)?);
-        }
-        for id in ids.edges {
-            handles.edges.insert(id, part.edge(&id)?);
-        }
-        for id in ids.vertices {
-            handles.vertices.insert(id, part.vertex(&id)?);
-        }
-        for id in ids.threads {
-            let Some(api::EntityHandle::Thread(thread)) = part.entity_handle(id) else {
-                return Err(api::ModelError::new(
-                    api::ErrorKind::NotFound,
-                    "features",
-                    format!("the part has no thread {id}"),
-                ));
-            };
-            handles.threads.insert(id, thread);
-        }
         Ok(Self {
             source: Source {
                 capture,
@@ -301,7 +114,6 @@ impl Finding<model::FeatureDetails> {
                 bound: true,
             },
             info,
-            handles: Arc::new(handles),
         })
     }
 }
@@ -377,7 +189,7 @@ impl Hole {
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.to_vec()
     }
 
     fn axis(&self) -> api::Result<api::Axis> {
@@ -446,7 +258,7 @@ impl HoleStep {
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.to_vec()
     }
 
     fn kind(&self) -> String {
@@ -496,7 +308,7 @@ impl ThinWall {
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.to_vec()
     }
 
     fn thickness(&self) -> f64 {

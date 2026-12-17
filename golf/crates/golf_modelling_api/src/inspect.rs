@@ -306,7 +306,7 @@ impl Measurement {
                         golf_inspect::Entity::Edge(k) => k.into(),
                         golf_inspect::Entity::Vertex(k) => k.into(),
                     };
-                    input.part.entity_handle(id)
+                    input.part.debug_entity_by_record_key(id)
                 });
                 MeasurementWitness {
                     selection: w.selection,

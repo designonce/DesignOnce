@@ -339,7 +339,7 @@ fn entity_names(part: &Part, map: &golf_transfer::IdMap) -> Result<Vec<crate::Tr
         .into_iter()
         .map(|(file_id, id)| {
             let entity = part
-                .entity_handle(id)
+                .debug_entity_by_record_key(id)
                 .ok_or_else(|| ModelError::invalid(OP, "missing transfer entity handle"))?;
             Ok(crate::TransferEntity { file_id, entity })
         })
@@ -912,13 +912,18 @@ mod tests {
                     .map(|bodies| {
                         bodies
                             .iter()
-                            .map(|&body| Ok(crate::ModellingBody::from_chosen(body)?.id()))
+                            .map(|&body| {
+                                Ok(crate::ModellingBody::from_chosen(body)?.debug_record_key())
+                            })
                             .collect::<Result<Vec<_>>>()
                     })
                     .transpose()
             })
             .collect::<Result<_>>()?;
-        assert_eq!(chosen, [None, Some(vec![rotor.id()]), Some(Vec::new())]);
+        assert_eq!(
+            chosen,
+            [None, Some(vec![rotor.debug_record_key()]), Some(Vec::new())]
+        );
         assert_eq!(imported.model.export_step()?, model.export_step()?);
         Ok(())
     }

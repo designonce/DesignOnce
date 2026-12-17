@@ -81,7 +81,8 @@ fn each_request_reads_back_what_it_writes() {
     for method in [
         SessionMethod::Inspect(Inspect {
             part: "plate".into(),
-            ids: Some(vec!["Face(3v1)".into()]),
+            ids: Some(vec!["Face#3@0123abcd".into()]),
+            debug_record_keys: vec!["Face(3v1)".into()],
             selections: Vec::new(),
             summary: false,
             version: None,
@@ -92,7 +93,7 @@ fn each_request_reads_back_what_it_writes() {
         }),
         SessionMethod::Contacts(
             serde_json::from_value(json!({
-                "between": [{"part": "plate"}, {"part": "pin", "faces": ["Face(3v1)"]}],
+                "between": [{"part": "plate"}, {"part": "pin", "faces": ["Face#3@0123abcd"]}],
                 "within": 0.5
             }))
             .expect("contacts between a part and some faces of another is valid"),
@@ -120,16 +121,19 @@ fn each_request_reads_back_what_it_writes() {
 fn features_reply_reads_back_with_steps_and_nearest_points() {
     let value = json!({
         "part": "plate", "version": 3, "skipped": [],
+        "selection_context": {"schema": "golf.selection.v1", "model": "plate",
+            "fingerprint": "f", "definition": "d", "occurrence": null,
+            "assembly_occurrence": null},
         "holes": [{
-            "id": "Hole(1v3)", "faces": ["Face(1v3)"], "entry": [0., 0., 0.],
+            "id": "Hole(1v3)", "faces": ["Face#1@0123abcd"], "entry": [0., 0., 0.],
             "axis": {"origin": [0., 0., 0.], "direction": [0., 0., -1.]},
             "depth_mm": 5., "diameter_mm": 2., "kind": "BlindFlat",
             "entry_occluded": false, "exit_occluded": true,
-            "steps": [{"kind": "Cylinder", "faces": ["Face(1v3)"],
+            "steps": [{"kind": "Cylinder", "faces": ["Face#1@0123abcd"],
                 "start_mm": 1., "length_mm": 4.,
                 "min_radius_mm": 1., "max_radius_mm": 1.}]
         }],
-        "thin_walls": [{"id": "Wall(1v3)", "faces": ["Face(2v3)", "Face(3v3)"],
+        "thin_walls": [{"id": "Wall(1v3)", "faces": ["Face#2@0123abcd", "Face#3@0123abcd"],
             "thickness_mm": 0.5, "nearest_points": [[0., 0., 0.], [0., 0., 0.5]]}]
     });
     let mut uncertain = value.clone();
@@ -267,6 +271,33 @@ fn each_response_reads_back_what_it_writes() {
 }
 
 #[test]
+fn golf_error_detail_keeps_aligned_null_slots() {
+    let value = json!({
+        "kind": "golf",
+        "message": "fillet: radius too large",
+        "golf": {
+            "kind": "Failed",
+            "operation": "fillet",
+            "entities": ["#1@h", null, "#1@h"],
+            "debug_record_keys": ["Edge(2v1)", "Edge(5v1)", "Edge(2v1)"],
+            "operand_indices": [0, null, 0],
+        },
+    });
+    let error: ErrorReply = serde_json::from_value(value.clone()).expect("a golf error reads");
+    let golf = error.details.golf.as_ref().expect("golf detail");
+    assert_eq!(
+        golf.entities,
+        [Some("#1@h".to_owned()), None, Some("#1@h".to_owned())]
+    );
+    assert_eq!(golf.operand_indices, [Some(0), None, Some(0)]);
+    let mut written = serde_json::to_value(&error).expect("a golf error writes");
+    written.as_object_mut().expect("an object").remove("next");
+    assert_eq!(written, value);
+    let missing = json!({"kind": "golf", "message": "m", "golf": {"kind": "Failed", "operation": "fillet", "entities": []}});
+    assert!(serde_json::from_value::<ErrorReply>(missing).is_err());
+}
+
+#[test]
 fn compare_assembly_options_preserve_zero_and_cli_units() {
     let options = json!({
         "default_tolerance": 0.0001, "pair_options": {},
@@ -296,7 +327,7 @@ fn an_unknown_argument_is_refused() {
     assert_eq!(
         read,
         Err(
-            "unknown field `colour`, expected one of `part`, `ids`, `selections`, `summary`, `version`"
+            "unknown field `colour`, expected one of `part`, `ids`, `debug_record_keys`, `selections`, `summary`, `version`"
                 .to_owned()
         )
     );
@@ -371,6 +402,32 @@ fn a_selection_reads_back_what_it_writes_and_refuses_another_schema_or_field() {
     let bare: golf_live_protocol::EntitySelection =
         serde_json::from_value(bare).expect("a selection may leave its placement out");
     assert_eq!((bare.occurrence, bare.assembly_occurrence), (None, None));
+}
+
+#[test]
+fn a_selection_context_with_an_id_is_the_selection_and_has_every_other_field() {
+    let mut context = selection_json();
+    context.as_object_mut().map(|m| m.remove("id"));
+    let read: golf_live_protocol::SelectionContext =
+        serde_json::from_value(context.clone()).expect("a context reads");
+    assert_eq!(serde_json::to_value(&read).expect("writes"), context);
+    assert_eq!(
+        serde_json::to_value(read.select("Face#3@history".into())).expect("writes"),
+        selection_json()
+    );
+    let mut with_id = context.clone();
+    with_id["id"] = json!("Face#3@history");
+    assert!(serde_json::from_value::<golf_live_protocol::SelectionContext>(with_id).is_err());
+    let mut unplaced = context;
+    unplaced["occurrence"] = json!(null);
+    unplaced["assembly_occurrence"] = json!(null);
+    let unplaced: golf_live_protocol::SelectionContext =
+        serde_json::from_value(unplaced).expect("a part shown alone has no occurrence");
+    let written = serde_json::to_value(&unplaced).expect("writes");
+    assert_eq!(
+        (&written["occurrence"], &written["assembly_occurrence"]),
+        (&json!(null), &json!(null))
+    );
 }
 
 #[test]

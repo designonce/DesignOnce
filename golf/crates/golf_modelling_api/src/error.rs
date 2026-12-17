@@ -441,7 +441,8 @@ impl EntityKind {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
-    fn name(self) -> &'static str {
+    /// The kind's name as record keys and stable IDs write it, such as `Face`.
+    pub fn name(self) -> &'static str {
         match self {
             EntityKind::Vertex => "Vertex",
             EntityKind::Edge => "Edge",
@@ -718,11 +719,14 @@ mod tests {
         let target = crate::Part::cuboid(1., 1., 1., None).expect("target");
         let tool = crate::Part::cuboid(2., 2., 2., None).expect("tool");
         let face = tool.faces()[0];
-        assert_eq!(target.faces()[0].id(), face.id());
+        assert_eq!(
+            target.faces()[0].debug_record_key(),
+            face.debug_record_key()
+        );
         let error = ModelError::kernel("cut", OpError::OpenRegion(1, face.selected_key()), &[])
             .on_operand(0, target.part())
             .on_operand(1, tool.part());
-        assert_eq!(error.debug_record_keys, [face.id()]);
+        assert_eq!(error.debug_record_keys, [face.debug_record_key()]);
         assert_eq!(&*error.operand_indices, &[Some(1)]);
         assert_eq!(error.entities, [Some(crate::EntityHandle::Face(face))]);
     }

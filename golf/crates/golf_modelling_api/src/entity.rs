@@ -46,19 +46,35 @@ conversions! {
 }
 
 impl EntityHandle {
+    /// The issuing identity, independent of which load this handle is bound to.
+    pub fn stable_entity_id(self) -> crate::StableEntityId {
+        match self {
+            Self::Face(value) => value.stable_entity_id(),
+            Self::Edge(value) => value.stable_entity_id(),
+            Self::Vertex(value) => value.stable_entity_id(),
+            Self::Body(value) => value.stable_entity_id(),
+            Self::Sheet(value) => value.stable_entity_id(),
+            Self::Wireframe(value) => value.stable_entity_id(),
+            Self::Sketch(value) => value.stable_entity_id(),
+            Self::Chain(value) => value.stable_entity_id(),
+            Self::Mark(value) => value.stable_entity_id(),
+            Self::Thread(value) => value.stable_entity_id(),
+        }
+    }
+
     /// The local record at selection time, for diagnostics.
     pub fn debug_record_key(self) -> EntityId {
         match self {
-            Self::Face(value) => value.id(),
-            Self::Edge(value) => value.id(),
-            Self::Vertex(value) => value.id(),
-            Self::Body(value) => value.id(),
-            Self::Sheet(value) => value.id(),
-            Self::Wireframe(value) => value.id(),
-            Self::Sketch(value) => value.id(),
-            Self::Chain(value) => value.id(),
-            Self::Mark(value) => value.id(),
-            Self::Thread(value) => value.id(),
+            Self::Face(value) => value.debug_record_key(),
+            Self::Edge(value) => value.debug_record_key(),
+            Self::Vertex(value) => value.debug_record_key(),
+            Self::Body(value) => value.debug_record_key(),
+            Self::Sheet(value) => value.debug_record_key(),
+            Self::Wireframe(value) => value.debug_record_key(),
+            Self::Sketch(value) => value.debug_record_key(),
+            Self::Chain(value) => value.debug_record_key(),
+            Self::Mark(value) => value.debug_record_key(),
+            Self::Thread(value) => value.debug_record_key(),
         }
     }
 }
@@ -66,7 +82,7 @@ impl EntityHandle {
 impl Part {
     /// Look up a diagnostic key in this exact revision. Internal records and missing
     /// entities have no public handle.
-    pub fn entity_handle(&self, id: EntityId) -> Option<EntityHandle> {
+    pub fn debug_entity_by_record_key(&self, id: EntityId) -> Option<EntityHandle> {
         EntityHandle::lookup(self.part(), id)
     }
 }
@@ -76,27 +92,27 @@ impl EntityHandle {
         match id.kind {
             EntityKind::Face => crate::ModellingFace::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Face),
             EntityKind::Edge => crate::ModellingEdge::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Edge),
             EntityKind::Vertex => crate::ModellingVertex::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Vertex),
             EntityKind::Body => crate::ModellingBody::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Body),
             EntityKind::Sheet => crate::ModellingSheet::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Sheet),
             EntityKind::Wireframe => crate::ModellingWireframe::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Wireframe),
             EntityKind::Sketch
                 if part.profile(id.key(id.kind)?).ok()?.kind
@@ -104,7 +120,7 @@ impl EntityHandle {
             {
                 crate::ModellingSketch::new(part, id.key(id.kind)?)
                     .ok()
-                    .filter(|h| h.id() == id)
+                    .filter(|h| h.debug_record_key() == id)
                     .map(EntityHandle::Sketch)
             }
             EntityKind::Chain
@@ -113,16 +129,16 @@ impl EntityHandle {
             {
                 crate::ModellingChain::new(part, id.key(id.kind)?)
                     .ok()
-                    .filter(|h| h.id() == id)
+                    .filter(|h| h.debug_record_key() == id)
                     .map(EntityHandle::Chain)
             }
             EntityKind::Mark => crate::ModellingMark::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Mark),
             EntityKind::Thread => crate::ModellingThread::new(part, id.key(id.kind)?)
                 .ok()
-                .filter(|h| h.id() == id)
+                .filter(|h| h.debug_record_key() == id)
                 .map(EntityHandle::Thread),
             EntityKind::Chain
             | EntityKind::Sketch

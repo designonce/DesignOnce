@@ -6,11 +6,13 @@ use golf::modelling_api::FeatureDetails;
 use golf::modelling_api::HoleSection;
 use golf::modelling_api::HoleSectionKind;
 use golf::modelling_api::ModelError;
+use golf::modelling_api::ModellingFace;
 use golf::modelling_api::Part;
 use golf::visibility::VisibilityError;
 pub use golf_live_protocol::AxisInfo;
 pub use golf_live_protocol::HoleInfo;
 pub use golf_live_protocol::HoleStep;
+use golf_live_protocol::SelectionContext;
 pub use golf_live_protocol::WallInfo;
 use serde::Serialize;
 
@@ -23,15 +25,36 @@ const FEATURE_ANGLE: f64 = 0.5;
 pub struct FeatureAnalysis {
     pub part: String,
     pub version: u32,
+    /// With a face's stable id, the selection of that face; for a part of a saved model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_context: Option<SelectionContext>,
     pub holes: Vec<HoleInfo>,
     pub thin_walls: Vec<WallInfo>,
     pub skipped: Vec<String>,
+    /// The faces of each hole and wall, in their order, as records of the analysed part: what
+    /// images draw, never part of a reply.
+    #[serde(skip)]
+    records: FeatureRecords,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FeatureRecords {
+    holes: Vec<Vec<EntityId>>,
+    walls: Vec<[EntityId; 2]>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum FeatureRef<'a> {
-    Hole(&'a HoleInfo),
-    Wall(&'a WallInfo),
+    /// A hole of a reply, with its faces' records in the analysed part.
+    Hole {
+        info: &'a HoleInfo,
+        faces: &'a [EntityId],
+    },
+    /// A wall of a reply, with its faces' records in the analysed part.
+    Wall {
+        info: &'a WallInfo,
+        faces: &'a [EntityId; 2],
+    },
     LocalHole(&'a golf::modelling_api::Hole),
     LocalWall(&'a golf::modelling_api::ThinWall),
 }
@@ -50,7 +73,7 @@ pub enum FeatureLookupError {
     NoSuchOrdinal(String),
     #[error("no loaded version; provide a version or run features first")]
     NoVersion,
-    #[error("face {face} of {part:?} is not in the part's saved definition")]
+    #[error("face {face} of {part:?} is not in the part that owns its records")]
     NotInDefinition { part: String, face: String },
     #[error(transparent)]
     Mesh(#[from] VisibilityError),
@@ -58,11 +81,35 @@ pub enum FeatureLookupError {
     Model(#[from] ModelError),
 }
 
-fn face_id(key: impl Into<EntityId>) -> String {
-    key.into().to_string()
+/// The stable ids of `faces`, records of the analysed part, in the part that owns its records.
+struct FaceNames<'a> {
+    owner: &'a Part,
+    part: &'a str,
 }
 
-fn hole_step_from_section(section: &HoleSection) -> HoleStep {
+impl FaceNames<'_> {
+    fn of(&self, face: EntityId) -> Result<String, FeatureLookupError> {
+        self.owner
+            .debug_entity_by_record_key(face)
+            .map(|handle| handle.stable_entity_id().to_string())
+            .ok_or_else(|| FeatureLookupError::NotInDefinition {
+                part: self.part.into(),
+                face: face.to_string(),
+            })
+    }
+
+    fn list(&self, faces: &[ModellingFace]) -> Result<Vec<String>, FeatureLookupError> {
+        faces
+            .iter()
+            .map(|face| self.of(face.debug_record_key()))
+            .collect()
+    }
+}
+
+fn hole_step_from_section(
+    section: &HoleSection,
+    names: &FaceNames,
+) -> Result<HoleStep, FeatureLookupError> {
     let kind = match section.kind {
         HoleSectionKind::Cylinder => "Cylinder",
         HoleSectionKind::ConeTip => "ConeTip",
@@ -72,9 +119,9 @@ fn hole_step_from_section(section: &HoleSection) -> HoleStep {
         HoleSectionKind::Counterbore => "Counterbore",
         HoleSectionKind::Other => "Other",
     };
-    HoleStep {
+    Ok(HoleStep {
         kind: kind.into(),
-        faces: section.faces.iter().map(ToString::to_string).collect(),
+        faces: names.list(&section.faces)?,
         start_mm: section.start,
         length_mm: section.length,
         min_radius_mm: section.min_diameter.or(section.diameter).map(|d| d / 2.),
@@ -82,80 +129,92 @@ fn hole_step_from_section(section: &HoleSection) -> HoleStep {
         depth_mm: section.depth,
         half_angle_rad: section.half_angle_radians,
         tip_angle_rad: section.tip_angle_radians,
-    }
+    })
 }
 
 impl FeatureAnalysis {
-    pub fn build(part: &Part, name: &str, version: u32) -> Result<Self, FeatureLookupError> {
-        Self::build_with_tolerance(part, name, version, FEATURE_CHORD, FEATURE_ANGLE)
-    }
-
-    pub fn build_with_tolerance(
+    /// The features of `part`, its faces named by their stable ids in `owner`, the part that owns
+    /// its records: its saved definition, or `part` itself.
+    pub fn build(
         part: &Part,
+        owner: &Part,
         name: &str,
         version: u32,
-        chord: f64,
-        angle_radians: f64,
     ) -> Result<Self, FeatureLookupError> {
-        let details = part.features(chord, angle_radians.to_degrees())?;
-        Ok(Self::from_details(&details, name, version))
+        let details = part.features(FEATURE_CHORD, FEATURE_ANGLE.to_degrees())?;
+        Self::from_details(&details, &FaceNames { owner, part: name }, version)
     }
 
-    fn from_details(details: &FeatureDetails, name: &str, version: u32) -> Self {
-        let mut holes: Vec<HoleInfo> = details
+    fn from_details(
+        details: &FeatureDetails,
+        names: &FaceNames,
+        version: u32,
+    ) -> Result<Self, FeatureLookupError> {
+        let holes = details
             .holes
             .iter()
             .enumerate()
-            .map(|(index, hole)| HoleInfo {
-                id: format!("Hole({}v{version})", index + 1),
-                faces: hole.faces.iter().map(ToString::to_string).collect(),
-                stable_faces: Vec::new(),
-                entry: hole.axis.origin().to_array(),
-                axis: AxisInfo {
-                    origin: hole.axis.origin().to_array(),
-                    direction: hole.axis.direction().to_array(),
-                },
-                depth_mm: hole.depth,
-                diameter_mm: hole.diameter,
-                kind: format!("{:?}", hole.kind),
-                entry_occluded: hole.entry_occluded,
-                exit_occluded: hole.exit_occluded,
-                steps: hole.sections.iter().map(hole_step_from_section).collect(),
+            .map(|(index, hole)| {
+                let info = HoleInfo {
+                    id: format!("Hole({}v{version})", index + 1),
+                    faces: names.list(&hole.faces)?,
+                    entry: hole.axis.origin().to_array(),
+                    axis: AxisInfo {
+                        origin: hole.axis.origin().to_array(),
+                        direction: hole.axis.direction().to_array(),
+                    },
+                    depth_mm: hole.depth,
+                    diameter_mm: hole.diameter,
+                    kind: format!("{:?}", hole.kind),
+                    entry_occluded: hole.entry_occluded,
+                    exit_occluded: hole.exit_occluded,
+                    steps: hole
+                        .sections
+                        .iter()
+                        .map(|section| hole_step_from_section(section, names))
+                        .collect::<Result<_, _>>()?,
+                };
+                Ok((
+                    info,
+                    hole.faces
+                        .iter()
+                        .map(ModellingFace::debug_record_key)
+                        .collect(),
+                ))
             })
-            .collect();
-        holes.sort_by(|a, b| {
-            a.entry
-                .iter()
-                .zip(b.entry)
-                .map(|(x, y)| x.total_cmp(&y))
-                .find(|order| !order.is_eq())
-                .unwrap_or_else(|| a.id.cmp(&b.id))
-        });
-        let mut thin_walls: Vec<WallInfo> = details
+            .collect::<Result<Vec<_>, FeatureLookupError>>()?;
+        let walls = details
             .thin_walls
             .iter()
             .enumerate()
-            .map(|(index, wall)| WallInfo {
-                id: format!("Wall({}v{version})", index + 1),
-                faces: wall.faces.map(face_id),
-                stable_faces: Vec::new(),
-                thickness_mm: wall.thickness,
-                nearest_points: wall.points.map(|point| point.to_array()),
+            .map(|(index, wall)| {
+                let [a, b] = &wall.faces;
+                let info = WallInfo {
+                    id: format!("Wall({}v{version})", index + 1),
+                    faces: [
+                        names.of(a.debug_record_key())?,
+                        names.of(b.debug_record_key())?,
+                    ],
+                    thickness_mm: wall.thickness,
+                    nearest_points: wall.points.map(|point| point.to_array()),
+                };
+                Ok((info, [a.debug_record_key(), b.debug_record_key()]))
             })
-            .collect();
-        // IDs remain positions in the kernel order; only the reply order changes.
-        thin_walls.sort_by(|a, b| {
-            a.thickness_mm
-                .total_cmp(&b.thickness_mm)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Self {
-            part: name.into(),
+            .collect::<Result<Vec<_>, FeatureLookupError>>()?;
+        let (holes, hole_records) = holes.into_iter().unzip();
+        let (thin_walls, wall_records) = walls.into_iter().unzip();
+        Ok(Self {
+            part: names.part.into(),
             version,
+            selection_context: None,
             holes,
             thin_walls,
             skipped: details.skipped_messages.clone(),
-        }
+            records: FeatureRecords {
+                holes: hole_records,
+                walls: wall_records,
+            },
+        })
     }
 
     pub fn resolve(&self, id: &str) -> Result<FeatureRef<'_>, FeatureLookupError> {
@@ -170,13 +229,15 @@ impl FeatureAnalysis {
             "Hole" => self
                 .holes
                 .iter()
-                .find(|hole| hole.id == id)
-                .map(FeatureRef::Hole),
+                .zip(&self.records.holes)
+                .find(|(hole, _)| hole.id == id)
+                .map(|(info, faces)| FeatureRef::Hole { info, faces }),
             _ => self
                 .thin_walls
                 .iter()
-                .find(|wall| wall.id == id)
-                .map(FeatureRef::Wall),
+                .zip(&self.records.walls)
+                .find(|(wall, _)| wall.id == id)
+                .map(|(info, faces)| FeatureRef::Wall { info, faces }),
         }
         .ok_or_else(|| FeatureLookupError::NoSuchOrdinal(id.into()))
     }

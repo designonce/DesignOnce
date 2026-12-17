@@ -381,7 +381,10 @@ fn surface_models_in_step(text: &str) -> usize {
 }
 
 fn face_ids<'a>(faces: impl IntoIterator<Item = &'a ModellingFace>) -> BTreeSet<EntityId> {
-    faces.into_iter().map(ModellingFace::id).collect()
+    faces
+        .into_iter()
+        .map(ModellingFace::debug_record_key)
+        .collect()
 }
 
 /// The faces the part's mesh, as a renderer draws it, has triangles of.
@@ -752,29 +755,39 @@ fn a_closed_mesh_names_only_the_open_sheets_of_the_product() -> golf_modelling_a
         open.closed_mesh(0.1, 15.)
             .expect_err("both sheets are open"),
     );
-    assert_eq!(named, vec![first.id(), second.id()]);
+    assert_eq!(
+        named,
+        vec![first.debug_record_key(), second.debug_record_key()]
+    );
     open.set_product(&[], &[first], &[])?;
     let named = free_edges(
         open.closed_mesh(0.1, 15.)
             .expect_err("the first sheet is open"),
     );
-    assert_eq!(named, vec![first.id()]);
+    assert_eq!(named, vec![first.debug_record_key()]);
     let named = free_edges(
         second
             .closed_mesh(&open, 0.1, 15.)
             .expect_err("the second sheet is open"),
     );
-    assert_eq!(named, vec![second.id()]);
+    assert_eq!(named, vec![second.debug_record_key()]);
 
     // Through its first handle, a moved sheet is named by its id now.
     let moved = second.move_by(&mut open, &Location::translation(0., 5., 0.)?)?;
-    assert_ne!(moved.id(), second.id(), "the move gives the sheet a new id");
+    assert_ne!(
+        moved.debug_record_key(),
+        second.debug_record_key(),
+        "the move gives the sheet a new id"
+    );
     let named = free_edges(
         second
             .closed_mesh(&open, 0.1, 15.)
             .expect_err("the moved sheet is open"),
     );
-    assert_eq!(named, vec![moved.id()]);
-    assert_eq!(open.sheet(&moved.id())?, moved);
+    assert_eq!(named, vec![moved.debug_record_key()]);
+    assert_eq!(
+        open.debug_sheet_by_record_key(&moved.debug_record_key())?,
+        moved
+    );
     Ok(())
 }

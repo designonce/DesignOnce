@@ -3,7 +3,7 @@
 
 [package]
 categories = ["graphics", "mathematics", "science"]
-description = "The modelling API of the golf CAD kernel: parts built from sketches and primitives, with face and edge ids that last from run to run."
+description = "The modelling API of the golf CAD kernel: parts built from sketches and primitives, with face and edge handles that follow edits."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
 keywords = ["cad", "modelling", "geometry", "brep", "parametric"]

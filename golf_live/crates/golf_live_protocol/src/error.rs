@@ -130,11 +130,19 @@ pub struct Details {
     pub checks: Option<serde_json::Value>,
 }
 
+/// A golf error's kind, operation and the entities it is about. The three lists are aligned: slot
+/// `i` of each describes the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GolfErrorDetail {
     pub kind: String,
     pub operation: String,
-    pub entities: Vec<String>,
+    /// Each entity's stable ID, or `null` where its history is not known.
+    pub entities: Vec<Option<String>>,
+    /// Each entity's exact record key, such as `Face(3v1)`, valid only for the revision the error
+    /// is about.
+    pub debug_record_keys: Vec<String>,
+    /// The zero-based operand each entity belongs to, or `null` where it is not known.
+    pub operand_indices: Vec<Option<usize>>,
 }
 
 impl ErrorReply {
@@ -152,3 +160,11 @@ impl ErrorReply {
         self
     }
 }
+
+impl core::fmt::Display for ErrorReply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ErrorReply {}

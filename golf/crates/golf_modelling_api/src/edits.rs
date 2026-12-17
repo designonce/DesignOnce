@@ -143,7 +143,7 @@ impl BooleanEdit {
             .edges
             .iter()
             .copied()
-            .filter(|edge| intersections.contains(&edge.id()))
+            .filter(|edge| intersections.contains(&edge.debug_record_key()))
             .collect();
         let threads_made = part
             .operation_record()
@@ -238,7 +238,7 @@ pub(crate) fn edit_handle(part: &Part, entity: Entity) -> Option<EntityHandle> {
         }
         _ => entity.into(),
     };
-    part.entity_handle(id)
+    part.debug_entity_by_record_key(id)
 }
 
 pub(crate) fn tool_faces<'a>(
@@ -270,15 +270,17 @@ pub(crate) fn source_faces(
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter_map(|entity| match part.entity_handle(entity.into()) {
-            Some(EntityHandle::Face(face)) => Some(face),
-            _ => None,
-        })
+        .filter_map(
+            |entity| match part.debug_entity_by_record_key(entity.into()) {
+                Some(EntityHandle::Face(face)) => Some(face),
+                _ => None,
+            },
+        )
         .collect()
 }
 
 impl EntityHandle {
-    fn historical(self) -> Self {
+    pub(crate) fn historical(self) -> Self {
         match self {
             Self::Body(value) => Self::Body(value.historical()),
             Self::Sheet(value) => Self::Sheet(value.historical()),

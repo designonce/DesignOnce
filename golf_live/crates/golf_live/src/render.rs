@@ -270,10 +270,7 @@ impl Render<'_> {
                 .map(|(file, target)| (file.clone(), json!(target)))
                 .collect(),
         );
-        if let Some(cpu) = cpu.as_object_mut() {
-            cpu.remove("capture");
-            cpu.remove("scene_parts");
-        }
+        public_highlights(&mut cpu);
         cpu["renderer"]["skipped"] = json!(skipped);
         cpu["renderer"]["note"] = json!(lacks(&result["resolved_render"]));
         cpu["pick"] = pick;
@@ -385,7 +382,28 @@ fn drawn(result: &mut Value, renderer: Value, targets: &[PathBuf]) {
     result["renderer"] = renderer;
     if let Some(result) = result.as_object_mut() {
         result.remove("warnings");
-        result.remove("scene_parts");
+    }
+    public_highlights(result);
+}
+
+/// Only after drawing and recording the pick metadata may we replace private draw keys.
+fn public_highlights(result: &mut Value) {
+    let Some(fields) = result.as_object_mut() else {
+        return;
+    };
+    fields.remove("capture");
+    let parts = fields.remove("scene_parts").unwrap_or_default();
+    if let Some(render) = fields
+        .get_mut("resolved_render")
+        .and_then(Value::as_object_mut)
+    {
+        let ids = parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| Some((part["name"].as_str()?.to_owned(), part["highlight"].clone())))
+            .collect();
+        render.insert("highlight".into(), Value::Object(ids));
     }
 }
 

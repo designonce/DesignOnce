@@ -123,10 +123,10 @@ fn a_chamfer_that_trims_a_marked_face_clips_its_mark() {
 #[test]
 fn an_offset_moves_every_face_off_its_surface_and_drops_the_mark() {
     let mut part = marked();
-    let top = top_of(&part).id();
+    let top = top_of(&part).debug_record_key();
     part.offset(1.).expect("the box grows");
     assert!(part.marks().is_empty());
-    let record = part.record().expect("a record");
+    let record = part.debug_record().expect("a record");
     assert_eq!(record.dropped_marks.len(), 1);
     assert_eq!(
         (record.dropped_marks[0].0.from, record.dropped_marks[0].1),
@@ -215,9 +215,9 @@ fn a_split_across_the_mark_leaves_a_mark_on_each_side() {
     part.split(&Plane::YZ, Keep::Both).expect("the box splits");
     assert_eq!(part.num_solids(), 2);
     let mut pieces = mark.resolve(&part).expect("the mark's pieces");
-    pieces.sort_by_key(|piece| piece.id());
+    pieces.sort_by_key(|piece| piece.debug_record_key());
     let mut marks = part.marks();
-    marks.sort_by_key(|piece| piece.id());
+    marks.sort_by_key(|piece| piece.debug_record_key());
     assert_eq!(pieces, marks);
     assert!(same_ends(
         &ends(&part),
@@ -235,18 +235,18 @@ fn an_edge_made_from_a_mark_names_the_mark_as_its_source() {
         .and_then(|c| c.moved(&Location::translation(0., 0., 15.)?))
         .expect("a placed line");
     let made = part.add_mark(&top, &chain).expect("the line marks the top");
-    let id = made[0].id();
+    let id = made[0].debug_record_key();
     assert_eq!(id.to_string(), "Mark(1v1)");
     assert_eq!(id.to_string().parse::<EntityId>(), Ok(id));
     part.split(&Plane::YZ, Keep::Both).expect("the box splits");
     assert!(part.marks().is_empty());
     let edge = edge_at(&part, p(-2.5, 0., 15.));
-    let record = part.record().expect("the split's record");
+    let record = part.debug_record().expect("the split's record");
     assert!(
         record
             .sources
             .iter()
-            .any(|s| s.entity == edge.id() && s.from == id)
+            .any(|s| s.entity == edge.debug_record_key() && s.from == id)
     );
 }
 

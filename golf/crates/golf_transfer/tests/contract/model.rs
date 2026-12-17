@@ -114,7 +114,7 @@ fn native_transfer_keeps_the_second_owners_face_ids_at_each_use() -> Result {
     };
     let expected = second
         .faces()
-        .ids()
+        .debug_record_keys()
         .iter()
         .map(ToString::to_string)
         .collect::<BTreeSet<_>>();
@@ -137,7 +137,11 @@ fn native_transfer_keeps_the_second_owners_face_ids_at_each_use() -> Result {
         let faces = restored.entities[index]
             .iter()
             .filter_map(|row| match row.entity {
-                api::EntityHandle::Face(face) if placed.face(&face.id()).is_ok() => {
+                api::EntityHandle::Face(face)
+                    if placed
+                        .debug_face_by_record_key(&face.debug_record_key())
+                        .is_ok() =>
+                {
                     Some(&row.file_id)
                 }
                 _ => None,
@@ -2766,7 +2770,7 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
         .moved(&at_top)?;
     let marks = plate.add_mark(&top, &line)?;
     assert_eq!(marks.len(), 1);
-    let mark_id = marks[0].id();
+    let mark_id = marks[0].debug_record_key();
     plate.set_face_colour(&top, Some(FACE_COLOUR))?;
 
     let (records, _) = golf_transfer::Part::from_part(plate.part(), &Options::default())?;
@@ -2811,13 +2815,27 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     let restored = api::Group::from_pickle_bytes(&group.pickle_bytes()?)?;
     let saved = restored.fork_part(0)?;
     assert_eq!(saved.part().vacant_topology_slots(), slots);
-    assert_eq!(saved.vertices().ids(), plate.vertices().ids());
-    assert_eq!(saved.edges().ids(), plate.edges().ids());
-    assert_eq!(saved.faces().ids(), plate.faces().ids());
-    assert_eq!(saved.face(&top.id())?.colour(&saved)?, Some(FACE_COLOUR));
+    assert_eq!(
+        saved.vertices().debug_record_keys(),
+        plate.vertices().debug_record_keys()
+    );
+    assert_eq!(
+        saved.edges().debug_record_keys(),
+        plate.edges().debug_record_keys()
+    );
+    assert_eq!(
+        saved.faces().debug_record_keys(),
+        plate.faces().debug_record_keys()
+    );
+    assert_eq!(
+        saved
+            .debug_face_by_record_key(&top.debug_record_key())?
+            .colour(&saved)?,
+        Some(FACE_COLOUR)
+    );
     let marks = saved.marks();
     assert_eq!(marks.len(), 1);
-    assert_eq!(marks[0].id(), mark_id);
+    assert_eq!(marks[0].debug_record_key(), mark_id);
     assert_eq!(marks[0].ends(&saved)?, plate.marks()[0].ends(&plate)?);
     assert_eq!(saved.bounding_box()?, plate_bounds);
     let body = saved
@@ -2829,7 +2847,19 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     reused.whole()?;
     assert_eq!(reused.made, 0);
     assert_eq!(reused.mesh, warmed.mesh);
-    assert_eq!(saved.features(CHORD, ANGLE)?.holes, holes);
+    let Member::Shown { part: frozen, .. } = &restored.members[0] else {
+        panic!("primary part");
+    };
+    assert_eq!(frozen.features(CHORD, ANGLE)?.holes, holes);
+    // A new search on the editable fork issues handles on the fork.
+    let fresh = saved.features(CHORD, ANGLE)?.holes;
+    assert_eq!(fresh.len(), 1);
+    assert_ne!(fresh, holes);
+    use api::FeatureRow;
+    assert_eq!(fresh[0].pack()?.0, holes[0].pack()?.0);
+    for (before, after) in holes[0].faces.iter().zip(&fresh[0].faces) {
+        assert_eq!(before.resolve(&saved)?.as_slice(), &[*after]);
+    }
 
     let mut bytes = Vec::new();
     restored.write_view_transfer(&mut bytes, CHORD, ANGLE)?;
@@ -2867,8 +2897,13 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     assert_eq!(name, "repeat");
     assert_eq!(*colour, Some(USE_COLOUR));
     assert!(Arc::ptr_eq(first, repeat));
-    assert_eq!(first.marks()[0].id(), mark_id);
-    assert_eq!(first.face(&top.id())?.colour(first)?, Some(FACE_COLOUR));
+    assert_eq!(first.marks()[0].debug_record_key(), mark_id);
+    assert_eq!(
+        first
+            .debug_face_by_record_key(&top.debug_record_key())?
+            .colour(first)?,
+        Some(FACE_COLOUR)
+    );
     assert_eq!(sheet.num_sheets(), 1);
     assert_eq!(sheet.bounding_box()?, sheet_bounds);
 

@@ -205,6 +205,62 @@ fn print_project_result(operation: &str, result: anyhow::Result<Value>) -> ExitC
     }
 }
 
+/// The outcome of a command that failed with `error`: its error reply where it has one, so a
+/// modelling error keeps its kind and entities.
+fn failed_outcome(operation: &str, error: anyhow::Error) -> server::Outcome {
+    match error.downcast::<golf_live_protocol::ErrorReply>() {
+        Ok(reply) => reply.into(),
+        Err(error) => {
+            eprintln!("golf {operation}: {error:#}");
+            golf_live_protocol::ErrorReply::new(
+                golf_live_protocol::ErrorKind::Script,
+                format!("{operation} failed"),
+            )
+            .into()
+        }
+    }
+}
+
+/// The lines a failed command prints on stderr for its error reply: its message, then a modelling
+/// error's detail as one JSON line.
+fn failure_lines(operation: &str, error: &Value) -> Vec<String> {
+    let message = error["message"]
+        .as_str()
+        .map(|message| format!("golf {operation}: {message}"));
+    let golf = (!error["golf"].is_null()).then(|| json!({"golf": error["golf"]}).to_string());
+    message.into_iter().chain(golf).collect()
+}
+
+/// Only the fields Live needs to present the result, including the private draw keys.
+fn activity_reply(operation: &str, reply: &Value) -> Value {
+    let mut activity = json!({});
+    for field in [
+        "artifact",
+        "fingerprint",
+        "model_fingerprint",
+        "inputs",
+        "resolved_render",
+    ] {
+        if let Some(value) = reply.get(field) {
+            activity[field] = value.clone();
+        }
+    }
+    if operation == "inspect" {
+        for (kind, field) in [("faces", "debug_record"), ("edges", "debug_face_records")] {
+            if let Some(entities) = reply["entities"][kind].as_array() {
+                activity["entities"][kind] = entities
+                    .iter()
+                    .map(|entity| json!({(field): entity[field]}))
+                    .collect();
+            }
+        }
+    }
+    if operation == "contacts" {
+        activity["parts"] = reply["parts"].clone();
+    }
+    activity
+}
+
 fn project_activity(
     operation: &str,
     root: &std::path::Path,
@@ -230,46 +286,21 @@ fn project_activity(
         false,
         |feed| match run(feed) {
             Ok(reply) => {
-                let mut activity = json!({});
-                for field in [
-                    "artifact",
-                    "fingerprint",
-                    "model_fingerprint",
-                    "inputs",
-                    "resolved_render",
-                ] {
-                    if let Some(value) = reply.get(field) {
-                        activity[field] = value.clone();
-                    }
-                }
-                if operation == "inspect" {
-                    for (kind, field) in [("faces", "id"), ("edges", "faces")] {
-                        if let Some(entities) = reply["entities"][kind].as_array() {
-                            activity["entities"][kind] = entities
-                                .iter()
-                                .map(|entity| json!({(field): entity[field]}))
-                                .collect();
-                        }
-                    }
-                }
+                let activity = activity_reply(operation, &reply);
                 result = reply;
                 server::Outcome::ok(activity)
             }
             Err(error) => {
-                let message = format!("{error:#}");
-                eprintln!("golf {operation}: {message}");
-                error_message = Some(message);
-                golf_live_protocol::ErrorReply::new(
-                    golf_live_protocol::ErrorKind::Script,
-                    format!("{operation} failed"),
-                )
-                .into()
+                if !error.is::<golf_live_protocol::ErrorReply>() {
+                    error_message = Some(format!("{error:#}"));
+                }
+                failed_outcome(operation, error)
             }
         },
     );
     if outcome.error {
-        if let Some(message) = outcome.value["error"]["message"].as_str() {
-            eprintln!("golf {operation}: {message}");
+        for line in failure_lines(operation, &outcome.value["error"]) {
+            eprintln!("{line}");
         }
         let mut reply = json!({ "error": outcome.value["error"] });
         if let Some(message) = error_message {
@@ -280,14 +311,18 @@ fn project_activity(
         return ExitCode::FAILURE;
     }
     if let Err(error) = finish(&mut result, &outcome) {
-        let message = format!("{error:#}");
-        eprintln!("golf {operation}: {message}");
-        let mut reply = json!({
-            "error": {
-                "kind": "failed",
-                "message": message,
-            }
-        });
+        let mut reply = match error.downcast::<golf_live_protocol::ErrorReply>() {
+            Ok(error) => server::Outcome::from(error).value,
+            Err(error) => json!({
+                "error": {
+                    "kind": "failed",
+                    "message": format!("{error:#}"),
+                }
+            }),
+        };
+        for line in failure_lines(operation, &reply["error"]) {
+            eprintln!("{line}");
+        }
         page::attach(root, &mut reply);
         println!("{reply:#}");
         return ExitCode::FAILURE;
@@ -454,11 +489,16 @@ enum Command {
         model: Option<PathBuf>,
         /// The part's name, as shown.
         part: String,
-        /// Only this entity: a stable id such as `Face#3@<history>` from inspect, a selection's JSON
-        /// from pick or inspect, or a record such as Face(3v1); repeat for several. A selection
-        /// must be of this part's placement.
+        /// Only this entity: a stable id such as `Face#3@<history>` from inspect or features, or a
+        /// selection's JSON from pick or inspect; repeat for several. A selection must be of this
+        /// part's placement. A record key such as Face(3v1) is refused: use --debug-record-key.
         #[arg(long = "id")]
         ids: Vec<String>,
+        /// For diagnostics only: the entity with this record key, such as 'Face(3v1)', in this
+        /// part as the saved model has it now. The reply gives its stable id and selection where
+        /// it has them; a record key is not a reference to keep. Repeat for several.
+        #[arg(long = "debug-record-key")]
+        debug_record_keys: Vec<String>,
         /// Counts by kind in place of the listing.
         #[arg(long)]
         summary: bool,
@@ -490,9 +530,9 @@ enum Command {
         /// A part to check against the others given; repeat for several. Default: every part.
         #[arg(long = "part")]
         parts: Vec<String>,
-        /// A part, a part and some of its faces as PART:Face#3@HISTORY,Face#4@HISTORY, or faces of one part
-        /// as a selection's JSON from pick or inspect, or a JSON list of them, to measure between;
-        /// give it twice, in place of --part.
+        /// A part, a part and some of its faces as PART:Face#3@HISTORY,Face#4@HISTORY, or faces of
+        /// one part as a selection's JSON from pick or inspect, or a JSON list of them, to measure
+        /// between; give it twice, in place of --part. A record key such as Face(3v1) is refused.
         #[arg(long, num_args = 1, value_parser = selection)]
         between: Vec<Value>,
         /// Also list parts and faces this many millimetres apart or nearer.
@@ -520,10 +560,10 @@ enum Command {
         /// --sheet.
         #[arg(long = "view", allow_hyphen_values = true)]
         views: Vec<String>,
-        /// A face or edge to draw in the highlight colour: a stable id such as `Face#3@<history>`, a
-        /// record such as Face(3v1), or a selection's JSON from pick or inspect, which names one
-        /// placement; repeat for several. An id more than one drawn part has is refused, so draw
-        /// one of them with --part or give its selection.
+        /// A face or edge to draw in the highlight colour: a stable id such as `Face#3@<history>`,
+        /// or a selection's JSON from pick or inspect, which names one placement; repeat for
+        /// several. An id more than one drawn part has is refused, so draw one of them with --part
+        /// or give its selection. A record key such as Face(3v1) is refused.
         #[arg(long)]
         highlight: Vec<String>,
         /// A part to draw see-through, so that the parts behind it show; repeat for several.
@@ -727,6 +767,7 @@ fn selection(text: &str) -> Result<Value, SelectionError> {
         let read = read.map_err(|error| SelectionError(error.to_string()))?;
         return Ok(json!({ "selections": read }));
     }
+    // A record key is looked for too, to refuse it with how to give the face instead.
     let separator = text.rfind(":Face#").max(text.rfind(":Face("));
     let (part, faces) = match separator {
         Some(at) => (
@@ -735,6 +776,13 @@ fn selection(text: &str) -> Result<Value, SelectionError> {
         ),
         None => (text, None),
     };
+    if let Some(error) = faces
+        .iter()
+        .flatten()
+        .find_map(|face| golf_session::public_entity_id(face).err())
+    {
+        return Err(SelectionError(error.to_string()));
+    }
     match part.is_empty() {
         true => Err(SelectionError(format!("{text:?} names no part"))),
         false => Ok(json!({"part": part, "faces": faces})),
@@ -761,8 +809,21 @@ fn tool(
     Ok(match command {
         Command::CompareAssemblies(args) => ("compare_assemblies", json!(args.request(root)?)),
         Command::Inspect {
-            part, ids, summary, ..
+            part,
+            ids,
+            debug_record_keys,
+            summary,
+            ..
         } => {
+            if let Some(error) = debug_record_keys
+                .iter()
+                .find_map(|key| golf_session::debug_record_key(key).err())
+            {
+                return Err(golf_live_protocol::ErrorReply::new(
+                    golf_live_protocol::ErrorKind::BadRequest,
+                    error.to_string(),
+                ));
+            }
             let (ids, selections) = selections::split(ids).map_err(|error| {
                 golf_live_protocol::ErrorReply::new(
                     golf_live_protocol::ErrorKind::BadRequest,
@@ -771,7 +832,13 @@ fn tool(
             })?;
             (
                 "inspect",
-                json!({"part": part, "ids": names(ids), "selections": selections, "summary": summary}),
+                json!({
+                    "part": part,
+                    "ids": names(ids),
+                    "debug_record_keys": debug_record_keys,
+                    "selections": selections,
+                    "summary": summary,
+                }),
             )
         }
         Command::Features { part, .. } => ("features", json!({"part": part})),
@@ -810,6 +877,12 @@ fn tool(
             sheet,
             ..
         } => {
+            selections::split(highlight.clone()).map_err(|error| {
+                golf_live_protocol::ErrorReply::new(
+                    golf_live_protocol::ErrorKind::BadRequest,
+                    error.to_string(),
+                )
+            })?;
             let mut args = json!({
                 "parts": names(parts),
                 "highlight": highlight,
@@ -1208,7 +1281,10 @@ fn main() -> ExitCode {
             match selections::place_highlights(root, model.as_deref(), without_nulls(arguments)) {
                 Ok(arguments) => arguments,
                 Err(error) => {
-                    eprintln!("golf render: {error:#}");
+                    let failed = failed_outcome("render", error);
+                    for line in failure_lines("render", &failed.value["error"]) {
+                        eprintln!("{line}");
+                    }
                     return ExitCode::FAILURE;
                 }
             };
@@ -1456,6 +1532,37 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn a_modelling_error_prints_its_message_and_aligned_entities_as_one_json_line() {
+        let mut reply = golf_live_protocol::ErrorReply::new(
+            golf_live_protocol::ErrorKind::Golf,
+            "intersect: the faces did not close",
+        );
+        let detail = json!({
+            "kind": "Failed",
+            "operation": "intersect",
+            "entities": ["Face#3@abc", null, "Face#3@abc"],
+            "debug_record_keys": ["Face(3v1)", "Face(7v2)", "Face(3v1)"],
+            "operand_indices": [0, null, 0],
+        });
+        reply.details.golf = Some(serde_json::from_value(detail.clone()).expect("a detail"));
+        let outcome = failed_outcome("contacts", anyhow::Error::new(reply));
+        assert!(outcome.error);
+        assert_eq!(outcome.value["error"]["kind"], "golf");
+        assert_eq!(
+            failure_lines("contacts", &outcome.value["error"]),
+            [
+                "golf contacts: intersect: the faces did not close".to_owned(),
+                json!({ "golf": detail }).to_string(),
+            ]
+        );
+        let plain = failed_outcome("inspect", anyhow::anyhow!("Cannot read the model"));
+        assert_eq!(
+            failure_lines("inspect", &plain.value["error"]),
+            ["golf inspect: inspect failed"]
+        );
+    }
 
     #[test]
     fn setup_takes_diagnose_alone() {

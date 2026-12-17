@@ -77,7 +77,7 @@ pub(super) fn scene(
             for vertex in part.part.vertices().iter() {
                 let point = vertex.point(&part.part)?;
                 body.markers.push(golf_render::PointMarker {
-                    name: vertex.id().to_string(),
+                    name: vertex.debug_record_key().to_string(),
                     position: part.location.point(point),
                 });
             }

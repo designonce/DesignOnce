@@ -63,4 +63,5 @@ pub use message::WallInfo;
 pub use phase::Phase;
 pub use selection::EntitySelection;
 pub use selection::OccurrenceRef;
+pub use selection::SelectionContext;
 pub use selection::SelectionSchema;

@@ -192,7 +192,7 @@ pub struct ShownClash {
 /// A thread fit of a shown clash.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ShownThreadFit {
-    /// The ids of the first part's thread and of the second's, such as `Thread(1v1)`.
+    /// The stable IDs of the two thread handles, in operand order.
     pub threads: [String; 2],
     /// What the threads' plain cylinders enclose together, in cubic millimetres.
     pub volume: f64,
@@ -608,8 +608,8 @@ impl Run {
                 return Err(ShowError::VertexHighlight(id.to_string()));
             }
             if !match id.kind {
-                EntityKind::Face => part.face(id).is_ok(),
-                EntityKind::Edge => part.edge(id).is_ok(),
+                EntityKind::Face => part.debug_face_by_record_key(id).is_ok(),
+                EntityKind::Edge => part.debug_edge_by_record_key(id).is_ok(),
                 _ => false,
             } {
                 return Err(ShowError::NoSuchId {
@@ -857,7 +857,9 @@ impl Run {
                 .thread_fits
                 .iter()
                 .map(|fit| ShownThreadFit {
-                    threads: fit.threads.map(|thread| thread.id().to_string()),
+                    threads: fit
+                        .threads
+                        .map(|thread| thread.stable_entity_id().to_string()),
                     volume: fit.volume,
                 })
                 .collect(),

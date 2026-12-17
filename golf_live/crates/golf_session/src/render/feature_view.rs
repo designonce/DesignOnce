@@ -113,8 +113,16 @@ pub fn view_for_feature(
     part: &api::Part,
     feature: FeatureRef<'_>,
 ) -> Result<FeatureView, ErrorReply> {
+    view_for_owner(part, part, feature)
+}
+
+pub(crate) fn view_for_owner(
+    part: &api::Part,
+    owner: &api::Part,
+    feature: FeatureRef<'_>,
+) -> Result<FeatureView, ErrorReply> {
     let (id, view) = match feature {
-        FeatureRef::Hole(hole) => (
+        FeatureRef::Hole { info: hole, faces } => (
             hole.id.as_str(),
             hole_view(&HoleGeometry {
                 axis_origin: hole.axis.origin,
@@ -140,16 +148,17 @@ pub fn view_for_feature(
                     .iter()
                     .filter_map(|step| step.max_radius_mm)
                     .fold(hole.diameter_mm / 2., f64::max),
-                faces: hole.faces.clone(),
+                faces: faces.iter().map(ToString::to_string).collect(),
             }),
         ),
-        FeatureRef::Wall(wall) => (
+        FeatureRef::Wall { info: wall, faces } => (
             wall.id.as_str(),
             wall_view(&wall_geometry(
                 part,
+                owner,
                 wall.nearest_points,
                 wall.thickness_mm,
-                wall.faces.to_vec(),
+                faces.map(|face| face.to_string()).to_vec(),
             )?),
         ),
         FeatureRef::LocalHole(hole) => (
@@ -180,16 +189,24 @@ pub fn view_for_feature(
                     .filter_map(|section| section.max_diameter.or(section.diameter))
                     .map(|diameter| diameter / 2.)
                     .fold(hole.diameter / 2., f64::max),
-                faces: hole.faces.iter().map(ToString::to_string).collect(),
+                faces: hole
+                    .faces
+                    .iter()
+                    .map(|face| face.debug_record_key().to_string())
+                    .collect(),
             }),
         ),
         FeatureRef::LocalWall(wall) => (
             "wall",
             wall_view(&wall_geometry(
                 part,
+                owner,
                 wall.points.map(|point| point.to_array()),
                 wall.thickness,
-                wall.faces.map(|face| face.to_string()).to_vec(),
+                wall.faces
+                    .iter()
+                    .map(|face| face.debug_record_key().to_string())
+                    .collect(),
             )?),
         ),
     };
@@ -203,6 +220,7 @@ pub fn view_for_feature(
 
 fn wall_geometry(
     part: &api::Part,
+    owner: &api::Part,
     points: [[f64; 3]; 2],
     thickness: f64,
     faces: Vec<String>,
@@ -214,19 +232,19 @@ fn wall_geometry(
             .parse::<api::EntityId>()
             .map_err(|error| ErrorReply::new(ErrorKind::BadRequest, error.to_string()))?;
         let face = part
-            .face(&id)
-            .map_err(|error| ErrorReply::new(ErrorKind::NotFound, error.to_string()))?;
+            .debug_face_by_record_key(&id)
+            .map_err(|error| crate::model_error::with_owners(&error, &[Some(owner)]))?;
         let kind = face
             .kind(part)
-            .map_err(|error| ErrorReply::new(ErrorKind::Golf, error.to_string()))?;
+            .map_err(|error| crate::model_error::with_owners(&error, &[Some(owner)]))?;
         if matches!(kind, api::SurfaceKind::Cylinder | api::SurfaceKind::Cone) {
             axes[index] = face
                 .axis(part)
-                .map_err(|error| ErrorReply::new(ErrorKind::Golf, error.to_string()))?
+                .map_err(|error| crate::model_error::with_owners(&error, &[Some(owner)]))?
                 .map(|axis| axis.direction().to_array());
             radius = radius.max(
                 face.radius(part)
-                    .map_err(|error| ErrorReply::new(ErrorKind::Golf, error.to_string()))?
+                    .map_err(|error| crate::model_error::with_owners(&error, &[Some(owner)]))?
                     .unwrap_or(0.),
             );
         }
@@ -376,14 +394,14 @@ mod tests {
         let details = drilled
             .features(CHORD, ANGLE.to_degrees())
             .expect("modelled features");
-        let reply =
-            crate::FeatureAnalysis::build(&drilled, "drilled", 1).expect("session features");
+        let reply = crate::FeatureAnalysis::build(&drilled, &drilled, "drilled", 1)
+            .expect("session features");
         assert_eq!(details.holes.len(), 1);
         assert_eq!(reply.holes.len(), 1);
         assert_eq!(
             view_for_feature(&drilled, FeatureRef::LocalHole(&details.holes[0]))
                 .expect("local hole view"),
-            view_for_feature(&drilled, FeatureRef::Hole(&reply.holes[0]))
+            view_for_feature(&drilled, reply.resolve("Hole(1v1)").expect("hole"))
                 .expect("session hole view")
         );
 
@@ -399,13 +417,14 @@ mod tests {
         let details = recessed
             .features(CHORD, ANGLE.to_degrees())
             .expect("modelled walls");
-        let reply = crate::FeatureAnalysis::build(&recessed, "recessed", 1).expect("session walls");
+        let reply = crate::FeatureAnalysis::build(&recessed, &recessed, "recessed", 1)
+            .expect("session walls");
         assert_eq!(details.thin_walls.len(), 1);
         assert_eq!(reply.thin_walls.len(), 1);
         assert_eq!(
             view_for_feature(&recessed, FeatureRef::LocalWall(&details.thin_walls[0]))
                 .expect("local wall view"),
-            view_for_feature(&recessed, FeatureRef::Wall(&reply.thin_walls[0]))
+            view_for_feature(&recessed, reply.resolve("Wall(1v1)").expect("wall"))
                 .expect("session wall view")
         );
     }

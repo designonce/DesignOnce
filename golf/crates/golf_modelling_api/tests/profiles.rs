@@ -43,7 +43,7 @@ fn volume_of(part: &Part, body: &ModellingBody) -> f64 {
 }
 
 fn ids(faces: &[ModellingFace]) -> BTreeSet<EntityId> {
-    faces.iter().map(ModellingFace::id).collect()
+    faces.iter().map(ModellingFace::debug_record_key).collect()
 }
 
 /// Checks that each entry's faces are faces of its body.
@@ -54,7 +54,7 @@ fn faces_are_on_their_bodies(part: &Part, made: &[Extruded]) {
             .expect("the body alone")
             .faces()
             .iter()
-            .map(ModellingFace::id)
+            .map(ModellingFace::debug_record_key)
             .collect::<BTreeSet<_>>();
         for faces in [&entry.start_faces, &entry.end_faces, &entry.walls] {
             assert!(
@@ -74,13 +74,13 @@ fn an_edit_of_a_sketch_reaches_every_handle_and_not_a_copy() {
         .expect("added");
     let alias = sketch;
     let copy = sketch.copy(&mut part).expect("a copy");
-    assert_ne!(copy.id(), sketch.id());
-    assert_eq!(sketch.id().to_string(), "Sketch(1v1)");
+    assert_ne!(copy.debug_record_key(), sketch.debug_record_key());
+    assert_eq!(sketch.debug_record_key().to_string(), "Sketch(1v1)");
 
     let rounded = sketch
         .edit(&mut part, "fillet_corners", |s| s.fillet_corners(5.))
         .expect("the corners round");
-    assert_eq!(rounded.id(), sketch.id());
+    assert_eq!(rounded.debug_record_key(), sketch.debug_record_key());
     let expected = 800. - (4. - PI) * 25.;
     for handle in [sketch, alias, rounded] {
         assert!(
@@ -165,7 +165,10 @@ fn a_cut_into_islands_keeps_one_sketch_and_extrudes_a_body_each() {
         .expect("both islands extrude")
         .regions;
     assert_eq!(made.len(), 2);
-    assert_ne!(made[0].body.id(), made[1].body.id());
+    assert_ne!(
+        made[0].body.debug_record_key(),
+        made[1].body.debug_record_key()
+    );
     for entry in &made {
         assert_eq!(
             [
@@ -200,16 +203,16 @@ fn a_chain_edit_reaches_its_aliases_and_a_saved_chain_sweeps_again() {
     ])
     .expect("a chain");
     let chain = part.add_chain(&line).expect("added");
-    let record = part.record().expect("adding the chain was recorded");
-    assert_eq!(record.made, [chain.id()]);
+    let record = part.debug_record().expect("adding the chain was recorded");
+    assert_eq!(record.made_keys, [chain.debug_record_key()]);
     assert_eq!(
         record.made_handles,
         [Some(golf_modelling_api::EntityHandle::Chain(chain))]
     );
     let alias = chain;
     let copy = chain.copy(&mut part).expect("a copy");
-    assert_eq!(chain.id().to_string(), "Chain(1v1)");
-    assert_ne!(copy.id(), chain.id());
+    assert_eq!(chain.debug_record_key().to_string(), "Chain(1v1)");
+    assert_ne!(copy.debug_record_key(), chain.debug_record_key());
 
     chain
         .edit(&mut part, "translated", |c| c.translated(0., 5.))
@@ -400,7 +403,7 @@ fn a_saved_sketch_extrudes_again_and_each_extrusion_keeps_its_faces() {
     assert!(near(top.normal(&loaded).expect("a normal").z, 1., 1.));
     for (wall, bytes) in walls.iter().zip(&saved.2) {
         let restored = ModellingFace::from_saved_in(bytes, &loaded).expect("a wall");
-        assert_eq!(restored.id(), wall.id());
+        assert_eq!(restored.debug_record_key(), wall.debug_record_key());
         assert_eq!(restored.resolve(&loaded).expect("the wall").len(), 1);
     }
 
@@ -409,7 +412,10 @@ fn a_saved_sketch_extrudes_again_and_each_extrusion_keeps_its_faces() {
         .expect("it extrudes the other way")
         .regions;
     assert_eq!(below.len(), 1);
-    assert_ne!(below[0].body.id(), plate[0].body.id());
+    assert_ne!(
+        below[0].body.debug_record_key(),
+        plate[0].body.debug_record_key()
+    );
     assert!(near(
         below[0].end_faces[0].normal(&loaded).expect("a normal").z,
         -1.,
@@ -419,8 +425,11 @@ fn a_saved_sketch_extrudes_again_and_each_extrusion_keeps_its_faces() {
     assert_eq!(loaded.num_solids(), 2);
     let found = sketch.resolve(&loaded).expect("the sketch");
     assert_eq!(
-        found.iter().map(ModellingSketch::id).collect::<Vec<_>>(),
-        vec![sketch.id()]
+        found
+            .iter()
+            .map(ModellingSketch::debug_record_key)
+            .collect::<Vec<_>>(),
+        vec![sketch.debug_record_key()]
     );
 }
 
@@ -646,7 +655,7 @@ fn a_targeted_extrusion_attributes_the_target_to_the_part_before_the_edit() {
     sketch
         .extrude_add(&mut part, &target, 3.)
         .expect("a boss on the box");
-    let record = part.record().expect("the extrusion");
+    let record = part.debug_record().expect("the extrusion");
     // No source names a version of the part the edit made on its way, only the one it began from.
     let own = record
         .sources
@@ -661,7 +670,7 @@ fn a_targeted_extrusion_attributes_the_target_to_the_part_before_the_edit() {
             .iter()
             .map(|source| (source.part, source.from))
             .collect::<Vec<_>>(),
-        vec![(before, target.id())]
+        vec![(before, target.debug_record_key())]
     );
     assert_eq!(block.resolve(&part).expect("the block"), vec![block]);
 }

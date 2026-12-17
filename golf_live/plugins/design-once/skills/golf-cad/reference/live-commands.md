@@ -150,6 +150,11 @@ For a named placement, `golf contacts --between "plate:$face_id" --between clamp
 face ID from inspection. Its `faces` follow the order of the two parts. The `debug_records` array
 gives their volatile record keys in the same order.
 
+For saved features, inspection and validation, use the placement's `selection_context` with one
+stable ID. See [the example](ids.md#pick-one-placement). Contacts have `selection_contexts` in parts
+order. A null entity in an error or issue has no reliable handle. Keep its position when reading
+`debug_record_keys` and the error's zero-based `operand_indices`.
+
 Pass the complete selection when a definition appears more than once. The placement path
 distinguishes the copies. An ID alone works where only one part matches. Use `debug_record` only to
 debug that exact revision. Inspect a thread to find its cylinder faces, or a cylinder to find its

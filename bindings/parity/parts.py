@@ -28,7 +28,7 @@ def measured(part):
         "edges": len(part.edges()),
         "issues": [[str(i.kind()).split(".")[-1], i.message()] for i in part.validate()],
         "meshed": error(lambda: part.mesh(0.1, 20)),
-        "made": len(part.record().made()) if part.record() is not None else None,
+        "made": len(part.debug_record().made_keys()) if part.debug_record() is not None else None,
     }
 
 
@@ -529,6 +529,45 @@ def thickened_values():
 at = g.Location.translation
 z = g.Axis.Z
 box = g.Part.cuboid(10, 20, 30)
+
+
+def printed_text(name, handles):
+    """The text a list of handles prints, made from their stable IDs."""
+    ids = [h.stable_id() for h in handles]
+    histories = {i.split("@", 1)[1] for i in ids}
+    if not ids:
+        return f"{name}([])"
+    if len(histories) > 1:
+        return f"{name}([{', '.join(ids)}])"
+    numbers = ", ".join("#" + i.split("#", 1)[1].split("@", 1)[0] for i in ids)
+    return f"{name}([{numbers}], history={histories.pop()})"
+
+
+def printed_values():
+    first = g.Part.cuboid(10, 20, 30)
+    second = g.Part.cuboid(10, 20, 30)
+    faces = first.faces()
+    mixed = first.faces().highest(first, z) + second.faces().lowest(second, z) + first.faces().lowest(first, z)
+    empty = faces - faces
+    body = first.bodies()[0]
+    face, edge, vertex = faces[0], first.edges()[0], first.vertices()[0]
+    singles = [face, edge, vertex, body]
+    return [
+        [repr(h) == h.stable_id() for h in singles],
+        [h.stable_id().split("#", 1)[0] for h in singles],
+        repr(faces) == printed_text("FaceList", faces),
+        repr(first.edges()) == printed_text("EdgeList", first.edges()),
+        repr(first.vertices()) == printed_text("VertexList", first.vertices()),
+        [
+            repr(mixed) == printed_text("FaceList", mixed),
+            len(mixed),
+            len({h.stable_id().split("@", 1)[1] for h in mixed}),
+        ],
+        repr(empty),
+        faces.stable_ids() == [h.stable_id() for h in faces],
+    ]
+
+
 plate = g.Part.difference(box, [g.Part.cylinder(2, 40)])
 
 
@@ -734,7 +773,9 @@ def source_values():
     origins = [target.revision_id(), tool.revision_id()]
     assert origins[0] != origins[1]
     target.cut(tool)
-    return [[s.entity().text(), origins.index(s.part()), s.from_entity().text()] for s in target.record().sources()]
+    return [
+        [s.entity().text(), origins.index(s.part()), s.from_entity().text()] for s in target.debug_record().sources()
+    ]
 
 
 def reset_parts():
@@ -957,6 +998,7 @@ def marks_values():
     part = marked_box()
     top = part.faces().highest(part, z)[0]
     mark = part.marks()[0]
+    assert repr(mark) == mark.stable_id()
     assert mark == top.marks(part)[0] and mark.face(part) == top, (mark, top)
     ends = [close_point(p, e) for p, e in zip(mark.ends(part), [(-2, -3, 15), (3, 4, 15)], strict=True)]
     middle = close_point(mark.point_at(part, 0.5), (0.5, 0.5, 15))
@@ -974,7 +1016,7 @@ def marks_values():
     # An offset moves the top off its surface, so its mark is dropped and recorded.
     grown = part.fork()
     grown.offset(1)
-    record = grown.record()
+    record = grown.debug_record()
     return [
         ends,
         middle,
@@ -1027,6 +1069,8 @@ def cosmetic_thread_values():
     widened = opened.bore_clearance([tapped[1]], g.ClearanceFit.Medium, 3.6).changes()
     cut_plate = g.Part.cuboid(10, 10, 6)
     made = cut_plate.cut(bolt).threads_made()
+    for fit in plate.overlap(bolt).thread_fits():
+        assert all(t.stable_id() in repr(fit) for t in fit.threads())
     return [
         recorded,
         [len(group.drill_faces()) for group in taps],
@@ -1039,7 +1083,7 @@ def cosmetic_thread_values():
         [t.debug_record_key().text() for t in part.threads()],
         len(holes[0].resolve(part)),
         [len(chamfered.threads()), len(chamfered.faces()), len(rod.with_threads_modelled().faces())],
-        [repr(shaft_thread), len(shaft.threads()), len(shaft.faces())],
+        [repr(shaft_thread) == shaft_thread.stable_id(), len(shaft.threads()), len(shaft.faces())],
         [hole_thread.debug_record_key().text(), [f.debug_record_key().text() for f in hole_thread.faces(drilled)]],
         [
             [t.debug_record_key().text() for t in cleared.dropped_threads()],
@@ -1148,6 +1192,7 @@ VALUES = {
     "featureless_values": featureless_values,
     "feature_coverage_values": feature_coverage_values,
     "inspection": inspection_values,
+    "printed identity": printed_values,
     "inspection precision": inspection_precision_values,
     "matrix": lambda: [x for row in g.Location.about(z, 30).matrix() for x in row],
     "ends": lambda: [x for end in box.edges()[0].ends(box) for x in end],

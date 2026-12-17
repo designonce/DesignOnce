@@ -665,7 +665,7 @@ pub(crate) fn render(
         )
         .map_err(|failure| match failure {
             crate::worker::Failure::Died(error) | crate::worker::Failure::Reply(error) => {
-                anyhow::anyhow!("{}", error.message)
+                anyhow::Error::new(error)
             }
         })?;
     reply["artifact"] = serde_json::json!(name);
@@ -744,11 +744,9 @@ impl SavedModel {
         let reply =
             session.handle_without_render(&request.to_string(), &mut golf_session::NoEvents);
         let mut value = reply.value;
-        if let Some(error) = value.get("error") {
-            anyhow::bail!(
-                "{}",
-                error["message"].as_str().unwrap_or("Geometry query failed")
-            );
+        if let Some(error) = value.get_mut("error") {
+            let error: golf_live_protocol::ErrorReply = serde_json::from_value(error.take())?;
+            return Err(error.into());
         }
         let mut result = value["ok"].take();
         result["model_fingerprint"] = serde_json::json!(self.fingerprint);

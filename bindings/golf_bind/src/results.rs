@@ -97,12 +97,12 @@ impl Distance {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!(
-            "Distance({}, {} to {})",
-            self.distance,
-            self.faces[0].id(),
-            self.faces[1].id()
-        )
+        crate::printed::distance(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::distance(self)
     }
 }
 
@@ -126,18 +126,12 @@ impl FaceMatch {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let list = |ids: &[api::Face]| {
-            ids.iter()
-                .map(|f| f.id().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        format!(
-            "FaceMatch({:?}, [{}] -> [{}])",
-            self.change,
-            list(&self.faces[0]),
-            list(&self.faces[1])
-        )
+        crate::printed::face_match(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::face_match(self)
     }
 }
 
@@ -187,7 +181,7 @@ impl Issue {
     }
 }
 
-/// What an operation made, changed and removed, by entity id.
+/// What an operation made, changed and removed, by record key: a diagnostic view of one edit.
 #[class(wraps = api::Record)]
 impl Record {
     fn input_revision_id(&self) -> String {
@@ -202,16 +196,20 @@ impl Record {
     fn changed_handles(&self) -> Vec<Option<api::EntityHandle>> {
         self.changed_handles.clone()
     }
-    fn made(&self) -> Vec<api::VolatileRecordKey> {
-        self.made.clone()
+    /// The record keys the operation made, valid in the output revision only.
+    fn made_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.made_keys.clone()
     }
 
-    fn changed(&self) -> Vec<api::VolatileRecordKey> {
-        self.changed.clone()
+    /// The record keys the operation changed, valid in the output revision only.
+    fn changed_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.changed_keys.clone()
     }
 
-    fn removed(&self) -> Vec<api::VolatileRecordKey> {
-        self.removed.clone()
+    /// The input revision's record keys the output does not have. One can have a tracked
+    /// successor under another key.
+    fn removed_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.removed_keys.clone()
     }
 
     /// The target bodies that contributed to each Boolean result body.
@@ -248,12 +246,13 @@ impl RecordSource {
     /// The source handle only on the exact operand revision.
     fn source_handle(&self, part: &api::Part) -> Option<api::EntityHandle> {
         if part.part().key() == self.part {
-            part.entity_handle(self.from)
+            part.debug_entity_by_record_key(self.from)
         } else {
             None
         }
     }
 
+    /// The record key of the made or changed entity, valid in the record's output revision only.
     fn entity(&self) -> api::VolatileRecordKey {
         self.entity
     }
@@ -263,7 +262,7 @@ impl RecordSource {
         self.part.to_string()
     }
 
-    /// The entity it came from, in its source part version.
+    /// The record key of the entity it came from, valid in its source part version only.
     fn from_entity(&self) -> api::VolatileRecordKey {
         self.from
     }
@@ -412,19 +411,12 @@ impl ThreadFit {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let [first, second] = [0, 1].map(|i| {
-            let id = self.threads[i].id();
-            let thread = format!("CosmeticThread({}v{})", id.index, id.version);
-            match &self.parts[i] {
-                Some(part) => format!("{part}'s {thread}"),
-                None => thread,
-            }
-        });
-        format!(
-            "ThreadFit({first} and {second}, {} regions, volume {:.6})",
-            self.regions.len(),
-            self.volume
-        )
+        crate::printed::thread_fit(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::thread_fit(self)
     }
 }
 
@@ -589,12 +581,12 @@ impl Piece {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!(
-            "Piece(body={}, in_target={}, in_tool={})",
-            self.body.id(),
-            self.in_target,
-            self.in_tool
-        )
+        crate::printed::piece(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::piece(self)
     }
 }
 
@@ -612,7 +604,12 @@ impl SharedFaces {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!("SharedFaces(a={}, b={})", self.a.id(), self.b.id())
+        crate::printed::shared_faces(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::shared_faces(self)
     }
 }
 
@@ -723,18 +720,12 @@ impl RegionFace {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let list = |ids: &[api::Face]| {
-            ids.iter()
-                .map(|f| f.id().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        format!(
-            "RegionFace({}: [{}], [{}])",
-            self.face.id(),
-            list(&self.sources[0]),
-            list(&self.sources[1])
-        )
+        crate::printed::region_face(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::region_face(self)
     }
 }
 

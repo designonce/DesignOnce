@@ -168,7 +168,7 @@ impl Sketch {
 
     /// Its id, such as `Sketch(1v1)`.
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history, such as `Sketch#1@` and the history's key: edits that
@@ -547,7 +547,12 @@ impl Sketch {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 }
 
@@ -588,13 +593,12 @@ impl Extruded {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!(
-            "Extruded(body={}, start_faces={}, end_faces={}, walls={})",
-            self.body.id(),
-            self.start_faces.len(),
-            self.end_faces.len(),
-            self.walls.len()
-        )
+        crate::printed::extruded(self)
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        crate::printed::extruded(self)
     }
 }
 
@@ -616,7 +620,7 @@ impl Chain {
 
     /// Its id, such as `Chain(1v1)`.
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history, such as `Chain#1@` and the history's key: edits that
@@ -752,7 +756,12 @@ impl Chain {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 }
 

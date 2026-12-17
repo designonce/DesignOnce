@@ -5,7 +5,7 @@ load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test"
 
 rust_library(
     name = "golf_modelling_api",
-    description = "The modelling API of the golf CAD kernel: parts built from sketches and primitives, with face and edge ids that last from run to run.",
+    description = "The modelling API of the golf CAD kernel: parts built from sketches and primitives, with face and edge handles that follow edits.",
     cargo_publish = True,
     cargo_keywords = ["cad", "modelling", "geometry", "brep", "parametric"],
     cargo_categories = ["graphics", "mathematics", "science"],

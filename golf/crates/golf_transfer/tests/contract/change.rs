@@ -567,7 +567,7 @@ fn one_tool_cutting_two_targets_preserves_both_placed_owners() -> Result {
         Some(&api::Location::translation(5., 0., 0.).expect("finite location")),
     )?;
     target.cut(&bar)?;
-    let record = target.record().expect("cut record");
+    let record = target.debug_record().expect("cut record");
     let mut source = Assembly::new();
     let source_key = source.store_part(before.retained_part())?;
     for (i, (old, body)) in before.part().bodies().enumerate() {
@@ -576,7 +576,7 @@ fn one_tool_cutting_two_targets_preserves_both_placed_owners() -> Result {
             .bodies()
             .find(|(key, _)| key.index() == old.index())
             .expect("revised body");
-        assert!(record.changed.contains(&next.into()));
+        assert!(record.changed_keys.contains(&next.into()));
         assert_eq!(successor.colour, body.colour);
         let sources = |operand: usize| {
             record.body_operands[operand]

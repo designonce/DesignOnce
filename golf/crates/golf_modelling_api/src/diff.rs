@@ -475,7 +475,7 @@ fn meshed(
             let mut row = [Vec::new(), Vec::new()];
             for side in 0..2 {
                 for f in &group[side] {
-                    row[side].push(original[side].face(&f.id())?);
+                    row[side].push(original[side].debug_face_by_record_key(&f.debug_record_key())?);
                 }
             }
             Ok(row)

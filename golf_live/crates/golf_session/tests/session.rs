@@ -61,6 +61,26 @@ fn rounded() -> Part {
     block
 }
 
+/// The record keys of the entities of `part` with the stable ids `ids`: what images draw.
+fn records(part: &Part, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .map(|id| {
+            part.entity_by_stable_id(&id.parse().expect("a stable id"))
+                .expect("an entity of the part")
+                .debug_record_key()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The stable id of the entity of `part` with the record `record`.
+fn stable(part: &Part, record: api::EntityId) -> String {
+    part.debug_entity_by_record_key(record)
+        .expect("an entity of the part")
+        .stable_entity_id()
+        .to_string()
+}
+
 fn run_of(parts: &[(&str, &Part)]) -> Run {
     let mut run = Run::new();
     for (name, part) in parts {
@@ -129,15 +149,27 @@ fn features_find_a_counterbored_blind_hole_and_resolve_its_faces() {
         ["Counterbore", "Cylinder", "ConeTip"]
     );
     assert_eq!(hole.steps[0].max_radius_mm, Some(2.));
-    assert_eq!(hole.steps[0].faces, ["Face(9v1)", "Face(10v1)"]);
+    let stable = |record: &str| {
+        drilled
+            .debug_entity_by_record_key(record.parse().expect("a record key"))
+            .expect("a face of the part")
+            .stable_entity_id()
+            .to_string()
+    };
+    assert_eq!(
+        hole.steps[0].faces,
+        [stable("Face(9v1)"), stable("Face(10v1)")]
+    );
     assert_eq!(hole.steps[1].max_radius_mm, Some(1.));
     for id in &hole.faces {
-        let parsed = id.parse().expect("a face id");
-        drilled.face(&parsed).expect("a face of the part");
+        let parsed = id.parse().expect("a stable face id");
+        drilled
+            .entity_by_stable_id(&parsed)
+            .expect("a face of the part");
     }
     assert!(matches!(
         session.resolve("drilled", &hole.id),
-        Ok(FeatureRef::Hole(_))
+        Ok(FeatureRef::Hole { .. })
     ));
     assert_eq!(
         first,
@@ -145,7 +177,8 @@ fn features_find_a_counterbored_blind_hole_and_resolve_its_faces() {
     );
     assert_eq!(
         first,
-        golf_session::FeatureAnalysis::build(&drilled, "drilled", 3).expect("fresh analysis")
+        golf_session::FeatureAnalysis::build(&drilled, &drilled, "drilled", 3)
+            .expect("fresh analysis")
     );
     let encoded = serde_json::to_value(&first).expect("feature JSON");
     assert_eq!(encoded["holes"][0]["id"], "Hole(1v3)");
@@ -163,7 +196,10 @@ fn features_find_a_counterbored_blind_hole_and_resolve_its_faces() {
     let resolved = &ok(&reply)["resolved_render"];
     assert!(ok(&reply).get("kernel_only").is_none());
     assert_eq!(resolved["section"], json!([[-1., 0., 0., 0.]]));
-    assert_eq!(resolved["highlight"]["drilled"], json!(hole.faces));
+    assert_eq!(
+        resolved["highlight"]["drilled"],
+        json!(records(&drilled, &hole.faces))
+    );
     let frame = resolved["frame_box"].as_array().expect("feature frame");
     assert_eq!(
         [&frame[0], &frame[1], &frame[3], &frame[4], &frame[5]],
@@ -302,7 +338,7 @@ fn features_find_the_thin_floor_of_a_pocket() {
         points: wall.nearest_points,
         thickness: wall.thickness_mm,
         face_axes: [None, None],
-        faces: wall.faces.to_vec(),
+        faces: records(&part, &wall.faces),
         context_radius: 0.,
     })
     .expect("thin planar wall has a section");
@@ -355,7 +391,7 @@ fn features_find_the_thin_floor_of_a_pocket() {
     );
     assert!(matches!(
         session.resolve("pocket", &wall.id),
-        Ok(FeatureRef::Wall(_))
+        Ok(FeatureRef::Wall { .. })
     ));
     assert_eq!(
         found,
@@ -404,14 +440,14 @@ fn walls_are_listed_thinnest_first_without_changing_their_ids() {
     }
     for wall in walls {
         assert!(
-            matches!(session.resolve("pockets", &wall.id), Ok(FeatureRef::Wall(found)) if found == wall)
+            matches!(session.resolve("pockets", &wall.id), Ok(FeatureRef::Wall { info, .. }) if info == wall)
         );
     }
 }
 
 #[test]
 fn features_report_the_face_skipped_by_partial_meshing() {
-    let (mut session, front) = session_without_a_front();
+    let (mut session, front, _) = session_without_a_front();
     let reply = session.handle(
         r#"{"method":"features","params":{"part":"box","version":1}}"#,
         &Renderer::cpu(),
@@ -466,12 +502,13 @@ fn two_features_merge_display_section_and_request_highlight() {
     let faces = resolved["highlight"]["plate"]
         .as_array()
         .expect("highlighted faces");
-    let expected = std::iter::once(&highlight)
-        .chain(first.faces.iter())
-        .chain(second.faces.iter())
+    let expected = records(&part, std::slice::from_ref(&highlight))
+        .into_iter()
+        .chain(records(&part, &first.faces))
+        .chain(records(&part, &second.faces))
         .fold(Vec::new(), |mut ids, face| {
-            if !ids.contains(face) {
-                ids.push(face.clone());
+            if !ids.contains(&face) {
+                ids.push(face);
             }
             ids
         });
@@ -484,8 +521,9 @@ fn two_features_merge_display_section_and_request_highlight() {
 #[test]
 fn feature_highlights_only_the_named_part_and_reports_lookup_errors() {
     let mut session = Session::new();
+    let first = plate();
     session
-        .commit(&mut run_of(&[("first", &plate()), ("second", &plate())]))
+        .commit(&mut run_of(&[("first", &first), ("second", &plate())]))
         .expect("two matching parts");
     let features = session.features("first", Some(9)).expect("analyze first");
     assert_eq!(
@@ -498,7 +536,7 @@ fn feature_highlights_only_the_named_part_and_reports_lookup_errors() {
     );
     for hole in &features.holes {
         assert!(
-            matches!(session.resolve("first", &hole.id), Ok(FeatureRef::Hole(found)) if found == hole)
+            matches!(session.resolve("first", &hole.id), Ok(FeatureRef::Hole { info, .. }) if info == hole)
         );
     }
     let id = features
@@ -517,7 +555,7 @@ fn feature_highlights_only_the_named_part_and_reports_lookup_errors() {
     let reply = session.render(&params, &Renderer::cpu(), &mut NoEvents);
     assert_eq!(
         ok(&reply)["resolved_render"]["highlight"]["first"],
-        json!(features.holes[0].faces)
+        json!(records(&first, &features.holes[0].faces))
     );
     assert_eq!(
         ok(&reply)["resolved_render"]["highlight"]["second"],
@@ -588,7 +626,7 @@ fn show_with_a_highlight_id_the_part_lacks_is_an_error() {
 #[test]
 fn show_with_a_vertex_highlight_is_an_error() {
     let part = cuboid();
-    let id = part.vertices()[0].id();
+    let id = part.vertices()[0].debug_record_key();
     let mut run = Run::new();
     assert_eq!(
         run.show(
@@ -631,7 +669,7 @@ fn styles_do_not_change_step_or_metrics() {
     let mut plain = run_of(&[("box", &cuboid())]);
     let before = session.check_run(&mut plain, &Renderer::cpu(), false, &mut NoEvents);
     let part = cuboid();
-    let face = part.faces()[0].id();
+    let face = part.faces()[0].debug_record_key();
     let mut styled = Run::new();
     styled
         .show(
@@ -988,7 +1026,7 @@ fn two_parts_with_the_same_highlight_id_through_show_keep_their_own_highlights()
             let mut part = Part::cuboid(10., 10., 10., None).expect("cube");
             part.move_by(&Location::translation(x, 0., 0.).expect("finite location"))
                 .expect("the movement is rigid");
-            let face = part.faces()[0].id();
+            let face = part.faces()[0].debug_record_key();
             run.show(
                 &part,
                 golf_session::ShowOptions {
@@ -1680,7 +1718,11 @@ fn the_listing_gives_the_ends_of_a_face_s_marks() {
         .filter(|f| f.get("marks").is_some())
         .collect::<Vec<_>>();
     assert_eq!(marked.len(), 1);
-    assert_eq!(marked[0]["id"], top.id().to_string());
+    assert_eq!(marked[0]["id"], top.stable_entity_id().to_string());
+    assert_eq!(
+        marked[0]["debug_record"],
+        top.debug_record_key().to_string()
+    );
     let ends = marked[0]["marks"][0]
         .as_array()
         .expect("a mark's ends")
@@ -1701,22 +1743,24 @@ fn ids_in_the_listing_are_found_again_in_the_part() {
     let faces = listing["entities"]["faces"].as_array().expect("faces");
     let edges = listing["entities"]["edges"].as_array().expect("edges");
     assert_eq!(faces.len(), part.faces().len());
-    for f in faces {
-        let id: api::EntityId = f["id"]
+    // Each entity's stable id and exact record name the same entity of the part.
+    for entity in faces.iter().chain(edges) {
+        let id: api::StableEntityId = entity["id"]
             .as_str()
             .expect("an id")
             .parse()
-            .expect("an entity id");
-        let face = part.face(&id).expect("the listed face is in the part");
-        assert_eq!(face.id(), id);
-    }
-    for e in edges {
-        let id: api::EntityId = e["id"]
+            .expect("a stable id");
+        let record: api::EntityId = entity["debug_record"]
             .as_str()
-            .expect("an id")
+            .expect("a record")
             .parse()
-            .expect("an entity id");
-        assert_eq!(part.edge(&id).expect("the listed edge").id(), id);
+            .expect("a record key");
+        assert_eq!(
+            part.entity_by_stable_id(&id)
+                .expect("the listed entity is in the part")
+                .debug_record_key(),
+            record
+        );
     }
     let first = faces[0]["id"].as_str().expect("an id").to_owned();
     let only = ok(&session.inspect("plate", Some(std::slice::from_ref(&first)), false));
@@ -1724,10 +1768,38 @@ fn ids_in_the_listing_are_found_again_in_the_part() {
     let summary = ok(&session.inspect("plate", None, true));
     assert_eq!(summary["entities"]["faces"]["Plane"], 6);
     assert_eq!(summary["entities"]["faces"]["Cylinder"], 4);
+    // A record key is not a public id: refused, with the diagnostic route, in a list too.
+    let record = faces[0]["debug_record"]
+        .as_str()
+        .expect("a record")
+        .to_owned();
+    let refused = session.inspect("plate", Some(&[first.clone(), record.clone()]), false);
+    assert_eq!(refused.value["error"]["kind"], "bad_request");
+    let message = refused.value["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.contains(&format!("--debug-record-key '{record}'")),
+        "{message}"
+    );
+    // The diagnostic route reads the record and gives its stable id.
+    let mut debug = |keys: &[&str]| {
+        session.handle_without_render(
+            &json!({"method": "inspect", "params": {"part": "plate", "debug_record_keys": keys}})
+                .to_string(),
+            &mut golf_session::NoEvents,
+        )
+    };
+    let by_record = ok(&debug(&[&record]));
+    assert_eq!(by_record["entities"]["faces"][0]["id"], json!(first));
+    assert_eq!(debug(&["Face(999v1)"]).value["error"]["kind"], "not_found");
+    assert_eq!(debug(&[&first]).value["error"]["kind"], "bad_request");
+    let missing = format!(
+        "Face#999999@{}",
+        first.split_once('@').expect("a history").1
+    );
     assert_eq!(
-        session
-            .inspect("plate", Some(&["Face(999v1)".into()]), false)
-            .value["error"]["kind"],
+        session.inspect("plate", Some(&[missing]), false).value["error"]["kind"],
         "not_found"
     );
     assert_eq!(
@@ -2230,7 +2302,7 @@ fn front(session: &mut Session, extra: Value) -> golf_session::Reply {
 
 #[test]
 fn render_replies_resolve_the_display_record_and_part_styles_for_the_page() {
-    let face = cuboid().faces()[0].id().to_string();
+    let face = cuboid().faces()[0].debug_record_key().to_string();
     let mut run = Run::new();
     for (name, style) in [
         (
@@ -2250,14 +2322,14 @@ fn render_replies_resolve_the_display_record_and_part_styles_for_the_page() {
         (
             "marked",
             ShowStyle {
-                highlight: vec![cuboid().faces()[0].id()],
+                highlight: vec![cuboid().faces()[0].debug_record_key()],
                 ..ShowStyle::default()
             },
         ),
         (
             "solid",
             ShowStyle {
-                highlight: vec![cuboid().faces()[0].id()],
+                highlight: vec![cuboid().faces()[0].debug_record_key()],
                 opaque: true,
                 ..ShowStyle::default()
             },
@@ -2414,7 +2486,7 @@ fn a_section_view_of_a_part_the_kernel_cannot_split_is_capped() {
 #[test]
 fn section_highlights_follow_surviving_faces_from_requests_and_show() {
     let cube = Part::cuboid(10., 10., 10., None).expect("cube");
-    let front = cube.faces()[0].id();
+    let front = cube.faces()[0].debug_record_key();
     for section in [
         vec![[0., 0., 1., 0.]],
         vec![[0., 0., 1., 0.], [1., 0., 0., 0.]],
@@ -2440,7 +2512,7 @@ fn section_highlights_follow_surviving_faces_from_requests_and_show() {
             let params = serde_json::from_value(json!({
                 "views": ["front"], "size": [200, 200], "section": section,
                 "frame_box": [-5, -5, -5, 5, 5, 5],
-                "highlight": if shown_highlight { vec![] } else { vec![front.to_string()] }
+                "highlight": if shown_highlight { vec![] } else { vec![stable(&cube, front)] }
             }))
             .expect("request");
             let rendered = golf_session::render_parts(
@@ -2470,7 +2542,7 @@ fn section_highlights_follow_trimmed_edges() {
                 .all(|p| p.x == -5. && p.y == -5.)
         })
         .expect("front left vertical edge")
-        .id();
+        .debug_record_key();
     for section in [
         vec![[0., 0., 1., 0.]],
         vec![[0., 0., 1., 0.], [1., 0., 0., 0.]],
@@ -2496,7 +2568,7 @@ fn section_highlights_follow_trimmed_edges() {
             let params = serde_json::from_value(json!({
                 "views": ["front"], "size": [200, 200], "section": section,
                 "frame_box": [-5, -5, -5, 5, 5, 5],
-                "highlight": if shown_highlight { vec![] } else { vec![edge.to_string()] }
+                "highlight": if shown_highlight { vec![] } else { vec![stable(&cube, edge)] }
             }))
             .expect("request");
             let image = golf_session::render_parts(
@@ -2520,7 +2592,7 @@ fn a_section_drops_fully_removed_highlights_but_rejects_unknown_ids() {
         .iter()
         .find(|face| face.normal(&cube).expect("plane normal") == -Vector3::Z)
         .expect("bottom face")
-        .id();
+        .debug_record_key();
     let run = run_of(&[("cube", &cube)]);
     let params = Render {
         section: vec![[0., 0., 1., 0.]],
@@ -2538,14 +2610,15 @@ fn a_section_drops_fully_removed_highlights_but_rejects_unknown_ids() {
     };
     let plain = draw(&params).expect("section");
     let removed = draw(&Render {
-        highlight: vec![bottom.to_string()],
+        highlight: vec![stable(&cube, bottom)],
         ..params.clone()
     })
     .expect("removed face is dropped");
     assert_eq!(plain.views[0].png, removed.views[0].png);
+    let missing = format!("Face#999999@{}", cube.faces()[0].stable_entity_id().history);
     assert!(
         draw(&Render {
-            highlight: vec!["Face(999v1)".into()],
+            highlight: vec![missing],
             ..params
         })
         .is_err()
@@ -2653,7 +2726,7 @@ fn a_section_view_passes_the_whole_part_its_planes_and_ghost_to_the_renderer() {
         .iter()
         .find(|face| face.normal(&cube).expect("plane normal") == -Vector3::Z)
         .expect("bottom face")
-        .id();
+        .debug_record_key();
     for (height, frame) in [(0., vec![]), (100., vec![]), (100., vec!["cube".into()])] {
         let mut run = Run::new();
         run.show(
@@ -2847,16 +2920,22 @@ fn a_highlighted_face_is_drawn_in_the_highlight_colour() {
         .iter()
         .find(|f| f.normal(&part).is_ok_and(|n| n.dot(Vector3::Y) < -0.99))
         .expect("a box has a face towards -y")
-        .id();
+        .debug_record_key();
     session
         .commit(&mut run_of(&[("box", &part)]))
         .expect("a run with a part");
-    let reply = front(&mut session, json!({"highlight": [front_face.to_string()]}));
+    let reply = front(
+        &mut session,
+        json!({"highlight": [stable(&part, front_face)]}),
+    );
     let image = pixels(&reply.outputs[0].bytes);
     // The highlight colour, lit as the front face is.
     assert_eq!(at(&image, 100, 100), [221, 100, 0]);
-    let missing = front(&mut session, json!({"highlight": ["Face(999v1)"]}));
+    let missing = format!("Face#999999@{}", part.faces()[0].stable_entity_id().history);
+    let missing = front(&mut session, json!({"highlight": [missing]}));
     assert_eq!(missing.value["error"]["kind"], "not_found");
+    let record = front(&mut session, json!({"highlight": [front_face.to_string()]}));
+    assert_eq!(record.value["error"]["kind"], "bad_request");
 }
 
 #[test]
@@ -3060,11 +3139,9 @@ fn a_chord_or_image_size_out_of_range_is_a_bad_request() {
 
 #[test]
 fn an_id_two_drawn_parts_have_is_refused() {
-    let mut session = Session::new();
-    session
-        .commit(&mut run_of(&[("a", &cuboid()), ("b", &cuboid())]))
-        .expect("a run with parts");
-    let face = cuboid().faces()[0].id().to_string();
+    // Two placements of one saved definition share its stable ids.
+    let (model, mut session) = placed_twice();
+    let face = model.parts[0].faces()[0].stable_entity_id().to_string();
     let reply = front(&mut session, json!({ "highlight": [face] }));
     assert_eq!(reply.value["error"]["kind"], "bad_request");
     let one = front(&mut session, json!({ "highlight": [face], "parts": ["a"] }));
@@ -3225,11 +3302,11 @@ fn the_calls_without_a_renderer_draw_nothing() {
 fn a_highlighted_vertex_is_refused_with_why() {
     let mut session = Session::new();
     let part = cuboid();
-    let vertex = part.vertices()[0].id();
+    let vertex = part.vertices()[0].debug_record_key();
     session
         .commit(&mut run_of(&[("box", &part)]))
         .expect("a run with a part");
-    let reply = front(&mut session, json!({"highlight": [vertex.to_string()]}));
+    let reply = front(&mut session, json!({"highlight": [stable(&part, vertex)]}));
     let error = &reply.value["error"];
     assert_eq!(error["kind"], "bad_request");
     assert!(
@@ -3249,7 +3326,7 @@ fn box_without_its_front() -> (Part, api::EntityId) {
         .iter()
         .find(|f| f.normal(&part).is_ok_and(|n| n.dot(Vector3::Y) < -0.99))
         .expect("a box has a face towards -y")
-        .id();
+        .debug_record_key();
     let mut edited = part
         .into_edit()
         .expect("start kernel edit")
@@ -3280,14 +3357,15 @@ fn box_without_its_front() -> (Part, api::EntityId) {
     )
 }
 
-/// The session with the box without its front committed as `box`, and that face's id.
-fn session_without_a_front() -> (Session, api::EntityId) {
+/// The session with the box without its front committed as `box`, that face's record and its
+/// stable id.
+fn session_without_a_front() -> (Session, api::EntityId, String) {
     let (part, front) = box_without_its_front();
     let mut session = Session::new();
     session
         .commit(&mut run_of(&[("box", &part)]))
         .expect("a run with a part");
-    (session, front)
+    (session, front, stable(&part, front))
 }
 
 #[test]
@@ -3302,7 +3380,14 @@ fn a_part_with_a_face_that_cannot_be_meshed_is_valid_and_drawn_without_it() {
     assert_eq!(validation["failed"], Value::Null);
     let mesh = &validation["layers"][2];
     assert_eq!(mesh["kinds"], json!({"FaceNotMeshed": 1, "Side": 4}));
-    assert_eq!(mesh["findings"][0]["entities"], json!([front.to_string()]));
+    assert_eq!(
+        mesh["findings"][0]["entities"],
+        json!([stable(&part, front)])
+    );
+    assert_eq!(
+        mesh["findings"][0]["debug_record_keys"],
+        json!([front.to_string()])
+    );
     assert!(
         validation["warning"]
             .as_str()
@@ -3329,9 +3414,9 @@ fn a_part_with_a_face_that_cannot_be_meshed_is_valid_and_drawn_without_it() {
 
 #[test]
 fn a_face_with_no_triangles_is_highlighted_by_its_edges() {
-    let (mut session, front_face) = session_without_a_front();
+    let (mut session, _, front_face) = session_without_a_front();
     let plain = front(&mut session, json!({}));
-    let reply = front(&mut session, json!({"highlight": [front_face.to_string()]}));
+    let reply = front(&mut session, json!({"highlight": [front_face]}));
     assert_eq!(ok(&reply)["warnings"], ok(&plain)["warnings"]);
     // The front face's outline, 10 by 30 mm at 6 pixels a millimetre, in the highlight colour
     // where the plain view has the edge colour.
@@ -3348,7 +3433,7 @@ fn a_face_with_no_triangles_is_highlighted_by_its_edges() {
 
 #[test]
 fn a_mesh_that_is_not_closed_is_not_written_as_stl_and_is_written_as_glb_with_a_warning() {
-    let (session, _) = session_without_a_front();
+    let (session, _, _) = session_without_a_front();
     let export = |format| {
         let params = serde_json::from_value(json!({ "format": format })).expect("an export");
         session.export(&params, &mut NoEvents)
@@ -3431,6 +3516,7 @@ fn contacts_lists_the_parts_that_touch_and_those_within_the_distance_asked() {
         pair["contacts"],
         json!([{
             "faces": [pair["contacts"][0]["faces"][0], pair["contacts"][0]["faces"][1]],
+            "debug_records": pair["contacts"][0]["debug_records"],
             "kinds": ["Plane", "Plane"],
             "distance": 0.0,
             "how": "facing",
@@ -3561,9 +3647,27 @@ fn contacts_refuses_what_it_cannot_measure() {
     assert_eq!(kind(contacts(&mut session, both)), "bad_request");
     let itself = json!({"between": [{"part": "plate"}, {"part": "plate"}]});
     assert_eq!(kind(contacts(&mut session, itself)), "bad_request");
-    let missing =
-        json!({"between": [{"part": "plate", "faces": ["Face(999v1)"]}, {"part": "pin"}]});
+    let listed = ok(&session.inspect("plate", None, false));
+    let face = listed["entities"]["faces"][0]["id"]
+        .as_str()
+        .expect("a stable id")
+        .to_owned();
+    let history = face.split_once('@').expect("a history").1;
+    let missing = json!({"between": [
+        {"part": "plate", "faces": [format!("Face#999999@{history}")]}, {"part": "pin"}]});
     assert_eq!(kind(contacts(&mut session, missing)), "not_found");
+    // A record key is refused before either side is resolved, also after a stable id.
+    let record = json!({"between": [
+        {"part": "plate"}, {"part": "nothing", "faces": [face, "Face(1v1)"]}]});
+    let refused = contacts(&mut session, record);
+    assert_eq!(kind(refused.clone()), "bad_request");
+    assert!(
+        refused.value["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("--debug-record-key 'Face(1v1)'")),
+        "{}",
+        refused.value
+    );
     let unknown = json!({"between": [{"part": "plate"}, {"part": "nothing"}]});
     assert_eq!(kind(contacts(&mut session, unknown)), "not_found");
 }
@@ -3812,7 +3916,7 @@ fn a_shown_clash_lists_a_bolt_in_its_tapped_hole_as_a_thread_fit_and_shows_no_pa
         .expect("a clash with only a thread fit");
     let checked = ok(&Session::new().check_run(&mut run, &Renderer::cpu(), false, &mut NoEvents));
     assert_eq!(run.names(), ["plate", "bolt"]);
-    let ids = [&plate, &bolt].map(|part| part.threads()[0].id().to_string());
+    let ids = [&plate, &bolt].map(|part| part.threads()[0].stable_entity_id().to_string());
     assert_eq!(
         checked["clashes"],
         json!([{
@@ -3991,9 +4095,9 @@ fn a_part_with_highlighted_faces_is_drawn_faint_unless_opaque() {
         .iter()
         .find(|face| face.normal(&cube).expect("plane normal") == Vector3::Z)
         .expect("top face")
-        .id()
+        .stable_entity_id()
         .to_string();
-    let edge = cube.edges().ids()[0].to_string();
+    let edge = cube.edges()[0].stable_entity_id().to_string();
     let run = run_of(&[("cube", &cube)]);
     let draw = |params: Render| {
         golf_session::render_parts(
@@ -4170,7 +4274,7 @@ fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
         .iter()
         .find(|face| face.normal(&part).expect("a plane normal") == Vector3::X)
         .expect("the local +X face")
-        .id()
+        .debug_record_key()
         .to_string();
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(part)],
@@ -4306,6 +4410,10 @@ fn a_bolt_screwed_into_two_parts_is_a_warning_of_the_run_and_of_contacts() {
 /// A box placed twice, as `a` and `b`, in an assembly `pair` that the display root places, and
 /// the session of that saved model.
 fn placed_twice() -> (api::AssemblyModel, Session) {
+    placed_pair(cuboid())
+}
+
+fn placed_pair(part: Part) -> (api::AssemblyModel, Session) {
     use golf::transfer::AssemblyDefinition;
     use golf::transfer::AssemblyLayout;
     use golf::transfer::Definition;
@@ -4322,7 +4430,7 @@ fn placed_twice() -> (api::AssemblyModel, Session) {
         bodies: None,
     };
     let model = api::AssemblyModel {
-        parts: vec![std::sync::Arc::new(cuboid())],
+        parts: vec![std::sync::Arc::new(part)],
         layout: AssemblyLayout {
             occurrence_id: Default::default(),
             name: "model".into(),
@@ -4349,6 +4457,21 @@ fn placed_twice() -> (api::AssemblyModel, Session) {
 }
 
 #[test]
+fn a_validation_finding_selects_the_face_of_the_moved_placement() {
+    let (part, front) = box_without_its_front();
+    let id = stable(&part, front);
+    let (_, session) = placed_pair(part);
+    let result = ok(&session.validate("b", None, &mut NoEvents));
+    let finding = &result["validation"]["layers"][2]["findings"][0];
+    assert_eq!(finding["entities"], json!([id]));
+    let inspected = ok(&session.inspect("b", Some(&[id]), false));
+    let selection = &inspected["entities"]["faces"][0]["selection"];
+    let mut expected = result["selection_context"].clone();
+    expected["id"] = finding["entities"][0].clone();
+    assert_eq!(*selection, expected);
+}
+
+#[test]
 fn a_selection_names_the_saved_definition_stable_id_and_each_placement() {
     let (model, session) = placed_twice();
     let definition = &model.parts[0];
@@ -4360,7 +4483,7 @@ fn a_selection_names_the_saved_definition_stable_id_and_each_placement() {
     };
     let [a, b] = ["a", "b"].map(|part| {
         session
-            .selection_for(part, face.id())
+            .selection_for(part, face.debug_record_key())
             .expect("a face of a saved placement")
     });
     assert_eq!(
@@ -4388,7 +4511,10 @@ fn a_selection_names_the_saved_definition_stable_id_and_each_placement() {
     );
     for (selection, part) in [(&a, "a"), (&b, "b")] {
         let resolved = session.resolve_selection(selection).expect("found again");
-        assert_eq!((resolved.part.as_str(), resolved.entity), (part, face.id()));
+        assert_eq!(
+            (resolved.part.as_str(), resolved.entity),
+            (part, face.debug_record_key())
+        );
         // The local reference alone finds the same placement.
         let local = golf_live_protocol::EntitySelection {
             occurrence: None,
@@ -4441,10 +4567,140 @@ fn a_selection_names_the_saved_definition_stable_id_and_each_placement() {
 }
 
 #[test]
+fn bulk_results_give_each_placement_its_selection_context_and_a_raw_key_is_never_a_selection() {
+    let (model, mut session) = placed_twice();
+    let definition = &model.parts[0];
+    let context = |part: &str| session.selection_context(part).expect("a saved placement");
+    let [a, b] = ["a", "b"].map(context);
+    // One definition placed twice: the same definition and ids, two placements.
+    assert_eq!(a.definition, b.definition);
+    assert_ne!(a.occurrence, b.occurrence);
+    assert!(a.occurrence.is_some() && a.assembly_occurrence.is_some());
+    let face = definition.faces()[0];
+    let stable = face.stable_entity_id().to_string();
+
+    // Untargeted inspect gives the context once; with an id it is that face's selection.
+    let listing = ok(&session.inspect("b", None, false));
+    assert_eq!(listing["selection_context"], json!(b));
+    assert_eq!(listing["entities"]["faces"][0].get("selection"), None);
+    assert_eq!(listing["entities"]["bodies"][0].get("selection"), None);
+    let listed = listing["entities"]["faces"]
+        .as_array()
+        .expect("faces")
+        .iter()
+        .find(|f| f["id"] == stable)
+        .expect("the face is listed");
+    let selection = b.select(stable.clone());
+    let targeted = ok(&session.inspect("b", Some(std::slice::from_ref(&stable)), false));
+    assert_eq!(
+        targeted["entities"]["faces"][0]["selection"],
+        json!(selection)
+    );
+    assert_eq!(targeted["entities"]["faces"][0]["centre"], listed["centre"]);
+    assert_eq!(targeted.get("selection_context"), None);
+    // A body asked for has its selection too, and it finds the body again on b.
+    let body = definition.bodies()[0].stable_entity_id().to_string();
+    let bodies = ok(&session.inspect("b", Some(std::slice::from_ref(&body)), false));
+    let body_selection: golf_live_protocol::EntitySelection =
+        serde_json::from_value(bodies["entities"]["bodies"][0]["selection"].clone())
+            .expect("a body's selection");
+    assert_eq!(body_selection, b.select(body.clone()));
+    assert_eq!(
+        session
+            .resolve_selection(&body_selection)
+            .expect("the body of b")
+            .part,
+        "b"
+    );
+
+    // The selection works; the same selection with its id replaced by the record key does not.
+    let request = |selection: &golf_live_protocol::EntitySelection, session: &mut Session| {
+        session.handle_without_render(
+            &json!({"method": "inspect", "params": {"part": "b", "selections": [selection]}})
+                .to_string(),
+            &mut NoEvents,
+        )
+    };
+    ok(&request(&selection, &mut session));
+    let raw = golf_live_protocol::EntitySelection {
+        id: face.debug_record_key().to_string(),
+        ..selection.clone()
+    };
+    let refused = request(&raw, &mut session);
+    assert_eq!(refused.value["error"]["kind"], "bad_request");
+    assert!(
+        refused.value["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("record key")),
+        "{}",
+        refused.value
+    );
+
+    // Features and validation give the placement's context for their stable ids.
+    let features = session.features("a", Some(1)).expect("features");
+    assert_eq!(features.selection_context, Some(a.clone()));
+    let validated = ok(&session.validate("b", None, &mut NoEvents));
+    assert_eq!(validated["selection_context"], json!(b));
+
+    // Contacts give one context per part, in the order of the pair's parts.
+    let between = ok(&contacts(
+        &mut session,
+        json!({"between": [{"part": "b"}, {"part": "a"}], "within": 200}),
+    ));
+    assert_eq!(between["parts"], json!(["b", "a"]));
+    assert_eq!(between["selection_contexts"], json!([b, a]));
+    let faces = between["faces"].as_array().expect("the nearest faces");
+    for (id, record) in faces
+        .iter()
+        .zip(between["debug_records"].as_array().expect("records"))
+    {
+        let id = id
+            .as_str()
+            .expect("a stable id")
+            .parse()
+            .expect("a stable id");
+        assert_eq!(
+            definition
+                .entity_by_stable_id(&id)
+                .expect("a face of the definition")
+                .debug_record_key()
+                .to_string(),
+            record.as_str().expect("a record")
+        );
+    }
+    let survey = ok(&contacts(&mut session, json!({"within": 200})));
+    assert_eq!(survey["pairs"][0]["parts"], json!(["a", "b"]));
+    assert_eq!(survey["pairs"][0]["selection_contexts"], json!([a, b]));
+}
+
+#[test]
+fn an_unsaved_part_has_stable_ids_of_its_own_and_no_selection_context() {
+    let part = cuboid();
+    let mut session = Session::new();
+    session
+        .commit(&mut run_of(&[("box", &part), ("lid", &plate())]))
+        .expect("a run");
+    let listing = ok(&session.inspect("box", None, false));
+    assert_eq!(listing.get("selection_context"), None);
+    assert_eq!(
+        listing["entities"]["faces"][0]["id"],
+        json!(part.faces()[0].stable_entity_id().to_string())
+    );
+    assert_eq!(
+        ok(&session.validate("box", None, &mut NoEvents)).get("selection_context"),
+        None
+    );
+    let survey = ok(&contacts(&mut session, json!({"within": 1000})));
+    assert_eq!(survey["pairs"][0].get("selection_contexts"), None);
+}
+
+#[test]
 fn a_picked_face_goes_through_inspect_contacts_and_a_placed_highlight() {
     let (model, mut session) = placed_twice();
     let face = model.parts[0].faces()[0];
-    let picked = session.pick_result("b", face.id()).expect("a face of b");
+    let picked = session
+        .pick_result("b", face.debug_record_key())
+        .expect("a face of b");
     let stable = face.stable_entity_id().to_string();
     assert_eq!(picked["part"], "b");
     assert_eq!(picked["entity"]["id"], stable);
@@ -4511,7 +4767,7 @@ fn a_picked_face_goes_through_inspect_contacts_and_a_placed_highlight() {
     );
     let highlight = &ok(&placed)["resolved_render"]["highlight"];
     assert_eq!(highlight["a"], json!([]));
-    assert_eq!(highlight["b"], json!([face.id().to_string()]));
+    assert_eq!(highlight["b"], json!([face.debug_record_key().to_string()]));
 }
 
 #[test]
@@ -4615,7 +4871,7 @@ fn two_reads_of_a_saved_model_give_the_same_selection() {
             },
         )
         .expect("a session of the read")
-        .selection_for("b", face.id())
+        .selection_for("b", face.debug_record_key())
         .expect("a face of b")
     };
     let first = selection();
@@ -4662,7 +4918,7 @@ fn features_of_a_saved_part_give_each_feature_face_its_stable_id() {
             roots: vec![
                 root("still", &Location::IDENTITY, None),
                 root("moved", &moved, None),
-                root("second", &Location::IDENTITY, Some(vec![second.chosen()])),
+                root("second", &moved, Some(vec![second.chosen()])),
             ],
         },
     };
@@ -4674,41 +4930,55 @@ fn features_of_a_saved_part_give_each_feature_face_its_stable_id() {
         },
     )
     .expect("placed plates");
-    let stable = |faces: &[String]| {
-        faces
-            .iter()
-            .map(|face| {
-                let id = face.parse::<api::EntityId>().expect("a record");
-                model.parts[0]
-                    .face(&id)
-                    .expect("a face of the definition")
-                    .stable_entity_id()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
+    let in_definition = |faces: &[String]| {
+        faces.iter().all(|face| {
+            let id = face.parse::<api::StableEntityId>().expect("a stable id");
+            model.parts[0].entity_by_stable_id(&id).is_ok()
+        })
     };
     let mut holes = Vec::new();
+    let mut contexts = Vec::new();
     for name in ["still", "moved", "second"] {
         let analysis = session.features(name, Some(1)).expect("features");
         for hole in &analysis.holes {
-            assert_eq!(hole.stable_faces, stable(&hole.faces), "{name}");
+            assert!(in_definition(&hole.faces), "{name}");
+            assert!(
+                hole.steps.iter().all(|step| in_definition(&step.faces)),
+                "{name}"
+            );
         }
         for wall in &analysis.thin_walls {
-            assert_eq!(wall.stable_faces, stable(&wall.faces), "{name}");
+            assert!(in_definition(&wall.faces), "{name}");
         }
+        let context = analysis.selection_context.clone().expect("a saved part");
+        assert_eq!(
+            context,
+            session.selection_context(name).expect("a saved part")
+        );
+        contexts.push(context);
         holes.push(
             analysis
                 .holes
                 .iter()
-                .map(|hole| hole.stable_faces.clone())
+                .map(|hole| hole.faces.clone())
                 .collect::<std::collections::BTreeSet<_>>(),
         );
     }
+    // Each placement has its own context, of the one saved definition.
+    assert!(
+        contexts
+            .iter()
+            .all(|c| c.definition == contexts[0].definition)
+    );
+    assert_ne!(contexts[0].occurrence, contexts[1].occurrence);
     // Moving the plates finds the same holes; the second plate alone has half of them.
     assert_eq!(holes[0].len(), 8);
     assert_eq!(holes[1], holes[0]);
     assert_eq!(holes[2].len(), 4);
     assert!(holes[2].is_subset(&holes[0]));
+    let excluded = holes[0].difference(&holes[2]).next().expect("first plate");
+    let refused = session.inspect("second", Some(&excluded[..1]), false);
+    assert_eq!(refused.value["error"]["kind"], "not_found");
 }
 
 #[test]
@@ -4742,7 +5012,7 @@ fn a_part_the_model_returns_alone_has_no_occurrence_and_duplicate_roots_keep_the
         },
     )
     .expect("three root placements");
-    let plate_face = model.parts[1].faces()[0].id();
+    let plate_face = model.parts[1].faces()[0].debug_record_key();
     let alone = session
         .selection_for("plate", plate_face)
         .expect("a face of the plate");
@@ -4754,7 +5024,7 @@ fn a_part_the_model_returns_alone_has_no_occurrence_and_duplicate_roots_keep_the
         session.resolve_selection(&alone).expect("found again").part,
         "plate"
     );
-    let box_face = model.parts[0].faces()[0].id();
+    let box_face = model.parts[0].faces()[0].debug_record_key();
     let [first, second] = ["box", "box_2"].map(|part| {
         session
             .selection_for(part, box_face)

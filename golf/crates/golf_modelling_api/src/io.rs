@@ -1287,7 +1287,7 @@ pub fn import_transfer(bytes: &[u8]) -> Result<TransferImport> {
             let rows = ids
                 .into_iter()
                 .map(|(file_id, key)| {
-                    let entity = shared.entity_handle(key).ok_or_else(|| {
+                    let entity = shared.debug_entity_by_record_key(key).ok_or_else(|| {
                         ModelError::invalid(
                             "import_transfer",
                             "transfer entity has no tracked identity",

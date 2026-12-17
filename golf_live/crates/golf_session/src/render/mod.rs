@@ -311,7 +311,12 @@ pub fn to_screenshot(scene: &Scene) -> golf_render::Scene {
         .parts
         .iter()
         .map(|part| {
-            let face_ids: Vec<_> = part.mesh.unique_faces.iter().map(|f| f.id()).collect();
+            let face_ids: Vec<_> = part
+                .mesh
+                .unique_faces
+                .iter()
+                .map(|f| f.debug_record_key())
+                .collect();
             let triangle_faces = part.mesh.triangle_face_indices.clone();
             let highlighted_faces = (0..)
                 .zip(&face_ids)

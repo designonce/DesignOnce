@@ -27,16 +27,16 @@ impl Thread {
         self.info.minor_diameter
     }
     fn major_faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.major_faces)
+        self.info.major_faces.clone()
     }
     fn minor_faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.minor_faces)
+        self.info.minor_faces.clone()
     }
     fn flanks(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.flanks)
+        self.info.flanks.clone()
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
     /// The diameter at which the ridges are half a pitch long along the axis, at the axis's
     /// origin; None where the flanks are not straight.
@@ -78,9 +78,7 @@ impl Thread {
     /// The part's record of a cosmetic thread, which `model_threads` and `bore_clearance` take;
     /// None for a modelled thread.
     fn cosmetic(&self) -> Option<api::CosmeticThread> {
-        self.info
-            .cosmetic
-            .and_then(|id| self.handles.threads.get(&id).copied())
+        self.info.cosmetic
     }
 }
 
@@ -93,13 +91,13 @@ impl Pocket {
         self.info.region
     }
     fn floors(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.floors)
+        self.info.floors.clone()
     }
     fn up(&self) -> Vector3 {
         self.info.up
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
 }
 
@@ -110,7 +108,7 @@ impl Fillet {
         self.source.current(part)
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
     /// The smallest radius among the chain's faces, in millimetres.
     fn min_radius(&self) -> f64 {
@@ -137,7 +135,7 @@ impl Chamfer {
         self.source.current(part)
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
     /// The slant width across the band, in millimetres.
     fn width(&self) -> f64 {
@@ -151,21 +149,13 @@ impl SharpCorner {
         self.source.current(part)
     }
     fn vertices(&self) -> Vec<api::Vertex> {
-        self.info
-            .vertices
-            .iter()
-            .map(|id| self.handles.vertices[id])
-            .collect()
+        self.info.vertices.clone()
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
     fn edges(&self) -> Vec<api::Edge> {
-        self.info
-            .edges
-            .iter()
-            .map(|id| self.handles.edges[id])
-            .collect()
+        self.info.edges.clone()
     }
 }
 
@@ -175,31 +165,8 @@ impl FeatureFaces {
         self.source.current(part)
     }
     fn faces(&self) -> Vec<api::Face> {
-        self.face_handles(&self.info.faces)
+        self.info.faces.clone()
     }
-}
-
-fn diagnostic_entity(
-    handles: &crate::features::Handles,
-    tracked: bool,
-    k: &api::EntityId,
-) -> Option<api::EntityHandle> {
-    if !tracked {
-        return None;
-    }
-    handles
-        .faces
-        .get(k)
-        .copied()
-        .map(api::EntityHandle::Face)
-        .or_else(|| handles.edges.get(k).copied().map(api::EntityHandle::Edge))
-        .or_else(|| {
-            handles
-                .vertices
-                .get(k)
-                .copied()
-                .map(api::EntityHandle::Vertex)
-        })
 }
 
 #[class(wraps = api::FeatureSkipped, identity_copy)]
@@ -208,11 +175,7 @@ impl FeatureSkipped {
         self.info.debug_record_key
     }
     fn entity(&self) -> Option<api::EntityHandle> {
-        diagnostic_entity(
-            &self.handles,
-            self.info.tracked,
-            &self.info.debug_record_key,
-        )
+        self.info.entity
     }
     fn message(&self) -> String {
         self.info.message.clone()
@@ -228,11 +191,7 @@ impl FeatureDiagnostic {
         self.info.debug_record_key
     }
     fn entity(&self) -> Option<api::EntityHandle> {
-        diagnostic_entity(
-            &self.handles,
-            self.info.tracked,
-            &self.info.debug_record_key,
-        )
+        self.info.entity
     }
     fn message(&self) -> String {
         self.info.message.clone()

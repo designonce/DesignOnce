@@ -14,6 +14,8 @@ use golf::modelling_api::Part;
 use serde::Serialize;
 use serde::Serializer;
 
+use crate::listing::Names;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layer {
@@ -67,12 +69,29 @@ impl Serialize for FindingKind {
 pub struct Finding {
     pub kind: FindingKind,
     pub message: String,
-    pub entities: Vec<String>,
+    /// Each entity's stable id, or `null` where it has none; in the order and with the
+    /// repetitions of `debug_record_keys`.
+    pub entities: Vec<Option<String>>,
+    /// Each entity's exact record key, such as `Face(3v1)`, for this revision of the part only.
+    pub debug_record_keys: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<[f64; 3]>,
     /// An edge's start and end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<[[f64; 3]; 2]>,
+}
+
+impl Finding {
+    fn new(kind: FindingKind, message: String, names: Names, records: &[EntityId]) -> Self {
+        Finding {
+            kind,
+            message,
+            entities: names.list(records.iter().copied()),
+            debug_record_keys: records.iter().map(ToString::to_string).collect(),
+            position: None,
+            ends: None,
+        }
+    }
 }
 
 impl Layer {
@@ -178,9 +197,10 @@ pub struct Expected {
 }
 
 /// The report for a part, with its mesh (or why it could not be meshed) and the numbers of solids
-/// and sheets the script said to expect.
+/// and sheets the script said to expect. `names` names the entities findings are about.
 pub(crate) fn report(
     part: &Part,
+    names: Names,
     at: Location,
     mesh: Result<&Mesh, &ModelError>,
     expected: Expected,
@@ -195,9 +215,9 @@ pub(crate) fn report(
     };
     let (issues, unchecked) = part.validate_with_warnings();
     let checks: [(Layer, &dyn Fn() -> Vec<Finding>); 4] = [
-        (Layer::Part, &|| records(&issues)),
-        (Layer::Shells, &|| shells(part, at)),
-        (Layer::Mesh, &|| mesh_findings(mesh)),
+        (Layer::Part, &|| records(&issues, names)),
+        (Layer::Shells, &|| shells(part, names, at)),
+        (Layer::Mesh, &|| mesh_findings(mesh, names)),
         (Layer::Structure, &|| structure(&counts, expected)),
     ];
     let mut layers = Vec::new();
@@ -234,27 +254,24 @@ pub(crate) fn report(
 
 /// The part's own checks, apart from edges not used twice, which the shells layer reports with
 /// their positions.
-fn records(issues: &[golf::modelling_api::Issue]) -> Vec<Finding> {
+fn records(issues: &[golf::modelling_api::Issue], names: Names) -> Vec<Finding> {
     issues
         .iter()
         .filter(|i| i.kind != IssueKind::EdgeUses)
-        .map(|i| Finding {
-            kind: FindingKind::Part(i.kind),
-            message: i.message.clone(),
-            entities: i
-                .debug_record_keys
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            position: None,
-            ends: None,
+        .map(|i| {
+            Finding::new(
+                FindingKind::Part(i.kind),
+                i.message.clone(),
+                names,
+                &i.debug_record_keys,
+            )
         })
         .collect()
 }
 
 /// The edges of solids used other than twice. A sheet's free edges and a wireframe's edges are
 /// left out.
-fn shells(part: &Part, at: Location) -> Vec<Finding> {
+fn shells(part: &Part, names: Names, at: Location) -> Vec<Finding> {
     let kernel = part.part();
     let open = kernel
         .sheets()
@@ -265,7 +282,7 @@ fn shells(part: &Part, at: Location) -> Vec<Finding> {
         .collect::<std::collections::HashSet<_>>();
     part.edges()
         .iter()
-        .filter(|edge| !open.contains(&edge.id()))
+        .filter(|edge| !open.contains(&edge.debug_record_key()))
         .filter_map(|edge| {
             // Uses, not faces: a seam is used twice by one face.
             let (kind, mut message) = match edge.uses(part) {
@@ -274,79 +291,80 @@ fn shells(part: &Part, at: Location) -> Vec<Finding> {
                     FindingKind::FreeEdge,
                     format!(
                         "{} is used {n} times by the faces, so the part is open there",
-                        edge.id()
+                        edge.debug_record_key()
                     ),
                 ),
                 Ok(n) => (
                     FindingKind::NonManifoldEdge,
-                    format!("{} is used {n} times by the faces, not twice", edge.id()),
+                    format!(
+                        "{} is used {n} times by the faces, not twice",
+                        edge.debug_record_key()
+                    ),
                 ),
                 Err(e) => (
                     FindingKind::FreeEdge,
-                    format!("{}: its uses could not be counted: {e}", edge.id()),
+                    format!(
+                        "{}: its uses could not be counted: {e}",
+                        edge.debug_record_key()
+                    ),
                 ),
             };
             let faces = edge.faces(part).unwrap_or_else(|e| {
                 message.push_str(&format!("; its faces could not be listed: {e}"));
                 Default::default()
             });
+            let records = std::iter::once(edge.debug_record_key())
+                .chain(faces.debug_record_keys())
+                .collect::<Vec<_>>();
             Some(Finding {
-                kind,
-                message,
-                entities: std::iter::once(edge.id())
-                    .chain(faces.ids())
-                    .map(|id| id.to_string())
-                    .collect(),
-                position: None,
                 ends: edge
                     .ends(part)
                     .ok()
                     .map(|[a, b]| [at.point(a).to_array(), at.point(b).to_array()]),
+                ..Finding::new(kind, message, names, &records)
             })
         })
         .collect()
 }
 
-fn mesh_findings(mesh: Result<&Mesh, &ModelError>) -> Vec<Finding> {
+fn mesh_findings(mesh: Result<&Mesh, &ModelError>, names: Names) -> Vec<Finding> {
     match mesh {
-        Err(e) => vec![Finding {
-            kind: FindingKind::NotMeshed,
-            message: e.to_string(),
-            entities: e
-                .debug_record_keys
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            position: None,
-            ends: None,
-        }],
+        Err(e) => {
+            let mut finding = Finding::new(
+                FindingKind::NotMeshed,
+                e.to_string(),
+                names,
+                &e.debug_record_keys,
+            );
+            finding.entities = crate::model_error::detail(e, &[names.owner]).entities;
+            vec![finding]
+        }
         Ok(mesh) => mesh
             .issues
             .iter()
-            .map(|i| Finding {
-                kind: FindingKind::Mesh(i.kind),
-                message: i.message.clone(),
-                entities: i
+            .map(|i| {
+                let records = i
                     .debug_face_keys
                     .iter()
                     .chain(&i.debug_edge_keys)
-                    .map(ToString::to_string)
-                    .collect(),
-                position: i.position.map(|p| p.to_array()),
-                ends: None,
+                    .copied()
+                    .collect::<Vec<_>>();
+                Finding {
+                    position: i.position.map(|p| p.to_array()),
+                    ..Finding::new(
+                        FindingKind::Mesh(i.kind),
+                        i.message.clone(),
+                        names,
+                        &records,
+                    )
+                }
             })
             .collect(),
     }
 }
 
 fn structure(counts: &Counts, expected: Expected) -> Vec<Finding> {
-    let finding = |kind, message: String| Finding {
-        kind,
-        message,
-        entities: Vec::new(),
-        position: None,
-        ends: None,
-    };
+    let finding = |kind, message: String| Finding::new(kind, message, Names::default(), &[]);
     let anything = counts.solids + counts.sheets + counts.wireframes > 0;
     let mut findings = match (counts.solids, expected.solids) {
         (0, None) if !anything => {
@@ -480,6 +498,87 @@ mod tests {
         Part::cuboid(1., 2., 3., None).expect("a box of positive sizes")
     }
 
+    trait Owned {
+        fn names(&self) -> Names<'_>;
+    }
+
+    impl Owned for Part {
+        fn names(&self) -> Names<'_> {
+            Names {
+                owner: Some(self),
+                context: None,
+            }
+        }
+    }
+
+    #[test]
+    fn a_finding_gives_aligned_stable_ids_and_record_keys_with_null_where_none_is_known() {
+        let part = cuboid();
+        let face = part.faces()[0].debug_record_key();
+        let edge = part.edges()[0].debug_record_key();
+        let mut error = ModelError::new(
+            golf::modelling_api::ErrorKind::Failed,
+            "mesh",
+            "unknown record",
+        );
+        error.debug_record_keys.push(face);
+        error.entities.push(None);
+        error.operand_indices = vec![None].into_boxed_slice();
+        let findings = mesh_findings(Err(&error), part.names());
+        assert_eq!(findings[0].entities, [None]);
+        assert_eq!(findings[0].debug_record_keys, [face.to_string()]);
+        let unknown = "Face(99v1)".parse::<EntityId>().expect("a record key");
+        let mut mesh = part.mesh(0.01, 15.).expect("a box meshes");
+        mesh.issues.push(MeshIssue {
+            debug_face_keys: vec![face, unknown, face],
+            debug_edge_keys: vec![edge],
+            kind: MeshIssueKind::Side,
+            message: String::new(),
+            position: None,
+            faces: Vec::new(),
+            edges: Vec::new(),
+        });
+        let report = report(
+            &part,
+            part.names(),
+            Location::IDENTITY,
+            Ok(&mesh),
+            Expected::default(),
+        );
+        let stable = |id: EntityId| {
+            Some(
+                part.debug_entity_by_record_key(id)
+                    .expect("the box has it")
+                    .stable_entity_id()
+                    .to_string(),
+            )
+        };
+        let written = serde_json::to_value(&report.layers[2].findings[0]).expect("writes");
+        assert_eq!(
+            (&written["entities"], &written["debug_record_keys"]),
+            (
+                &serde_json::json!([stable(face), null, stable(face), stable(edge)]),
+                &serde_json::json!([
+                    face.to_string(),
+                    "Face(99v1)",
+                    face.to_string(),
+                    edge.to_string()
+                ])
+            )
+        );
+        let empty = serde_json::to_value(Finding::new(
+            FindingKind::Solids,
+            String::new(),
+            part.names(),
+            &[],
+        ))
+        .expect("writes");
+        assert_eq!(
+            (&empty["entities"], &empty["debug_record_keys"]),
+            (&serde_json::json!([]), &serde_json::json!([]))
+        );
+    }
+
     #[test]
     fn a_mesh_defect_fails_the_mesh_layer_and_warns_but_leaves_the_part_valid() {
         let part = cuboid();
@@ -493,7 +592,13 @@ mod tests {
             faces: Vec::new(),
             edges: Vec::new(),
         });
-        let report = report(&part, Location::IDENTITY, Ok(&mesh), Expected::default());
+        let report = report(
+            &part,
+            part.names(),
+            Location::IDENTITY,
+            Ok(&mesh),
+            Expected::default(),
+        );
         assert!(report.valid);
         assert_eq!(report.failed, None);
         assert_eq!(report.fix, None);
@@ -525,7 +630,13 @@ mod tests {
             "mesh",
             "a face has no width",
         );
-        let report = report(&part, Location::IDENTITY, Err(&error), Expected::default());
+        let report = report(
+            &part,
+            part.names(),
+            Location::IDENTITY,
+            Err(&error),
+            Expected::default(),
+        );
         assert!(report.valid);
         assert_eq!(report.layers[2].findings[0].kind, FindingKind::NotMeshed);
         assert_eq!(
@@ -557,6 +668,7 @@ mod tests {
         let advice = |solids| {
             let report = report(
                 &part,
+                part.names(),
                 Location::IDENTITY,
                 Ok(&mesh),
                 Expected {
@@ -588,13 +700,7 @@ mod tests {
 
     #[test]
     fn a_layer_counts_each_kind_and_lists_the_first_of_each() {
-        let finding = |kind, n: usize| Finding {
-            kind,
-            message: format!("{n}"),
-            entities: Vec::new(),
-            position: None,
-            ends: None,
-        };
+        let finding = |kind, n: usize| Finding::new(kind, format!("{n}"), Names::default(), &[]);
         let side = FindingKind::Mesh(MeshIssueKind::Side);
         let fans = FindingKind::Mesh(MeshIssueKind::Fans);
         let all = (0..LISTED + 2)
@@ -626,13 +732,12 @@ mod tests {
         let fix_for = |kind: IssueKind| {
             let layer = LayerReport::new(
                 Layer::Part,
-                vec![Finding {
-                    kind: FindingKind::Part(kind),
-                    message: String::new(),
-                    entities: Vec::new(),
-                    position: None,
-                    ends: None,
-                }],
+                vec![Finding::new(
+                    FindingKind::Part(kind),
+                    String::new(),
+                    Names::default(),
+                    &[],
+                )],
             );
             fix(&layer, &counts, Expected::default())
         };

@@ -70,6 +70,15 @@ Use `stable_id()` within a history and `revision_id()` for an exact version. Kee
 examples only. Error handles, volatile keys and operand indices align even when a handle is
 unavailable.
 
+Return stable IDs in saved CLI results. Group bulk results by placement with one
+`selection_context` per placement. Combine it with one ID to target a repeated part. Return the
+full selection for individual picks. Never substitute a page display ID or a record key for a
+missing stable ID. Keep null diagnostic slots in order, even on a failed edit.
+
+Print full stable IDs on handles. Lists may share a common history in their display. Use
+`stable_ids()` for data. Use named results and `Changes` to follow edits. Reserve
+`part.debug_record()` for revision diagnostics. A removed record may have a live successor.
+
 ## Implementing edits
 
 - Every in-place topology edit returns `Changes` or a result with `changes()` for the entire

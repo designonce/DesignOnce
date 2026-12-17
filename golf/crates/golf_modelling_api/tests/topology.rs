@@ -188,9 +188,12 @@ fn a_union_keeps_the_first_selections_order_and_each_shape_once() {
         .filter_by(&part, &Filter::Parallel(Axis::Z))
         .expect("the vertical edges");
     let both = top.union(&vertical);
-    assert_eq!(both.ids()[..4], top.ids()[..]);
-    assert_eq!(both.ids()[4..], vertical.ids()[..]);
-    assert_eq!(top.union(&top).ids(), top.ids());
+    assert_eq!(both.debug_record_keys()[..4], top.debug_record_keys()[..]);
+    assert_eq!(
+        both.debug_record_keys()[4..],
+        vertical.debug_record_keys()[..]
+    );
+    assert_eq!(top.union(&top).debug_record_keys(), top.debug_record_keys());
 }
 
 #[test]
@@ -203,9 +206,15 @@ fn a_difference_keeps_the_first_selections_shapes_not_in_the_second_in_order() {
     let across = edges
         .filter_out(&part, &Filter::Parallel(Axis::Z))
         .expect("the edges across z");
-    assert_eq!(edges.difference(&vertical).ids(), across.ids());
-    assert_eq!(edges.difference(&edges).ids(), vec![]);
-    assert_eq!(vertical.difference(&across).ids(), vertical.ids());
+    assert_eq!(
+        edges.difference(&vertical).debug_record_keys(),
+        across.debug_record_keys()
+    );
+    assert_eq!(edges.difference(&edges).debug_record_keys(), vec![]);
+    assert_eq!(
+        vertical.difference(&across).debug_record_keys(),
+        vertical.debug_record_keys()
+    );
 }
 
 #[test]
@@ -219,7 +228,7 @@ fn a_function_filters_shapes_in_order_and_its_first_error_is_returned() {
     let across_x = edges
         .filter_out(&part, &Filter::Parallel(Axis::X))
         .expect("edges to filter");
-    assert_eq!(long.ids(), across_x.ids());
+    assert_eq!(long.debug_record_keys(), across_x.debug_record_keys());
     let mut asked = 0;
     let error = edges
         .filter_with(&part, |_| {
@@ -271,7 +280,7 @@ fn faces_give_their_normals_planes_and_edges() {
         .expect("a normal");
     assert!(near(normal, Vector3::NEG_X), "{normal:?}");
     let error = wall[0].plane(&part).expect_err("a round face");
-    assert_eq!(error.debug_record_keys, vec![wall[0].id()]);
+    assert_eq!(error.debug_record_keys, vec![wall[0].debug_record_key()]);
 }
 
 #[test]
@@ -756,7 +765,7 @@ fn an_open_sheet_is_valid_and_its_mesh_has_no_issues_at_its_free_edges() {
         .edges()
         .iter()
         .filter(|e| e.uses(&part) == Ok(1))
-        .map(|e| e.id())
+        .map(|e| e.debug_record_key())
         .collect::<Vec<_>>();
     assert_eq!(open.len(), 3);
     assert!(part.validate().is_empty());
@@ -768,7 +777,7 @@ fn an_open_sheet_is_valid_and_its_mesh_has_no_issues_at_its_free_edges() {
         .expect_err("a sheet with free edges is not closed");
     assert_eq!(
         (refused.kind, refused.debug_record_keys),
-        (ErrorKind::Failed, vec![part.sheets()[0].id()])
+        (ErrorKind::Failed, vec![part.sheets()[0].debug_record_key()])
     );
 }
 
@@ -849,7 +858,7 @@ fn a_face_that_cannot_be_meshed_has_no_triangles_and_is_named_first_in_the_issue
                  triangulated: no boundary encloses the region"
             ),
             position: None,
-            faces: vec![part.entity_handle(face)],
+            faces: vec![part.debug_entity_by_record_key(face)],
             debug_face_keys: vec![face],
             debug_edge_keys: vec![],
             edges: Vec::new(),
@@ -864,7 +873,7 @@ fn a_face_that_cannot_be_meshed_has_no_triangles_and_is_named_first_in_the_issue
     let others = part
         .faces()
         .iter()
-        .map(|f| f.id())
+        .map(|f| f.debug_record_key())
         .filter(|&f| f != face)
         .collect::<BTreeSet<_>>();
     assert_eq!(meshed, others);
@@ -912,7 +921,7 @@ fn a_face_the_mesher_gives_no_triangles_is_named_and_the_mesh_is_not_closed() {
                  triangles"
             ),
             position: None,
-            faces: vec![part.entity_handle(face)],
+            faces: vec![part.debug_entity_by_record_key(face)],
             debug_face_keys: vec![face],
             debug_edge_keys: vec![],
             edges: Vec::new(),
@@ -980,7 +989,7 @@ fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_m
             f.closest_point(&part, corner)
                 .is_ok_and(|p| (p - corner).length() <= 2. * APART)
         })
-        .map(|f| f.id())
+        .map(|f| f.debug_record_key())
         .collect::<Vec<_>>();
     at_corner.sort();
     assert_eq!(at_corner.len(), 6);
@@ -1123,7 +1132,7 @@ fn a_body_whose_own_points_are_one_in_single_precision_does_not_close()
         let mut ids = part
             .faces()
             .iter()
-            .map(|face| Ok((face.id(), face.normal(&part)?)))
+            .map(|face| Ok((face.debug_record_key(), face.normal(&part)?)))
             .collect::<golf_modelling_api::Result<Vec<_>>>()?
             .into_iter()
             .filter(|(_, normal)| normals.contains(normal))
@@ -1165,7 +1174,7 @@ fn a_body_whose_own_points_are_one_in_single_precision_does_not_close()
             "the mesh is not a closed surface: 2 SamePointInF32"
         )
     );
-    assert_eq!(error.debug_record_keys, part.faces().ids());
+    assert_eq!(error.debug_record_keys, part.faces().debug_record_keys());
     Ok(())
 }
 
@@ -1193,7 +1202,11 @@ fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
                 .mesh(&part, 0.1, 15.)
                 .expect_err("the bracket is split")
         ),
-        (ErrorKind::Ambiguous, "mesh", vec![bracket.id()])
+        (
+            ErrorKind::Ambiguous,
+            "mesh",
+            vec![bracket.debug_record_key()]
+        )
     );
     assert_eq!(
         refused(
@@ -1201,7 +1214,11 @@ fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
                 .closed_mesh(&part, 0.1, 15.)
                 .expect_err("the bracket is split")
         ),
-        (ErrorKind::Ambiguous, "closed_mesh", vec![bracket.id()])
+        (
+            ErrorKind::Ambiguous,
+            "closed_mesh",
+            vec![bracket.debug_record_key()]
+        )
     );
     let pieces = bracket.resolve(&part)?;
     assert_eq!(pieces.len(), 2);
@@ -1213,28 +1230,36 @@ fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
     tool.remove(&mut part)?;
     assert_eq!(
         refused(tool.mesh(&part, 0.1, 15.).expect_err("the tool is removed")),
-        (ErrorKind::NotFound, "mesh", vec![tool.id()])
+        (ErrorKind::NotFound, "mesh", vec![tool.debug_record_key()])
     );
     assert_eq!(
         refused(
             tool.closed_mesh(&part, 0.1, 15.)
                 .expect_err("the tool is removed")
         ),
-        (ErrorKind::NotFound, "closed_mesh", vec![tool.id()])
+        (
+            ErrorKind::NotFound,
+            "closed_mesh",
+            vec![tool.debug_record_key()]
+        )
     );
 
     let other = Part::cuboid(1., 1., 1., None)?;
     let [that]: [_; 1] = other.bodies().try_into().expect("one body");
     assert_eq!(
         refused(that.mesh(&part, 0.1, 15.).expect_err("another part's body")),
-        (ErrorKind::WrongPart, "mesh", vec![that.id()])
+        (ErrorKind::WrongPart, "mesh", vec![that.debug_record_key()])
     );
     assert_eq!(
         refused(
             that.closed_mesh(&part, 0.1, 15.)
                 .expect_err("another part's body")
         ),
-        (ErrorKind::WrongPart, "closed_mesh", vec![that.id()])
+        (
+            ErrorKind::WrongPart,
+            "closed_mesh",
+            vec![that.debug_record_key()]
+        )
     );
     let open = golf_modelling_api::ModellingSheet::from_faces(&other, &other.faces())?;
     let [sheet]: [_; 1] = open.sheets().try_into().expect("one sheet");
@@ -1244,7 +1269,7 @@ fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
                 .mesh(&part, 0.1, 15.)
                 .expect_err("another part's sheet")
         ),
-        (ErrorKind::WrongPart, "mesh", vec![sheet.id()])
+        (ErrorKind::WrongPart, "mesh", vec![sheet.debug_record_key()])
     );
     assert_eq!(
         refused(
@@ -1252,7 +1277,11 @@ fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
                 .closed_mesh(&part, 0.1, 15.)
                 .expect_err("another part's sheet")
         ),
-        (ErrorKind::WrongPart, "closed_mesh", vec![sheet.id()])
+        (
+            ErrorKind::WrongPart,
+            "closed_mesh",
+            vec![sheet.debug_record_key()]
+        )
     );
     Ok(())
 }
@@ -1267,7 +1296,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
             .resolve(isolated)?
             .try_into()
             .expect("the body resolves to one body of its isolated part");
-        assert_eq!(there.id(), body.id());
+        assert_eq!(there.debug_record_key(), body.debug_record_key());
         Ok(there)
     }
 
@@ -1284,7 +1313,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
     assert_eq!(isolated.product_wireframes()?, []);
     assert_eq!(isolated.bodies(), [there]);
     assert!(
-        isolated.record().is_some(),
+        isolated.debug_record().is_some(),
         "the product is chosen by an edit"
     );
     // Forking keeps the records' keys and the product edit keeps every id, so the meshes are one.
@@ -1301,7 +1330,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
     let there = only(a, &isolated)?;
     assert!(!isolated.product_is_automatic());
     assert_eq!(isolated.product_bodies()?, [there]);
-    assert!(isolated.record().is_none(), "no edit was made");
+    assert!(isolated.debug_record().is_none(), "no edit was made");
 
     // (c) The automatic product: the isolated part's is too, and is the body.
     let automatic = bracket_and_tool()?;
@@ -1311,7 +1340,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
     let there = only(b, &isolated)?;
     assert!(isolated.product_is_automatic());
     assert_eq!(isolated.product_bodies()?, [there]);
-    assert!(isolated.record().is_none(), "no edit was made");
+    assert!(isolated.debug_record().is_none(), "no edit was made");
 
     // A body of another part is refused.
     let error = automatic
@@ -1342,7 +1371,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
         .resolve(&isolated)?
         .try_into()
         .expect("the line resolves to one wireframe of its isolated part");
-    assert_eq!(there.id(), wire.id());
+    assert_eq!(there.debug_record_key(), wire.debug_record_key());
     assert!(!isolated.product_is_automatic());
     assert_eq!(isolated.product_wireframes()?, [there]);
     assert_eq!(isolated.product_bodies()?, []);
@@ -1382,13 +1411,13 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
         .resolve(&isolated)?
         .try_into()
         .expect("the sheet resolves to one sheet of its isolated part");
-    assert_eq!(there.id(), sheet.id());
+    assert_eq!(there.debug_record_key(), sheet.debug_record_key());
     assert!(!isolated.product_is_automatic());
     assert_eq!(isolated.product_sheets()?, [there]);
     assert_eq!(isolated.product_bodies()?, []);
     assert_eq!(isolated.sheets(), [there]);
     assert!(
-        isolated.record().is_some(),
+        isolated.debug_record().is_some(),
         "the product is chosen by an edit"
     );
     let mut expected = sheet.mesh(&part, 0.1, 15.)?;
@@ -1650,21 +1679,21 @@ fn handles_keep_their_ids_without_keeping_the_part_alive() {
     assert_eq!(edges.len(), 12);
     assert_eq!(vertices.len(), 8);
     assert_eq!(
-        faces.ids(),
+        faces.debug_record_keys(),
         part.part()
             .faces()
             .map(|(key, _)| key.into())
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        edges.ids(),
+        edges.debug_record_keys(),
         part.part()
             .edges()
             .map(|(key, _)| key.into())
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        vertices.ids(),
+        vertices.debug_record_keys(),
         part.part()
             .vertices()
             .map(|(key, _)| key.into())
@@ -1676,16 +1705,22 @@ fn handles_keep_their_ids_without_keeping_the_part_alive() {
     let point = vertex.point(&part).expect("the vertex exists");
     let ends = edge.ends(&part).expect("the endpoints exist");
     assert_eq!(
-        part.face(&face.id()).expect("lookup resolves").id(),
-        face.id()
+        part.debug_face_by_record_key(&face.debug_record_key())
+            .expect("lookup resolves")
+            .debug_record_key(),
+        face.debug_record_key()
     );
     assert_eq!(
-        part.edge(&edge.id()).expect("lookup resolves").id(),
-        edge.id()
+        part.debug_edge_by_record_key(&edge.debug_record_key())
+            .expect("lookup resolves")
+            .debug_record_key(),
+        edge.debug_record_key()
     );
     assert_eq!(
-        part.vertex(&vertex.id()).expect("lookup resolves").id(),
-        vertex.id()
+        part.debug_vertex_by_record_key(&vertex.debug_record_key())
+            .expect("lookup resolves")
+            .debug_record_key(),
+        vertex.debug_record_key()
     );
     drop(faces);
     drop(edges);
@@ -1699,8 +1734,8 @@ fn handles_keep_their_ids_without_keeping_the_part_alive() {
     assert_eq!(vertex.edges(&part).map(|e| e.len()), Ok(3));
     assert_eq!(vertex.point(&part).expect("the vertex remains"), point);
     drop(part);
-    assert_ne!(face.id(), edge.id());
-    assert_ne!(edge.id(), vertex.id());
+    assert_ne!(face.debug_record_key(), edge.debug_record_key());
+    assert_ne!(edge.debug_record_key(), vertex.debug_record_key());
     assert!(weak.upgrade().is_none());
 }
 

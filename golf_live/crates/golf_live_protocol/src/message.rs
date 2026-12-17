@@ -146,9 +146,13 @@ pub struct Test {
 #[serde(deny_unknown_fields)]
 pub struct Inspect {
     pub part: String,
-    /// Only these entities: stable ids such as `Face#3@<history>`, or records such as `Face(3v1)`.
+    /// Only these entities, by stable id such as `Face#3@<history>`. A record key is refused.
     #[serde(default)]
     pub ids: Option<Vec<String>>,
+    /// Only these entities, by record key such as `Face(3v1)` in the part as it is now: for
+    /// diagnostics, never a saved reference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug_record_keys: Vec<String>,
     /// Only these entities of the part, as `pick` and `inspect` give them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selections: Vec<crate::EntitySelection>,
@@ -173,6 +177,9 @@ pub struct Features {
 pub struct FeatureAnalysis {
     pub part: String,
     pub version: u32,
+    /// With a face's stable id, the selection of that face; for a part of a saved model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_context: Option<crate::SelectionContext>,
     pub holes: Vec<HoleInfo>,
     pub thin_walls: Vec<WallInfo>,
     pub skipped: Vec<String>,
@@ -187,10 +194,8 @@ pub struct AxisInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleInfo {
     pub id: String,
+    /// The faces' stable ids, such as `Face#3@<history>`.
     pub faces: Vec<String>,
-    /// The stable ids of `faces`, in order, for a part of a saved model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stable_faces: Vec<String>,
     pub entry: [f64; 3],
     pub axis: AxisInfo,
     pub depth_mm: f64,
@@ -208,6 +213,7 @@ pub struct HoleInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleStep {
     pub kind: String,
+    /// The faces' stable ids, as in [`HoleInfo::faces`].
     pub faces: Vec<String>,
     pub start_mm: f64,
     pub length_mm: f64,
@@ -226,10 +232,8 @@ pub struct HoleStep {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WallInfo {
     pub id: String,
+    /// The faces' stable ids, such as `Face#3@<history>`.
     pub faces: [String; 2],
-    /// The stable ids of `faces`, in order, for a part of a saved model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stable_faces: Vec<String>,
     pub thickness_mm: f64,
     pub nearest_points: [[f64; 3]; 2],
 }
@@ -270,8 +274,8 @@ pub struct Selection {
     /// The part's name; left out with `selections`, which name it.
     #[serde(default)]
     pub part: Option<String>,
-    /// Face ids, stable such as `Face#3@<history>` or records such as `Face(3v1)`; every face of
-    /// the part when left out.
+    /// Face ids, stable such as `Face#3@<history>`; every face of the part when left out. A record
+    /// key is refused.
     #[serde(default)]
     pub faces: Option<Vec<String>>,
     /// Faces of one drawn part, as `pick` and `inspect` give them.
@@ -326,7 +330,7 @@ pub struct Render {
     /// out, `iso`, or the four `SHEET_VIEWS` for a sheet.
     #[serde(default)]
     pub views: Option<Vec<View>>,
-    /// Faces and edges drawn in the highlight colour, by stable id or record. A part with
+    /// Faces and edges drawn in the highlight colour, by stable id; a record key is refused. A part with
     /// highlighted faces is drawn faint, with those faces solid on both sides, unless it is in
     /// `opaque` or a section view clips it.
     #[serde(default)]
@@ -337,7 +341,7 @@ pub struct Render {
     /// The saved model build `placed_highlights` were resolved on. The worker refuses to draw
     /// another build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selection_fingerprint: Option<String>,
+    pub selection_fingerprint: Option<Box<str>>,
     /// Parts drawn pale, by name.
     #[serde(default)]
     pub faint: Vec<String>,

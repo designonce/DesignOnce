@@ -33,7 +33,17 @@ impl VolatileRecordKey {
 #[class(wraps = api::Body, identity_copy, eq, hash, list)]
 impl Body {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -84,7 +94,17 @@ impl Body {
 #[class(wraps = api::Sheet, identity_copy, eq, hash, list)]
 impl Sheet {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -198,7 +218,17 @@ impl Sheet {
 #[class(wraps = api::Wireframe, identity_copy, eq, hash, list)]
 impl Wireframe {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -280,7 +310,7 @@ host_owner!(JsBody => Body, JsSheet => Sheet, JsWireframe => Wireframe);
 #[class(wraps = api::Face, identity_copy, eq, hash, selection = FaceList)]
 impl Face {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -408,12 +438,12 @@ impl Face {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 
     #[bind(js_only)]
     fn toString(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 }
 
@@ -425,7 +455,7 @@ impl Face {
 impl Mark {
     /// Its id, such as `Mark(2v1)`.
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -463,7 +493,12 @@ impl Mark {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
+    }
+
+    #[bind(js_only)]
+    fn toString(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 }
 
@@ -471,7 +506,7 @@ impl Mark {
 #[class(wraps = api::Edge, identity_copy, eq, hash, selection = EdgeList)]
 impl Edge {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -562,12 +597,12 @@ impl Edge {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 
     #[bind(js_only)]
     fn toString(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 }
 
@@ -575,7 +610,7 @@ impl Edge {
 #[class(wraps = api::Vertex, identity_copy, eq, hash, selection = VertexList)]
 impl Vertex {
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -600,12 +635,12 @@ impl Vertex {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 
     #[bind(js_only)]
     fn toString(&self) -> String {
-        self.id().to_string()
+        self.stable_entity_id().to_string()
     }
 }
 
@@ -741,7 +776,7 @@ macro_rules! selection {
             }
 
             fn debug_record_keys(&self) -> Vec<api::VolatileRecordKey> {
-                self.ids()
+                self.debug_record_keys()
             }
 
             /// Resolve in first-seen order, expanding splits and deduplicating merges.
@@ -823,8 +858,12 @@ macro_rules! selection {
 
             #[bind(repr)]
             fn repr(&self) -> String {
-                let ids = self.ids().iter().map(ToString::to_string).collect::<Vec<_>>();
-                format!("[{}]", ids.join(", "))
+                crate::printed::list(stringify!($list), self.iter().map(|h| h.stable_entity_id()))
+            }
+
+            #[bind(js_only)]
+            fn toString(&self) -> String {
+                crate::printed::list(stringify!($list), self.iter().map(|h| h.stable_entity_id()))
             }
 
             $($extra)*

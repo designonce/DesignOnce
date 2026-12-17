@@ -25,6 +25,29 @@ For an ID from `golf pick` or `golf inspect`, use `part.face_by_id(selection["id
 `part.edge_by_id` or `part.vertex_by_id`. For a placed entity pass the whole selection to
 `assembly.resolve_selection(selection)` to get the placement and the handle.
 
+## Pick one placement
+
+Use a whole `selection` from a pick or targeted inspection. For a bulk result from a saved model,
+combine a stable ID with the `selection_context` on that placement. For example, given a
+`golf features` result for a plate with a hole, select its first bore face.
+
+```python
+import json
+import subprocess
+
+def inspect_bore(result):
+    face_id = result["holes"][0]["faces"][0]
+    selection = {**result["selection_context"], "id": face_id}
+    ref = json.dumps(selection)
+    subprocess.run(["golf", "inspect", result["part"], "--model", selection["model"],
+                    "--id", ref], check=True)
+    return selection
+```
+
+For contacts, pair each face with the same position in `selection_contexts`. Never borrow a
+neighbour's context. The fingerprint, definition and both occurrence paths travel with the ID. Rerun
+the query after rebuilding. A Cinema page display ID belongs only to that loaded scene.
+
 ## Debugging one revision
 
 `part.revision_id()` names an exact version. Record keys are volatile. A mirror can change a key
@@ -36,8 +59,14 @@ print(part.revision_id(), key.text())
 assert part.debug_face_by_record_key(key) == face  # same revision as selection
 ```
 
-Use `VolatileRecordKey.parse(text)` only when the source of an exact record is known, such as
+Only `golf inspect plate --model plate --debug-record-key 'Face(3v1)'` accepts a raw key. Use the
+exact part and revision that produced it. Check the returned selection before reuse. Use
+`VolatileRecordKey.parse(text)` only when the source of an exact record is known, such as
 `debug_record` in an inspection of this revision. Never hard-code the text to recover a feature in
 another build. `GolfError.entities`, `debug_record_keys` and `operand_indices` line up. A missing
 handle means the diagnostic cannot safely identify a tracked input. A discarded candidate may have
 reused the same numbers. Read the message and leave that entry unresolved.
+
+A report keeps the history in which its handles were issued. After an editable load, a fresh handle
+can print a different history for the same face. Resolve both on the intended part and compare the
+resulting handles.

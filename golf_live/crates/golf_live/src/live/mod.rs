@@ -2580,14 +2580,13 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|v| v.get("debug_record").unwrap_or(&v["id"]).as_str())
+            .filter_map(|v| v["debug_record"].as_str())
             .map(str::to_owned)
             .collect();
-        // A saved model's entities are named by stable id; pages draw them by record.
+        // Entities are named by stable id; pages draw them by record.
         for edge in result["entities"]["edges"].as_array().into_iter().flatten() {
             p.faces.extend(
-                edge.get("debug_face_records")
-                    .unwrap_or(&edge["faces"])
+                edge["debug_face_records"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -2625,14 +2624,6 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or(Some("iso".into()));
-        p.faces = args["highlight"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|s| s.starts_with("Face("))
-            .map(str::to_owned)
-            .collect();
     }
     if tool == "contacts"
         && let Some(between) = args["between"].as_array()
@@ -4078,17 +4069,22 @@ mod tests {
     #[test]
     fn automatic_presentations_of_saved_selections_draw_records_and_name_the_parts() {
         let inspected = json!({"entities": {
-            "faces": [{"id": "Face#3@h", "debug_record": "Face(3v1)"}, {"id": "Face(9v1)"}],
+            "faces": [{"id": "Face#3@h", "debug_record": "Face(3v1)"},
+                {"id": null, "debug_record": "Face(9v1)"}],
             "edges": [{"id": "Edge#1@h", "debug_record": "Edge(1v1)", "faces": ["Face#4@h"],
                 "debug_face_records": ["Face(4v1)"]}],
         }});
-        let p = automatic("inspect", &json!({"part": "spacer"}), &inspected);
+        let p = automatic(
+            "inspect",
+            &json!({"part": "spacer"}),
+            &crate::activity_reply("inspect", &inspected),
+        );
         assert_eq!(p.faces, ["Face(3v1)", "Face(9v1)", "Face(4v1)"]);
         let between = json!({"between": [{"selections": [{}]}, {"part": "base"}]});
         let p = automatic(
             "contacts",
             &between,
-            &json!({"parts": ["spacer_2", "base"]}),
+            &crate::activity_reply("contacts", &json!({"parts": ["spacer_2", "base"]})),
         );
         assert_eq!(p.parts, ["spacer_2", "base"]);
     }

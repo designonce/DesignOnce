@@ -261,7 +261,7 @@ pub enum ThreadSeries {
 impl CosmeticThread {
     /// Its id, such as `Thread(2v1)`.
     fn debug_record_key(&self) -> api::VolatileRecordKey {
-        self.id()
+        self.debug_record_key()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
@@ -310,12 +310,12 @@ impl CosmeticThread {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!("CosmeticThread({}v{})", self.id().index, self.id().version)
+        self.stable_entity_id().to_string()
     }
 
     #[bind(js_only)]
     fn toString(&self) -> String {
-        format!("CosmeticThread({}v{})", self.id().index, self.id().version)
+        self.stable_entity_id().to_string()
     }
 }
 

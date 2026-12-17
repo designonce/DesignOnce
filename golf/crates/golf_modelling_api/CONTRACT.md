@@ -43,8 +43,9 @@ attribution. Repeated materialisations have distinct histories.
   given. Its `opened` holds the whole result as an independent part, with each such body turned into
   sheets and the operation's record, and those sheets' handles, read from that part. The part
   operated on is unchanged. Every other error's `opened` is `None`.
-- An `EntityId` is written as its kind and key, such as `Face(3v1)` or `Mark(2v1)`, and read back
-  from that text.
+- An `EntityId` names one volatile record, such as `Face(3v1)`. The diagnostic methods
+  `debug_record_key` and `debug_record_keys` give the keys at selection time. Use
+  `Part::debug_entity_by_record_key` only on the revision that issued the record.
 - A handle's `stable_entity_id` is its identity in its part's history: the history's key, the kind
   and a number, written as `Face#3@` and the key. An edit that continues the entity, such as a move,
   a mirror or a colour change, keeps it where it may change the `EntityId`; a split or merge gives
@@ -66,9 +67,15 @@ attribution. Repeated materialisations have distinct histories.
 
 - `Part::features(chord, angle)` searches the current product of the part, including its sheets.
   `Part::features_with_occlusion(chord, angle, false)` skips the region occlusion mesh and search.
-  Hole entry and exit rays still run. The product's topology names records of the source part.
-  `FeatureDetails` owns its measurements and diagnostics. The recognition call leaves the part
-  unchanged.
+  Hole entry and exit rays still run. The search leaves the part unchanged. Each row owns its
+  measurements and typed handles. Holes sort by axis origin (x, y, z) and walls by increasing
+  thickness. Ties keep detection order. A diagnostic keeps its key even without a live handle.
+- `FeatureRow::saved` stores measurements and ordered role positions with the handles, without
+  geometry. `FeatureRow::from_saved` reads detached roles or binds them to a matching restore.
+  Version 3 stores each distinct saved handle once per table. Positions preserve repeated roles,
+  including two roles that now resolve to one face. Rebuild older reports. Equality compares
+  measurements and ordered issuing identities across loads. It excludes transient bindings and
+  possible thread guesses. Check capture freshness separately.
 - Both mesh settings must be positive and finite. `chord` is in millimetres and `angle` is in
   degrees. An invalid setting gives `InvalidArgument` for operation `features`.
 - `status` reports coverage of the requested checks. `occlusion_status` reports coverage of the
@@ -93,17 +100,17 @@ attribution. Repeated materialisations have distinct histories.
   the cosmetic thread on the hole's faces, as `threads` lists it, and `possible_thread` the possible
   thread on them, as `Part::possible_threads` lists it, if any. Saved feature details leave
   `possible_thread` out. A `Hole` is faces `thread` takes: its narrowest cylinder step, the steps
-  within the join tolerance of its diameter. Raw Rust feature serialization omits the face handles.
-  Detect the hole again before threading it from a deserialized Rust report.
+  within the join tolerance of its diameter. Bind a saved hole to its restored part before passing
+  the hole to `Part::thread`.
 - `threads` holds modelled threads and the threads the part records (`ThreadKind::Cosmetic`), which
-  golf_features' contract describes. A cosmetic thread's `cosmetic` is the id of its record. A
-  thread of helicoid faces, as `sweep_helical` makes, reports its side, hand, pitch, starts, flank
-  angle, taper, length and pitch diameter, read from its surfaces, and `designation` names the
-  listed `golf_threads` thread, with its starts and hand, whose form, pitch, taper and diameters
-  agree with it, in that crate's canonical spelling. A thread of two cylinder chains and two other
-  flanks, as imported files often have, reports its side, length and zero taper; its pitch and what
-  follows from it are `None`. A helicoid thread's axis starts at the end of its flanks where the
-  diameters are least, and its diameters are there. A pocket names its region, its floors and upward
+  golf_features' contract describes. A cosmetic thread's `cosmetic` is its handle. A thread of
+  helicoid faces, as `sweep_helical` makes, reports its side, hand, pitch, starts, flank angle,
+  taper, length and pitch diameter, read from its surfaces, and `designation` names the listed
+  `golf_threads` thread, with its starts and hand, whose form, pitch, taper and diameters agree with
+  it, in that crate's canonical spelling. A thread of two cylinder chains and two other flanks, as
+  imported files often have, reports its side, length and zero taper; its pitch and what follows
+  from it are `None`. A helicoid thread's axis starts at the end of its flanks where the diameters
+  are least, and its diameters are there. A pocket names its region, its floors and upward
   direction; its `faces` are that region's faces in `Groups`. `fillets` holds connected fillet
   chains (`Fillet`: `faces`, `min_radius`, `max_radius` and `convex`) from `Machined::fillets`.
   `chamfers` holds single-face and multi-face chamfer bands (`Chamfer`: `faces` and `width`) from
@@ -177,7 +184,7 @@ attribution. Repeated materialisations have distinct histories.
 - `Part::add_sketch` and `add_chain` add a `Sketch` or `Chain` to a part as a profile, which no body
   holds: the part's product, mass, mesh and exports leave it out. `Part::empty` is a part with
   nothing in it. `sketches` and `chains` list them in key order. Their handles, `ModellingSketch`
-  and `ModellingChain`, have ids such as `Sketch(1v1)` and `Chain(1v1)`.
+  and `ModellingChain`, have stable IDs and separate diagnostic record keys.
 - An `edit` replaces the profile in place: it keeps its key and id, so every handle to it reads the
   edit. Where the change fails the part is unchanged. `copy` and `copy_to` add a copy with an id of
   its own; `remove` takes it out, and its handles resolve to nothing.
@@ -204,6 +211,10 @@ attribution. Repeated materialisations have distinct histories.
 - `removed` names input entities that resolve to an empty collection on the edited part.
   `unresolved` names input entities whose successors the edit could not establish. Neither
   collection borrows entities from the tools. Each `EntitySet` groups the handles by kind.
+- `Part::debug_record` is a diagnostic view of the edit that made a revision. Its `made_keys` and
+  `changed_keys` are record keys of the output revision, and `removed_keys` of the input revision. A
+  removed key can have a tracked successor under another key. Follow entities with `Changes` or the
+  operation's result, never with these keys.
 - A failed edit leaves the part unchanged. A no-op gives empty `Changes`. Later edits do not change
   the earlier result. Whole-part transforms and metadata setters retain their unit return.
 - Extrusion, construction, imprint, cookie cuts and conversions carry one `Changes` for the whole
@@ -230,10 +241,9 @@ attribution. Repeated materialisations have distinct histories.
   closedness check counts coedge occurrences for each edge. Volume and centre require exactly two
   uses per used edge. Diff reports edges with an odd count. Reads of the same Part reuse both
   counts. Area can be read before checking closedness.
-- The same script gives the same ids on every run. An operation keeps the ids of the entities it
-  does not change, so `face(id)` finds them in its result; an id the part has no entity for is
-  `NotFound`. Replacing a geometry record gives it and its parents new ids. For example, replacing
-  an edge gives its faces and their shells new ids. A metadata edit keeps every entity id.
+- Each build issues fresh histories. A continuing edit can replace a record without changing the
+  tracking ID. Use `debug_face_by_record_key` only on the exact source revision. A missing record
+  gives `NotFound`. An unrelated part may reuse the key for a different face.
 - Python's `pickle.dumps(part)` saves the geometry and the populated mass, closedness and bounding
   box caches. It also saves the retained edge plans and face meshes, and what each entity's identity
   became through the part's edits. An unmeshed part can be saved directly. `pickle.loads(data)`
@@ -620,8 +630,8 @@ attribution. Repeated materialisations have distinct histories.
 
 ## Distances and contacts
 
-- These are `golf_clearance`'s, with faces named by their ids, its warnings written out as text and
-  its errors as `ModelError`s.
+- These are `golf_clearance`'s, with typed face handles, its warnings written out as text and its
+  errors as `ModelError`s.
 - `MeshedFaces` keeps the part version it measured. The mesh and its part share one snapshot. A
   distance query on two live parts borrows both parts and can reuse their cached geometry.
 - `MeshedFaces` is a part's product, or some of its faces, with a mesh of it; it holds the part as

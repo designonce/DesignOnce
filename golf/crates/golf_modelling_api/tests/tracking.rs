@@ -113,7 +113,7 @@ fn a_split_face_resolves_to_its_pieces_and_a_single_face_edit_gives_the_count() 
         .expect_err("three faces for one");
     assert_eq!(
         (error.kind, error.debug_record_keys),
-        (ErrorKind::Ambiguous, vec![top.id()])
+        (ErrorKind::Ambiguous, vec![top.debug_record_key()])
     );
     assert!(error.message.contains('3'), "{}", error.message);
     assert_eq!(part.part().key(), version);
@@ -121,6 +121,37 @@ fn a_split_face_resolves_to_its_pieces_and_a_single_face_edit_gives_the_count() 
     part.set_face_colour(&pieces[0], Some(RED))
         .expect("one piece is one face");
     assert_eq!(top.resolve(&part).expect("the top resolves"), pieces);
+}
+
+#[test]
+fn saved_feature_roles_keep_their_order_and_issuers_when_faces_merge() {
+    use golf_modelling_api::FeatureFaces;
+    use golf_modelling_api::FeatureRow;
+
+    let (mut part, top) = box_and_top();
+    part.split_face(&top, &across_top())
+        .expect("the top splits");
+    let pieces = top.resolve(&part).expect("two pieces");
+    let original = FeatureFaces {
+        faces: vec![pieces[1], pieces[0], pieces[1]],
+    };
+    part.heal().expect("the pieces join");
+    let mut row = original.clone();
+    for _ in 0..2 {
+        let (_, handles) = row.pack().expect("ordered roles");
+        assert_eq!(handles.faces.len(), 2);
+        let bytes = row.saved().expect("saved roles");
+        part = Part::from_pickle_bytes(&part.pickle_bytes().expect("part bytes")).expect("part");
+        row = FeatureFaces::from_saved(&bytes, Some(&part)).expect("paired restore");
+        assert_eq!(row, original);
+        assert_ne!(
+            row.faces[0].stable_entity_id(),
+            row.faces[1].stable_entity_id()
+        );
+        for face in &row.faces {
+            assert_eq!(face.resolve(&part).expect("merged"), [top_of(&part)]);
+        }
+    }
 }
 
 #[test]
@@ -215,7 +246,7 @@ fn a_fillet_keeps_the_faces_it_trims_and_names_its_round_face_afresh() {
         .expect_err("the first edge was rounded away");
     assert_eq!(
         (error.kind, error.debug_record_keys),
-        (ErrorKind::NotFound, vec![edge.id()])
+        (ErrorKind::NotFound, vec![edge.debug_record_key()])
     );
     assert_eq!(part.part().key(), version);
     let survivors = [opposite, edge]
@@ -541,7 +572,7 @@ fn a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten() {
         .expect("the top continues")
         .try_into()
         .expect("one face");
-    assert_ne!(mirrored.id(), top.id());
+    assert_ne!(mirrored.debug_record_key(), top.debug_record_key());
     assert_eq!(mirrored.stable_entity_id(), stable);
     assert_eq!(part.bodies()[0].stable_entity_id(), body.stable_entity_id());
 
@@ -687,8 +718,8 @@ fn profile_removal_reports_the_input_kind_and_survives_metadata_edits()
     assert_eq!(part.part().key(), revision);
 
     let deleted_chain = chain.remove(&mut part)?;
-    let record = part.record().expect("the removal report");
-    assert_eq!(record.removed, vec![chain.id()]);
+    let record = part.debug_record().expect("the removal report");
+    assert_eq!(record.removed_keys, vec![chain.debug_record_key()]);
     let deleted_sketch = sketch.remove(&mut part)?;
     part.set_name("updated")?;
     assert_eq!(deleted_chain.removed.chains, vec![chain]);

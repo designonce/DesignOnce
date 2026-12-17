@@ -138,7 +138,7 @@ fn a_face_selection_validates_its_part_and_requires_explicit_fork_resolution() {
         .expect("reports area");
     assert!((area.value.expect("measured face area") - 4.).abs() <= ROUNDING);
     let other = Part::cuboid(2., 2., 2., None).expect("unrelated cube");
-    assert_eq!(face.id(), other.faces()[0].id());
+    assert_eq!(face.debug_record_key(), other.faces()[0].debug_record_key());
     assert_eq!(
         other
             .measure(&[Target::Face(face)], None)

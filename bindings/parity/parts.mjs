@@ -20,7 +20,7 @@ function list(List, items) {
 
 function measured(part) {
   const box = part.bounding_box();
-  const record = part.record();
+  const record = part.debug_record();
   const kinds = part
     .faces()
     .to_array()
@@ -35,7 +35,7 @@ function measured(part) {
     edges: part.edges().length,
     issues: part.validate().map((i) => [g.IssueKind[i.kind()], i.message()]),
     meshed: error(() => part.mesh(0.1, 20)),
-    made: record === undefined ? null : record.made().length,
+    made: record === undefined ? null : record.made_keys().length,
   };
 }
 
@@ -810,6 +810,7 @@ function marksValues() {
   const part = markedBox();
   const top = part.faces().highest(part, z).get(0);
   const mark = part.marks()[0];
+  if (String(mark) !== mark.stable_id()) throw new Error("mark text");
   if (!mark.equals(top.marks(part)[0]) || !mark.face(part).equals(top)) throw new Error("the mark is not the top's");
   const found = nums(mark.ends(part));
   const ends = [closePoint(found.slice(0, 3), [-2, -3, 15]), closePoint(found.slice(3), [3, 4, 15])];
@@ -837,7 +838,7 @@ function marksValues() {
   // An offset moves the top off its surface, so its mark is dropped and recorded.
   const grown = part.fork();
   grown.offset(1);
-  const record = grown.record();
+  const record = grown.debug_record();
   return [
     ends,
     middle,
@@ -850,6 +851,46 @@ function marksValues() {
 
 const at = g.Location.translation;
 const z = g.Axis.Z;
+
+// The text a list of handles prints, made from their stable IDs.
+function printedText(name, handles) {
+  const ids = handles.map((h) => h.stable_id());
+  const histories = new Set(ids.map((i) => i.split("@").slice(1).join("@")));
+  if (ids.length === 0) return `${name}([])`;
+  if (histories.size > 1) return `${name}([${ids.join(", ")}])`;
+  const numbers = ids.map((i) => "#" + i.split("#")[1].split("@")[0]).join(", ");
+  return `${name}([${numbers}], history=${[...histories][0]})`;
+}
+
+function printedValues() {
+  const first = g.Part.cuboid(10, 20, 30);
+  const second = g.Part.cuboid(10, 20, 30);
+  const faces = first.faces();
+  const mixed = first
+    .faces()
+    .highest(first, z)
+    .union(second.faces().lowest(second, z))
+    .union(first.faces().lowest(first, z));
+  const empty = faces.difference(faces);
+  const body = first.bodies().get(0);
+  const singles = [faces.get(0), first.edges().get(0), first.vertices().get(0), body];
+  const mixedArray = mixed.to_array();
+  return [
+    singles.map((h) => h.toString() === h.stable_id()),
+    singles.map((h) => h.stable_id().split("#")[0]),
+    faces.toString() === printedText("FaceList", faces.to_array()),
+    first.edges().toString() === printedText("EdgeList", first.edges().to_array()),
+    first.vertices().toString() === printedText("VertexList", first.vertices().to_array()),
+    [
+      mixed.toString() === printedText("FaceList", mixedArray),
+      mixed.length,
+      new Set(mixedArray.map((h) => h.stable_id().split("@").slice(1).join("@"))).size,
+    ],
+    empty.toString(),
+    JSON.stringify(faces.stable_ids()) === JSON.stringify(faces.to_array().map((h) => h.stable_id())),
+  ];
+}
+
 let box = g.Part.cuboid(10, 20, 30);
 let plate = box.fork();
 plate.cut(g.Part.cylinder(2, 40));
@@ -1201,7 +1242,7 @@ function cosmeticThreadValues() {
     keys(part.threads()),
     holes[0].resolve(part).length,
     [chamfered.threads().length, chamfered.faces().length, rod.with_threads_modelled().faces().length],
-    [shaftThread.toString(), shaft.threads().length, shaft.faces().length],
+    [shaftThread.toString() === shaftThread.stable_id(), shaft.threads().length, shaft.faces().length],
     [
       holeThread.debug_record_key().text(),
       holeThread
@@ -1221,7 +1262,12 @@ function cosmeticThreadValues() {
     plate
       .overlap(bolt)
       .thread_fits()
-      .flatMap((f) => keys(f.threads())),
+      .flatMap((f) => {
+        for (const thread of f.threads().to_array()) {
+          if (!String(f).includes(thread.stable_id())) throw new Error("thread fit text");
+        }
+        return keys(f.threads());
+      }),
   ];
 }
 
@@ -1328,6 +1374,7 @@ const values = {
   featureless_values: featurelessValues,
   feature_coverage_values: featureCoverageValues,
   inspection: inspectionValues,
+  "printed identity": printedValues,
   "inspection precision": inspectionPrecisionValues,
   matrix: () => nums(g.Location.about(z, 30).matrix()),
   ends: () => nums(box.edges().get(0).ends(box)),
@@ -1356,7 +1403,7 @@ const values = {
     if (origins[0] === origins[1]) throw new Error("independent inputs share a part key");
     target.cut(tool);
     return target
-      .record()
+      .debug_record()
       .sources()
       .map((source) => {
         const origin = origins.indexOf(source.part());
@@ -1549,7 +1596,11 @@ const values = {
         5,
       ),
     ),
-    ((pieces) => [pieces.part().num_wireframes(), pieces.part().edges().length])(
+    ((pieces) => {
+      const wire = pieces.part().wireframes().get(0);
+      if (String(wire) !== wire.stable_id()) throw new Error("wireframe text");
+      return [pieces.part().num_wireframes(), pieces.part().edges().length];
+    })(
       box.revolve_entities(
         list(g.FaceList, []),
         list(g.EdgeList, []),

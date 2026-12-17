@@ -5,8 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! no topology, while the handles in its arguments follow the usual handle pickle path.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
+use golf::modelling_api::FeatureHandles;
+use golf::modelling_api::FeatureRow;
 use golf::part::PartKey;
 use golf::part::PartStreamKey;
 use pyo3::create_exception;
@@ -18,10 +19,10 @@ use pyo3::types::PyBytes;
 use pyo3::types::PyTuple;
 use pyo3::types::PyType;
 
+use super::ReturnedEntity;
 use super::error;
 use crate::api;
 use crate::features::Finding;
-use crate::features::Handles;
 use crate::features::Source;
 use crate::py;
 
@@ -137,36 +138,10 @@ impl FeatureReport {
         }
         if !entry.source.bound {
             entry.source.bind(&part.0)?;
-            let mut rebound = Handles::default();
-            for (&id, face) in &entry.handles.faces {
-                rebound.faces.insert(
-                    id,
-                    api::Face::from_saved_in(&face.saved().map_err(error)?, &part.0)
-                        .map_err(error)?,
-                );
-            }
-            for (&id, edge) in &entry.handles.edges {
-                rebound.edges.insert(
-                    id,
-                    api::Edge::from_saved_in(&edge.saved().map_err(error)?, &part.0)
-                        .map_err(error)?,
-                );
-            }
-            for (&id, vertex) in &entry.handles.vertices {
-                rebound.vertices.insert(
-                    id,
-                    api::Vertex::from_saved_in(&vertex.saved().map_err(error)?, &part.0)
-                        .map_err(error)?,
-                );
-            }
-            for (&id, thread) in &entry.handles.threads {
-                rebound.threads.insert(
-                    id,
-                    api::CosmeticThread::from_saved_in(&thread.saved().map_err(error)?, &part.0)
-                        .map_err(error)?,
-                );
-            }
-            entry.handles = Arc::new(rebound);
+            let (bytes, mut handles) = entry.info.pack().map_err(error)?;
+            handles.bind(&part.0).map_err(error)?;
+            entry.info =
+                golf::modelling_api::FeatureDetails::unpack(&bytes, &handles).map_err(error)?;
         }
         checked(py, entry, &part.0)
     }
@@ -196,73 +171,67 @@ fn _restore_report(entries: Vec<py::Features>) -> PyResult<FeatureReport> {
 }
 
 /// The saved feature format version. Raised whenever a saved feature payload changes.
-const SAVED_FEATURE_VERSION: u32 = 2;
+const SAVED_FEATURE_VERSION: u32 = 3;
 
 fn invalid(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("invalid saved feature: {e}"))
 }
 
-// Preserve the role order in the measurements. Save each handle once per result, in
-// original record order, even when a later edit merged two of those records.
+// Keep the normal Python handle reducers in charge of binding each role to its load.
 type Identity<'py> = (
     Bound<'py, PyBytes>,
     Vec<py::Face>,
     Vec<py::Edge>,
     Vec<py::Vertex>,
     Vec<py::CosmeticThread>,
+    Vec<ReturnedEntity>,
 );
 
-fn identity<'py, T: serde::Serialize + crate::features::Roles>(
-    py: Python<'py>,
-    value: &Finding<T>,
-) -> PyResult<Identity<'py>> {
+fn identity<'py, T: FeatureRow>(py: Python<'py>, value: &Finding<T>) -> PyResult<Identity<'py>> {
     let Source {
         capture,
         origin,
         stream,
         ..
     } = value.source;
-    let payload = bitcode::serialize(&(capture, origin, stream, &value.info)).map_err(invalid)?;
+    let (info, handles) = value.info.pack().map_err(error)?;
+    let payload = bitcode::serialize(&(capture, origin, stream, info)).map_err(invalid)?;
     let mut bytes = Vec::with_capacity(4 + payload.len());
     bytes.extend_from_slice(&SAVED_FEATURE_VERSION.to_le_bytes());
     bytes.extend_from_slice(&payload);
-    let ids = value.info.roles();
     Ok((
         PyBytes::new(py, &bytes),
-        ids.faces
-            .iter()
-            .map(|id| py::Face(value.handles.faces[id]))
+        handles.faces.into_iter().map(py::Face).collect(),
+        handles.edges.into_iter().map(py::Edge).collect(),
+        handles.vertices.into_iter().map(py::Vertex).collect(),
+        handles
+            .threads
+            .into_iter()
+            .map(py::CosmeticThread)
             .collect(),
-        ids.edges
-            .iter()
-            .map(|id| py::Edge(value.handles.edges[id]))
-            .collect(),
-        ids.vertices
-            .iter()
-            .map(|id| py::Vertex(value.handles.vertices[id]))
-            .collect(),
-        ids.threads
-            .iter()
-            .map(|id| py::CosmeticThread(value.handles.threads[id]))
+        handles
+            .diagnostics
+            .into_iter()
+            .map(ReturnedEntity)
             .collect(),
     ))
 }
 
-fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
-    (bytes, faces, edges, vertices, threads): Identity<'_>,
+fn restore<T: FeatureRow>(
+    saved: &Bound<'_, PyTuple>,
     part: Option<&py::Part>,
 ) -> PyResult<Finding<T>> {
-    let raw = bytes.as_bytes();
-    let Some((header, payload)) = raw.split_at_checked(4) else {
+    let header = saved.get_item(0)?;
+    let Some((version, payload)) = header.cast::<PyBytes>()?.as_bytes().split_at_checked(4) else {
         return Err(invalid("truncated saved feature header"));
     };
-    let version = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let version = u32::from_le_bytes([version[0], version[1], version[2], version[3]]);
     if version != SAVED_FEATURE_VERSION {
         return Err(invalid(format!(
-            "unsupported saved feature version {version}; expected {SAVED_FEATURE_VERSION}"
+            "unsupported saved feature version {version}; expected {SAVED_FEATURE_VERSION}. Rebuild the feature report."
         )));
     }
-    let (capture, origin, stream, info): (PartKey, PartKey, PartStreamKey, T) =
+    let (capture, origin, stream, data): (PartKey, PartKey, PartStreamKey, Vec<u8>) =
         bitcode::deserialize(payload).map_err(invalid)?;
     let mut source = Source {
         capture,
@@ -273,42 +242,17 @@ fn restore<T: serde::de::DeserializeOwned + crate::features::Roles>(
     if let Some(part) = part {
         source.bind(&part.0)?;
     }
-    let ids = info.roles();
-    if (
-        ids.faces.len(),
-        ids.edges.len(),
-        ids.vertices.len(),
-        ids.threads.len(),
-    ) != (faces.len(), edges.len(), vertices.len(), threads.len())
-    {
-        return Err(invalid("inconsistent number of feature handles"));
-    }
-    let handles = Handles {
-        faces: ids
-            .faces
-            .into_iter()
-            .zip(faces.into_iter().map(|f| f.0))
-            .collect(),
-        edges: ids
-            .edges
-            .into_iter()
-            .zip(edges.into_iter().map(|e| e.0))
-            .collect(),
-        vertices: ids
-            .vertices
-            .into_iter()
-            .zip(vertices.into_iter().map(|v| v.0))
-            .collect(),
-        threads: ids
-            .threads
-            .into_iter()
-            .zip(threads.into_iter().map(|t| t.0))
-            .collect(),
+    let (_, faces, edges, vertices, threads, diagnostics): Identity<'_> = saved.extract()?;
+    let roles = FeatureHandles {
+        faces: faces.into_iter().map(|f| f.0).collect(),
+        edges: edges.into_iter().map(|e| e.0).collect(),
+        vertices: vertices.into_iter().map(|v| v.0).collect(),
+        threads: threads.into_iter().map(|t| t.0).collect(),
+        diagnostics: diagnostics.into_iter().map(|d| d.0).collect(),
     };
     Ok(Finding {
         source,
-        info,
-        handles: Arc::new(handles),
+        info: T::unpack(&data, &roles).map_err(error)?,
     })
 }
 
@@ -317,7 +261,7 @@ macro_rules! findings {
         $(
             #[pyfunction]
             #[pyo3(signature = (saved, part=None))]
-            fn $restore(saved: Identity<'_>, part: Option<&py::Part>) -> PyResult<py::$class> {
+            fn $restore(saved: &Bound<'_, PyTuple>, part: Option<&py::Part>) -> PyResult<py::$class> {
                 restore(saved, part).map(py::$class)
             }
 

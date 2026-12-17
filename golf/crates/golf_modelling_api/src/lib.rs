@@ -2,8 +2,8 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The modelling API of the golf CAD kernel: parts built from primitives and sketches, the
-//! operations that change them, and their faces, edges and vertices, with ids that are the same on
-//! every run of the same script.
+//! operations that change them, and their faces, edges and vertices, with handles scoped to a part
+//! history.
 //!
 //! The Python and JavaScript bindings of golf wrap this crate, with the same names.
 //!
@@ -19,7 +19,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!   builders turn into parts. [`Chain`] is an open run of curves, and [`Path`] a curve in space to
 //!   sweep along.
 //! - [`ModellingFace`], [`ModellingEdge`] and [`ModellingVertex`]: handles to a part's entities,
-//!   each with an [`EntityId`]. A [`ShapeList`] of them is filtered with [`Filter`] and sorted with
+//!   each with a [`StableEntityId`]. A [`ShapeList`] of them is filtered with [`Filter`] and sorted with
 //!   [`SortBy`].
 //! - [`Location`], [`Plane`] and [`Axis`]: where things are placed.
 //! - [`ModelError`]: why an operation failed, with an [`ErrorKind`] and the entities it is about.
@@ -155,6 +155,8 @@ pub use features::Chamfer;
 pub use features::FeatureDetails;
 pub use features::FeatureDiagnostic;
 pub use features::FeatureFaces;
+pub use features::FeatureHandles;
+pub use features::FeatureRow;
 pub use features::FeatureSkipped;
 pub use features::FeatureStage;
 pub use features::FeatureStageFailure;

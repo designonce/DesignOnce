@@ -54,13 +54,17 @@ fn a_part_read_back_from_a_step_file_has_every_face_identical_under_other_ids() 
     let side = |i: usize| {
         let mut faces = matches
             .iter()
-            .flat_map(|m| m.faces[i].iter().map(|f| f.id()))
+            .flat_map(|m| m.faces[i].iter().map(|f| f.debug_record_key()))
             .collect::<Vec<EntityId>>();
         faces.sort();
         faces
     };
     let own = |p: &Part| {
-        let mut faces = p.faces().iter().map(|f| f.id()).collect::<Vec<_>>();
+        let mut faces = p
+            .faces()
+            .iter()
+            .map(|f| f.debug_record_key())
+            .collect::<Vec<_>>();
         faces.sort();
         faces
     };

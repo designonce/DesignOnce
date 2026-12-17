@@ -39,6 +39,34 @@ pub struct EntitySelection {
     pub assembly_occurrence: Option<OccurrenceRef>,
 }
 
+/// The fields of an [`EntitySelection`] that every entity of one shown placement shares: all but
+/// `id`. Bulk results give one per placement, so that each stable id with it makes a selection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionContext {
+    pub schema: SelectionSchema,
+    pub model: String,
+    pub fingerprint: String,
+    pub definition: String,
+    pub occurrence: Option<OccurrenceRef>,
+    pub assembly_occurrence: Option<OccurrenceRef>,
+}
+
+impl SelectionContext {
+    /// The selection of the entity with the stable id `id` in this placement.
+    pub fn select(&self, id: String) -> EntitySelection {
+        EntitySelection {
+            schema: self.schema,
+            model: self.model.clone(),
+            fingerprint: self.fingerprint.clone(),
+            definition: self.definition.clone(),
+            id,
+            occurrence: self.occurrence.clone(),
+            assembly_occurrence: self.assembly_occurrence.clone(),
+        }
+    }
+}
+
 /// A placement: the root's occurrence id, then each placement's occurrence id down to the part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

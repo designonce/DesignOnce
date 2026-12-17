@@ -110,7 +110,7 @@ pub fn thread_faces(operation: &'static str, value: &JsValue) -> Result<Vec<api:
         && let Some(hole) = hole
     {
         let step = hole.info.thread_step(operation).map_err(error)?;
-        return Ok(hole.face_handles(&step));
+        return Ok(step);
     }
     let mut faces = None;
     if receive(value, |list: &crate::js::FaceList| {

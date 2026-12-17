@@ -1124,10 +1124,18 @@ fn exact(old: &api::Part, new: &api::Part) -> Result<Change, Failure> {
     let mut out = Vec::new();
     let mut roles = HashMap::new();
     for solid in solids {
-        let Some(body) = solid.bodies().first().map(api::ModellingBody::id) else {
+        let Some(body) = solid
+            .bodies()
+            .first()
+            .map(api::ModellingBody::debug_record_key)
+        else {
             continue;
         };
-        let Some(piece) = pieces.pieces.iter().find(|piece| piece.body.id() == body) else {
+        let Some(piece) = pieces
+            .pieces
+            .iter()
+            .find(|piece| piece.body.debug_record_key() == body)
+        else {
             continue;
         };
         let role = match (piece.in_target, piece.in_tool) {
@@ -1142,7 +1150,7 @@ fn exact(old: &api::Part, new: &api::Part) -> Result<Change, Failure> {
         let faces = solid
             .faces()
             .into_iter()
-            .map(|face| face.id().to_string())
+            .map(|face| face.debug_record_key().to_string())
             .collect::<Vec<_>>();
         for face in &faces {
             roles.insert(face.clone(), role);
@@ -1178,7 +1186,10 @@ fn exact(old: &api::Part, new: &api::Part) -> Result<Change, Failure> {
     }
     let mut hidden = BTreeSet::new();
     for pair in &pieces.shared {
-        let (a, b) = (pair.a.id().to_string(), pair.b.id().to_string());
+        let (a, b) = (
+            pair.a.debug_record_key().to_string(),
+            pair.b.debug_record_key().to_string(),
+        );
         let (Some(role_a), Some(role_b)) = (roles.get(&a), roles.get(&b)) else {
             continue;
         };
@@ -1233,13 +1244,13 @@ fn mesh(old: &api::Part, new: &api::Part) -> Result<Change, Failure> {
                     _ => !on_new.is_empty(),
                 };
                 if hide {
-                    hidden.insert(face.face.id().to_string());
+                    hidden.insert(face.face.debug_record_key().to_string());
                 }
             }
             let faces = part
                 .faces()
                 .into_iter()
-                .map(|face| face.id().to_string())
+                .map(|face| face.debug_record_key().to_string())
                 .collect();
             solids.push(Solid {
                 role,

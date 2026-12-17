@@ -341,7 +341,7 @@ fn group_pickle_preserves_member_order_labels_and_repeated_parts()
     let original_faces = original
         .faces()
         .iter()
-        .map(|face| face.id())
+        .map(|face| face.debug_record_key())
         .collect::<Vec<_>>();
     part.set_name("edited")?;
     let empty = Part::from_part(golf_core::part::Part::new()?)?;
@@ -404,7 +404,7 @@ fn group_pickle_preserves_member_order_labels_and_repeated_parts()
         original
             .faces()
             .iter()
-            .map(|face| face.id())
+            .map(|face| face.debug_record_key())
             .collect::<Vec<_>>(),
         original_faces
     );

@@ -196,7 +196,12 @@ pub struct SharedFaces {
     pub b: ModellingFace,
 }
 
-/// What the operation that made a part did, by entity id.
+/// What the operation that made a part did, by entity id: a diagnostic view of one edit.
+///
+/// The record keys identify records of [`input`](Self::input) and [`output`](Self::output) only.
+/// A later edit can reuse a key for another entity, and a removed key can have a tracked
+/// successor under another key. Use [`Changes`](crate::Changes) or an operation's named result to
+/// follow entities; use these keys only to inspect these two revisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// Revision before this edit.
@@ -207,12 +212,14 @@ pub struct Record {
     pub made_handles: Vec<Option<crate::EntityHandle>>,
     /// Public handles in changed-key order.
     pub changed_handles: Vec<Option<crate::EntityHandle>>,
-    /// The entities the operation made.
-    pub made: Vec<EntityId>,
-    /// The entities the operation kept with a changed record, under the same id.
-    pub changed: Vec<EntityId>,
-    /// The entities of the part operated on that the result does not have.
-    pub removed: Vec<EntityId>,
+    /// The record keys of the entities the operation made, in the output revision.
+    pub made_keys: Vec<EntityId>,
+    /// The record keys of the entities the operation kept with a changed record, in the output
+    /// revision.
+    pub changed_keys: Vec<EntityId>,
+    /// The record keys of the input revision that the output does not have. An entity removed
+    /// here can have a tracked successor under another key.
+    pub removed_keys: Vec<EntityId>,
     /// For each made or changed entity, each entity of an operand it came from.
     pub sources: Vec<RecordSource>,
     /// For a Boolean, each result body with the bodies it came from: of the part operated on first,
@@ -274,7 +281,7 @@ impl Mesh {
     pub fn triangle_record_keys(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.triangle_face_indices
             .iter()
-            .map(|&i| self.unique_faces[i as usize].id())
+            .map(|&i| self.unique_faces[i as usize].debug_record_key())
     }
 
     /// The counts of `issues` by kind in the order the kinds first appear, such as
@@ -336,12 +343,11 @@ pub enum Keep {
 /// [`fillet`](Self::fillet) replace its geometry in place and return tracked results. A failed edit
 /// leaves the last accepted geometry, and the handles that name it, usable. [`fork`](Self::fork)
 /// gives an independent part to edit, and [`snapshot`](Self::snapshot) a read-only copy of this
-/// version. [`record`](Self::record) says what the last edit made, changed and removed.
+/// version. [`debug_record`](Self::debug_record) says what the last edit made, changed and removed.
 ///
 /// Its faces, edges and vertices are [`ModellingFace`], [`ModellingEdge`] and [`ModellingVertex`]
-/// handles. Each has an [`EntityId`] that the same script gives on every run, and that an edit
-/// keeps where it does not change the entity. A handle reads its geometry from the part passed to
-/// it.
+/// handles. Each reads geometry from the supplied part. The issuing history and tracking number
+/// identify a selection across edits. A record key is for diagnosing one revision.
 ///
 /// Lengths are in millimetres and angles in degrees.
 ///
@@ -962,7 +968,7 @@ impl Part {
                 issue.entities = issue
                     .debug_record_keys
                     .iter()
-                    .map(|&key| self.entity_handle(key))
+                    .map(|&key| self.debug_entity_by_record_key(key))
                     .collect();
                 issue
             })
@@ -983,7 +989,7 @@ impl Part {
                     issue.entities = issue
                         .debug_record_keys
                         .iter()
-                        .map(|&key| self.entity_handle(key))
+                        .map(|&key| self.debug_entity_by_record_key(key))
                         .collect();
                     issue
                 })
@@ -1117,12 +1123,12 @@ impl Part {
             .collect()
     }
 
-    /// The body with the id `id`.
+    /// The body with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no body with that id.
-    pub fn body(&self, id: &EntityId) -> Result<ModellingBody> {
+    pub fn debug_body_by_record_key(&self, id: &EntityId) -> Result<ModellingBody> {
         let key = id
             .key(EntityKind::Body)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1138,12 +1144,12 @@ impl Part {
             .collect()
     }
 
-    /// The sheet with the id `id`.
+    /// The sheet with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no sheet with that id.
-    pub fn sheet(&self, id: &EntityId) -> Result<ModellingSheet> {
+    pub fn debug_sheet_by_record_key(&self, id: &EntityId) -> Result<ModellingSheet> {
         let key = id
             .key(EntityKind::Sheet)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1159,12 +1165,12 @@ impl Part {
             .collect()
     }
 
-    /// The wireframe with the id `id`.
+    /// The wireframe with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no wireframe with that id.
-    pub fn wireframe(&self, id: &EntityId) -> Result<ModellingWireframe> {
+    pub fn debug_wireframe_by_record_key(&self, id: &EntityId) -> Result<ModellingWireframe> {
         let key = id
             .key(EntityKind::Wireframe)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1205,12 +1211,12 @@ impl Part {
         .with_entities([*id])
     }
 
-    /// The face with the id `id`.
+    /// The face with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no face with that id.
-    pub fn face(&self, id: &EntityId) -> Result<ModellingFace> {
+    pub fn debug_face_by_record_key(&self, id: &EntityId) -> Result<ModellingFace> {
         let key = id
             .key(EntityKind::Face)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1220,12 +1226,12 @@ impl Part {
         ModellingFace::new(&self.part, key)
     }
 
-    /// The edge with the id `id`.
+    /// The edge with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no edge with that id.
-    pub fn edge(&self, id: &EntityId) -> Result<ModellingEdge> {
+    pub fn debug_edge_by_record_key(&self, id: &EntityId) -> Result<ModellingEdge> {
         let key = id
             .key(EntityKind::Edge)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1235,12 +1241,12 @@ impl Part {
         ModellingEdge::new(&self.part, key)
     }
 
-    /// The vertex with the id `id`.
+    /// The vertex with this diagnostic record key in this exact revision.
     ///
     /// # Errors
     ///
     /// [`NotFound`](ErrorKind::NotFound) where the part has no vertex with that id.
-    pub fn vertex(&self, id: &EntityId) -> Result<ModellingVertex> {
+    pub fn debug_vertex_by_record_key(&self, id: &EntityId) -> Result<ModellingVertex> {
         let key = id
             .key(EntityKind::Vertex)
             .ok_or_else(|| Self::not_found(id))?;
@@ -1255,7 +1261,7 @@ impl Part {
     /// What the edit that made this version did, or `None` where the part has no operation record:
     /// a part made by [`from_part`](Self::from_part), [`fork`](Self::fork) or
     /// [`mirror_by`](Self::mirror_by). A colour edit records the face it changes under its own id.
-    pub fn record(&self) -> Option<Record> {
+    pub fn debug_record(&self) -> Option<Record> {
         let r = self.operation_record()?;
         let record_id = |revision, entity| match entity {
             golf_core::part::Entity::Profile(key)
@@ -1296,9 +1302,9 @@ impl Part {
                 part,
                 from: golf_core::part::Entity::Body(from).into(),
             }),
-            made: ids(r.output, &r.made),
-            changed: ids(r.output, &r.changed),
-            removed: ids(r.input, &r.removed),
+            made_keys: ids(r.output, &r.made),
+            changed_keys: ids(r.output, &r.changed),
+            removed_keys: ids(r.input, &r.removed),
             sources: r
                 .sources
                 .iter()
@@ -1365,7 +1371,7 @@ impl Part {
     /// - [`NotFound`](ErrorKind::NotFound) where this part no longer has `face`.
     pub fn set_face_colour(&mut self, face: &ModellingFace, colour: Option<Colour>) -> Result<()> {
         let key = face.key_at(self, "set_face_colour")?;
-        self.edit_metadata("set_face_colour", &[face.id()], |batch| {
+        self.edit_metadata("set_face_colour", &[face.debug_record_key()], |batch| {
             let reference = batch.face(key)?;
             batch.set_face_colour(reference, colour)
         })
@@ -2021,7 +2027,7 @@ impl Part {
         edges: &[ModellingEdge],
     ) -> Result<Self> {
         const OPERATION: &str = "sew_limited";
-        fn keyed<T: crate::Shape, K>(
+        fn keyed<T: crate::Shape + Into<crate::EntityHandle>, K>(
             parts: &[&Part],
             shapes: &[T],
             key: impl Fn(&T, &Part) -> Result<K>,
@@ -2033,12 +2039,18 @@ impl Part {
                         .iter()
                         .find(|part| shape.check(part, OPERATION).is_ok())
                         .ok_or_else(|| {
-                            ModelError::new(
+                            let handle = shape.clone().into();
+                            let mut error = ModelError::new(
                                 ErrorKind::WrongPart,
                                 OPERATION,
-                                format!("{} is of none of the parts sewn", shape.id()),
+                                format!(
+                                    "{} is of none of the parts sewn",
+                                    handle.stable_entity_id()
+                                ),
                             )
-                            .with_entities([shape.id()])
+                            .selection(handle);
+                            error.operand_indices.fill(None);
+                            error
                         })?;
                     Ok((part.part().key(), key(shape, part)?))
                 })
@@ -2765,12 +2777,12 @@ impl Part {
             issue.faces = issue
                 .debug_face_keys
                 .iter()
-                .map(|&key| self.entity_handle(key))
+                .map(|&key| self.debug_entity_by_record_key(key))
                 .collect();
             issue.edges = issue
                 .debug_edge_keys
                 .iter()
-                .map(|&key| self.entity_handle(key))
+                .map(|&key| self.debug_entity_by_record_key(key))
                 .collect();
         }
         let mut indices = std::collections::HashMap::new();
@@ -2830,7 +2842,7 @@ impl Part {
                 .into_iter()
                 .filter_map(|sheet| match sheet.is_closed(self) {
                     Ok(true) => None,
-                    Ok(false) => Some(Ok(sheet.id())),
+                    Ok(false) => Some(Ok(sheet.debug_record_key())),
                     Err(error) => Some(Err(error.during("closed_mesh"))),
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -2964,7 +2976,9 @@ mod measurement_tests {
         let mut next = part;
         let part = next.snapshot();
         next.set_colour(None).expect("metadata edit");
-        let same = next.face(&face.id()).expect("surviving face");
+        let same = next
+            .debug_face_by_record_key(&face.debug_record_key())
+            .expect("surviving face");
         assert!(set.contains(&same));
         assert!(!set.insert(same));
         let area = face.area(&part).expect("source area");
@@ -2977,8 +2991,11 @@ mod measurement_tests {
             Part::cuboid(2., 2., 2., None).expect("second cube"),
         ] {
             assert_eq!(
-                foreign.face(&face.id()).expect("same printed id").id(),
-                face.id()
+                foreign
+                    .debug_face_by_record_key(&face.debug_record_key())
+                    .expect("same printed id")
+                    .debug_record_key(),
+                face.debug_record_key()
             );
             assert_eq!(
                 face.area(&foreign).expect_err("foreign stream").kind,
@@ -3270,7 +3287,7 @@ mod measurement_tests {
         let face_ids = |part: &Part| {
             part.faces()
                 .iter()
-                .map(|face| face.id())
+                .map(|face| face.debug_record_key())
                 .collect::<Vec<_>>()
         };
         assert_eq!(face_ids(&moved), face_ids(&part));

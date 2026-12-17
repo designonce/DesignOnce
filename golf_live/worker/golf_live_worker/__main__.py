@@ -58,7 +58,7 @@ def load_modules():
     from golf_live_worker.part_build import install_part_build
 
     install_part_build()
-    from golf_live_worker import artifact  # noqa: F401 - import before checking the build ID again
+    from golf_live_worker import artifact, golf_errors  # noqa: F401 - import before checking the build ID again
 
     return golf_py.__file__
 
@@ -213,16 +213,13 @@ class Worker:
                         None if "options" not in params else json.dumps(params["options"]),
                     )
                 )
+            except self.golf.GolfError as error:
+                from golf_live_worker import golf_errors
+
+                kind = "bad_request" if isinstance(error, self.golf.InvalidArgumentError) else "golf"
+                return self.error(kind, str(error), golf=golf_errors.detail(error))
             except ValueError as error:
                 return self.error("bad_request", str(error))
-            except self.golf.GolfError as error:
-                detail = {
-                    "kind": error.kind,
-                    "operation": error.operation,
-                    "entities": [key.text() for key in error.debug_record_keys],
-                }
-                kind = "bad_request" if isinstance(error, self.golf.InvalidArgumentError) else "golf"
-                return self.error(kind, str(error), golf=detail)
 
             schema_version = report.get("schema_version") if isinstance(report, dict) else None
             if schema_version != 2:

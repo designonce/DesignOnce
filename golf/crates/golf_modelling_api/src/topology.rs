@@ -451,7 +451,7 @@ macro_rules! handle {
             @define $(#[$doc])* $name,
             $record,
             |key| EntityId::of(crate::EntityKind::$kind, key),
-            |handle: Self, error: ModelError| error.with_entities([handle.id()])
+            |handle: Self, error: ModelError| error.with_entities([handle.debug_record_key()])
         );
     };
     ($(#[$doc:meta])* $name:ident, $record:ty, $view:ident) => {
@@ -532,8 +532,8 @@ macro_rules! handle {
                 ($select)(self, error)
             }
 
-            /// The entity's id when it was selected, the same on every run of the same script.
-            pub fn id(&self) -> EntityId {
+            /// The diagnostic record key in the revision where the handle was selected.
+            pub fn debug_record_key(&self) -> EntityId {
                 Self::entity_id(self.key)
             }
 
@@ -608,14 +608,14 @@ macro_rules! handle {
             pub fn stable_entity_id(&self) -> crate::StableEntityId {
                 crate::StableEntityId {
                     history: self.read_at.stream(),
-                    kind: self.id().kind,
+                    kind: self.debug_record_key().kind,
                     number: self.tracked.value(),
                 }
             }
 
             pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<Key<$record>> {
                 let keys = self.keys_at(part, operation)?;
-                single(&keys, self.id(), operation).map_err(|error| self.selected(error))
+                single(&keys, self.debug_record_key(), operation).map_err(|error| self.selected(error))
             }
 
             pub(crate) fn keys_at(
@@ -623,7 +623,7 @@ macro_rules! handle {
                 part: &Part,
                 operation: &'static str,
             ) -> Result<Vec<Key<$record>>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation).map_err(|error| self.selected(error))
+                tracked_keys(part, self.read_at, (self.key, self.debug_record_key()), (self.tracked, self.loaded), false, operation).map_err(|error| self.selected(error))
             }
 
             /// The entities of `part` this one became: itself where `part` keeps it, its pieces
@@ -636,7 +636,7 @@ macro_rules! handle {
             /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what the entity
             /// became.
             pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve").map_err(|error| self.selected(error))?
+                tracked_keys(part, self.read_at, (self.key, self.debug_record_key()), (self.tracked, self.loaded), true, "resolve").map_err(|error| self.selected(error))?
                     .into_iter()
                     .map(|key| Self::new(part.part(), key))
                     .collect()
@@ -786,9 +786,9 @@ impl ModellingBody {
         Self(OwnerHandle::restored(read_at, key, tracked))
     }
 
-    /// The body's id when it was selected, the same on every run of the same script.
-    pub fn id(&self) -> EntityId {
-        self.0.id()
+    /// The diagnostic record key in the revision where the handle was selected.
+    pub fn debug_record_key(&self) -> EntityId {
+        self.0.debug_record_key()
     }
 
     /// The body as a saved model records a placement that places it.
@@ -978,7 +978,7 @@ impl ModellingBody {
     pub fn into_sheet(&self, part: &mut Part) -> Result<crate::SheetsEdit> {
         let key = self.0.key_at(part, "into_sheet")?;
         let mut sheets = Vec::new();
-        let changes = part.edit_tracked("into_sheet", &[self.id()], |op| {
+        let changes = part.edit_tracked("into_sheet", &[self.debug_record_key()], |op| {
             sheets = golf_ops::apply_into_sheet(op, key)?;
             Ok(())
         })?;
@@ -993,7 +993,7 @@ impl ModellingBody {
     /// resolves to nothing; the part's other owners do not change.
     pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let key = self.0.key_at(part, "remove")?;
-        part.edit_tracked("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.debug_record_key()], |op| {
             let read = op.part()?;
             let body = read.body(key)?;
             let gone = std::iter::once(body.bounding)
@@ -1435,7 +1435,7 @@ pub enum SortBy {
 /// A face, edge or vertex, as the selectors of a [`ShapeList`] see it.
 pub trait Shape: Clone {
     /// The shape's id.
-    fn id(&self) -> EntityId;
+    fn debug_record_key(&self) -> EntityId;
     /// `Ok` where `part` has the shape; otherwise the error a read of it gives, naming `operation`.
     fn check(&self, part: &Part, operation: &'static str) -> Result<()>;
     /// The point selectors place the shape at: a face's at the centre of its bounding box, an
@@ -1456,8 +1456,8 @@ impl Shape for ModellingFace {
         self.view(part, operation).map(|_| ())
     }
 
-    fn id(&self) -> EntityId {
-        ModellingFace::id(self)
+    fn debug_record_key(&self) -> EntityId {
+        ModellingFace::debug_record_key(self)
     }
 
     fn position(&self, part: &Part) -> Result<Point3> {
@@ -1504,8 +1504,8 @@ impl Shape for ModellingEdge {
         self.view(part, operation).map(|_| ())
     }
 
-    fn id(&self) -> EntityId {
-        ModellingEdge::id(self)
+    fn debug_record_key(&self) -> EntityId {
+        ModellingEdge::debug_record_key(self)
     }
 
     fn position(&self, part: &Part) -> Result<Point3> {
@@ -1581,8 +1581,8 @@ impl Shape for ModellingVertex {
         self.view(part, operation).map(|_| ())
     }
 
-    fn id(&self) -> EntityId {
-        ModellingVertex::id(self)
+    fn debug_record_key(&self) -> EntityId {
+        ModellingVertex::debug_record_key(self)
     }
 
     fn position(&self, part: &Part) -> Result<Point3> {
@@ -1697,9 +1697,9 @@ impl<T: Shape> ShapeList<T> {
         self.0
     }
 
-    /// The shapes' ids, in order.
-    pub fn ids(&self) -> Vec<EntityId> {
-        self.0.iter().map(Shape::id).collect()
+    /// The diagnostic record keys at selection time, in order.
+    pub fn debug_record_keys(&self) -> Vec<EntityId> {
+        self.0.iter().map(Shape::debug_record_key).collect()
     }
 
     /// Adds `shape` at the end.

@@ -219,5 +219,5 @@ fn chosen_body(
         return Ok(vec![body.key()]);
     }
     crate::topology::resolve_saved(part, body.read_at(), body.stable_id(), Some(origin))
-        .map_err(|error| crate::topology::tracking_error(operation, body.id(), error))
+        .map_err(|error| crate::topology::tracking_error(operation, body.debug_record_key(), error))
 }

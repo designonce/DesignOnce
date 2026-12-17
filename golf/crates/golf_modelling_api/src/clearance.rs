@@ -150,13 +150,14 @@ impl MeshedFaces {
                         "a mesh face no longer identifies one face",
                     ));
                 };
-                if selected.id() != face.id() {
+                if selected.debug_record_key() != face.debug_record_key() {
                     return Err(ModelError::invalid(
                         "meshed_faces",
                         "a mesh face changed since meshing",
                     ));
                 }
-                part.face(&selected.id()).map(|f| f.selected_key())
+                part.debug_face_by_record_key(&selected.debug_record_key())
+                    .map(|f| f.selected_key())
             })
             .collect::<Result<Vec<_>>>()?;
         let triangles = mesh
@@ -372,8 +373,24 @@ pub enum Overlap {
     Unchecked,
 }
 
-impl From<golf_clearance::Overlap> for Overlap {
-    fn from(o: golf_clearance::Overlap) -> Self {
+/// Bind slots whose operand the kernel identified and undo product filtering.
+fn contact_error(error: ClearanceError, a: &MeshedFaces, b: &MeshedFaces) -> ModelError {
+    let mut error = model_error(error);
+    for (index, side) in [a, b].into_iter().enumerate() {
+        error = error.on_operand(index, side.part().part());
+        for (slot, operand) in error.entities.iter_mut().zip(&error.operand_indices) {
+            if *operand == Some(index)
+                && let Some(crate::EntityHandle::Face(face)) = slot
+            {
+                *face = side.original(*face);
+            }
+        }
+    }
+    error
+}
+
+impl Overlap {
+    fn from_parts(o: golf_clearance::Overlap, a: &MeshedFaces, b: &MeshedFaces) -> Self {
         match o {
             golf_clearance::Overlap::None => Self::None,
             golf_clearance::Overlap::Volume { volume, bounds, .. } => Self::Volume {
@@ -382,7 +399,7 @@ impl From<golf_clearance::Overlap> for Overlap {
             },
             golf_clearance::Overlap::Inside { inner } => Self::Inside { inner },
             golf_clearance::Overlap::Failed { error, estimate } => Self::Failed {
-                error: model_error(error),
+                error: contact_error(error, a, b),
                 estimate: estimate.map(Estimate::from),
             },
             golf_clearance::Overlap::Unchecked => Self::Unchecked,
@@ -433,7 +450,7 @@ impl Contacts {
         Ok(Self {
             state: c.state,
             nearest: Distance::from_meshes(c.nearest, a, b)?,
-            overlap: c.overlap.into(),
+            overlap: Overlap::from_parts(c.overlap, a, b),
             faces: c
                 .faces
                 .into_iter()
@@ -448,7 +465,7 @@ impl Contacts {
 /// pair of their faces within `within` millimetres of each other.
 pub fn contacts(a: &MeshedFaces, b: &MeshedFaces, within: f64) -> Result<Contacts> {
     golf_clearance::contacts(&a.meshed, &b.meshed, within)
-        .map_err(model_error)
+        .map_err(|error| contact_error(error, a, b))
         .and_then(|c| Contacts::from_parts(c, a, b))
 }
 
@@ -456,7 +473,7 @@ pub fn contacts(a: &MeshedFaces, b: &MeshedFaces, within: f64) -> Result<Contact
 /// `None` where they are further apart.
 pub fn contacts_within(a: &MeshedFaces, b: &MeshedFaces, within: f64) -> Result<Option<Contacts>> {
     golf_clearance::contacts_within(&a.meshed, &b.meshed, within)
-        .map_err(model_error)?
+        .map_err(|error| contact_error(error, a, b))?
         .map(|c| Contacts::from_parts(c, a, b))
         .transpose()
 }
@@ -641,12 +658,12 @@ impl Mating {
             let kept = products[side]
                 .threads()
                 .iter()
-                .map(ModellingThread::id)
+                .map(ModellingThread::debug_record_key)
                 .collect::<BTreeSet<_>>();
             parts[side]
                 .threads()
                 .into_iter()
-                .filter(|thread| kept.contains(&thread.id()))
+                .filter(|thread| kept.contains(&thread.debug_record_key()))
                 .collect::<Vec<_>>()
         });
         first
@@ -1043,5 +1060,38 @@ impl ModellingFace {
         )
         .map_err(model_error)
         .and_then(|d| Distance::from_parts(d, part, other_part.unwrap_or(part)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_overlap_failure_names_the_face_of_the_second_operand() {
+        let first = Part::cuboid(3., 4., 5., None).expect("first box");
+        let second = Part::cuboid(6., 7., 8., None).expect("second box");
+        let face = second.faces()[0];
+        assert_eq!(face.debug_record_key(), first.faces()[0].debug_record_key());
+        let a = MeshedFaces::of_part(&first, None).expect("first mesh");
+        let b = MeshedFaces::of_part(&second, None).expect("second mesh");
+        let kernel = || ClearanceError::Kernel {
+            operation: "intersect",
+            error: golf_ops::OpError::OpenRegion(1, face.selected_key()),
+        };
+        let overlap = golf_clearance::Overlap::Failed {
+            error: kernel(),
+            estimate: None,
+        };
+        let Overlap::Failed { error, .. } = Overlap::from_parts(overlap, &a, &b) else {
+            panic!("failed overlap")
+        };
+        for detail in [error, contact_error(kernel(), &a, &b)] {
+            assert_eq!(detail.operand_indices.as_ref(), &[Some(1)]);
+            assert_eq!(
+                detail.entities[0].expect("tool face").stable_entity_id(),
+                face.stable_entity_id()
+            );
+        }
     }
 }

@@ -177,10 +177,11 @@ opening the page in a browser with WebGL 2. Do not treat `renderer_message` as r
   overlay and fingerprint against the catalog; ask for a fresh selection after geometry changes. If
   the message includes a selection, use that instead. A refused read looks like a missing document.
   Check generation, artifact and fingerprint against the catalog. State occurrence path and entity
-  IDs before editing; for stale, omitted or unsupported picks ask for a fresh selection. Inspect
-  with `golf inspect --model build/stand base --id 'Face(3v1)'`. If sharing fails, ask for a new
-  pick or a description in chat. A page without selection support needs one structural republish
-  with all capabilities, not a republish for every selection.
+  IDs before editing; for stale, omitted or unsupported picks ask for a fresh selection. Page IDs
+  expire with the scene. For a verified record on this exact placement and revision use
+  `golf inspect --model build/stand base --debug-record-key 'Face(3v1)'`. Reuse its full selection.
+  If sharing fails, ask for a new pick or a description in chat. A page without selection support
+  needs one structural republish with all capabilities, not a republish for every selection.
 - Everyone with access to a shared page sees the whole run and posts. Signed-out visitors see saved
   state from the last publish, not a model, live DB changes or playable recordings. Show the
   snapshot time if available; refresh it by publishing only on request.

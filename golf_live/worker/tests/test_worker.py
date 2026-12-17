@@ -951,6 +951,108 @@ class SavedModelWorker(unittest.TestCase):
         self.assertTrue(stop.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
 
+class GolfErrorDetail(unittest.TestCase):
+    def test_a_foreign_handle_keeps_its_stable_id_record_key_and_operand(self):
+        import golf_py
+        from golf_live_worker import golf_errors
+
+        a = golf_py.Part.cuboid(6, 6, 6)
+        b = golf_py.Part.cuboid(6, 6, 6)
+        top = a.faces()[0]
+        with self.assertRaises(golf_py.WrongPartError) as caught:
+            top.plane(b)
+        self.assertEqual(
+            golf_errors.detail(caught.exception),
+            {
+                "kind": "WrongPart",
+                "operation": caught.exception.operation,
+                "entities": [top.stable_id()],
+                "debug_record_keys": [top.debug_record_key().text()],
+                "operand_indices": [0],
+            },
+        )
+
+    def test_slots_keep_order_duplicates_and_unknown_entries(self):
+        import golf_py
+        from golf_live_worker import golf_errors
+
+        part = golf_py.Part.cuboid(6, 6, 6)
+        first, second = part.faces()[0], part.faces()[1]
+        error = golf_py.GolfError("fillet: failed")
+        error.kind = "Failed"
+        error.operation = "fillet"
+        error.entities = [first, None, first, second]
+        error.debug_record_keys = [
+            first.debug_record_key(),
+            second.debug_record_key(),
+            first.debug_record_key(),
+            second.debug_record_key(),
+        ]
+        error.operand_indices = [0, None, 0]
+        self.assertTrue(golf_errors.is_golf_error(error))
+        self.assertEqual(
+            golf_errors.detail(error),
+            {
+                "kind": "Failed",
+                "operation": "fillet",
+                "entities": [first.stable_id(), None, first.stable_id(), second.stable_id()],
+                "debug_record_keys": [
+                    first.debug_record_key().text(),
+                    second.debug_record_key().text(),
+                    first.debug_record_key().text(),
+                    second.debug_record_key().text(),
+                ],
+                "operand_indices": [0, None, 0, None],
+            },
+        )
+
+    def test_compare_assemblies_replies_with_the_structured_detail(self):
+        import golf_py
+        from golf_live_worker.__main__ import Worker as RealWorker
+
+        part = golf_py.Part.cuboid(6, 6, 6)
+        face = part.faces()[2]
+        error = golf_py.GolfError("compare_assemblies: failed")
+        error.kind = "Failed"
+        error.operation = "compare_assemblies"
+        error.entities = [None, face]
+        error.debug_record_keys = [face.debug_record_key(), face.debug_record_key()]
+        error.operand_indices = [None, 1]
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
+            root = Path(directory)
+            path = root / "input.step"
+            path.write_bytes(b"STEP")
+            with (root / "traceback").open("w") as traceback, context_cwd(root):
+                worker = RealWorker(io.BytesIO(), io.BytesIO(), traceback, golf_py.Renderer.unavailable(), None)
+                with patch.object(golf_py, "compare_assemblies_json", side_effect=error):
+                    reply = worker.handle("compare_assemblies", {"old": str(path), "new": str(path)})
+                invalid = golf_py.InvalidArgumentError("bad corrections")
+                invalid.kind = "InvalidArgument"
+                invalid.operation = "compare_assemblies"
+                invalid.entities = []
+                invalid.debug_record_keys = []
+                invalid.operand_indices = []
+                with patch.object(golf_py, "compare_assemblies_json", side_effect=invalid):
+                    bad = worker.handle("compare_assemblies", {"old": str(path), "new": str(path)})
+                self.assertEqual(bad["error"]["kind"], "bad_request")
+                self.assertEqual(bad["error"]["golf"]["entities"], [])
+        key = face.debug_record_key().text()
+        self.assertEqual(
+            reply["error"],
+            {
+                "kind": "golf",
+                "message": "compare_assemblies: failed",
+                "golf": {
+                    "kind": "Failed",
+                    "operation": "compare_assemblies",
+                    "entities": [None, face.stable_id()],
+                    "debug_record_keys": [key, key],
+                    "operand_indices": [None, 1],
+                },
+            },
+        )
+
+
 class AssemblyComparison(unittest.TestCase):
     def test_compare_assemblies_accepts_schema_version_two(self):
         import golf_py

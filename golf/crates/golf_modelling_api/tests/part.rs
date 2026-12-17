@@ -223,13 +223,13 @@ fn independent_union_attributes_each_disjoint_body_to_its_input() -> golf_modell
     let [first, second]: [_; 2] = union.bodies().try_into().expect("two disjoint bodies");
     let expected = [(&a, first), (&b, second)].map(|(input, result)| {
         vec![RecordSource {
-            entity: result.id(),
+            entity: result.debug_record_key(),
             part: input.part().key(),
-            from: input.bodies()[0].id(),
+            from: input.bodies()[0].debug_record_key(),
         }]
     });
     assert_eq!(
-        union.record().expect("union history").body_operands,
+        union.debug_record().expect("union history").body_operands,
         expected
     );
     Ok(())
@@ -248,10 +248,14 @@ fn a_fuse_with_a_moved_fork_of_the_same_part_attributes_each_body_to_its_operand
     part.fuse(&copy)?;
     let [merged]: [_; 1] = part.bodies().try_into().expect("one merged body");
     assert_eq!(
-        part.record().expect("the fuse").body_operands,
-        [(before, body.id()), (copy.part().key(), tool.id())].map(|(operand, from)| {
+        part.debug_record().expect("the fuse").body_operands,
+        [
+            (before, body.debug_record_key()),
+            (copy.part().key(), tool.debug_record_key())
+        ]
+        .map(|(operand, from)| {
             vec![RecordSource {
-                entity: merged.id(),
+                entity: merged.debug_record_key(),
                 part: operand,
                 from,
             }]
@@ -273,16 +277,16 @@ fn moving_one_body_reports_its_source_and_preserves_sibling_handles()
     assert_eq!(before.part().key(), part.part().key());
     let shift = Location::translation(0., 5., 0.)?;
     let revised = first.move_by(&mut part, &shift)?;
-    assert_ne!(first.id(), revised.id());
-    let report = part.record().expect("move report");
-    assert_eq!(report.changed, [revised.id()]);
-    assert!(report.made.is_empty() && report.removed.is_empty());
+    assert_ne!(first.debug_record_key(), revised.debug_record_key());
+    let report = part.debug_record().expect("move report");
+    assert_eq!(report.changed_keys, [revised.debug_record_key()]);
+    assert!(report.made_keys.is_empty() && report.removed_keys.is_empty());
     assert_eq!(
         report.sources,
         [RecordSource {
-            entity: revised.id(),
+            entity: revised.debug_record_key(),
             part: before.part().key(),
-            from: first.id()
+            from: first.debug_record_key()
         }]
     );
     assert_eq!(first.colour(&before)?, revised.colour(&part)?);
@@ -296,7 +300,10 @@ fn moving_one_body_reports_its_source_and_preserves_sibling_handles()
             .kind,
         ErrorKind::WrongPart
     );
-    assert_eq!(part.faces().ids(), before.faces().ids());
+    assert_eq!(
+        part.faces().debug_record_keys(),
+        before.faces().debug_record_keys()
+    );
     let delta = part.centre()? - before.centre()?;
     assert!((delta.y - 5. * 24. / 25.).abs() < INTEGRATED);
     Ok(())
@@ -304,7 +311,13 @@ fn moving_one_body_reports_its_source_and_preserves_sibling_handles()
 
 #[test]
 fn the_same_script_gives_the_same_ids() {
-    let ids = |p: &Part| (p.faces().ids(), p.edges().ids(), p.vertices().ids());
+    let ids = |p: &Part| {
+        (
+            p.faces().debug_record_keys(),
+            p.edges().debug_record_keys(),
+            p.vertices().debug_record_keys(),
+        )
+    };
     assert_eq!(ids(&plate_with_hole()), ids(&plate_with_hole()));
 }
 
@@ -315,7 +328,7 @@ fn an_operation_keeps_the_ids_of_the_entities_it_does_not_change() {
     let mut cut = plate;
     let plate = cut.snapshot();
     cut.cut(&pin).expect("a hole through the plate");
-    let record = cut.record().expect("the cut's record");
+    let record = cut.debug_record().expect("the cut's record");
     // The four sides of the plate are not touched by a hole through its middle.
     let sides = plate
         .faces()
@@ -323,13 +336,19 @@ fn an_operation_keeps_the_ids_of_the_entities_it_does_not_change() {
         .expect("faces to filter");
     assert_eq!(sides.len(), 4);
     for side in sides.iter() {
-        let kept = cut.face(&side.id()).expect("the side is still there");
+        let kept = cut
+            .debug_face_by_record_key(&side.debug_record_key())
+            .expect("the side is still there");
         // The same face, untouched, so its area is integrated the same way in both parts.
         assert_eq!(
             kept.area(&cut).expect("an area"),
             side.area(&plate).expect("an area")
         );
-        assert!(!record.changed.contains(&side.id()), "{}", side.id());
+        assert!(
+            !record.changed_keys.contains(&side.debug_record_key()),
+            "{}",
+            side.debug_record_key()
+        );
     }
     // The hole's wall came from the tool.
     let wall = cut
@@ -347,17 +366,17 @@ fn an_operation_keeps_the_ids_of_the_entities_it_does_not_change() {
             &Filter::Surface(golf_modelling_api::SurfaceKind::Cylinder),
         )
         .expect("faces to filter")[0]
-        .id();
+        .debug_record_key();
     let wall_sources = record
         .sources
         .iter()
-        .filter(|s| s.entity == wall[0].id())
+        .filter(|s| s.entity == wall[0].debug_record_key())
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(
         wall_sources,
         [RecordSource {
-            entity: wall[0].id(),
+            entity: wall[0].debug_record_key(),
             part: pin.part().key(),
             from: pin_wall,
         }]
@@ -368,21 +387,27 @@ fn an_operation_keeps_the_ids_of_the_entities_it_does_not_change() {
 fn an_id_the_part_has_no_entity_for_is_not_found() {
     let part = plate_with_hole();
     let id: EntityId = "Face(999v1)".parse().expect("an id");
-    let error = part.face(&id).expect_err("no such face");
+    let error = part
+        .debug_face_by_record_key(&id)
+        .expect_err("no such face");
     assert_eq!(
         (error.kind, error.debug_record_keys),
         (ErrorKind::NotFound, vec![id])
     );
-    let edge: EntityId = part.edges()[0].id();
-    let error = part.face(&edge).expect_err("an edge's id");
+    let edge: EntityId = part.edges()[0].debug_record_key();
+    let error = part
+        .debug_face_by_record_key(&edge)
+        .expect_err("an edge's id");
     assert_eq!(error.kind, ErrorKind::NotFound);
     // The kernel's keys have odd versions: an even one names no face, not the face before it.
-    let face = part.faces()[0].id();
+    let face = part.faces()[0].debug_record_key();
     let even = EntityId {
         version: face.version + 1,
         ..face
     };
-    let error = part.face(&even).expect_err("an id with an even version");
+    let error = part
+        .debug_face_by_record_key(&even)
+        .expect_err("an id with an even version");
     assert_eq!(error.kind, ErrorKind::NotFound);
 }
 
@@ -396,7 +421,10 @@ fn entities_of_another_part_are_refused() {
         .fillet(&b.edges()[..1], 1.)
         .expect_err("another part's edge");
     assert_eq!(error.kind, ErrorKind::WrongPart);
-    assert_eq!(error.debug_record_keys, vec![b.edges()[0].id()]);
+    assert_eq!(
+        error.debug_record_keys,
+        vec![b.edges()[0].debug_record_key()]
+    );
 }
 
 #[test]
@@ -416,7 +444,7 @@ fn what_the_kernel_does_not_handle_names_the_entities_given() {
         .fillet_varying(&ends, 0.5, 0.3)
         .expect_err("a varying fillet of a curved edge");
     assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
-    assert_eq!(error.debug_record_keys, ends.ids());
+    assert_eq!(error.debug_record_keys, ends.debug_record_keys());
     assert_eq!(error.operation, "fillet_varying");
 }
 
@@ -432,7 +460,7 @@ fn the_rims_of_a_hole_round_into_tori() {
     let error = part.fillet(&rims, 0.).expect_err("zero radius");
     assert_eq!(
         (error.kind, error.debug_record_keys),
-        (ErrorKind::InvalidArgument, rims.ids())
+        (ErrorKind::InvalidArgument, rims.debug_record_keys())
     );
     assert_eq!(part.part().key(), version);
     let (key, _) = part.part().faces().next().expect("a face on the plate");
@@ -464,16 +492,16 @@ fn the_rims_of_a_hole_round_into_tori() {
         .expect("faces to filter");
     assert_eq!(tori.len(), 2);
     // Each torus is made from the rim it rounds.
-    let record = rounded.record().expect("a record");
+    let record = rounded.debug_record().expect("a record");
     let mut from = tori
-        .ids()
+        .debug_record_keys()
         .iter()
         .flat_map(|t| record.sources.iter().filter(move |s| s.entity == *t))
         .map(|s| (s.part, s.from))
         .collect::<Vec<_>>();
     from.sort();
     let mut expected = rims
-        .ids()
+        .debug_record_keys()
         .into_iter()
         .map(|r| (part.part().key(), r))
         .collect::<Vec<_>>();
@@ -515,14 +543,17 @@ fn an_open_concave_arc_keeps_untouched_entities_and_records_the_edge_it_rounds()
     assert_eq!(rounded.num_solids(), 1);
     assert_eq!(
         rounded
-            .edge(&arc[0].id())
+            .debug_edge_by_record_key(&arc[0].debug_record_key())
             .expect_err("the arc was replaced")
             .kind,
         ErrorKind::NotFound
     );
-    for id in bottom.ids() {
+    for id in bottom.debug_record_keys() {
         assert_eq!(
-            rounded.edge(&id).expect("an untouched bottom edge").id(),
+            rounded
+                .debug_edge_by_record_key(&id)
+                .expect("an untouched bottom edge")
+                .debug_record_key(),
             id
         );
     }
@@ -534,22 +565,22 @@ fn an_open_concave_arc_keeps_untouched_entities_and_records_the_edge_it_rounds()
         )
         .expect("faces to filter");
     assert_eq!(tori.len(), 1);
-    let record = rounded.record().expect("the fillet's record");
+    let record = rounded.debug_record().expect("the fillet's record");
     let sources = record
         .sources
         .iter()
-        .filter(|s| s.entity == tori[0].id())
+        .filter(|s| s.entity == tori[0].debug_record_key())
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(
         sources,
         [RecordSource {
-            entity: tori[0].id(),
+            entity: tori[0].debug_record_key(),
             part: part.part().key(),
-            from: arc[0].id(),
+            from: arc[0].debug_record_key(),
         }]
     );
-    assert!(record.removed.contains(&arc[0].id()));
+    assert!(record.removed_keys.contains(&arc[0].debug_record_key()));
     assert_eq!(
         rounded
             .mesh(0.05, 17.)
@@ -673,13 +704,22 @@ fn colours_are_kept_on_the_part_and_its_faces() {
     part.set_face_colour(&top, Some(TOP))
         .expect("a face of the part");
     assert_eq!(part.colour(), Some(PART));
-    assert!(part.face(&top.id()).is_ok());
+    assert!(
+        part.debug_face_by_record_key(&top.debug_record_key())
+            .is_ok()
+    );
     let current_top = part
         .faces()
         .highest(&part, &Axis::Z)
         .expect("the top remains");
-    assert_eq!(current_top[0].id().index, top.id().index);
-    assert_eq!(current_top[0].id().version, top.id().version);
+    assert_eq!(
+        current_top[0].debug_record_key().index,
+        top.debug_record_key().index
+    );
+    assert_eq!(
+        current_top[0].debug_record_key().version,
+        top.debug_record_key().version
+    );
     assert_eq!(current_top[0].colour(&part), Ok(Some(TOP)));
     let bottom = part
         .faces()
@@ -687,22 +727,31 @@ fn colours_are_kept_on_the_part_and_its_faces() {
         .expect("faces to group");
     assert_eq!(bottom[0].colour(&part), Ok(Some(PART)));
     // The record says the face changed, from the face it was.
-    let record = part.record().expect("setting a face's colour is recorded");
-    assert_eq!(record.made, vec![]);
-    assert_eq!(record.removed, vec![]);
-    assert_eq!(record.changed, vec![top.id()]);
+    let record = part
+        .debug_record()
+        .expect("setting a face's colour is recorded");
+    assert_eq!(record.made_keys, vec![]);
+    assert_eq!(record.removed_keys, vec![]);
+    assert_eq!(record.changed_keys, vec![top.debug_record_key()]);
     assert!(record.sources.contains(&RecordSource {
-        entity: current_top[0].id(),
+        entity: current_top[0].debug_record_key(),
         part: input_key,
-        from: top.id(),
+        from: top.debug_record_key(),
     }));
     let mut recoloured = part;
     recoloured
         .set_colour(Some(TOP))
         .expect("the part colour edit accepts");
-    let report = recoloured.record().expect("the accepted edit has a report");
+    let report = recoloured
+        .debug_record()
+        .expect("the accepted edit has a report");
     assert_eq!(
-        (report.made, report.changed, report.removed, report.sources),
+        (
+            report.made_keys,
+            report.changed_keys,
+            report.removed_keys,
+            report.sources
+        ),
         (vec![], vec![], vec![], vec![])
     );
 }
@@ -731,7 +780,7 @@ fn a_face_handle_reads_its_colour_after_an_edit_gives_the_face_a_new_key() {
         .expect("the top continues")
         .try_into()
         .expect("one face");
-    assert_ne!(now.id(), top.id());
+    assert_ne!(now.debug_record_key(), top.debug_record_key());
     assert_eq!(now.colour(&part), Ok(Some(RED)));
     assert_eq!(top.colour(&part), Ok(Some(RED)));
 }
@@ -762,7 +811,7 @@ fn primitives_record_the_entities_they_make() {
         Part::torus(3., 1., None),
     ] {
         let part = part.expect("a primitive");
-        let made = part.record().expect("a record").made;
+        let made = part.debug_record().expect("a record").made_keys;
         let of_kind = |kind| {
             made.iter()
                 .filter(|id| id.kind == kind)
@@ -770,9 +819,18 @@ fn primitives_record_the_entities_they_make() {
                 .collect::<BTreeSet<_>>()
         };
         let set = |ids: Vec<EntityId>| ids.into_iter().collect::<BTreeSet<_>>();
-        assert_eq!(of_kind(EntityKind::Face), set(part.faces().ids()));
-        assert_eq!(of_kind(EntityKind::Edge), set(part.edges().ids()));
-        assert_eq!(of_kind(EntityKind::Vertex), set(part.vertices().ids()));
+        assert_eq!(
+            of_kind(EntityKind::Face),
+            set(part.faces().debug_record_keys())
+        );
+        assert_eq!(
+            of_kind(EntityKind::Edge),
+            set(part.edges().debug_record_keys())
+        );
+        assert_eq!(
+            of_kind(EntityKind::Vertex),
+            set(part.vertices().debug_record_keys())
+        );
         assert_eq!(of_kind(EntityKind::Shell).len(), 1, "{made:?}");
     }
 }
@@ -798,7 +856,10 @@ fn selections_follow_unchanged_records_through_colouring() {
     coloured
         .set_colour(Some(RED))
         .expect("the colour edit accepts");
-    assert_eq!(coloured.edges().ids(), part.edges().ids());
+    assert_eq!(
+        coloured.edges().debug_record_keys(),
+        part.edges().debug_record_keys()
+    );
     let mut rounded = coloured;
     rounded
         .fillet(&vertical, 1.)
@@ -873,7 +934,10 @@ fn a_part_of_one_solid_is_its_only_solid() {
     let cube = Part::cuboid(10., 10., 10., None).expect("a cube");
     let solids = cube.solids().expect("the solids");
     assert_eq!(solids.len(), 1);
-    assert_eq!(solids[0].faces().ids(), cube.faces().ids());
+    assert_eq!(
+        solids[0].faces().debug_record_keys(),
+        cube.faces().debug_record_keys()
+    );
 }
 
 #[test]
@@ -905,9 +969,9 @@ fn each_solid_is_a_part_with_the_voids_inside_it_and_the_ids_it_had() {
     assert_eq!(found, [(1, 6, 10.), (1, 12, 6.), (1, 12, 30.)]);
     let mut ids = solids
         .iter()
-        .flat_map(|s| s.faces().ids())
+        .flat_map(|s| s.faces().debug_record_keys())
         .collect::<Vec<_>>();
-    let mut all = part.faces().ids();
+    let mut all = part.faces().debug_record_keys();
     ids.sort();
     all.sort();
     assert_eq!(ids, all);
@@ -926,68 +990,71 @@ fn a_mirrored_part_changes_part_identity_versions_keys_and_lies_reflected() {
     assert_ne!(part.part().key(), mirrored.part().key());
     assert_eq!(
         part.faces()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>(),
         mirrored
             .faces()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>()
     );
     assert!(
         part.faces()
-            .ids()
+            .debug_record_keys()
             .iter()
-            .zip(mirrored.faces().ids())
+            .zip(mirrored.faces().debug_record_keys())
             .all(|(before, after)| before.version != after.version)
     );
     assert_eq!(
         part.edges()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>(),
         mirrored
             .edges()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>()
     );
     assert!(
         part.edges()
-            .ids()
+            .debug_record_keys()
             .iter()
-            .zip(mirrored.edges().ids())
+            .zip(mirrored.edges().debug_record_keys())
             .all(|(before, after)| before.version != after.version)
     );
     assert_eq!(
         part.vertices()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>(),
         mirrored
             .vertices()
-            .ids()
+            .debug_record_keys()
             .iter()
             .map(|id| (id.kind, id.index))
             .collect::<Vec<_>>()
     );
     assert!(
         part.vertices()
-            .ids()
+            .debug_record_keys()
             .iter()
-            .zip(mirrored.vertices().ids())
+            .zip(mirrored.vertices().debug_record_keys())
             .all(|(before, after)| before.version != after.version)
     );
     assert_eq!(part.faces()[0], mirrored.faces()[0]);
     assert_eq!(part.edges()[0], mirrored.edges()[0]);
     assert_eq!(part.vertices()[0], mirrored.vertices()[0]);
-    assert_ne!(part.faces()[0].id(), mirrored.faces()[0].id());
+    assert_ne!(
+        part.faces()[0].debug_record_key(),
+        mirrored.faces()[0].debug_record_key()
+    );
     assert_eq!(mirrored.name(), Some("plate"));
     let (a, b) = (
         part.volume().expect("a volume"),
@@ -1176,7 +1243,7 @@ fn unchanged_selections_keep_equality_and_hash_after_part_colour_edit() {
     let mut coloured = original;
     coloured.set_colour(None).expect("the colour edit accepts");
     let current = coloured
-        .edge(&old.id())
+        .debug_edge_by_record_key(&old.debug_record_key())
         .expect("the unchanged edge remains present");
     let hash = |edge: &golf_modelling_api::ModellingEdge| {
         let mut state = std::collections::hash_map::DefaultHasher::new();

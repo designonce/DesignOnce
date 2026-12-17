@@ -1390,12 +1390,13 @@ class Part:
         a face.
         """
     def debug_face_by_record_key(self, id: VolatileRecordKey) -> Face:
-        """The face with this id, such as `"Face(3v1)"`."""
+        """Look up a volatile face record in this exact revision, such as `"Face(3v1)"`."""
     def debug_edge_by_record_key(self, id: VolatileRecordKey) -> Edge: ...
     def debug_vertex_by_record_key(self, id: VolatileRecordKey) -> Vertex: ...
-    def record(self) -> Record | None:
-        """The accepted operation's made, changed and removed entities and qualified sources.
-        None where no operation report is attached.
+    def debug_record(self) -> Record | None:
+        """The accepted operation's made, changed and removed record keys and qualified sources, for
+        inspecting this revision and its input. None where no operation report is attached. Use
+        `Changes` or the operation's result to follow entities across edits.
         """
     def colour(self) -> tuple[float, float, float, float | None] | None: ...
     def set_colour(self, colour: Sequence[float | None] | None = None) -> None:
@@ -2281,6 +2282,7 @@ class Curvature:
 
 class Body:
     def debug_record_key(self) -> VolatileRecordKey: ...
+    def __repr__(self) -> str: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
         Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
@@ -2315,6 +2317,7 @@ class Sheet:
     equal when they are the same entity of the same part.
     """
     def debug_record_key(self) -> VolatileRecordKey: ...
+    def __repr__(self) -> str: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
         Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
@@ -2378,6 +2381,7 @@ class Wireframe:
     are the same entity of the same part.
     """
     def debug_record_key(self) -> VolatileRecordKey: ...
+    def __repr__(self) -> str: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
         Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
@@ -3053,14 +3057,19 @@ class Issue:
     def __repr__(self) -> str: ...
 
 class Record:
-    """What an operation made, changed and removed, by entity id."""
+    """What an operation made, changed and removed, by record key: a diagnostic view of one edit."""
     def input_revision_id(self) -> str: ...
     def output_revision_id(self) -> str: ...
     def made_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
     def changed_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None]: ...
-    def made(self) -> list[VolatileRecordKey]: ...
-    def changed(self) -> list[VolatileRecordKey]: ...
-    def removed(self) -> list[VolatileRecordKey]: ...
+    def made_keys(self) -> list[VolatileRecordKey]:
+        """The record keys the operation made, valid in the output revision only."""
+    def changed_keys(self) -> list[VolatileRecordKey]:
+        """The record keys the operation changed, valid in the output revision only."""
+    def removed_keys(self) -> list[VolatileRecordKey]:
+        """The input revision's record keys the output does not have. One can have a tracked
+        successor under another key.
+        """
     def target_bodies(self) -> list[RecordSource]:
         """The target bodies that contributed to each Boolean result body."""
     def tool_bodies(self) -> list[RecordSource]:
@@ -3079,11 +3088,12 @@ class RecordSource:
     """A made or changed entity, its source part version, and the source entity."""
     def source_handle(self, part: Part) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | CosmeticThread | None:
         """The source handle only on the exact operand revision."""
-    def entity(self) -> VolatileRecordKey: ...
+    def entity(self) -> VolatileRecordKey:
+        """The record key of the made or changed entity, valid in the record's output revision only."""
     def part(self) -> str:
         """The source part's complete stream slot and version."""
     def from_entity(self) -> VolatileRecordKey:
-        """The entity it came from, in its source part version."""
+        """The record key of the entity it came from, valid in its source part version only."""
 
 class Mesh:
     """Triangles of a part's faces. Each call of `points`, `triangles`, `unique_faces` or `open_edges`

@@ -746,7 +746,7 @@ impl ThreadFacesArg<'_> {
             Self::Hole(hole) => {
                 let hole = hole.borrow();
                 let step = hole.0.info.thread_step(operation)?;
-                Ok(hole.0.face_handles(&step))
+                Ok(step)
             }
             Self::Faces(faces) => Ok(faces.into_api()),
             Self::Other(_) => Err(crate::__convert::invalid(

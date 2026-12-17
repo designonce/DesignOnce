@@ -198,7 +198,7 @@ def errors_ids_and_records():
         ),
     )
     wall = plate.faces().of_kind(plate, golf_py.SurfaceKind.Cylinder)[0]
-    sources = plate.record().sources()
+    sources = plate.debug_record().sources()
     check(
         "wall from the tool",
         any(s.entity() == wall.debug_record_key() and s.part() == tool.revision_id() for s in sources),

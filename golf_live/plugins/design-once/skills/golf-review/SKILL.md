@@ -5,6 +5,10 @@ description: Reviews an initialized golf model or two revisions for fit, clash, 
 
 # Reviewing with golf
 
+Keep stable IDs with their placement when reporting a finding. Use the
+[selection context](../golf-cad/reference/ids.md#pick-one-placement) of the saved result. For a
+missing entity, report the diagnostic and leave its slot empty.
+
 For supplied models, finish [golf](../golf/SKILL.md)'s first-frame steps before any comparison,
 analysis or feature check. If golf is not installed or the project is not initialized, start there.
 

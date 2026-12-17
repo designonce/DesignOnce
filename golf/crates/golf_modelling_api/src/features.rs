@@ -27,12 +27,24 @@ use crate::Result;
 use crate::ThreadSide;
 use crate::Vector3;
 
-/// The machined features of a part, from [`Part::features`], with faces, edges and vertices named
-/// by their ids in that part.
+mod roles;
+pub use roles::FeatureHandles;
+pub use roles::FeatureRow;
+use roles::Map;
+type Detected = FeatureDetails<EntityId, EntityId, EntityId, EntityId, EntityId>;
+
+/// The machined features of a part, from [`Part::features`], with handles issued by
+/// that part. Equality compares measurements and issuing identities across loads.
 ///
 /// Coverage and diagnostics describe which checks could support the findings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FeatureDetails {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeatureDetails<
+    F = crate::ModellingFace,
+    E = crate::ModellingEdge,
+    V = crate::ModellingVertex,
+    T = crate::ModellingThread,
+    D = crate::EntityHandle,
+> {
     /// Coverage of the requested checks as a whole.
     pub status: FeatureStatus,
     /// Coverage of the occluded region check.
@@ -42,28 +54,28 @@ pub struct FeatureDetails {
     /// Requested visibility mesh angle tolerance, in degrees.
     pub angle: f64,
     /// Pairs of faces with material between them, further apart than 0.01 mm and nearer than
-    /// 2 mm, in the key order of their faces.
-    pub thin_walls: Vec<ThinWall>,
-    /// The holes, in the order of their axes, then along each axis.
-    pub holes: Vec<Hole>,
-    /// The threads, modelled and cosmetic, in the order of their least face keys.
-    pub threads: Vec<Thread>,
+    /// 2 mm, thinnest first.
+    pub thin_walls: Vec<ThinWall<F>>,
+    /// The holes, ordered by axis origin.
+    pub holes: Vec<Hole<F, T>>,
+    /// The threads, modelled and cosmetic, in detection order.
+    pub threads: Vec<Thread<F, T>>,
     /// The regions sunk into the part from a flat floor, in the order of their regions.
-    pub pockets: Vec<Pocket>,
+    pub pockets: Vec<Pocket<F>>,
     /// Chains of fillet faces joined across smooth edges, in the order of their first faces.
-    pub fillets: Vec<Fillet>,
+    pub fillets: Vec<Fillet<F>>,
     /// Bands of chamfer faces, in the order of their first faces.
-    pub chamfers: Vec<Chamfer>,
+    pub chamfers: Vec<Chamfer<F>>,
     /// Groups of neighbouring faces that no direction of approach reaches, in the order of their
     /// first faces.
-    pub occluded: Vec<FeatureFaces>,
+    pub occluded: Vec<FeatureFaces<F>>,
     /// The inside corners that no round tool reaches.
-    pub sharp_corners: Vec<SharpCorner>,
+    pub sharp_corners: Vec<SharpCorner<F, E, V>>,
     /// The faces for which the feature search itself failed, in the order it met them.
-    pub skipped: Vec<FeatureSkipped>,
+    pub skipped: Vec<FeatureSkipped<D>>,
     /// The faces and edges that the stages before the search could not judge, stage by stage in
     /// the order of [`FeatureStage`], each stage in the order it met them.
-    pub preparation_skipped: Vec<FeatureDiagnostic>,
+    pub preparation_skipped: Vec<FeatureDiagnostic<D>>,
     /// Preparation failures that have no single entity.
     pub stage_failures: Vec<FeatureStageFailure>,
     /// The diagnostics as text, with preparation diagnostics before feature diagnostics.
@@ -71,10 +83,10 @@ pub struct FeatureDetails {
 }
 
 /// Two faces with the part's material between them, nearer each other than 2 mm.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ThinWall {
-    /// The two faces, the lower key first. No two share a vertex or belong to one thread.
-    pub faces: [EntityId; 2],
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ThinWall<F = crate::ModellingFace> {
+    /// The two faces, in detection order. No two share a vertex or belong to one thread.
+    pub faces: [F; 2],
     /// The distance between [`points`](Self::points), in millimetres. The search for the nearest
     /// points stops after 200 steps, so the true thickness can be less.
     pub thickness: f64,
@@ -84,7 +96,7 @@ pub struct ThinWall {
 
 /// A drilled or bored hole: steps of a bore about one axis, from its entry to its far end.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Hole {
+pub struct Hole<F = crate::ModellingFace, T = crate::ModellingThread> {
     /// The hole's axis, through its entry and pointing into it.
     pub axis: Axis,
     /// Whether it goes through, ends at a flat floor or a cone tip, or is none of these.
@@ -95,9 +107,9 @@ pub struct Hole {
     /// than to the tip.
     pub depth: f64,
     /// Its steps along the axis, from the entry, counterbores and countersinks included.
-    pub sections: Vec<HoleSection>,
-    /// The faces of all its sections, each once, in key order.
-    pub faces: Vec<EntityId>,
+    pub sections: Vec<HoleSection<F>>,
+    /// The faces of all its sections, each once, in detection order.
+    pub faces: Vec<F>,
     /// Whether a ray out of the hole along its axis, from its middle, meets another face.
     /// `None` where the ray could not be checked.
     pub entry_occluded: Option<bool>,
@@ -106,30 +118,11 @@ pub struct Hole {
     /// `None` where the ray could not be checked.
     pub exit_occluded: Option<bool>,
     /// The cosmetic thread on its faces, if any, as [`FeatureDetails::threads`] lists it.
-    pub thread: Option<Thread>,
+    pub thread: Option<Thread<F, T>>,
     /// The possible thread on its faces, if any, as [`Part::possible_threads`] lists it: its
     /// guesses at the hole's thread. Saved feature details leave it out.
     #[serde(skip)]
     pub possible_thread: Option<crate::PossibleThread>,
-    // Live selection evidence. Binding pickles rebind their own handle table separately.
-    #[serde(skip)]
-    pub(crate) face_handles: Vec<crate::ModellingFace>,
-}
-
-// Compare report values. The handles authorize a selection on one history and change on load.
-impl PartialEq for Hole {
-    fn eq(&self, other: &Self) -> bool {
-        self.axis == other.axis
-            && self.kind == other.kind
-            && self.diameter == other.diameter
-            && self.depth == other.depth
-            && self.sections == other.sections
-            && self.faces == other.faces
-            && self.entry_occluded == other.entry_occluded
-            && self.exit_occluded == other.exit_occluded
-            && self.thread == other.thread
-            && self.possible_thread == other.possible_thread
-    }
 }
 
 /// The kind of one step of a [`Hole`] along its axis, which sets the [`HoleSection`] fields that
@@ -164,8 +157,8 @@ pub enum HoleSectionKind {
 
 /// One step of a [`Hole`] along its axis. Fields that its [`kind`](Self::kind) does not have are
 /// `None`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HoleSection {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HoleSection<F = crate::ModellingFace> {
     /// What the step is.
     pub kind: HoleSectionKind,
     /// The distance from the hole's entry along its axis to the step's start, in millimetres.
@@ -175,7 +168,7 @@ pub struct HoleSection {
     pub length: f64,
     /// The step's faces. A flat base's include its fillet's faces; a counterbore's include its
     /// cylinder's, its fillet's and its base's.
-    pub faces: Vec<EntityId>,
+    pub faces: Vec<F>,
     /// The diameter of a cylinder, flat base or counterbore, in millimetres.
     pub diameter: Option<f64>,
     /// The smaller diameter of a countersink or undercut, in millimetres.
@@ -190,9 +183,9 @@ pub struct HoleSection {
     /// The angle between a countersink's cone and its axis, in radians.
     pub half_angle_radians: Option<f64>,
     /// The faces of the round between a flat base or counterbore base and the cylinder before it.
-    pub fillet: Option<Vec<EntityId>>,
+    pub fillet: Option<Vec<F>>,
     /// The plane faces at the end of a counterbore.
-    pub base: Option<Vec<EntityId>>,
+    pub base: Option<Vec<F>>,
 }
 
 /// A thread of a part. A modelled one is helicoid faces about one axis, as golf models threads,
@@ -202,8 +195,8 @@ pub struct HoleSection {
 /// different radii, both meeting the same two other NURBS faces, its flanks. Nothing exact gives
 /// the pitch of that kind, so it and what follows from it are `None`. A cosmetic one is a thread
 /// the part records on a plain cylinder, read from its record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Thread {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Thread<F = crate::ModellingFace, T = crate::ModellingThread> {
     /// Modelled in the part's faces, or recorded on a plain cylinder.
     pub kind: ThreadKind,
     /// The thread's axis. For a thread of helicoid faces it starts at the end of the flanks where
@@ -219,15 +212,15 @@ pub struct Thread {
     /// The diameter at which the ridges are half a pitch long along the axis, in millimetres, at
     /// the axis's origin; `None` where the flanks are not straight in a plane through the axis.
     pub pitch_diameter: Option<f64>,
-    /// The faces at the major diameter, in key order.
-    pub major_faces: Vec<EntityId>,
-    /// The faces at the minor diameter, in key order.
-    pub minor_faces: Vec<EntityId>,
-    /// The faces between the two diameters, in key order: two for each start, more where a face
+    /// The faces at the major diameter, in detection order.
+    pub major_faces: Vec<F>,
+    /// The faces at the minor diameter, in detection order.
+    pub minor_faces: Vec<F>,
+    /// The faces between the two diameters, in detection order: two for each start, more where a face
     /// is split.
-    pub flanks: Vec<EntityId>,
+    pub flanks: Vec<F>,
     /// The major faces, then the minor faces, then the flanks.
-    pub faces: Vec<EntityId>,
+    pub faces: Vec<F>,
     /// Outside, on a shaft, or inside, in a hole: which way the faces' outward normals point from
     /// the axis.
     pub side: ThreadSide,
@@ -248,29 +241,29 @@ pub struct Thread {
     /// a modelled thread the listed thread whose form, pitch, taper and diameters agree with it,
     /// with no class; for a cosmetic one the thread it was recorded as, with its class.
     pub designation: Option<String>,
-    /// The id of a cosmetic thread's record, a [`ModellingThread`](crate::ModellingThread) of the
+    /// The handle of a cosmetic thread, a [`ModellingThread`](crate::ModellingThread) of the
     /// part; `None` for a modelled thread.
-    pub cosmetic: Option<EntityId>,
+    pub cosmetic: Option<T>,
 }
 
 /// A region sunk into the part from a flat floor.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Pocket {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pocket<F = crate::ModellingFace> {
     /// The index of its region among the part's regions of faces.
     pub region: usize,
-    /// The region's flat faces that are floors: deepest first, then in key order.
-    pub floors: Vec<EntityId>,
+    /// The region's flat faces that are floors: deepest first, then in detection order.
+    pub floors: Vec<F>,
     /// The deepest floor's outward normal, out of the pocket.
     pub up: Vector3,
     /// Every face of the region.
-    pub faces: Vec<EntityId>,
+    pub faces: Vec<F>,
 }
 
 /// A connected chain of fillet faces joined across smooth edges with the same bend.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Fillet {
-    /// The faces in the chain, in key order.
-    pub faces: Vec<EntityId>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Fillet<F = crate::ModellingFace> {
+    /// The faces in the chain, in detection order.
+    pub faces: Vec<F>,
     /// The smallest radius among the chain's faces, in millimetres.
     pub min_radius: f64,
     /// The largest radius among the chain's faces, in millimetres.
@@ -280,43 +273,44 @@ pub struct Fillet {
 }
 
 /// A band of chamfer faces of one slant width between two rims.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Chamfer {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Chamfer<F = crate::ModellingFace> {
     /// The faces in the band, in the order the rims were followed.
-    pub faces: Vec<EntityId>,
+    pub faces: Vec<F>,
     /// The slant width across the band, in millimetres.
     pub width: f64,
 }
 
 /// Inside corners no round tool reaches: vertices where three concave edges between three faces
 /// meet, those that share a face taken together.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharpCorner {
-    /// The corner vertices, in key order.
-    pub vertices: Vec<EntityId>,
-    /// The faces that meet at them, in key order.
-    pub faces: Vec<EntityId>,
-    /// The concave edges at the vertices, in key order.
-    pub edges: Vec<EntityId>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SharpCorner<
+    F = crate::ModellingFace,
+    E = crate::ModellingEdge,
+    V = crate::ModellingVertex,
+> {
+    /// The corner vertices, in detection order.
+    pub vertices: Vec<V>,
+    /// The faces that meet at them, in detection order.
+    pub faces: Vec<F>,
+    /// The concave edges at the vertices, in detection order.
+    pub edges: Vec<E>,
 }
 
 /// A set of faces named together, such as faces next to each other that no approach reaches.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeatureFaces {
-    /// The faces, in key order.
-    pub faces: Vec<EntityId>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeatureFaces<F = crate::ModellingFace> {
+    /// The faces, in detection order.
+    pub faces: Vec<F>,
 }
 
 /// A source record that the feature search could not judge, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeatureSkipped {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeatureSkipped<D = crate::EntityHandle> {
     /// The source record the diagnostic names.
     pub debug_record_key: EntityId,
     /// A selection on the original definition, when the record exists.
-    #[serde(skip)]
-    pub entity: Option<crate::EntityHandle>,
-    /// Whether the saved role table includes this record.
-    pub tracked: bool,
+    pub entity: Option<D>,
     /// The error, as text.
     pub message: String,
 }
@@ -337,17 +331,14 @@ pub enum FeatureStage {
 }
 
 /// A source record that a preparation stage could not judge, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeatureDiagnostic {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeatureDiagnostic<D = crate::EntityHandle> {
     /// The stage that could not judge it.
     pub stage: FeatureStage,
     /// The source record the diagnostic names.
     pub debug_record_key: EntityId,
     /// A selection on the original definition, when the record exists.
-    #[serde(skip)]
-    pub entity: Option<crate::EntityHandle>,
-    /// Whether the saved role table includes this record.
-    pub tracked: bool,
+    pub entity: Option<D>,
     /// The error, as text.
     pub message: String,
 }
@@ -420,7 +411,7 @@ impl Part {
                 "chord and angle must be positive and finite",
             ));
         }
-        let mut result = FeatureDetails::new(chord, angle, occlusion);
+        let mut result = Detected::new(chord, angle, occlusion);
         let original = self.part();
         original
             .validate_read()
@@ -433,12 +424,12 @@ impl Part {
                     result.occlusion_status = FeatureStatus::Failed;
                 }
                 result.add_stage_failure(FeatureStage::Product, error.message);
-                return Ok(result);
+                return self.details(&result);
             }
             Err(error) => return Err(error),
         };
         if product.faces().next().is_none() {
-            return Ok(result);
+            return self.details(&result);
         }
         if !std::ptr::eq(original, product) {
             validate_retained_keys(original, product)?;
@@ -458,31 +449,33 @@ impl Part {
                 }
             }
         }
-        let mut details = result.project(&machined, &groups);
+        self.details(&result.project(&machined, &groups))
+    }
+
+    fn details(&self, detected: &Detected) -> Result<FeatureDetails> {
+        let mut details = roles::Detect(self).details(detected)?;
+        if details.holes.is_empty() && details.thin_walls.is_empty() {
+            return Ok(details);
+        }
+        details.holes.sort_by(|a, b| {
+            a.axis
+                .origin()
+                .to_array()
+                .into_iter()
+                .zip(b.axis.origin().to_array())
+                .map(|(x, y)| x.total_cmp(&y))
+                .find(|order| !order.is_eq())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        details
+            .thin_walls
+            .sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
         let possible = self.possible_threads()?;
         for hole in &mut details.holes {
-            hole.face_handles = hole
-                .faces
-                .iter()
-                .map(|id| self.face(id))
-                .collect::<Result<_>>()?;
             hole.possible_thread = possible
                 .iter()
-                .find(|thread| {
-                    thread
-                        .faces()
-                        .iter()
-                        .any(|face| hole.faces.contains(&face.id()))
-                })
+                .find(|thread| thread.faces().iter().any(|face| hole.faces.contains(face)))
                 .cloned();
-        }
-        for row in &mut details.preparation_skipped {
-            row.entity = self.entity_handle(row.debug_record_key);
-            row.tracked = row.entity.is_some();
-        }
-        for row in &mut details.skipped {
-            row.entity = self.entity_handle(row.debug_record_key);
-            row.tracked = row.entity.is_some();
         }
         Ok(details)
     }
@@ -505,7 +498,7 @@ fn validate_retained_keys(source: &KernelPart, product: &KernelPart) -> Result<(
         .map_err(|error| crate::topology::failed("features", error))
 }
 
-impl FeatureDetails {
+impl Detected {
     fn new(chord: f64, angle: f64, occlusion: bool) -> Self {
         Self {
             status: FeatureStatus::Complete,
@@ -550,7 +543,6 @@ impl FeatureDetails {
                 stage,
                 debug_record_key: skipped.debug_record_key,
                 entity: None,
-                tracked: false,
                 message: skipped.message,
             });
         }
@@ -573,7 +565,6 @@ impl FeatureDetails {
                 stage: FeatureStage::VisibilityMesh,
                 debug_record_key: entity,
                 entity: None,
-                tracked: false,
                 message,
             });
         }
@@ -635,7 +626,7 @@ impl FeatureDetails {
         if !self.skipped_messages.is_empty() {
             self.status = FeatureStatus::Partial;
         }
-        let threads: Vec<Thread> = source
+        let threads: Vec<Thread<EntityId, EntityId>> = source
             .threads
             .iter()
             .map(|thread| Thread {
@@ -695,7 +686,6 @@ impl FeatureDetails {
                     exit_occluded: hole.exit_occluded,
                     thread: hole.thread.and_then(|i| threads.get(i).cloned()),
                     possible_thread: None,
-                    face_handles: Vec::new(),
                 })
                 .collect(),
             threads,
@@ -762,18 +752,17 @@ impl FeatureDetails {
     }
 }
 
-impl From<&golf_features::Skipped> for FeatureSkipped {
+impl From<&golf_features::Skipped> for FeatureSkipped<EntityId> {
     fn from(skipped: &golf_features::Skipped) -> Self {
         Self {
             debug_record_key: skipped.entity.into(),
             entity: None,
-            tracked: false,
             message: skipped.error.to_string(),
         }
     }
 }
 
-impl From<&golf_features::HoleSection> for HoleSection {
+impl From<&golf_features::HoleSection> for HoleSection<EntityId> {
     fn from(source: &golf_features::HoleSection) -> Self {
         use golf_features::HoleSection as S;
         let mut section = Self {
@@ -899,12 +888,11 @@ mod tests {
                 message: MeshError::PointLimit.to_string(),
             }]
         );
-        for id in &found.holes[0].faces {
-            assert_eq!(block.face(id)?.id(), *id);
+        for face in &found.holes[0].faces {
+            assert_eq!(face.resolve(&block)?.len(), 1);
         }
-        let encoded = bitcode::serialize(&found).expect("feature details can be saved");
-        let restored: FeatureDetails =
-            bitcode::deserialize(&encoded).expect("feature details can be restored");
+        let (encoded, handles) = found.pack()?;
+        let restored = FeatureDetails::unpack(&encoded, &handles)?;
         // Saved details leave out the holes' possible threads.
         let mut saved = found.clone();
         for hole in &mut saved.holes {
@@ -982,15 +970,18 @@ mod tests {
                 [FeatureDiagnostic {
                     stage,
                     debug_record_key: missing.into(),
-                    entity: combined.entity_handle(missing.into()),
-                    tracked: true,
+                    entity: combined.debug_entity_by_record_key(missing.into()),
+
                     message
                 }]
             );
             assert_eq!(
                 found.occluded,
                 [FeatureFaces {
-                    faces: cavity.clone()
+                    faces: cavity
+                        .iter()
+                        .map(|id| combined.debug_face_by_record_key(id))
+                        .collect::<Result<_>>()?
                 }]
             );
         }
@@ -1033,7 +1024,11 @@ mod tests {
             assert_eq!((bore.entry_occluded, bore.exit_occluded), (None, None));
             assert_eq!(found.skipped.len(), 2);
             for skip in &found.skipped {
-                assert!(bore.faces.contains(&skip.debug_record_key));
+                assert!(
+                    bore.faces
+                        .iter()
+                        .any(|face| face.debug_record_key() == skip.debug_record_key)
+                );
                 assert!(
                     skip.message
                         .contains("remained indeterminate at every offset")
@@ -1056,7 +1051,7 @@ mod tests {
             error: FeatureError::NoHoleRayGeometry,
         };
         machined.skipped.push(diagnostic.clone());
-        let mut found = FeatureDetails::new(0.1, 15., false);
+        let mut found = Detected::new(0.1, 15., false);
         found.add_preparation(FeatureStage::Hints, [&diagnostic]);
         let found = found.project(&machined, &groups);
         assert_eq!(found.status, FeatureStatus::Partial);
@@ -1087,7 +1082,7 @@ mod tests {
         approaches
             .failed_directions
             .push((missing, VisibilityError::Direction(missing)));
-        let mut found = FeatureDetails::new(0.1, 15., true);
+        let mut found = Detected::new(0.1, 15., true);
         found.search_occlusion(part, &approaches, &mut machined);
         let found = found.project(&machined, &groups);
         assert_eq!(found.status, FeatureStatus::Partial);
@@ -1097,7 +1092,7 @@ mod tests {
         assert!(found.occluded.is_empty());
 
         approaches.approaches.clear();
-        let mut found = FeatureDetails::new(0.1, 15., true);
+        let mut found = Detected::new(0.1, 15., true);
         found.search_occlusion(part, &approaches, &mut machined);
         let found = found.project(&machined, &groups);
         assert_eq!(found.status, FeatureStatus::Partial);
@@ -1272,21 +1267,27 @@ mod tests {
             sharp_corners: vec![corner.clone()],
             skipped: skipped.clone(),
         };
-        let mut result = FeatureDetails::new(0.1, 15., true);
+        let mut result = Detected::new(0.1, 15., true);
         result.add_preparation(FeatureStage::Hints, &hints.skipped);
         result.add_preparation(FeatureStage::Groups, &groups.skipped);
         result.add_preparation(FeatureStage::Approaches, &approaches.skipped);
         let projected = result.project(&raw, &groups);
         assert_eq!(projected.status, FeatureStatus::Partial);
         let encoded = bitcode::serialize(&projected).expect("feature details can be saved");
-        let restored: FeatureDetails =
+        let restored: Detected =
             bitcode::deserialize(&encoded).expect("feature details can be restored");
-        assert_eq!(restored, projected);
+        assert_eq!(
+            bitcode::serialize(&restored).expect("feature bytes"),
+            encoded
+        );
         let converted = &projected.holes[0];
         assert_eq!(converted.axis, Axis::Z);
         assert_eq!(converted.kind, HoleKind::Complex);
         assert_eq!(converted.diameter, 3.25);
-        assert_eq!(converted.thread.as_ref(), projected.threads.first());
+        assert_eq!(
+            bitcode::serialize(&converted.thread).expect("feature bytes"),
+            bitcode::serialize(&projected.threads.first()).expect("feature bytes")
+        );
         assert_eq!(converted.depth, 9.5);
         assert_eq!(converted.entry_occluded, Some(true));
         assert_eq!(converted.exit_occluded, Some(false));

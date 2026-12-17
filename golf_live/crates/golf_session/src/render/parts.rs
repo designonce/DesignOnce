@@ -42,7 +42,7 @@ pub struct Rendered {
     pub renderer: RendererInfo,
     pub warnings: Vec<String>,
     pub resolved: Render,
-    pub highlights_by_part: BTreeMap<String, Vec<String>>,
+    highlights_by_part: BTreeMap<String, Vec<String>>,
     /// The parts drawn that the section view cuts.
     pub cut: Vec<String>,
     /// The scene's parts in its order, which a pick's body indices follow.
@@ -63,6 +63,8 @@ pub struct RenderedView {
     pub camera: Option<golf_render::pick::PickCamera>,
 }
 
+type DrawHighlights = BTreeMap<String, Vec<String>>;
+
 /// A part of a render's scene: its name, the opaque key of its placement ([`Shown::drawn_key`])
 /// and how it was drawn.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -70,6 +72,8 @@ pub struct ScenePart {
     pub name: String,
     pub key: String,
     pub style: &'static str,
+    /// Stable ids for the CLI once the renderer has consumed the draw records.
+    pub highlight: Vec<Option<String>>,
 }
 
 /// Request views replace the display view when `Some`; section and frame replace it when non-empty,
@@ -303,7 +307,7 @@ pub fn render_parts_with_features(
                     let id = face.parse::<api::EntityId>().map_err(|error| {
                         ErrorReply::new(ErrorKind::BadRequest, error.to_string())
                     })?;
-                    if part.part.face(&id).is_err() {
+                    if part.part.debug_face_by_record_key(&id).is_err() {
                         return Err(ErrorReply::new(
                             ErrorKind::NotFound,
                             format!("{face} is not a face of {:?}; rerun features", part.name),
@@ -337,30 +341,6 @@ pub fn render_parts_with_features(
     scene.section = section.planes().to_vec();
     scene.section_ghost = params.section_ghost;
     scene.label = scene_label(params, &scene, asked.first());
-    // The ids as drawn, where a face with no triangles is drawn by its edges, then the ids asked
-    // for that the scene drew no other way.
-    let highlights_by_part = scene
-        .parts
-        .iter()
-        .map(|part| {
-            let asked = shown
-                .iter()
-                .find(|shown| shown.name == part.name)
-                .map_or(&[][..], |shown| &shown.style.highlight[..]);
-            let ids = part
-                .highlighted
-                .iter()
-                .chain(asked)
-                .map(ToString::to_string)
-                .fold(Vec::new(), |mut ids, id| {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    ids
-                });
-            (part.name.clone(), ids)
-        })
-        .collect();
     // The parts the section view cuts, so a page draws them as this render does.
     let cut = scene
         .parts
@@ -382,7 +362,7 @@ pub fn render_parts_with_features(
             size: (params.size[0], params.size[1]),
         })
         .collect::<Vec<_>>();
-    let scene_parts = scene_parts(&scene, &shown);
+    let (scene_parts, highlights_by_part) = scene_parts(&scene, &shown);
     events.progress(golf_live_protocol::Phase::Render);
     let images = renderer
         .render(&crate::render::Scene { frame, ..scene }, &views)
@@ -452,28 +432,58 @@ pub fn render_parts_with_features(
 }
 
 /// Each part of `scene`, in its order, with the key of the part of `shown` it draws.
-fn scene_parts(scene: &crate::render::Scene, shown: &[Shown]) -> Vec<ScenePart> {
-    scene
+fn scene_parts(scene: &crate::render::Scene, shown: &[Shown]) -> (Vec<ScenePart>, DrawHighlights) {
+    let mut records = BTreeMap::new();
+    let parts = scene
         .parts
         .iter()
-        .map(|part| ScenePart {
-            name: part.name.clone(),
-            key: shown
+        .map(|part| {
+            let source = shown.iter().find(|s| s.name == part.name);
+            // A face with no triangles is drawn by its edges. Keep both those edges and the
+            // requested face in the same order for the private renderer and the CLI.
+            let mut seen = std::collections::HashSet::new();
+            let asked = source.map_or(&[][..], |s| &s.style.highlight[..]);
+            let ids: Vec<_> = part
+                .highlighted
                 .iter()
-                .find(|shown| shown.name == part.name)
-                .map(Shown::drawn_key)
-                .unwrap_or_default(),
-            style: match part.style {
-                Style::Normal => "normal",
-                Style::Faint => "faint",
-                Style::Hidden => "hidden",
-            },
+                .chain(asked)
+                .copied()
+                .filter(|id| seen.insert(*id))
+                .collect();
+            records.insert(
+                part.name.clone(),
+                ids.iter().map(ToString::to_string).collect(),
+            );
+            ScenePart {
+                name: part.name.clone(),
+                key: source.map(Shown::drawn_key).unwrap_or_default(),
+                highlight: source.map(Shown::names).unwrap_or_default().list(ids),
+                style: match part.style {
+                    Style::Normal => "normal",
+                    Style::Faint => "faint",
+                    Style::Hidden => "hidden",
+                },
+            }
         })
-        .collect()
+        .collect();
+    (parts, records)
 }
 
 impl Rendered {
+    /// The effective request, with stable highlights grouped by drawn part.
     pub fn resolved_render(&self) -> Value {
+        let mut result = self.draw_request();
+        result["highlight"] = Value::Object(
+            self.scene_parts
+                .iter()
+                .map(|part| (part.name.clone(), serde_json::json!(part.highlight)))
+                .collect(),
+        );
+        result
+    }
+
+    /// The renderer needs the exact records of this mesh.
+    pub(crate) fn draw_request(&self) -> Value {
         serde_json::json!({
             "parts": self.resolved.parts,
             "version": self.resolved.version,
@@ -681,7 +691,9 @@ mod tests {
             },
         )
         .expect("show box");
-        let face = run.shown()[0].part.faces().ids()[0].to_string();
+        let face = run.shown()[0].part.faces()[0]
+            .stable_entity_id()
+            .to_string();
         let draw = |section: Vec<[f64; 4]>| {
             let params = Render {
                 section,

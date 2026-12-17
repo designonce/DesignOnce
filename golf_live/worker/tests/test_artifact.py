@@ -703,6 +703,17 @@ class ArtifactTest(unittest.TestCase):
             fork.features.top.area(fork.part)
         self.assertEqual(fork.features.top.resolve(fork.part), [fork.part.faces()[0]])
 
+    def test_a_saved_counterbore_can_be_threaded_after_two_loads(self):
+        plate = g.Part.cuboid(20, 20, 10)
+        plate.counter_bore_hole(g.Location.translation(0, 0, 5), 2.5, 5, 3)
+        found = plate.features(occlusion=False)
+        (hole,) = found.holes()
+        ids = [face.stable_id() for step in hole.steps() for face in step.faces()]
+        plate, found, hole = self._saved_twice((plate, found, hole))
+        for row in (hole, found.holes()[0]):
+            self.assertEqual([f.stable_id() for step in row.steps() for f in step.faces()], ids)
+        self.assertIsNotNone(plate.thread(hole, "M6").groups()[0].thread())
+
     def test_recognition_report_binds_to_shared_definitions_and_preserves_capture_revision(self):
         part = g.Part.cuboid(10, 10, 10)
         part.set_name("component")

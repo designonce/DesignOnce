@@ -23,6 +23,29 @@ test("golf's errors keep their fields across a message", () => {
   assert.deepEqual(back.entities, original.entities);
 });
 
+test('worker errors keep missing entities aligned with record keys and operands', () => {
+  const original = {
+    name: 'GolfError',
+    message: 'outside',
+    kind: 'Failed',
+    operation: 'cut',
+    entities: [null, 'Face#2@history'],
+    debug_record_keys: ['Face(1v1)', 'Face(2v1)'],
+    operand_indices: [null, 1],
+  };
+  const back = rebuildError(
+    structuredClone(
+      errorRecord({
+        ...original,
+        debug_record_keys: original.debug_record_keys.map((text) => ({ text: () => text })),
+      }),
+    ),
+  ) as Error & Record<string, unknown>;
+  assert.deepEqual(back.entities, original.entities);
+  assert.deepEqual(back.debug_record_keys, original.debug_record_keys);
+  assert.deepEqual(back.operand_indices, original.operand_indices);
+});
+
 test("the viewer's errors keep their code, and other errors their message", () => {
   const viewer = rebuildError(structuredClone(errorRecord(new ViewerError('NotFound', 'no part'))));
   assert.ok(viewer instanceof ViewerError && viewer.code === 'NotFound');

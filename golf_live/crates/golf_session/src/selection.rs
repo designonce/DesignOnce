@@ -12,6 +12,7 @@ use golf_live_protocol::EntitySelection;
 use golf_live_protocol::ErrorKind;
 use golf_live_protocol::ErrorReply;
 use golf_live_protocol::OccurrenceRef;
+use golf_live_protocol::SelectionContext;
 use golf_live_protocol::SelectionSchema;
 use serde_json::Value;
 use serde_json::json;
@@ -68,8 +69,17 @@ pub enum SelectionError {
         definition: String,
         parts: Vec<String>,
     },
-    #[error("{0:?} is neither a stable id such as Face#3@<history> nor a record such as Face(3v1)")]
+    #[error("{0:?} is not a stable id such as Face#3@<history>")]
     Id(String),
+    #[error(
+        "{0:?} is a record key, which names an entity of one revision of one part only and can \
+         name another entity after an edit; give its stable id such as Face#3@<history> from \
+         inspect or features, or its selection from pick or inspect. To look at a record key for \
+         diagnostics: golf inspect PART --debug-record-key '{0}'"
+    )]
+    RecordKey(String),
+    #[error("{0:?} is not a record key such as Face(3v1)")]
+    DebugRecordKey(String),
     #[error(transparent)]
     Resolve(#[from] api::ModelError),
     #[error("{id} is not in the drawn part {part:?}: the placement draws only some of its bodies")]
@@ -87,13 +97,54 @@ pub enum SelectionError {
 impl SelectionError {
     pub fn reply(&self) -> ErrorReply {
         let kind = match self {
-            SelectionError::Resolve(e) if e.kind == api::ErrorKind::NotFound => ErrorKind::NotFound,
+            // A stable id of another history, or one that names nothing now.
+            SelectionError::Resolve(e)
+                if matches!(
+                    e.kind,
+                    api::ErrorKind::NotFound
+                        | api::ErrorKind::Untracked
+                        | api::ErrorKind::WrongPart
+                ) =>
+            {
+                ErrorKind::NotFound
+            }
             SelectionError::Resolve(_) => ErrorKind::Golf,
-            SelectionError::Definition(_) | SelectionError::Placement(_) => ErrorKind::NotFound,
+            SelectionError::Definition(_)
+            | SelectionError::Placement(_)
+            | SelectionError::NotDrawn { .. } => ErrorKind::NotFound,
             _ => ErrorKind::BadRequest,
         };
-        ErrorReply::new(kind, self.to_string())
+        let mut reply = ErrorReply::new(kind, self.to_string());
+        if let SelectionError::Resolve(error) = self {
+            reply.details.golf = Some(crate::model_error::detail(error, &[]));
+        }
+        reply
     }
+}
+
+/// The stable id `text` gives. A record key such as `Face(3v1)` is refused with how to give the
+/// entity instead.
+///
+/// # Errors
+///
+/// [`SelectionError::RecordKey`] for a record key, else [`SelectionError::Id`] where `text` is not
+/// a stable id.
+pub fn public_entity_id(text: &str) -> Result<StableEntityId, SelectionError> {
+    if text.parse::<EntityId>().is_ok() {
+        return Err(SelectionError::RecordKey(text.to_owned()));
+    }
+    text.parse::<StableEntityId>()
+        .map_err(|_| SelectionError::Id(text.to_owned()))
+}
+
+/// The record key `text` gives, for diagnostics on the part as it is now.
+///
+/// # Errors
+///
+/// [`SelectionError::DebugRecordKey`] where `text` is not a record key.
+pub fn debug_record_key(text: &str) -> Result<EntityId, SelectionError> {
+    text.parse::<EntityId>()
+        .map_err(|_| SelectionError::DebugRecordKey(text.to_owned()))
 }
 
 pub(crate) fn reference(occurrence: &api::OccurrenceRef) -> OccurrenceRef {
@@ -104,31 +155,28 @@ pub(crate) fn reference(occurrence: &api::OccurrenceRef) -> OccurrenceRef {
 }
 
 impl Shown {
+    /// The part whose handles name this drawn part's records: its saved definition, else itself.
+    pub(crate) fn owner(&self) -> &api::Part {
+        self.source
+            .as_ref()
+            .map_or(self.part.as_ref(), |s| s.definition.as_ref())
+    }
+
     /// How listings name this part's entities.
     pub(crate) fn names(&self) -> Names<'_> {
         Names {
-            definition: self.source.as_ref().map(|s| s.definition.as_ref()),
+            owner: Some(self.owner()),
+            context: None,
         }
     }
 
-    /// The record of this drawn part that `text` names: a record such as `Face(3v1)`, or a stable
-    /// id such as `Face#3@<history>` of its saved definition, else of the drawn part.
-    pub(crate) fn entity(&self, text: &str) -> Result<EntityId, SelectionError> {
-        if let Ok(id) = text.parse::<EntityId>() {
-            return Ok(id);
-        }
-        let id = text
-            .parse::<StableEntityId>()
-            .map_err(|_| SelectionError::Id(text.to_owned()))?;
-        let owner = self
-            .source
-            .as_ref()
-            .map_or(self.part.as_ref(), |s| s.definition.as_ref());
-        let record = owner.entity_by_stable_id(&id)?.debug_record_key();
-        match self.part.entity_handle(record) {
+    /// The record of this drawn part that the stable id `id` of its owner names.
+    pub(crate) fn entity(&self, id: &StableEntityId) -> Result<EntityId, SelectionError> {
+        let record = self.owner().entity_by_stable_id(id)?.debug_record_key();
+        match self.part.debug_entity_by_record_key(record) {
             Some(_) => Ok(record),
             None => Err(SelectionError::NotDrawn {
-                id: text.to_owned(),
+                id: id.to_string(),
                 part: self.name.clone(),
             }),
         }
@@ -156,42 +204,57 @@ impl Session {
         self.artifact.as_ref()
     }
 
+    /// Every field of a selection of an entity of the drawn part `part` but its id: the saved
+    /// model, its build, the saved definition and the part's placement.
+    ///
+    /// # Errors
+    ///
+    /// Where the session holds no saved model or the part is not drawn from it.
+    pub fn selection_context(&self, part: &str) -> Result<SelectionContext, SelectionError> {
+        let shown = self.shown(part)?;
+        self.context_of(shown)
+    }
+
+    pub(crate) fn context_of(&self, shown: &Shown) -> Result<SelectionContext, SelectionError> {
+        let artifact = self.artifact.as_ref().ok_or(SelectionError::NoArtifact)?;
+        let source = shown
+            .source
+            .as_ref()
+            .ok_or_else(|| SelectionError::Unsaved {
+                part: shown.name.clone(),
+            })?;
+        Ok(SelectionContext {
+            schema: SelectionSchema::V1,
+            model: artifact.model.clone(),
+            fingerprint: artifact.fingerprint.clone(),
+            definition: source.definition.part().key().to_string(),
+            occurrence: (!source.standalone).then(|| reference(&source.occurrence)),
+            assembly_occurrence: source.assembly_occurrence.as_ref().map(reference),
+        })
+    }
+
     /// The selection of `entity`, a record of the drawn part `part`, as its saved definition's
     /// stable id and the part's placement.
     ///
     /// # Errors
     ///
-    /// Where the session holds no saved model, the part is not drawn from it, or the definition
-    /// does not have the entity.
+    /// Those of [`selection_context`](Self::selection_context), and where the definition does
+    /// not have the entity.
     pub fn selection_for(
         &self,
         part: &str,
         entity: EntityId,
     ) -> Result<EntitySelection, SelectionError> {
-        let artifact = self.artifact.as_ref().ok_or(SelectionError::NoArtifact)?;
         let shown = self.shown(part)?;
-        let source = shown
-            .source
-            .as_ref()
-            .ok_or_else(|| SelectionError::Unsaved {
-                part: part.to_owned(),
-            })?;
-        let handle = source.definition.entity_handle(entity).ok_or_else(|| {
+        let context = self.context_of(shown)?;
+        let id = shown.names().of(entity).ok_or_else(|| {
             SelectionError::Resolve(api::ModelError::new(
                 api::ErrorKind::NotFound,
                 "selection",
                 format!("the saved definition has no {entity}"),
             ))
         })?;
-        Ok(EntitySelection {
-            schema: SelectionSchema::V1,
-            model: artifact.model.clone(),
-            fingerprint: artifact.fingerprint.clone(),
-            definition: source.definition.part().key().to_string(),
-            id: listing::stable_id(handle).to_string(),
-            occurrence: (!source.standalone).then(|| reference(&source.occurrence)),
-            assembly_occurrence: source.assembly_occurrence.as_ref().map(reference),
-        })
+        Ok(context.select(id))
     }
 
     /// `{"part", "selection", "entity"}`: the selection of `entity`, a face, edge or vertex record of
@@ -207,16 +270,16 @@ impl Session {
         let names = shown.names();
         let measured = match entity.kind {
             EntityKind::Face => {
-                let face = shown.part.face(&entity)?;
+                let face = shown.part.debug_face_by_record_key(&entity)?;
                 let threads = shown
                     .part
                     .threads()
                     .iter()
                     .filter(|t| {
                         t.faces(&shown.part)
-                            .is_ok_and(|faces| faces.iter().any(|f| f.id() == entity))
+                            .is_ok_and(|faces| faces.iter().any(|f| f.debug_record_key() == entity))
                     })
-                    .map(api::ModellingThread::id)
+                    .map(api::ModellingThread::debug_record_key)
                     .collect::<Vec<_>>();
                 listing::face(&shown.part, shown.location, names, &threads, &face)
             }
@@ -224,13 +287,13 @@ impl Session {
                 &shown.part,
                 shown.location,
                 names,
-                &shown.part.edge(&entity)?,
+                &shown.part.debug_edge_by_record_key(&entity)?,
             ),
             EntityKind::Vertex => listing::vertex(
                 &shown.part,
                 shown.location,
                 names,
-                &shown.part.vertex(&entity)?,
+                &shown.part.debug_vertex_by_record_key(&entity)?,
             ),
             _ => return Err(SelectionError::Kind(entity)),
         };
@@ -254,9 +317,12 @@ impl Session {
         end: usize,
     ) -> Result<EntityId, SelectionError> {
         let shown = self.shown(part)?;
-        let vertices = shown.part.edge(&edge)?.vertices(&shown.part)?;
+        let vertices = shown
+            .part
+            .debug_edge_by_record_key(&edge)?
+            .vertices(&shown.part)?;
         vertices
-            .ids()
+            .debug_record_keys()
             .get(end)
             .copied()
             .ok_or(SelectionError::NoEnd { edge, end })
@@ -324,14 +390,11 @@ impl Session {
                 });
             }
         };
-        let id = selection
-            .id
-            .parse::<StableEntityId>()
-            .map_err(|_| SelectionError::Id(selection.id.clone()))?;
+        let id = public_entity_id(&selection.id)?;
         Ok(ResolvedSelection {
             part: shown.name.clone(),
             drawn_key: shown.drawn_key(),
-            entity: shown.entity(&id.to_string())?,
+            entity: shown.entity(&id)?,
         })
     }
 

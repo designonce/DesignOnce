@@ -493,7 +493,7 @@ walls = reflected.tool_faces()
     options of `thread`, and gives one group. `thread` refuses a custom groove.
 
   - `part.threads()` lists the part's cosmetic threads. A `CosmeticThread`, such as
-    `CosmeticThread(1v1)`, follows its cylinder through later edits, as a face handle does:
+    `Thread#1@<history>`, follows its cylinder through later edits, as a face handle does:
     `resolve(part)`, `spec(part)`, `side(part)`, `faces(part)`, `axis(part)`, `band(part)` (a tuple:
     where it starts and stops along the axis) and `length(part)`.
 
@@ -725,15 +725,17 @@ walls = reflected.tool_faces()
   face that is removed or moved off its surface, as by `offset`, is dropped, and so is one that
   becomes part of a new edge. Marks are written to STEP files as curves, not linked to their faces.
 
-- `record()` gives a `Record` of the accepted operation, or `None` where no operation report is
-  attached. For debugging, read the volatile keys it `made()`, `changed()` and `removed()`, and
-  `sources()`. Each `RecordSource` gives its `entity()`, the source part's `revision_id()` as
-  `part()`, and `from_entity()`. Use `made_handles()` and `changed_handles()` for the aligned
-  optional handles. `source_handle(operand)` needs the exact input revision. Prefer the operation
-  result for edits. A rename or part colour edit replaces the previous record with an empty entity
-  report. A face recolour advances the part version and lists the face under its existing id. Face
-  and shell handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the
-  source bodies in operand order. Each row names its result body and the contributing input body.
+- Use the operation result to follow an edit. `changes.removed()` holds handles that resolve to
+  nothing. Check `changes.unresolved()` separately. A face can lose its record key and survive. For
+  diagnostics, `part.debug_record()` gives a `Record` or `None`. Read `made_keys()` and
+  `changed_keys()` on the output revision and `removed_keys()` on the input. Follow `sources()`.
+  Each `RecordSource` gives its `entity()`, the source part's `revision_id()` as `part()`, and
+  `from_entity()`. Use `made_handles()` and `changed_handles()` for the aligned optional handles.
+  `source_handle(operand)` needs the exact input revision. Prefer the operation result for edits. A
+  rename or part colour edit replaces the previous record with an empty entity report. A face
+  recolour advances the part version and lists the face under its existing id. Face and shell
+  handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the source
+  bodies in operand order. Each row names its result body and the contributing input body.
   `dropped_marks()` lists the faces whose marks the operation dropped, as `RecordSource`s, and
   `dropped_mark_counts()` how many each lost, in the same order.
 
@@ -1258,8 +1260,10 @@ function), `name`, `args`, the script's `file` and `line`, `millis`, `made` or `
 parts it took (`inputs`) and made (`output`) as indexes into `recorded_parts()`. A failed edit has
 no output. Each call to `recorded_parts()` gives fresh editable forks of the recorded states.
 
-Errors raise `GolfError` with `kind`, `operation` and `entities` (ids). Each kind has its own
-subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartError`,
+Errors raise `GolfError` with `kind`, `operation` and three aligned lists. For each diagnostic,
+`entities` gives the handle or `None` when its history is unknown, `debug_record_keys` gives the
+exact record key and `operand_indices` gives the zero-based input index or `None`. Each kind has its
+own subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartError`,
 `NotFoundError`, `AmbiguousError` (a handle that resolves to more than one entity), `UntrackedError`
 (an edit could not say what the entity became), `IoError`, and from `apply_transfer_change`
 `WrongBaseError` (the change is from a version the model does not have) and `RefreshRequiredError`
@@ -1514,7 +1518,7 @@ Totals support the explanation. They do not replace the revision report and its 
   M6x0.75 in M6, a left-hand rod in a right-hand hole, or a rod off the axis clashes. For the mesh
   method a region is a thread fit only where all of it is within that length. `show(clash, name)`
   shows only the clash's regions, as `name[0]` and so on; the run's reply lists the clash under
-  `clashes` with `thread_fits`, each its `threads` (record keys such as `Thread(1v1)`) and `volume`.
+  `clashes` with `thread_fits`, each its `threads` (stable IDs in operand order) and `volume`.
 
 - `uncertainty()` is how far the volume may be from what the faces enclose: none for the exact
   method; for the mesh method, each triangle's area times its face's mesh deviation, none for flat

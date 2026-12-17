@@ -255,7 +255,7 @@ class DisplayTest(unittest.TestCase):
         with self.assertRaises(g.WrongPartError):
             render(twin, highlight=[face])
         image = render({"a": self.box, "b": twin}, highlight=[face], size=(64, 48), renderer=g.Renderer.cpu())
-        self.assertEqual(image.resolved_render["highlight"]["a"], [face.debug_record_key().text()])
+        self.assertEqual(image.resolved_render["highlight"]["a"], [face.stable_id()])
         self.assertEqual(image.resolved_render["highlight"]["b"], [])
 
     def test_render_a_dict_uses_its_names(self):
@@ -392,7 +392,9 @@ class DisplayTest(unittest.TestCase):
         # A valid payload with an unsupported saved feature format version is refused.
         _, (state,) = copyreg.dispatch_table[g.Fillet](straight)
         old_state = (int(1).to_bytes(4, "little") + state[0][4:], *state[1:])
-        with self.assertRaisesRegex(ValueError, "unsupported saved feature version 1; expected 2"):
+        with self.assertRaisesRegex(
+            ValueError, "unsupported saved feature version 1; expected 3. Rebuild the feature report"
+        ):
             g._restore_fillet(old_state)
 
         # A saved feature payload shorter than the 4-byte version header is refused.

@@ -124,21 +124,22 @@ fn a_bracket_with_rounded_corners_and_a_hole_pattern_matches_build123d() {
 }
 
 #[test]
-fn ids_read_from_one_run_find_the_same_faces_in_the_next() {
-    // The ids an agent reads after one run of its script, and the faces they name in the next.
+fn repeatable_record_keys_do_not_make_two_brackets_the_same_history() {
+    // These builds repeat the same kernel operations. Only the diagnostic keys repeat.
     let first = bracket().expect("the bracket builds");
     let top = first
         .faces()
         .highest(&first, &Axis::Z)
         .expect("faces to group")
-        .ids();
+        .debug_record_keys();
     let second = bracket().expect("the bracket builds again");
     for id in &top {
-        let face = second.face(id).expect("the same face");
+        let face = second.debug_face_by_record_key(id).expect("the same face");
+        assert!(face.resolve(&first).is_err());
         assert_eq!(
             face.bounding_box(&second).expect("a box"),
             first
-                .face(id)
+                .debug_face_by_record_key(id)
                 .expect("the face")
                 .bounding_box(&first)
                 .expect("a box")
@@ -157,12 +158,12 @@ fn ids_read_from_one_run_find_the_same_faces_in_the_next() {
         .faces()
         .filter_by(&rounded, &Filter::Surface(SurfaceKind::Cylinder))
         .expect("faces to filter")
-        .ids();
+        .debug_record_keys();
     assert_eq!(walls.len(), 4);
     let cut = bracket().expect("the bracket builds");
     for id in &walls {
         assert_eq!(
-            cut.face(id)
+            cut.debug_face_by_record_key(id)
                 .expect("a corner")
                 .radius(&cut)
                 .expect("a surface"),

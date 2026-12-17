@@ -30,8 +30,8 @@ test('an edit changes its own faces and the faces next to them', () => {
   const { box, next } = filleted();
   const result = changedFaces(box, next);
   assert.ok(!result.whole);
-  const record = next.record();
-  for (const key of [...(record?.made() ?? []), ...(record?.changed() ?? [])]) {
+  const record = next.debug_record();
+  for (const key of [...(record?.made_keys() ?? []), ...(record?.changed_keys() ?? [])]) {
     const id = key.text();
     if (id.startsWith('Face')) {
       assert.ok(result.faces.has(id), id);
@@ -46,7 +46,7 @@ test('an edit changes its own faces and the faces next to them', () => {
   );
   const changed =
     record
-      ?.changed()
+      ?.changed_keys()
       .map((k) => k.text())
       .filter((id) => id.startsWith('Face')) ?? [];
   assert.ok(changed.length > 0 && changed.every((id) => !before.has(id)));
