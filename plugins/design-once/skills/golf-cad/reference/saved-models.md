@@ -52,12 +52,15 @@ reuse a fixed import, capture it with `golf snapshot` and bind the snapshot as a
 
 If you can capture external values, store them in a declared file or parameter. If the builder must
 read live environment or network values, use `cache = "volatile"`. Use `golf cache status` to see
-disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads. Pruning
-protects snapshots, explicitly requested results and reports.
+disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads and
+unreferenced `.golf/page-files/` entries (reported in `page_files`). Pruning protects snapshots,
+explicitly requested results and reports.
 
 A reused result keeps its saved bytes and fingerprint. Each run of a builder gives its parts new
 part keys, so a model built again has a new fingerprint even where its shapes are the same, and its
-consumers run again.
+consumers run again. Page geometry is split into a `.golf-index` plus one file per part shared
+across models, so sends still mesh a rebuilt model (not faster), but unchanged parts are not
+uploaded again; a moved (`move_by`) or recoloured part is a new part file.
 
 ## Keep alternatives and accepted designs
 
@@ -763,4 +766,5 @@ modules importable. If the runtime loaded classes from a file under a private mo
 A saved report records the fingerprints of its inputs. If an input changes, rerun the analysis to
 update the report and its overlays. Use
 `golf export transfer --out build/exports/model.golf-transfer` to write a viewer file. Viewing or
-publishing selected geometry generates transfers as needed.
+publishing generates split page files (`.golf-index` and per-part files) in `.golf/page-files/` on
+first need; `golf page files [model]` prints a model's fingerprint, index and part SHAs.

@@ -45,12 +45,14 @@ cached prerequisites out of page assets.
 
    Use `golf live post findings --clear` to withdraw the named post. A post updates the same page,
    including an artifact's `page` send; **do not republish for new findings or files** for signed-in
-   readers. To change markup, scripts or layout on an artifact, edit the files under `pages/`. Run
-   `golf page prepare` and publish a new version to this session's existing URL, after reading its
-   actual audience; keep its feed and capabilities. Without a host session id, do not reuse a stored
-   URL unless the user supplies it. Open copies reload. A signed-out artifact snapshot refresh
-   requires a requested republish. Do not put secrets in posts: everyone with page access can read
-   them. Handle artifact sends as directed by its session file.
+   readers. To change markup, scripts or layout on an artifact, or when a send is refused with the
+   republish message after a golf update that changes the page format, edit `pages/` as needed, run
+   `golf page prepare` and publish a new version to this session's existing URL after reading its
+   actual audience; keep its feed and capabilities (after a page-format republish, follow with a
+   full send). Without a host session id, do not reuse a stored URL unless the user supplies it.
+   Open copies reload. A signed-out artifact snapshot refresh requires a requested republish. Do not
+   put secrets in posts: everyone with page access can read them. Handle artifact sends as directed
+   by its session file.
 
 3. After each structural publish, and again after several live model/report replacements, inspect
    the *rendered page in the actual host* at the current URL: verify visible models, aligned

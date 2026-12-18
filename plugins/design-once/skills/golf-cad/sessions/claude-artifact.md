@@ -38,13 +38,13 @@ send.
 All tool names in `page` replies (`upload_asset`, `db_write_files`, `db_get`, `list_assets`) belong
 to the `mcp__claude-artifacts__*` server. Every path golf returns in `page` is already absolute.
 
-| Step                 | Tool calls (`mcp__claude-artifacts__*`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Publish              | `mcp__claude-artifacts__publish_files {title:"Golf model", icon:"cube", files:[{as:"index.html", path:<publish.file_path>}, {as:"<served path>", path:"<source path>"}, ...]}` using `publish.files`. Keep its `slug` (UUID) and `url`. Then `mcp__claude-artifacts__read_declaration {slug}` and `mcp__claude-artifacts__declare_capabilities {slug, base_version:<publish result.version>, capabilities:<publish.capabilities>}`; keep its new version.                                                                                                                            |
-| Read back            | `mcp__claude-artifacts__list_files {slug}`: every file in `publish.files` is listed, and each runtime file's hash matches `publish.runtime_hashes`. `read_file` reads at most 4 MiB per file, so read only `index.html` (the host sets its `<title>` to the artifact title, so its hash differs from the local file), never the runtime files. Check `read` and `title` from `mcp__claude-artifacts__get_artifact {slug}` (or `read_declaration`), and the owner-only `golf_context` rule with `mcp__claude-artifacts__db_rules_get {slug}`.                                         |
-| Record               | Run `golf page record --url <url> --slug <uuid> --audience private` (for `org`, `users` or `public`, add `--confirmed-by-user`, and for `public` also `--title <artifact title>`). `golf setup --page <url>` takes the same flags.                                                                                                                                                                                                                                                                                                                                                   |
-| Act on `page.next`   | When `page.next` is `"upload"`: call `mcp__claude-artifacts__upload_asset` with the first `page.upload` entry's `input`, then run its `then` (`golf page deliver --pending <id> --uploaded -`) at once with that call's JSON reply unchanged on standard input. Each `deliver` reply has a new `page`: act on that one, not on the rest of the earlier upload list (a delivery that leaves files unmapped lists only those files). When `page.next` is `"write"`: call `mcp__claude-artifacts__db_write_files` with each `page.write` entry's `input`, in order, one call at a time. |
-| Acknowledge as owner | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}` and a second get with `path:"golf_context/runtime_failure"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Step                 | Tool calls (`mcp__claude-artifacts__*`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Publish              | `mcp__claude-artifacts__publish_files {title:"Golf model", icon:"cube", files:[{as:"index.html", path:<publish.file_path>}, {as:"<served path>", path:"<source path>"}, ...]}` using `publish.files`. Keep its `slug` (UUID) and `url`. Then `mcp__claude-artifacts__read_declaration {slug}` and `mcp__claude-artifacts__declare_capabilities {slug, base_version:<publish result.version>, capabilities:<publish.capabilities>}`; keep its new version.                                                                                                                                                                                                                      |
+| Read back            | `mcp__claude-artifacts__list_files {slug}`: every file in `publish.files` is listed, and each runtime file's hash matches `publish.runtime_hashes`. `read_file` reads at most 4 MiB per file, so read only `index.html` (the host sets its `<title>` to the artifact title, so its hash differs from the local file), never the runtime files. Check `read` and `title` from `mcp__claude-artifacts__get_artifact {slug}` (or `read_declaration`), and the owner-only `golf_context` rule with `mcp__claude-artifacts__db_rules_get {slug}`.                                                                                                                                   |
+| Record               | Run `golf page record --url <url> --slug <uuid> --audience private` (for `org`, `users` or `public`, add `--confirmed-by-user`, and for `public` also `--title <artifact title>`). `golf setup --page <url>` takes the same flags.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Act on `page.next`   | When `page.next` is `"upload"`: each `page.upload` entry has `about` (for example `"312 new parts, 2 model indexes"`), and one `upload_asset` call typically carries a send's new files (up to 48 MB). Call `mcp__claude-artifacts__upload_asset` with the first entry's `input`, then run its `then` (`golf page deliver --pending <id> --uploaded -`) at once with that call's JSON reply unchanged on standard input. Each `deliver` reply has a new `page`: act on that one, not on the rest of the earlier upload list. When `page.next` is `"write"`: call `mcp__claude-artifacts__db_write_files` with each `page.write` entry's `input`, in order, one call at a time. |
+| Acknowledge as owner | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}` and a second get with `path:"golf_context/runtime_failure"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 `golf page prepare` makes no data send. Follow the sequence in the table above: prepare, publish,
 declare capabilities, check the files and actual audience, record the URL and slug, act on the
@@ -125,20 +125,23 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
   `golf page send`).
 - A send after a build compares its changed parts first, for up to 45 s; wait for the command to
   return before starting the next build.
+- A model's page geometry is a small `.golf-index` file plus one file per part, shared by every
+  model that uses the part. An unchanged part is not uploaded again, though a moved (`move_by`) or
+  recoloured part is a new part file; sends are not faster, but uploads are smaller.
 - Always pass the `upload_asset` (or `list_assets`) reply JSON to `golf page deliver` unchanged (no
   summary or reformatting). To type less, you may pass only
   `{"assets":[{"opaque_id", "sha256", "size_bytes"}, ...]}` with those three values copied exactly
-  for every asset. Golf matches assets by SHA-256 of the base64 upload file and never uploads a
-  mapped file again. A returned `next: "write"` always comes first: act on it. Only when the step is
-  still `next: "upload"` and `ignored` is non-empty after an `upload_asset` reply (not a
-  `list_assets` reply), copy the reply carefully once more and rerun `deliver` rather than uploading
-  again; if `ignored` is still non-empty after that second copy, act on the `page` that `deliver`
-  returned.
+  for every asset. Golf matches uploads by SHA-256 of the base64 file and never uploads a mapped
+  file again. A returned `next: "write"` always comes first: act on it. Only when the step is still
+  `next: "upload"` and `ignored` is non-empty after an `upload_asset` reply (not a `list_assets`
+  reply), copy the reply carefully once more and rerun `deliver` rather than uploading again; if
+  `ignored` is still non-empty after that second copy, act on the `page` that `deliver` returned.
 - If `deliver` replies `already_delivered` with a write `page`, make that write if you have not; it
   is safe to make again. With `page: null`, a later send replaced it: act on the latest reply.
 - `golf page status` shows the recorded URL, pending records, `last_send`, open `pending_send`
   unmapped files, mapped asset count and bytes beside the host's 5000-file / 1 GiB allowance, and
-  acknowledgement instructions. Asset uploads and database writes do not publish a new page version.
+  acknowledgement instructions. `golf page files [model]` prints `{"fingerprint", "index", "parts"}`
+  for a saved model. Asset uploads and database writes do not publish a new page version.
 - `printf '%s\n' '{"finding":"Check this bore"}' | golf live post findings` posts JSON content.
   `golf live post <name> [--clear]` uses `[a-z0-9][a-z0-9._-]{0,63}`; clear removes the post. Render
   post text as text, not HTML; exclude secrets. To post a file, use
@@ -154,7 +157,13 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
 - After each new revision analysis, run `golf page prepare` again for local revision-stop images.
   Republish only if page structure or runtime files changed. Data sends update the analysis without
   publishing new page files.
-- **Failed uploads and lost replies:**
+- **Failed uploads, lost replies and golf updates:**
+  - After a golf update that changes the page format, sends fail with
+    `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old page shows
+    `"Project geometry asset is not available"` or
+    `"transfer: version 22; this viewer reads version 21"`. When a send is refused with that
+    message, run `golf page prepare`, publish every returned file to the same URL (checking audience
+    first), then run a full send (`golf page send --full`).
   - If an `upload_asset` call fails or is refused, report the tool error unchanged and call the same
     upload entry again. The pending send stays open and `golf page status` lists the unmapped files.
   - If an `upload_asset` reply was lost, call
