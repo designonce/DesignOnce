@@ -7,7 +7,7 @@ load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
 rust_binary(
     name = "golf-live",
     crate = "golf_live",
-    srcs = glob(["src/**/*.rs", "src/**/*.html", "src/**/*.js", "src/page/*.json", "src/site/*.ts", "src/site/legacy.sha256"]),
+    srcs = glob(["src/**/*.rs", "src/**/*.html", "src/**/*.js", "src/page/*.json", "src/live/*.json", "src/site/*.ts", "src/site/legacy.sha256"]),
     crate_root = "src/main.rs",
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
@@ -83,4 +83,13 @@ sh_test(
 filegroup(
     name = "site-worker-test-files",
     srcs = glob(["src/site/*.ts", "tests/site-worker.mjs"]),
+)
+
+export_file(
+    name = "part-diff-uses-fixture",
+    src = "src/live/part_diff_uses_fixture.json",
+    visibility = [
+        "oss//cinema_js/...",
+        "oss//golf_live/...",
+    ],
 )

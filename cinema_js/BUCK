@@ -121,6 +121,7 @@ genrule(
         "mkdir -p $OUT/tests/data",
         "cp -R $(location oss//golf/crates/golf_transfer:occurrence_fixtures)/tests/contract/occurrences $OUT/tests/data/",
         "cp $(location oss//bindings/wasm/golf_js:split_fixture-json) $OUT/tests/data/split-fixture.json",
+        "cp $(location oss//golf_live/crates/golf_live:part-diff-uses-fixture) $OUT/tests/data/part-diff-uses-fixture.json",
         "cp $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step $OUT/tests/data/",
         "cp $(location oss//golf/crates/golf_test_data:data)/admix/cube.stl $OUT/tests/data/",
     ]),

@@ -1081,38 +1081,24 @@ fn stage_snapshot(
     let mut file_blobs = Vec::new();
     let mut copied_files = BTreeMap::new();
 
-    for post in live_state["posts"].as_array().into_iter().flatten() {
-        let (sha256, bytes) = match live::site_push::post_file(post) {
-            Ok(Some(file)) => file,
-            Ok(None) => continue,
-            Err(error) => {
-                eprintln!("Golf Site snapshot: post file unavailable: {error}");
-                continue;
-            }
-        };
-        if let Some(previous) = copied_files.get(&sha256) {
-            if *previous != bytes {
-                eprintln!("Golf Site snapshot: post file {sha256} has conflicting byte counts");
-            }
-            continue;
-        }
+    let copy_stored_blob = |label: &str, sha256: &str, bytes: u64| -> Result<bool, SiteError> {
         let path = format!("files/{sha256}");
-        let src = match live::confined(&project.out(), &path) {
+        let src = match live::http::stored_file(project, sha256) {
             Ok(src) => src,
             Err(error) => {
-                eprintln!("Golf Site snapshot: post file {sha256} unavailable: {error}");
-                continue;
+                eprintln!("Golf Site snapshot: {label} {sha256} unavailable: {error}");
+                return Ok(false);
             }
         };
         match fs::metadata(&src) {
             Ok(meta) if meta.len() == bytes => {}
             Ok(_) => {
-                eprintln!("Golf Site snapshot: post file {sha256} size mismatch");
-                continue;
+                eprintln!("Golf Site snapshot: {label} {sha256} size mismatch");
+                return Ok(false);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                eprintln!("Golf Site snapshot: post file {sha256} unavailable: {error}");
-                continue;
+                eprintln!("Golf Site snapshot: {label} {sha256} unavailable: {error}");
+                return Ok(false);
             }
             Err(error) => return Err(error.into()),
         }
@@ -1122,8 +1108,8 @@ fn stage_snapshot(
         let copied = match fs::copy(src, &dst) {
             Ok(copied) => copied,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                eprintln!("Golf Site snapshot: post file {sha256} unavailable: {error}");
-                continue;
+                eprintln!("Golf Site snapshot: {label} {sha256} unavailable: {error}");
+                return Ok(false);
             }
             Err(error) => return Err(error.into()),
         };
@@ -1139,12 +1125,54 @@ fn stage_snapshot(
         }
         if copied != bytes || format!("{:x}", hash.finalize()) != sha256 {
             fs::remove_file(dst)?;
-            eprintln!("Golf Site snapshot: post file {sha256} does not match its reference");
+            eprintln!("Golf Site snapshot: {label} {sha256} does not match its reference");
+            return Ok(false);
+        }
+        Ok(true)
+    };
+
+    for post in live_state["posts"].as_array().into_iter().flatten() {
+        let (sha256, bytes) = match live::site_push::post_file(post) {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("Golf Site snapshot: post file unavailable: {error}");
+                continue;
+            }
+        };
+        if let Some(previous) = copied_files.get(&sha256) {
+            if *previous != bytes {
+                eprintln!("Golf Site snapshot: post file {sha256} has conflicting byte counts");
+            }
             continue;
         }
+        if !copy_stored_blob("post file", &sha256, bytes)? {
+            continue;
+        }
+        let path = format!("files/{sha256}");
         owned.insert(path.clone(), sha256.clone());
         copied_files.insert(sha256.clone(), bytes);
         file_blobs.push(json!({"kind":"file","sha256":sha256,"bytes":bytes,"path":path}));
+    }
+    for diff in live_state["part_diffs"].as_array().into_iter().flatten() {
+        for item in diff["files"].as_array().into_iter().flatten() {
+            let Some(pair) = item.as_array().filter(|pair| pair.len() == 2) else {
+                continue;
+            };
+            let (Some(sha256), Some(bytes)) = (
+                pair[0].as_str().filter(|s| crate::page::valid_sha(s)),
+                pair[1].as_u64(),
+            ) else {
+                continue;
+            };
+            let path = format!("files/{sha256}");
+            if owned.contains_key(&path) {
+                continue;
+            }
+            if copy_stored_blob("part diff file", sha256, bytes)? {
+                owned.insert(path, sha256.to_owned());
+            }
+        }
     }
     live_state["blobs"] = json!(file_blobs);
     live_state["static_files"] = json!(owned);
@@ -2109,5 +2137,100 @@ mod tests {
             "owner edits"
         );
         fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn snapshot_copies_part_diff_files_from_page_files_and_keeps_part_diffs_done() {
+        use crate::model_artifacts::fixture;
+
+        let folder = tempfile::tempdir().expect("project and site");
+        let root = folder.path().join("project");
+        fs::create_dir_all(&root).expect("project dir");
+        fixture::configure(&root);
+        let model_dir = root.join("build/stand");
+        let group = fixture::box_group("stand");
+        let fp = fixture::save(&model_dir, &group, b"stand-diff-export");
+        let split = fixture::expected_split(&group);
+        let new_part_sha = split.parts[0].0.clone();
+
+        let change_idx = b"exported-change-index";
+        let before_part = b"exported-before-part";
+        let added_part = b"exported-added-part";
+        let change_idx_sha = live::site_push::sha256_hex(change_idx);
+        let before_sha = live::site_push::sha256_hex(before_part);
+        let added_sha = live::site_push::sha256_hex(added_part);
+        for (sha, bytes) in [
+            (&change_idx_sha, change_idx.as_slice()),
+            (&before_sha, before_part.as_slice()),
+            (&added_sha, added_part.as_slice()),
+        ] {
+            crate::model_artifacts::write_page_file(&root, sha, bytes).expect("write page file");
+        }
+
+        let live = live::Live::new(Project::new(&root));
+        live.load_log().expect("load log");
+        let run = live
+            .before("build", &json!({}), None)
+            .expect("begin")
+            .expect("run id");
+        live.part_diff(
+            run,
+            "stand",
+            json!({
+                "fingerprint": fp,
+                "change": "changed",
+                "old": before_sha,
+                "new": new_part_sha,
+                "uses": [[0, 0]],
+                "blob": change_idx_sha,
+                "files": [
+                    [change_idx_sha, change_idx.len()],
+                    [before_sha, before_part.len()],
+                    [added_sha, added_part.len()],
+                ],
+                "method": "exact",
+                "added_mm3": 15.0,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "stand.top",
+            }),
+        )
+        .expect("part_diff");
+        live.part_diff_done(run, "stand", &fp, false)
+            .expect("part_diff_done");
+        let mut outcome = crate::server::Outcome {
+            value: json!({"artifact": "stand", "fingerprint": fp}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(run),
+            &mut outcome,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+
+        let output = folder.path().join("site");
+        export_snapshot(&Project::new(&root), &output).expect("export snapshot");
+        assert_eq!(
+            fs::read(output.join("files").join(&change_idx_sha)).expect("change index copied"),
+            change_idx
+        );
+        assert_eq!(
+            fs::read(output.join("files").join(&before_sha)).expect("before part copied"),
+            before_part
+        );
+        assert_eq!(
+            fs::read(output.join("files").join(&added_sha)).expect("added part copied"),
+            added_part
+        );
+        let state: Value =
+            serde_json::from_slice(&fs::read(output.join("state.json")).expect("state.json"))
+                .expect("JSON");
+        assert!(state.get("part_changes").is_none());
+        assert_eq!(state["part_diffs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state["part_diffs_done"].as_array().map(Vec::len), Some(1));
+        for sha in [&change_idx_sha, &before_sha, &added_sha] {
+            assert_eq!(state["static_files"][format!("files/{sha}")], sha.as_str());
+        }
     }
 }

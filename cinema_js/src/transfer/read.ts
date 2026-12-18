@@ -1000,6 +1000,54 @@ export type TransferInstance = {
   groupRefs: string[];
 };
 
+/** One placed use of a part row in a split transfer index. */
+export type TransferPartUse = {
+  /** Part-to-world 4x4 matrix in column order (excluding per-body placement). */
+  matrix: number[];
+  /** Node paths (`/${i}`) of the body instances that belong to this placement, in leaf order. */
+  paths: string[];
+};
+
+/**
+ * The placements of each part row in `file`, in `assembly.leaves` order, grouped by occurrence.
+ * Built from `joinTransfer`'s `file_local(row + 1)` part revisions and each placement's
+ * `partToWorld` matrix (excluding `bodyToPart`).
+ */
+export function indexPartUses(
+  file: TransferModel,
+  placed: readonly TransferInstance[],
+  rowCount: number,
+): TransferPartUse[][] {
+  const rows: TransferPartUse[][] = Array.from({ length: rowCount }, () => []);
+  const byLeaf = new Map<string, { path: string; instance: TransferInstance }>();
+  placed.forEach((instance, i) => {
+    if (instance.leaf !== undefined) byLeaf.set(instance.leaf, { path: `/${i}`, instance });
+  });
+  const groups = new Map<string, TransferPartUse>();
+  for (const leaf of file.source.tree.leaves) {
+    const rowNumber = parseFileLocalRow(leaf.part);
+    if (rowNumber === null || rowNumber > rowCount) continue;
+    const found = byLeaf.get(leaf.key);
+    if (!found) continue;
+    const rowIndex = rowNumber - 1;
+    const ref = found.instance.occurrenceRef;
+    const groupKey = ref
+      ? `${rowIndex}\u0000${JSON.stringify([ref.root, ref.path])}`
+      : `${rowIndex}\u0000leaf\u0000${leaf.key}`;
+    let entry = groups.get(groupKey);
+    if (!entry) {
+      entry = {
+        matrix: [...(found.instance.partToWorld ?? found.instance.location)],
+        paths: [],
+      };
+      groups.set(groupKey, entry);
+      rows[rowIndex].push(entry);
+    }
+    entry.paths.push(found.path);
+  }
+  return rows;
+}
+
 /** A free part name, using its one-based position when unnamed. */
 export function instanceName(
   own: string | undefined,

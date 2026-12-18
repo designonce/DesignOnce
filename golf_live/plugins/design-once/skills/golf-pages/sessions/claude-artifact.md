@@ -31,9 +31,9 @@ rerun the analysis, retire unneeded reports with `golf report remove NAME`, or s
 These limits reduce the risk of a stalled load but do not guarantee a successful load. Split
 documents named by write-size errors; do not combine the returned calls. When a send is refused with
 `` republish the stage (`golf page prepare`, then publish to the same URL) `` (after a golf update
-that changes the page format), run `golf page prepare`, republish to the same URL, and run a full
-send (`golf page send --full`). Do not start with an offline review/spin template unless a static
-handoff is requested.
+that changes the page format, currently format 24), run `golf page prepare`, republish to the same
+URL, and run a full send (`golf page send --full`). Do not start with an offline review/spin
+template unless a static handoff is requested.
 
 Use `golf report list` to find published reports. After `golf report remove NAME`, retirement on the
 page is complete only after its returned page step and matching runtime acknowledgement. A

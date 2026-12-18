@@ -42,12 +42,23 @@ pub(super) fn active(project: &Project, entry: usize) -> io::Result<bool> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn record(
     root: &Path,
     tool: &str,
     arguments: &Value,
     about: Option<&str>,
     call: impl FnOnce() -> Outcome,
+) -> Outcome {
+    record_with_feed(root, tool, arguments, about, |_| call())
+}
+
+pub(crate) fn record_with_feed(
+    root: &Path,
+    tool: &str,
+    arguments: &Value,
+    about: Option<&str>,
+    call: impl FnOnce(Option<&super::client::Feed>) -> Outcome,
 ) -> Outcome {
     let project = Project::new(root);
     let lock = match http::lock_for_start(&project.out()) {
@@ -59,7 +70,7 @@ pub(crate) fn record(
             return super::client::record_on_server(root, tool, arguments, about, call);
         }
         Err(e) => {
-            let mut outcome = call();
+            let mut outcome = call(None);
             outcome.value["worker"] = json!("local");
             outcome.value["live_warning"] = json!(format!("not recorded on the live page: {e}"));
             return outcome;
@@ -69,17 +80,6 @@ pub(crate) fn record(
     let entry = live
         .load_log()
         .and_then(|()| live.before(tool, arguments, about));
-    // An artifact page gets the changes of a build with its next send: the saved models before it
-    // are kept for that.
-    if let Ok(Some(begun)) = &entry
-        && tool == "build"
-        && crate::page::recorded_page(&live.project)
-            .ok()
-            .flatten()
-            .is_some()
-    {
-        live.keep_models(*begun);
-    }
     let entry = entry.and_then(|entry| {
         entry
             .map(|id| {
@@ -95,7 +95,23 @@ pub(crate) fn record(
             .transpose()
     });
     drop(lock);
-    let mut outcome = call();
+    let (mut outcome, diffs, entry) = match entry {
+        Ok(Some((id, path, lease))) => {
+            let feed = super::client::Feed::headless(live.project.clone(), id);
+            let mut outcome = call(Some(&feed));
+            let results = feed.take_headless_results();
+            if results.cut_off > 0 {
+                outcome.value["comparisons_cut_off"] = json!(results.cut_off);
+            }
+            if let Some(warning) = results.warning
+                && outcome.value.get("live_warning").is_none()
+            {
+                outcome.value["live_warning"] = json!(warning);
+            }
+            (outcome, results.events, Ok(Some((id, path, lease))))
+        }
+        other => (call(None), Vec::new(), other),
+    };
     outcome.value["worker"] = json!("local");
     let (entry, path, lease) = match entry {
         Ok(Some(entry)) => entry,
@@ -106,13 +122,17 @@ pub(crate) fn record(
         }
     };
     let finished = match http::lock_for_start(&live.project.out()) {
-        Ok(_lock) => live.load_log().map(|()| {
+        Ok(_lock) => live.load_log().and_then(|()| {
+            if !diffs.is_empty() {
+                live.record_diff_events(entry, diffs)?;
+            }
             live.after(Some(entry), &mut outcome, &AtomicBool::new(false));
+            Ok(())
         }),
         Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
             super::client::request_on_server(
                 root,
-                json!({"request":"finish", "entry":entry, "outcome":outcome}),
+                json!({"request":"finish", "entry":entry, "outcome":outcome, "diffs":diffs}),
             )
             .and_then(|reply| {
                 outcome = serde_json::from_value(reply)?;
@@ -337,5 +357,79 @@ mod tests {
         let records = records_after(dir.path(), 1).expect("read compacted log");
         assert!(records.compacted);
         assert_eq!(records.records[0]["type"], "state_changed");
+    }
+
+    #[test]
+    fn headless_route_appends_part_diffs_and_done_before_activity_finished_even_on_error() {
+        let dir = project();
+        let fp = "f".repeat(64);
+        // Simulate a failing analyse after a rebuilt input whose snapshot creation failed (so no
+        // child spawn needed, testing the exact ordering and error path in headless::record_with_feed).
+        let outcome = record_with_feed(dir.path(), "analyse", &json!({}), None, |feed| {
+            let feed = feed.expect("headless feed");
+            feed.published(super::super::part_diff::Publication {
+                target: "rebuilt_input".to_owned(),
+                fingerprint: fp.clone(),
+                snapshot: None,
+                reason: Some("simulated snapshot error".to_owned()),
+            });
+            feed.finish_comparisons();
+            Outcome {
+                value: json!({"error": {"kind": "script", "message": "analyse failed"}}),
+                error: true,
+                images: vec![],
+            }
+        });
+        assert!(outcome.error);
+        let read = records_after(dir.path(), 0).expect("read log");
+        let kinds: Vec<_> = read
+            .records
+            .iter()
+            .map(|r| r["type"].as_str().expect("kind"))
+            .collect();
+        let diff_idx = kinds
+            .iter()
+            .position(|&k| k == "part_diff")
+            .expect("part_diff logged");
+        let done_idx = kinds
+            .iter()
+            .position(|&k| k == "part_diff_done")
+            .expect("part_diff_done logged");
+        let fin_idx = kinds
+            .iter()
+            .position(|&k| k == "activity_finished")
+            .expect("activity_finished logged");
+        assert!(diff_idx < done_idx && done_idx < fin_idx, "{kinds:?}");
+    }
+
+    #[test]
+    fn build_during_another_commands_send_is_recorded_without_live_lock_contention() {
+        let dir = project();
+        let page_lock_dir = dir.path().join(".golf/page");
+        fs::create_dir_all(&page_lock_dir).expect("page dir");
+        let page_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(page_lock_dir.join(".page.lock"))
+            .expect("page lock");
+        page_lock.lock().expect("hold page lock as send does");
+        // A headless build running concurrently with a send records cleanly with no warning
+        // because sends never take `.live.lock` or run comparisons.
+        let outcome = record(dir.path(), "build", &json!({}), None, ok);
+        assert!(
+            outcome.value["live_warning"].is_null(),
+            "unexpected warning: {}",
+            outcome.value
+        );
+        drop(page_lock);
+        let read = records_after(dir.path(), 0).expect("read log");
+        let kinds: Vec<_> = read
+            .records
+            .iter()
+            .map(|r| r["type"].as_str().expect("kind"))
+            .collect();
+        assert!(kinds.contains(&"activity_started"), "{kinds:?}");
+        assert!(kinds.contains(&"activity_finished"), "{kinds:?}");
     }
 }

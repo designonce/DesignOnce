@@ -768,12 +768,41 @@ impl Assets {
         Ok(())
     }
 
-    /// Adds the transfer of a `part_shown` or `part_change` record, where it has one.
+    /// Adds the transfer of a `part_shown` record, where it has one.
     fn part(&mut self, data: &Value) -> io::Result<()> {
         let Some(blob) = data.get("blob") else {
             return Ok(());
         };
         self.post(&json!({"value": {"file": {"sha256": blob, "bytes": data["bytes"]}}}))
+    }
+
+    /// Adds every file named by a `part_diff` record (`files`: `[[sha, bytes], ...]`).
+    fn part_diff(&mut self, data: &Value) -> io::Result<()> {
+        let Some(files) = data.get("files").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        for item in files {
+            let Some(pair) = item.as_array().filter(|pair| pair.len() == 2) else {
+                return Err(invalid("part diff file entry must be [sha256, bytes]"));
+            };
+            let digest = pair[0]
+                .as_str()
+                .filter(|s| crate::page::valid_sha(s))
+                .ok_or_else(|| invalid("part diff file needs a lowercase SHA-256 digest"))?;
+            let bytes = pair[1]
+                .as_u64()
+                .ok_or_else(|| invalid("part diff file needs a byte count"))?;
+            if self
+                .files
+                .insert(digest.to_owned(), bytes)
+                .is_some_and(|old| old != bytes)
+            {
+                return Err(invalid(
+                    "part diff files with the same digest have different sizes",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -787,7 +816,7 @@ pub(super) struct ProgressEvent {
 }
 
 pub(super) fn site_record(event: &ProgressEvent) -> Option<Value> {
-    if event.kind == "viewer_status" {
+    if matches!(event.kind.as_str(), "viewer_status" | "part_change") {
         return None;
     }
     let mut data = event.data.clone();
@@ -810,6 +839,8 @@ mod record_tests {
             "activity_phase",
             "activity_targets",
             "content_posted",
+            "part_diff",
+            "part_diff_done",
             "validation_result",
             "warning",
             "failure",
@@ -825,15 +856,17 @@ mod record_tests {
             assert_eq!(record["at"], 42);
             assert_eq!(record["data"], json!({"activity":0,"progress_id":7}));
         }
-        assert_eq!(
-            site_record(&ProgressEvent {
-                id: 8,
-                at: 42000,
-                kind: "viewer_status".into(),
-                data: json!({})
-            }),
-            None
-        );
+        for skipped in ["viewer_status", "part_change"] {
+            assert_eq!(
+                site_record(&ProgressEvent {
+                    id: 8,
+                    at: 42000,
+                    kind: skipped.into(),
+                    data: json!({})
+                }),
+                None
+            );
+        }
     }
 }
 
@@ -871,30 +904,30 @@ impl WorkerState {
                 continue;
             }
             if bytes > MAX_FILE_BYTES {
-                eprintln!("Golf live Site: post file {expected} exceeds the Site's 1 GiB limit");
+                eprintln!("Golf live Site: file {expected} exceeds the Site's 1 GiB limit");
                 continue;
             }
             let path = match http::stored_file(&live.project, &expected) {
                 Ok(path) => path,
                 Err(error) => {
-                    eprintln!("Golf live Site: post file {expected} unavailable: {error}");
+                    eprintln!("Golf live Site: file {expected} unavailable: {error}");
                     continue;
                 }
             };
             let mut source = fs::File::open(&path).map_err(PushError::local)?;
             if source.metadata().map_err(PushError::local)?.len() != bytes {
-                eprintln!("Golf live Site: post file {expected} size mismatch");
+                eprintln!("Golf live Site: file {expected} size mismatch");
                 continue;
             }
             let mut hash = Sha256::new();
             let actual_bytes = io::copy(&mut source, &mut hash).map_err(PushError::local)?;
             if actual_bytes != bytes || format!("{:x}", hash.finalize()) != expected {
-                eprintln!("Golf live Site: post file {expected} does not match its reference");
+                eprintln!("Golf live Site: file {expected} does not match its reference");
                 continue;
             }
             let actual = upload_blob(base_url, creds, &path)?;
             if actual != expected {
-                eprintln!("Golf live Site: post file {expected} changed during upload");
+                eprintln!("Golf live Site: file {expected} changed during upload");
                 continue;
             }
             self.uploaded_files.insert(expected);
@@ -1008,9 +1041,14 @@ impl WorkerState {
                                 eprintln!("Golf live Site: post file unavailable: {error}");
                             }
                         }
-                        "part_shown" | "part_change" => {
+                        "part_shown" => {
                             if let Err(error) = assets.part(&event.data) {
                                 eprintln!("Golf live Site: shown part unavailable: {error}");
+                            }
+                        }
+                        "part_diff" => {
+                            if let Err(error) = assets.part_diff(&event.data) {
+                                eprintln!("Golf live Site: part diff file unavailable: {error}");
                             }
                         }
                         _ => {}
@@ -1024,7 +1062,8 @@ impl WorkerState {
                 json!({"activities":state.activities,"exploration":state.exploration,"progress_id":current_id,
                     "parts_shown":state.parts_shown(),
                     "model_states":state.model_states.values().collect::<Vec<_>>(),
-                    "part_changes":*calls::lock(&live.part_changes)})
+                    "part_diffs":*calls::lock(&live.part_diffs),
+                    "part_diffs_done":*calls::lock(&live.part_diffs_done)})
             });
             (current_id, snapshot, records, state.posts.clone())
         };
@@ -1034,12 +1073,14 @@ impl WorkerState {
                     eprintln!("Golf live Site: post file unavailable: {error}");
                 }
             }
-            for part in ["parts_shown", "part_changes"]
-                .into_iter()
-                .flat_map(|key| snapshot[key].as_array().into_iter().flatten())
-            {
+            for part in snapshot["parts_shown"].as_array().into_iter().flatten() {
                 if let Err(error) = assets.part(part) {
                     eprintln!("Golf live Site: shown part unavailable: {error}");
+                }
+            }
+            for diff in snapshot["part_diffs"].as_array().into_iter().flatten() {
+                if let Err(error) = assets.part_diff(diff) {
+                    eprintln!("Golf live Site: part diff file unavailable: {error}");
                 }
             }
         }
@@ -1102,7 +1143,10 @@ impl WorkerState {
         self.upload_assets(live, creds, base_url, assets)?;
         if let Some(mut data) = snapshot {
             if let Some(catalog) = catalog {
-                let pending_blobs: Vec<_> = pending_blobs.into_iter().collect();
+                let pending_blobs: Vec<_> = pending_blobs
+                    .into_iter()
+                    .filter(|(sha, _)| !self.uploaded_files.contains(sha))
+                    .collect();
                 for batch in pending_blobs.chunks(MAX_OPEN_SITE_BLOBS) {
                     let mut opened = Vec::with_capacity(batch.len());
                     for (expected, (path, model_name)) in batch {
@@ -2233,5 +2277,261 @@ mod tests {
             assert!(!request.headers.contains_key("oai-sites-authorization"));
             assert_eq!(request.headers["x-golf-write-key"], other.write_key);
         }
+    }
+
+    #[test]
+    fn site_push_uploads_part_diff_files_from_page_files_on_checkpoint_and_incremental() {
+        let folder = tempfile::tempdir().expect("project");
+        let root = folder.path();
+        let before_bytes = b"before-part-bytes";
+        let idx1_bytes = b"change-index-1";
+        let added1_bytes = b"added-piece-1";
+        let idx2_bytes = b"change-index-2";
+        let added2_bytes = b"added-piece-2";
+
+        let before_sha = sha256_hex(before_bytes);
+        let idx1_sha = sha256_hex(idx1_bytes);
+        let added1_sha = sha256_hex(added1_bytes);
+        let idx2_sha = sha256_hex(idx2_bytes);
+        let added2_sha = sha256_hex(added2_bytes);
+        for (sha, bytes) in [
+            (&before_sha, before_bytes.as_slice()),
+            (&idx1_sha, idx1_bytes.as_slice()),
+            (&added1_sha, added1_bytes.as_slice()),
+            (&idx2_sha, idx2_bytes.as_slice()),
+            (&added2_sha, added2_bytes.as_slice()),
+        ] {
+            crate::model_artifacts::write_page_file(root, sha, bytes).expect("write page file");
+        }
+
+        let live = Live::new(crate::project::Project::new(root));
+        live.load_log().expect("load log");
+        live.state().enabled = true;
+        let fp1 = "1".repeat(64);
+        let run1 = live
+            .before("build", &json!({}), None)
+            .expect("begin 1")
+            .expect("run1 id");
+        live.part_diff(
+            run1,
+            "stand",
+            json!({
+                "fingerprint": fp1,
+                "change": "changed",
+                "old": before_sha,
+                "new": "2".repeat(64),
+                "uses": [[0, 0]],
+                "blob": idx1_sha,
+                "files": [
+                    [idx1_sha, idx1_bytes.len()],
+                    [before_sha, before_bytes.len()],
+                    [added1_sha, added1_bytes.len()],
+                ],
+                "method": "exact",
+                "added_mm3": 10.0,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "stand.top",
+            }),
+        )
+        .expect("diff 1");
+        live.part_diff_done(run1, "stand", &fp1, false)
+            .expect("done 1");
+        let mut outcome1 = crate::server::Outcome {
+            value: json!({"artifact": "stand", "fingerprint": fp1}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(run1),
+            &mut outcome1,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(worker.push_step(&live, &creds, &site.url()).expect("seed"));
+        {
+            let requests = site.requests.lock().expect("requests");
+            let first_event = requests
+                .iter()
+                .position(|r| r.route.starts_with("POST /api/events "))
+                .expect("seed event");
+            let uploaded_routes: Vec<&str> = requests[..first_event]
+                .iter()
+                .map(|r| r.route.as_str())
+                .collect();
+            for sha in [&before_sha, &idx1_sha, &added1_sha] {
+                let expected = format!("PUT /api/blobs/{sha} HTTP/1.1");
+                assert!(
+                    uploaded_routes.contains(&expected.as_str()),
+                    "missing {expected} in {uploaded_routes:?}"
+                );
+            }
+        }
+        assert_eq!(worker.blobs_uploaded, 3);
+        let seed_event = &site.events()[0];
+        assert_eq!(seed_event["type"], "state_changed");
+        assert!(seed_event["data"].get("part_changes").is_none());
+        assert_eq!(
+            seed_event["data"]["part_diffs"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            seed_event["data"]["part_diffs_done"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // Second build pushes incrementally: `before_sha` is already uploaded, so only `idx2` and
+        // `added2` are uploaded before the incremental `part_diff` event.
+        let reqs_before = site.requests.lock().expect("requests").len();
+        let fp2 = "3".repeat(64);
+        let run2 = live
+            .before("build", &json!({}), None)
+            .expect("begin 2")
+            .expect("run2 id");
+        live.part_diff(
+            run2,
+            "stand",
+            json!({
+                "fingerprint": fp2,
+                "change": "changed",
+                "old": before_sha,
+                "new": "4".repeat(64),
+                "uses": [[0, 0]],
+                "blob": idx2_sha,
+                "files": [
+                    [idx2_sha, idx2_bytes.len()],
+                    [before_sha, before_bytes.len()],
+                    [added2_sha, added2_bytes.len()],
+                ],
+                "method": "exact",
+                "added_mm3": 20.0,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "stand.top",
+            }),
+        )
+        .expect("diff 2");
+        live.part_diff_done(run2, "stand", &fp2, false)
+            .expect("done 2");
+        let mut outcome2 = crate::server::Outcome {
+            value: json!({"artifact": "stand", "fingerprint": fp2}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(run2),
+            &mut outcome2,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("incremental")
+        );
+        assert_eq!(worker.blobs_uploaded, 5);
+        {
+            let requests = site.requests.lock().expect("requests");
+            let new_reqs = &requests[reqs_before..];
+            let first_event = new_reqs
+                .iter()
+                .position(|r| r.route.starts_with("POST /api/events "))
+                .expect("incremental event");
+            let uploaded_routes: Vec<&str> = new_reqs[..first_event]
+                .iter()
+                .map(|r| r.route.as_str())
+                .collect();
+            assert_eq!(uploaded_routes.len(), 2);
+            assert!(
+                uploaded_routes.contains(&format!("PUT /api/blobs/{idx2_sha} HTTP/1.1").as_str())
+            );
+            assert!(
+                uploaded_routes.contains(&format!("PUT /api/blobs/{added2_sha} HTTP/1.1").as_str())
+            );
+        }
+        let events = site.events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "part_diff" && e["data"]["blob"] == idx2_sha)
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "part_diff_done" && e["data"]["fingerprint"] == fp2)
+        );
+    }
+
+    #[test]
+    fn site_push_checkpoint_drops_legacy_part_changes() {
+        let folder = tempfile::tempdir().expect("project");
+        let log_dir = folder.path().join(".golf/live");
+        fs::create_dir_all(&log_dir).expect("live dir");
+        fs::write(
+            log_dir.join("live.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({
+                    "kind": "snapshot",
+                    "schema": 2,
+                    "id": 1,
+                    "state": {
+                        "progress_id": 1,
+                        "activities": [],
+                        "posts": [],
+                        "part_changes": [{"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}],
+                    }
+                }),
+                json!({
+                    "kind": "event",
+                    "schema": 2,
+                    "id": 2,
+                    "at": 2000,
+                    "type": "part_change",
+                    "data": {"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}
+                }),
+            ),
+        )
+        .expect("write legacy log");
+
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("load legacy log");
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(worker.push_step(&live, &creds, &site.url()).expect("seed"));
+        let events = site.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "state_changed");
+        assert!(events[0]["data"].get("part_changes").is_none());
+        assert_eq!(events[0]["data"]["part_diffs"], json!([]));
+        assert_eq!(events[0]["data"]["part_diffs_done"], json!([]));
     }
 }

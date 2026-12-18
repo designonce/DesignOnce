@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What the stage does with no action from the agent: it shows the parts a build makes as it makes
-// them, each pulsing and over everything while it is being built (until golf live finds what it
-// changed, or the build ends), draws the volume each changed part added and removed, as golf live
-// computed it (`part_change` records), and overlays the agent's camera and picks.
+// them, each pulsing and over everything while it is being built (until the saved model loads),
+// draws the volume each changed part added and removed once its target publishes (`part_diff` and
+// `part_diff_done` records), and overlays the agent's camera and picks.
 // It shows the target tree the agent works on: work on a target that no run
 // connects to the models shown clears them. The history (`history.js`) lists the runs. The page
 // follows the agent until the user turns "Follow agent" off, and again once the user turns it on:
@@ -54,7 +54,7 @@ export const QUERY_STALE_SECONDS = 5;
 export const QUERY_HIGHLIGHT_MS = 1500;
 /** How long a user's choice in the history waits for the model it shows to load, in ms. */
 export const SHOW_WAIT_MS = 10000;
-/** The marks of a part's change in the assembly tree, by the `change` of its `part_change` record. */
+/** The marks of a part's change in the assembly tree, by the `change` of its `part_diff` record. */
 export const CHANGE_MARKS = {
   new: 'added',
   changed: 'changed',
@@ -208,10 +208,9 @@ export function partBuilt(record) {
 }
 
 /**
- * The index in `items` (`{ name, groups }`) of the part a `part_shown` or `part_change` record
- * names: by its whole path (`assembly.part`), else by its name, else by its last segment, else by a
- * path that ends with the other, where one item matches. -1 when none matches. golf live matches
- * the parts it compares the same way (`find` in `part_diff.rs`).
+ * The index in `items` (`{ name, groups }`) of the part a `part_shown` or `query` record names:
+ * by its whole path (`assembly.part`), else by its name, else by its last segment, else by a path
+ * that ends with the other, where one item matches. -1 when none matches.
  */
 export function matchPart(items, part) {
   return partMatcher(items)(part);
@@ -244,16 +243,21 @@ export function partMatcher(items) {
   };
 }
 
-/** The role of a solid of a change transfer, from its name: `kept[0]`, `added[1]`, `removed[0]`. */
+/**
+ * The role of a solid of a change transfer, from its name: `before`, `kept[0]`, `added[1]`,
+ * `removed[0]`, including `_2`, `_3` suffixes added to repeated body names.
+ */
 export function changeRole(name) {
-  return /^(kept|added|removed)\[\d+\]$/.exec(name ?? '')?.[1];
+  if (/^before(?:_\d+)?$/.test(name ?? '')) return 'before';
+  return /^(kept|added|removed)\[\d+\](?:_\d+)?$/.exec(name ?? '')?.[1];
 }
 
 /**
- * Draws a change transfer's model as a `part_change` record says: added solids solid green, removed
- * ones see-through red, kept ones mostly see-through, and the faces in the record's `hidden` not at
- * all, so no drawn face lies on another. The change takes no clicks: they reach the part it covers.
- * Gives the selections of the faces it hid.
+ * Draws a change transfer's model as a `part_diff` record says: added solids solid green, removed
+ * ones see-through red, kept ones mostly see-through, `before` hidden (used by the revision
+ * slider's Before stop), and the faces in the record's `hidden` not at all, so no drawn face lies
+ * on another. The change takes no clicks: they reach the part it covers. Gives the selections of
+ * the faces it hid.
  */
 function presentationFaces(instance, records) {
   const ids = new Set(instance.faceIds);
@@ -265,13 +269,18 @@ export function drawChange(model, record) {
   for (const instance of instancesOf(model)) {
     const role = changeRole(instance.name);
     const look =
-      role === 'added'
-        ? { color: ADDED_COLOUR, opacity: 1 }
-        : role === 'removed'
-          ? { color: REMOVED_COLOUR, opacity: REMOVED_OPACITY }
-          : { opacity: UNCHANGED_OPACITY };
+      role === 'before'
+        ? { visible: false }
+        : role === 'added'
+          ? { color: ADDED_COLOUR, opacity: 1 }
+          : role === 'removed'
+            ? { color: REMOVED_COLOUR, opacity: REMOVED_OPACITY }
+            : { opacity: UNCHANGED_OPACITY };
     instance.style({ ...look, pickable: false });
-    const hidden = record?.hidden?.[instance.name];
+    const baseName = instance.name.replace(/_\d+$/, '');
+    const hidden =
+      record?.hidden?.[instance.name] ??
+      (baseName !== instance.name ? record?.hidden?.[baseName] : undefined);
     const faces = Array.isArray(hidden) ? presentationFaces(instance, hidden) : [];
     if (!faces.length) continue;
     const selection = instance.faces(faces);
@@ -279,25 +288,6 @@ export function drawChange(model, record) {
     hid.push(selection);
   }
   return hid;
-}
-
-/** Whether two `part_change` records say the same of the same part. */
-export function sameChange(a, b) {
-  const fields = (record) =>
-    JSON.stringify(
-      [
-        'activity',
-        'target',
-        'part',
-        'change',
-        'of',
-        'blob',
-        'location',
-        'old_location',
-        'hidden',
-      ].map((name) => record?.[name] ?? null),
-    );
-  return fields(a) === fields(b);
 }
 
 /** Draws a model as the outline of where a moved part was: its edges only, dashed. */
@@ -585,24 +575,69 @@ export function createFollow({
       .catch((error) => console.warn('golf follow:', error));
     return effects;
   };
-  /**
-   * The parts golf live found as they were before the run (`part_change` records with `same`), as
-   * `run`, part path and blob: a record of such a part that has not loaded yet need not load.
-   */
-  const knownSame = new Set();
-  const sameKey = (run, part, blob) => JSON.stringify([`${run}`, part, blob]);
   /** Targets of runs known from their parts, by activity id. */
   const targets = new Map();
   /**
    * What each target shows of its latest run: `run` (the activity id), `finished`, `handed`
-   * (whether the page shows the run's saved model yet) and `parts`, by part path, each
-   * `{ path, streamed, change, held }`: `streamed` the part the run sent (`{ model, blob }`),
-   * `change` what golf live found it changed (`{ record, model, outline }`), and `held` the saved
-   * part they cover (`{ instance, mode, saved }`), hidden or outlined.
+   * (whether the page shows the run's saved model yet), `done` / `doneFingerprint` (set by a
+   * non-cut `part_diff_done`), `streamed` (running-build `part_shown` parts by path), and
+   * `records` (`part_diff` records by `(change, old, new)` key).
    */
   const diffs = new Map();
+  const diffKey = (record) =>
+    JSON.stringify([record.change, record.old ?? null, record.new ?? null]);
+  const sameDiff = (a, b) =>
+    a?.activity === b?.activity &&
+    a?.target === b?.target &&
+    a?.fingerprint === b?.fingerprint &&
+    a?.change === b?.change &&
+    (a?.old ?? null) === (b?.old ?? null) &&
+    (a?.new ?? null) === (b?.new ?? null) &&
+    (a?.blob ?? null) === (b?.blob ?? null) &&
+    (a?.reason ?? null) === (b?.reason ?? null) &&
+    (a?.method ?? null) === (b?.method ?? null) &&
+    (a?.added_mm3 ?? null) === (b?.added_mm3 ?? null) &&
+    (a?.removed_mm3 ?? null) === (b?.removed_mm3 ?? null) &&
+    (a?.name ?? null) === (b?.name ?? null) &&
+    (a?.more ?? null) === (b?.more ?? null) &&
+    JSON.stringify(a?.files ?? null) === JSON.stringify(b?.files ?? null) &&
+    JSON.stringify(a?.uses ?? null) === JSON.stringify(b?.uses ?? null) &&
+    JSON.stringify(a?.placements ?? null) === JSON.stringify(b?.placements ?? null) &&
+    JSON.stringify(a?.hidden ?? null) === JSON.stringify(b?.hidden ?? null);
   /** The runs that finished but whose saved model the page has not shown yet. */
   const handoffs = new Map();
+  /** Activity ids whose Changes toggle the user turned off. */
+  const runOff = new Set();
+  /** Activity ids that `finishRun` has seen finish. */
+  const finishedRuns = new Set();
+  /** Targets being compared for each finished build, by activity id, from `result.targets`. */
+  const runCompared = new Map();
+  /** The targets of `activity` that golf live compares (those with a comparison snapshot or error). */
+  const comparedOf = (activity) => {
+    const trace = activity?.result?.targets;
+    if (!trace || typeof trace !== 'object' || Array.isArray(trace)) return undefined;
+    const out = [];
+    for (const [name, info] of Object.entries(trace)) {
+      if (
+        typeof info?.fingerprint === 'string' &&
+        (typeof info?.snapshot === 'string' || typeof info?.snapshot_error === 'string')
+      )
+        out.push(name);
+    }
+    return out;
+  };
+  /** The saved-model fingerprint expected for `name` when build `activity` finishes, if known. */
+  const targetFingerprint = (activity, mainTarget, name, item) => {
+    if (name === mainTarget && typeof activity.result?.fingerprint === 'string')
+      return activity.result.fingerprint;
+    const traced = activity.result?.targets?.[name]?.fingerprint;
+    if (typeof traced === 'string') return traced;
+    if (typeof item.doneFingerprint === 'string') return item.doneFingerprint;
+    for (const entry of item.records.values()) {
+      if (typeof entry.record.fingerprint === 'string') return entry.record.fingerprint;
+    }
+    return undefined;
+  };
   /** The targets a build or analysis is running for. */
   const running = new Set();
   /** The builds and analyses running, by activity id, whether or not their target is known. */
@@ -619,6 +654,8 @@ export function createFollow({
    * controller, entries, models }`, `models` the names of the change transfers it draws.
    */
   let compare;
+  /** Overlapping thumbnail captures suspending a revision controller. */
+  const thumbnailSuspends = new WeakMap();
   /** The saved parts a query colours for a moment, by `partKey`. */
   const highlightedParts = new Map();
   /** Whether a `recoverAll` for the user's hides waits in the queue. */
@@ -739,6 +776,10 @@ export function createFollow({
     const names = Object.keys(catalogVisible);
     return names.length === 1 ? catalogFind(names[0], catalogVisible[names[0]]) : undefined;
   };
+  const modelForFingerprint = (target, fingerprint) =>
+    catalogFind && target && fingerprint && catalogVisible[target] === fingerprint
+      ? catalogFind(target, fingerprint)
+      : undefined;
   /**
    * An agent's camera move (`createAgentMoves`): `apply` moves the camera, smoothly, and `then` runs
    * after the move. Only while following and shown. While a pointer is held on the
@@ -757,16 +798,17 @@ export function createFollow({
   }
 
   /**
-   * Draws a change transfer as the change it is (`drawChange`), or, with `plain`, in its own
-   * colours with all its faces, as the revision slider draws its stops.
+   * Draws a loaded change transfer model as the change it is (`drawChange`), or, with `plain`, in
+   * its own colours with all its faces and `before` visible, as the revision slider draws its
+   * stops.
    */
-  function lookChange(change, plain) {
-    if (!change?.model) return;
+  function lookChange(item, record, plain) {
+    if (!item?.model) return;
     try {
       if (plain) {
-        for (const saved of change.own ?? []) restoreStyles(saved);
-        for (const faces of change.faces ?? []) faces.style({ visible: true });
-      } else change.faces = drawChange(change.model, change.record);
+        for (const saved of item.own ?? []) restoreStyles(saved);
+        for (const faces of item.faces ?? []) faces.style({ visible: true });
+      } else item.faces = drawChange(item.model, record);
     } catch (error) {
       if (error?.code !== 'NotFound') console.warn('golf follow:', error);
     }
@@ -781,48 +823,82 @@ export function createFollow({
     } catch {
       /* The viewer was disposed. */
     }
-    for (const entry of state.entries) if (entry.change) lookChange(entry.change, false);
+    for (const entry of state.entries)
+      for (const item of entry.drawn) lookChange(item, entry.record, false);
+    recover(state.target);
   }
   /**
    * Shows main's revision slider for the changes of the newest finished build whose changes are on:
-   * Before is what the changed parts kept and lost, After what they kept and gained, and between
-   * them the slider draws what was removed and added, starting halfway (`COMPARE_POSITION`). The
-   * changed parts' change transfers draw both; new, removed and moved parts keep their own marks.
-   * The camera stays where it is. Nothing while a render shows.
+   * Before is each changed part's `before` solid, After is the saved new part instances, and
+   * between them the slider draws `kept`, `removed` and `added`, starting halfway
+   * (`COMPARE_POSITION`). New, removed and moved parts keep their own marks. The camera stays where
+   * it is. Nothing while a render shows.
    */
   function syncCompare() {
     if (!viewer || stopped) return;
     syncUnchanged();
     let target;
     let diff;
-    for (const [name, item] of diffs)
-      if (item.finished && !item.off && (!diff || Number(item.run) > Number(diff.run)))
-        [target, diff] = [name, item];
-    const entries =
-      diff && !showing
-        ? [...diff.parts.values()].filter(
-            (entry) => entry.change?.model && entry.change.record.change === 'changed',
-          )
-        : [];
+    let fp;
+    let entries = [];
+    if (!showing) {
+      for (const [name, item] of diffs) {
+        if ((!item.finished && !item.done) || item.off) continue;
+        const visibleFp = catalogVisible[name];
+        if (!visibleFp) continue;
+        const eligible = [...item.records.values()].filter(
+          (entry) =>
+            entry.record.change === 'changed' &&
+            entry.appliedFingerprint === visibleFp &&
+            entry.drawn.length > 0,
+        );
+        if (!eligible.length) continue;
+        if (!diff || Number(item.run) > Number(diff.run)) {
+          target = name;
+          diff = item;
+          fp = visibleFp;
+          entries = eligible;
+        }
+      }
+    }
     const key = entries.length
-      ? JSON.stringify([target, diff.run, entries.map((e) => [e.path, e.change.record.blob])])
+      ? JSON.stringify([
+          target,
+          diff.run,
+          fp,
+          entries.map((e) => [
+            e.key,
+            e.record.blob,
+            e.record.method ?? null,
+            e.record.added_mm3 ?? null,
+            e.record.removed_mm3 ?? null,
+            e.drawn.map((d) => d.model.name),
+          ]),
+        ])
       : undefined;
     if (key === compare?.key) return;
     closeCompare();
     if (!key) return;
-    const roles = { kept: [], added: [], removed: [] };
-    for (const entry of entries)
-      for (const instance of instancesOf(entry.change.model)) {
-        const role = changeRole(instance.name);
-        if (role) roles[role].push(instance);
-      }
-    const before = [...roles.kept, ...roles.removed];
-    const after = [...roles.kept, ...roles.added];
+    const roles = { before: [], kept: [], added: [], removed: [] };
+    const savedInstances = [];
+    for (const entry of entries) {
+      savedInstances.push(...entry.instances);
+      for (const item of entry.drawn)
+        for (const instance of instancesOf(item.model)) {
+          const role = changeRole(instance.name);
+          if (role) roles[role].push(instance);
+        }
+    }
+    const before = roles.before.length ? roles.before : [...roles.kept, ...roles.removed];
+    const after = savedInstances.length ? savedInstances : [...roles.kept, ...roles.added];
     if (!before.length || !after.length) return;
     const base = (instance) => ({ model: instance.model.name, path: instance.path });
     const sum = (field) =>
-      entries.reduce((total, entry) => total + (Number(entry.change.record[field]) || 0), 0);
-    for (const entry of entries) lookChange(entry.change, true);
+      entries.reduce((total, entry) => total + (Number(entry.record[field]) || 0), 0);
+    // Release static holds on the saved instances so the After stop draws solid (opacity 1).
+    for (const entry of entries) releaseRecordHolds(entry);
+    for (const entry of entries)
+      for (const item of entry.drawn) lookChange(item, entry.record, true);
     // The slider fits the view to the changes; the camera stays where the user or agent put it.
     const view = viewer.getView();
     try {
@@ -836,9 +912,7 @@ export function createFollow({
             common: roles.kept,
             removed: roles.removed,
             added: roles.added,
-            method: entries.every((entry) => entry.change.record.method === 'exact')
-              ? 'exact'
-              : 'mesh',
+            method: entries.every((entry) => entry.record.method === 'exact') ? 'exact' : 'mesh',
             fallback: null,
             deviation: null,
             ignored: 0,
@@ -857,50 +931,61 @@ export function createFollow({
         target,
         controller,
         entries,
-        models: new Set(entries.map((entry) => entry.change.model.name)),
+        models: new Set(entries.flatMap((entry) => entry.drawn.map((item) => item.model.name))),
       };
     } catch (error) {
       console.warn('golf follow: cannot compare the changes', error);
-      for (const entry of entries) lookChange(entry.change, false);
+      for (const entry of entries)
+        for (const item of entry.drawn) lookChange(item, entry.record, false);
+      recover(target);
     } finally {
       viewer.camera.setState(view);
     }
   }
   /**
-   * While a finished build's changes show, hides in the assembly tree the saved parts it did not
-   * change (`same`, or no change at all), so what changed stands clear and the user can show any of
-   * them again with its eye. The follower treats them as the user's hides. When the changes go off,
-   * or the target's diff goes, it shows again the parts it hid that are still hidden, and no others:
-   * not those the user hid. A run that changed nothing hides nothing.
+   * After a target's `part_diff_done` arrives for the loaded model, hides in the assembly tree the
+   * saved parts with no `part_diff` record, so what changed stands clear and the user can show any
+   * of them again with its eye. A run that changed nothing, a target-level `failed` record, or
+   * active records that draw nothing and affect no saved instance hide nothing.
    */
   function syncUnchanged() {
     if (!viewer) return;
     const tree = viewer.tree;
     for (const [target, diff] of diffs) {
-      const changed = [...diff.parts.values()].filter(
-        (entry) => entry.change && entry.change.record.change !== 'same',
+      const fp = catalogVisible[target];
+      const model = modelForFingerprint(target, fp);
+      const active = [...diff.records.values()].filter(
+        (entry) => entry.record.fingerprint === fp && entry.appliedFingerprint === fp,
       );
-      // Once the run's saved model shows: the page copies the user's hides to a model that
-      // replaces another, and would keep these as the user's.
-      const want = diff.finished && diff.handed && !diff.off && !stopped && changed.length > 0;
+      const doneForModel = Boolean(diff.done && diff.doneFingerprint === fp);
+      const wholeFailed = active.some((entry) => entry.wholeTarget);
+      const hasVisibleChange = active.some(
+        (entry) => entry.drawn.length > 0 || entry.instances.length > 0,
+      );
+      const want = Boolean(
+        model &&
+          doneForModel &&
+          diff.streamed.size === 0 &&
+          !diff.off &&
+          !stopped &&
+          hasVisibleChange &&
+          !wholeFailed,
+      );
       if (!want) {
         if (diff.unchanged) showUnchanged(diff);
         continue;
       }
-      const model = modelFor(target);
-      if (!model) continue;
       // Each part is looked at once per turn of the toggle, so a part the user shows again stays.
       diff.unchanged ??= { hid: new Map(), seen: new Set() };
       const { hid, seen } = diff.unchanged;
-      const instances = instancesOf(model);
-      const match = partMatcher(instances);
-      const kept = new Set(changed.map((entry) => match(entry.path)));
-      instances.forEach((instance, index) => {
+      const changedPaths = new Set();
+      for (const entry of active)
+        for (const instance of entry.instances) changedPaths.add(instance.path);
+      for (const instance of instancesOf(model)) {
         const key = `${model.name}\u0000${instance.path}`;
         const part = { model: model.name, path: instance.path };
         try {
-          if (kept.has(index)) {
-            // A change for it came after it was hidden: it shows again.
+          if (changedPaths.has(instance.path)) {
             if (hid.has(key)) {
               hid.delete(key);
               if (instance.hidden) tree.hide(part, false);
@@ -915,7 +1000,7 @@ export function createFollow({
         } catch (error) {
           console.warn('golf follow:', error);
         }
-      });
+      }
     }
   }
   /** Shows again the parts `syncUnchanged` hid for `diff` that are still hidden. */
@@ -929,39 +1014,35 @@ export function createFollow({
         /* The model or part is gone. */
       }
   }
-  /** The diff of run `id` (an activity id) and its target, if the page draws one. */
-  function diffOfRun(id) {
-    for (const [target, diff] of diffs) if (diff.run === `${id}`) return { target, diff };
-    return undefined;
+  /** Every `{ target, diff }` belonging to run `id` (an activity id). */
+  function diffsOfRun(id) {
+    const out = [];
+    for (const [target, diff] of diffs) if (diff.run === `${id}`) out.push({ target, diff });
+    return out;
   }
 
-  // A change is drawn on models the follower owns: the parts a run streams and the change
-  // transfers golf live writes. The saved part they cover is hidden with `visible: false` and
-  // `pickable: 'hidden'`, so clicks on the change still select it, or outlined where golf live could
-  // not compute its change. Those styles are put back only where no other code changed them since.
+  // A change is drawn on models the follower owns (streamed parts during a build, change indexes
+  // for `changed`/`removed`/`moved`) or directly on the saved instances (`new` styled green,
+  // `failed` outlined, or `changed` hidden/faded under its change model). Those styles are put
+  // back only where no other code changed them since.
 
   const HIDE = { visible: false, pickable: 'hidden' };
+  const FAINT = { opacity: UNCHANGED_OPACITY };
+  const ADDED = { color: ADDED_COLOUR, opacity: 1 };
   const OUTLINE = { outline: CHANGED_OUTLINE };
+  const holdStyle = (mode) =>
+    mode === 'hide' ? HIDE : mode === 'faint' ? FAINT : mode === 'new' ? ADDED : OUTLINE;
   /** Styles a saved part a change covers; gives what `release` takes. */
   function hold(instance, mode) {
-    const style = mode === 'hide' ? HIDE : OUTLINE;
+    const style = holdStyle(mode);
     const saved = ownStyles(instance, Object.keys(style));
     instance.style(style);
     return { instance, mode, saved };
   }
   /** Puts back what `hold` set, unless other code set it since. */
   function release(held) {
-    if (held) restoreStyles(held.saved, held.mode === 'hide' ? HIDE : OUTLINE);
+    if (held) restoreStyles(held.saved, holdStyle(held.mode));
   }
-  /** The follower's own models of `entry`. */
-  const drawnOf = (entry) =>
-    [entry.streamed?.model, entry.change?.model, entry.change?.outline].filter(Boolean);
-  /**
-   * The model of `entry` the assembly tree lists, for a part its target's saved model lacks
-   * (`instance`, the saved part, is undefined): the change transfer, else the streamed part.
-   */
-  const listedOf = (entry, instance) =>
-    instance ? undefined : (entry.change?.model ?? entry.streamed?.model);
   /**
    * The names of the listed models the follower hides for its own reasons. A display layer hides
    * them, as `hidden` is the user's: the tree would show the follower's hides as the user's.
@@ -979,23 +1060,35 @@ export function createFollow({
       console.warn('golf follow:', error);
     }
   }
-  /** Whether the user hid the part of `entry`: its saved part, or the part the tree lists. */
-  function hiddenByUser(entry, instance) {
+  const setModelHidden = (drawn, listed, on) => {
+    if (!drawn) return false;
+    const inLayer = listed && on;
+    let layer = false;
+    if (inLayer !== layerHidden.has(drawn.name)) {
+      if (inLayer) layerHidden.add(drawn.name);
+      else layerHidden.delete(drawn.name);
+      layer = true;
+    }
+    if (listed) return layer;
+    try {
+      if (drawn.hidden !== on) drawn.hidden = on;
+    } catch {
+      /* The model was removed. */
+    }
+    return layer;
+  };
+  /** Whether the user hid `instance` or listed model `listed`. */
+  function isUserHidden(instance, listed) {
     try {
       if (instance) return Boolean(userHidden(instance));
-      const listed = listedOf(entry, instance);
       return Boolean(listed) && instancesOf(listed).some((i) => userHidden(i));
     } catch {
       return false;
     }
   }
-  /**
-   * Lists the follower's models of `entry` in the assembly tree: the one `listedOf` gives under
-   * `model`, the target's saved model, and none of the others. The user's hide moves with the row
-   * when another model takes its place.
-   */
-  function listDrawn(entry, model, instance) {
-    const listed = listedOf(entry, instance);
+  /** Covers a streamed `part_shown` entry against the saved model while a build runs. */
+  function coverStreamed(entry, model, instance = findPart(model, entry.path)) {
+    const listed = instance ? undefined : entry.model;
     if (entry.listed !== listed) {
       try {
         if (entry.listed?.hidden && listed) listed.hidden = true;
@@ -1004,65 +1097,23 @@ export function createFollow({
       }
       entry.listed = listed;
     }
-    for (const drawn of drawnOf(entry)) {
+    if (entry.model) {
       try {
         viewer?.tree?.setModelInfo(
-          drawn.name,
-          drawn === listed
+          entry.model.name,
+          listed
             ? { label: entry.path.split('.').at(-1), parent: model?.name }
-            : { label: drawn.name, listed: false },
+            : { label: entry.model.name, listed: false },
         );
       } catch {
         /* The model was removed. */
       }
     }
-    return listed;
-  }
-  /**
-   * Hides the saved part of `entry` in `model`, the target's saved model, while a streamed part or
-   * a change transfer draws it, outlines it where its change failed, and leaves it otherwise. What
-   * the follower draws of a part the user hid is not drawn, and the saved part shows in its place
-   * while a query or the user's selection is on it. `instance` is the saved part, when the caller
-   * found it.
-   */
-  function cover(entry, model, instance = findPart(model, entry.path)) {
-    const listed = listDrawn(entry, model, instance);
-    const hidden = hiddenByUser(entry, instance);
+    const hidden = isUserHidden(instance, listed);
     const open = Boolean(instance) && uncovered(instance);
-    // The user turned the run's changes off: the saved part shows, and no change.
-    const off = Boolean(entry.diff?.off);
-    const change = off ? undefined : entry.change;
-    // While a render shows, the saved parts show as the render drew them.
-    const mode =
-      showing || hidden || open
-        ? undefined
-        : entry.streamed || change?.model
-          ? 'hide'
-          : change?.record.change === 'failed'
-            ? 'outline'
-            : undefined;
+    const mode = showing || hidden || open ? undefined : entry.model ? 'hide' : undefined;
     const draws = !hidden && !open;
-    let layer = false;
-    const setHidden = (drawn, on) => {
-      if (!drawn) return;
-      // The listed model's `hidden` is the user's; the layer hides it for the follower.
-      const inLayer = drawn === listed && on;
-      if (inLayer !== layerHidden.has(drawn.name)) {
-        if (inLayer) layerHidden.add(drawn.name);
-        else layerHidden.delete(drawn.name);
-        layer = true;
-      }
-      if (drawn === listed) return;
-      try {
-        if (drawn.hidden !== on) drawn.hidden = on;
-      } catch {
-        /* The model was removed. */
-      }
-    };
-    setHidden(entry.streamed?.model, !draws || Boolean(change?.model));
-    setHidden(entry.change?.model, !draws || off);
-    setHidden(entry.change?.outline, !draws || off);
-    if (layer) syncLayer();
+    if (setModelHidden(entry.model, Boolean(listed), !draws)) syncLayer();
     const same = entry.held
       ? Boolean(instance) &&
         entry.held.mode === mode &&
@@ -1071,6 +1122,95 @@ export function createFollow({
     if (same) return;
     release(entry.held);
     entry.held = instance && mode ? hold(instance, mode) : undefined;
+  }
+  /** Releases every saved-instance hold owned by `part_diff` entry `entry`. */
+  function releaseRecordHolds(entry) {
+    for (const held of entry.held.values()) release(held);
+    entry.held.clear();
+  }
+  /** Synchronises one saved instance's hold in `entry.held` to `mode` (or releases it). */
+  function syncRecordHold(entry, instance, mode) {
+    const key = partKey(instance);
+    const existing = entry.held.get(key);
+    if (existing?.mode === mode && existing?.instance === instance) return;
+    if (existing) {
+      release(existing);
+      entry.held.delete(key);
+    }
+    if (mode) entry.held.set(key, hold(instance, mode));
+  }
+  /**
+   * Covers a `part_diff` record's drawn models and saved instances against the loaded saved model
+   * with its `fingerprint`.
+   */
+  function coverRecord(entry, model) {
+    const fp = catalogVisible[entry.record.target];
+    if (!model || entry.appliedFingerprint !== fp) {
+      releaseRecordHolds(entry);
+      return;
+    }
+    const off = Boolean(entry.diff?.off);
+    const inCompare = Boolean(compare?.entries?.includes(entry));
+    const kind = entry.record.change;
+    let layer = false;
+    const activeKeys = new Set();
+
+    if (kind === 'changed') {
+      for (const item of entry.drawn) {
+        const hidden =
+          item.instances.length > 0 && item.instances.some((inst) => isUserHidden(inst));
+        const open = item.instances.some((inst) => uncovered(inst));
+        if (setModelHidden(item.model, false, showing || off || hidden || open)) layer = true;
+        for (const inst of item.instances) {
+          activeKeys.add(partKey(inst));
+          const instMode =
+            showing || off || inCompare || isUserHidden(inst) || uncovered(inst)
+              ? undefined
+              : item.hasKept
+                ? 'hide'
+                : 'faint';
+          syncRecordHold(entry, inst, instMode);
+        }
+      }
+    } else if (kind === 'new') {
+      for (const inst of entry.instances) {
+        activeKeys.add(partKey(inst));
+        const instMode =
+          showing || off || isUserHidden(inst) || uncovered(inst) ? undefined : 'new';
+        syncRecordHold(entry, inst, instMode);
+      }
+    } else if (kind === 'failed') {
+      for (const inst of entry.instances) {
+        activeKeys.add(partKey(inst));
+        const instMode =
+          showing || off || isUserHidden(inst) || uncovered(inst) ? undefined : 'outline';
+        syncRecordHold(entry, inst, instMode);
+      }
+    } else if (kind === 'removed') {
+      const label = (entry.record.name ?? 'removed').split('.').at(-1);
+      for (const item of entry.drawn) {
+        try {
+          viewer?.tree?.setModelInfo(item.model.name, { label, parent: model.name });
+        } catch {
+          /* The model was removed. */
+        }
+        if (setModelHidden(item.model, true, showing || off)) layer = true;
+      }
+    } else if (kind === 'moved') {
+      const hidden =
+        entry.instances.length > 0 && entry.instances.every((inst) => isUserHidden(inst));
+      const open = entry.instances.some((inst) => uncovered(inst));
+      for (const item of entry.drawn) {
+        if (setModelHidden(item.model, false, showing || off || hidden || open)) layer = true;
+      }
+    }
+    for (const [key, held] of [...entry.held.entries()]) {
+      if (!activeKeys.has(key)) {
+        release(held);
+        entry.held.delete(key);
+      }
+    }
+    if (layer) syncLayer();
   }
   /** The key of a part of a model, for the parts the follower shows uncovered. */
   const partKey = (instance) => `${instance.model?.name}\u0000${instance.path}`;
@@ -1106,60 +1246,87 @@ export function createFollow({
       recoverAll();
     }
   }
-  /** Removes what `entry` drew and shows its saved part again, as others left it. */
-  async function drop(entry) {
+  /** Removes a streamed part entry and restores its saved part. */
+  async function dropStreamed(entry) {
     release(entry.held);
     entry.held = undefined;
-    for (const model of [entry.streamed?.model, entry.change?.model, entry.change?.outline])
-      await removeOwned(model);
-    entry.streamed = undefined;
-    entry.change = undefined;
+    await removeOwned(entry.model);
+    entry.model = undefined;
+    entry.blob = undefined;
+  }
+  /** Removes the drawn models and saved-part holds of a `part_diff` entry. */
+  async function dropRecord(entry) {
+    releaseRecordHolds(entry);
+    const models = entry.drawn.map((item) => item.model);
+    entry.drawn = [];
+    entry.instances = [];
+    entry.wholeTarget = false;
+    entry.appliedFingerprint = undefined;
+    entry.appliedModel = undefined;
+    for (const model of models) await removeOwned(model);
   }
   async function clearDiff(target) {
+    handoffs.delete(target);
     const diff = diffs.get(target);
     if (!diff) return;
     if (compare?.target === target) closeCompare();
     diffs.delete(target);
     showUnchanged(diff);
-    for (const entry of diff.parts.values()) await drop(entry);
+    for (const entry of diff.streamed.values()) await dropStreamed(entry);
+    for (const entry of diff.records.values()) await dropRecord(entry);
   }
   async function clearAll() {
     for (const target of [...diffs.keys()]) await clearDiff(target);
   }
-  /** The diff of `target` for run `run`; a new run of the target clears the last one. */
+  /**
+   * The diff of `target` for run `run`; a newer run of the target clears the last one.
+   * Gives `undefined` when a newer run already owns `target`, so late work from an older run
+   * never erases a newer display.
+   */
   async function diffFor(target, run) {
     const diff = diffs.get(target);
-    if (diff?.run === run) return diff;
+    if (diff) {
+      if (diff.run === run) return diff;
+      if (Number(diff.run) > Number(run)) return undefined;
+    }
     await clearDiff(target);
+    const after = diffs.get(target);
+    if (after) {
+      if (after.run === run) return after;
+      if (Number(after.run) > Number(run)) return undefined;
+    }
     const next = {
       run,
-      parts: new Map(),
-      replaced: new Set(),
-      same: new Set(),
+      streamed: new Map(),
+      records: new Map(),
+      done: false,
+      doneFingerprint: undefined,
       finished: false,
       handed: false,
+      off: runOff.has(run),
     };
     diffs.set(target, next);
     return next;
   }
-  /** The entry of the part at `path`, made if there is none. */
-  function entryOf(diff, path) {
-    let entry = diff.parts.get(path);
+  /** The streamed entry of the part at `path`, made if there is none. */
+  function streamedOf(diff, path) {
+    let entry = diff.streamed.get(path);
     if (!entry) {
       entry = { path, diff };
-      diff.parts.set(path, entry);
+      diff.streamed.set(path, entry);
     }
     return entry;
   }
-  /** Forgets an entry that draws nothing. */
-  function forget(diff, entry) {
-    if (entry.streamed || entry.change) return;
+  /** Forgets a streamed entry that draws nothing. */
+  function forgetStreamed(diff, entry) {
+    if (entry.model) return;
     release(entry.held);
-    diff.parts.delete(entry.path);
+    diff.streamed.delete(entry.path);
   }
 
-  /** Whether run `activity` has finished, as far as the feed knows. */
+  /** Whether run `activity` has finished, as far as the feed or follower knows. */
   function runFinished(activity) {
+    if (finishedRuns.has(`${activity}`)) return true;
     const found = feed.state?.activities?.find((item) => item.id === activity);
     return found?.finished != null;
   }
@@ -1173,7 +1340,7 @@ export function createFollow({
   /**
    * A part a running build sent is being built (`partBuilt`): it pulses between see-through and
    * solid (`pulse`, as a model the agent edits does) and draws over everything, out of date or not,
-   * until golf live finds what it changed or its run ends.
+   * until its run ends.
    */
   function building(model) {
     const set = (options) => {
@@ -1217,12 +1384,14 @@ export function createFollow({
   }
   /**
    * Loads a transfer golf live wrote for part `path` of `target`, placed at `location`; undefined
-   * once `current()` fails.
+   * once `current()` fails. Passes `feed.partBlob` so split change indexes load their part files.
    */
   async function loadPlaced(blob, location, current, target, path) {
     const bytes = await feed.partBlob(blob);
     if (!current()) return undefined;
-    const model = await viewer.load(bytes);
+    const model = await viewer.load(bytes, {
+      parts: (sha) => feed.partBlob(sha),
+    });
     // The assembly tree lists the follower's models only where a page says (a part a saved model
     // lacks, under that model): none is a model of its own.
     viewer.tree?.setModelInfo(model.name, { label: model.name, listed: false });
@@ -1243,202 +1412,381 @@ export function createFollow({
     // A part too large to send has no blob; the part of a finished run is history, and the saved
     // model shows what the run made.
     if (!record.blob || runFinished(record.activity)) return;
+    const existing = diffs.get(record.target);
+    if (existing && Number(existing.run) > Number(record.activity)) return;
     viewer = ensureViewer() ?? viewer;
     if (!viewer) return;
     // The run's parts take the place of the render shown, while the page follows.
     if (following()) await leaveReplay();
     const diff = await diffFor(record.target, run);
-    if (diff.finished) return;
+    if (!diff || diff.finished) return;
     const current = () => !stopped && diffs.get(record.target) === diff && !diff.finished;
     const location = partLocation(record.location);
-    // A part as the saved model has it (an input the run reused gave it, or golf live found it as
-    // it was) shows as the saved part, where the saved model has it and nothing of the run draws it:
-    // nothing to load, and it does not pulse.
-    const rebuilt =
-      partBuilt(record) && !knownSame.has(sameKey(record.activity, record.part, record.blob));
+    const rebuilt = partBuilt(record);
     if (
       !rebuilt &&
-      !(typeof record.replaces === 'string' && diff.parts.has(record.replaces)) &&
-      !diff.parts.get(record.part)?.streamed &&
+      !(typeof record.replaces === 'string' && diff.streamed.has(record.replaces)) &&
+      !diff.streamed.get(record.part)?.model &&
       findPart(modelFor(record.target), record.part)
     )
       return;
-    // The part went into a larger assembly: this record, with the longer path, replaces the earlier.
-    // The same geometry stays loaded and only moves, with the change found for it.
+    // The part went into a larger assembly: this record, with the longer path, moves the streamed
+    // geometry without reloading it.
     let reused;
     if (typeof record.replaces === 'string' && record.replaces !== record.part) {
-      // A change golf live finds later for the shorter path is of a part placed in the
-      // sub-assembly only: it is not drawn.
-      diff.replaced.add(record.replaces);
-      const earlier = diff.parts.get(record.replaces);
+      const earlier = diff.streamed.get(record.replaces);
       if (earlier) {
-        diff.parts.delete(record.replaces);
+        diff.streamed.delete(record.replaces);
         release(earlier.held);
         earlier.held = undefined;
-        if (earlier.streamed?.blob === record.blob) {
+        if (earlier.blob === record.blob && earlier.model) {
           reused = earlier;
-          if (earlier.change?.model) earlier.change.model.style(placement(location));
-          // Where the sub-assembly placed it is no old place of the part.
-          if (earlier.change?.outline) {
-            await removeOwned(earlier.change.outline);
-            earlier.change = undefined;
-          }
-          for (const model of drawnOf(earlier))
-            owners.set(model.name, { target: record.target, path: record.part });
-        } else await drop(earlier);
+          owners.set(earlier.model.name, { target: record.target, path: record.part });
+        } else await dropStreamed(earlier);
       }
     }
-    const entry = entryOf(diff, record.part);
+    const entry = streamedOf(diff, record.part);
     if (reused) {
-      entry.streamed = reused.streamed;
-      entry.change = reused.change;
+      entry.model = reused.model;
+      entry.blob = reused.blob;
     }
     // A later record for the same part replaces the earlier: no history in between.
-    if (entry.streamed?.blob !== record.blob) {
-      const earlier = drawnOf(entry);
-      entry.streamed = undefined;
-      entry.change = undefined;
-      for (const model of earlier) await removeOwned(model);
+    if (entry.blob !== record.blob || !entry.model) {
+      const earlierModel = entry.model;
+      entry.model = undefined;
+      entry.blob = undefined;
+      await removeOwned(earlierModel);
       const model = await loadPlaced(record.blob, location, current, record.target, record.part);
       if (!model) {
-        forget(diff, entry);
+        forgetStreamed(diff, entry);
         return;
       }
       for (const item of instancesOf(model)) item.style({ pickable: false });
-      entry.streamed = { model, blob: record.blob };
+      entry.model = model;
+      entry.blob = record.blob;
       if (rebuilt) building(model);
-    } else entry.streamed.model.style(placement(location));
-    // A change found already draws in place of the streamed part: `cover` hides it.
-    cover(entry, modelFor(record.target));
+    } else entry.model.style(placement(location));
+    coverStreamed(entry, modelFor(record.target));
     // Frame the first streamed model without refitting a user's existing saved view.
     if (!Object.keys(catalogVisible).length && viewer.models.length === 1)
       void fitAll().catch(() => {});
   }
 
   /**
-   * Draws what golf live found a part changed (a `part_change` record): the change transfer in
-   * place of the part, the outline of where a moved part was, or the part outlined where its change
-   * could not be computed. Nothing for a part as it was. It plays nothing, so a page that opens
-   * after the run draws the same.
+   * Applies a `part_diff` entry to the loaded saved model matching `entry.record.fingerprint`,
+   * loading split change indexes at each resolved use or placement. Waits while that saved model
+   * is not yet loaded.
    */
-  async function showChange(record, settled = false) {
-    const run = `${record.activity}`;
-    viewer = ensureViewer() ?? viewer;
-    if (!viewer || stopped || typeof record.part !== 'string') return;
-    let diff = diffs.get(record.target);
-    if (diff?.run !== run) {
-      // A replayed change, one of a snapshot (`settled`: its run finished) or one of a run whose
-      // parts the page did not see: it draws on the saved model, unless a later run of the target
-      // started.
-      if (!(settled || runFinished(record.activity)) || running.has(record.target)) return;
-      diff = await diffFor(record.target, run);
-      diff.finished = true;
-      diff.handed = true;
+  async function applyRecord(diff, entry) {
+    const record = entry.record;
+    const target = record.target;
+    const model = modelForFingerprint(target, record.fingerprint);
+    if (!model) {
+      if (entry.appliedFingerprint !== undefined) await dropRecord(entry);
+      return;
     }
-    // A part a later record placed in a larger assembly: golf live compared it where its
-    // sub-assembly placed it, not where the run put it.
-    if (diff.replaced.has(record.part)) return;
-    const existing = diff.parts.get(record.part);
-    // A change of a part the run sent again since is out of date.
-    if (record.of && existing?.streamed && existing.streamed.blob !== record.of) return;
-    // The change drawn already, as a snapshot the page reads again gives it.
-    if (existing?.change && sameChange(existing.change.record, record)) return;
-    const entry = entryOf(diff, record.part);
-    // What the part changed is known: it is built.
-    built(entry.streamed?.model);
+    if (entry.appliedFingerprint === record.fingerprint && entry.appliedModel === model) {
+      coverRecord(entry, model);
+      return;
+    }
+    await dropRecord(entry);
     const current = () =>
-      !stopped && diffs.get(record.target) === diff && diff.parts.get(record.part) === entry;
-    const earlier = entry.change;
-    entry.change = undefined;
-    for (const model of [earlier?.model, earlier?.outline]) await removeOwned(model);
+      !stopped &&
+      diffs.get(target) === diff &&
+      diff.records.get(entry.key) === entry &&
+      modelForFingerprint(target, record.fingerprint) === model;
+
+    const resolvedUses = [];
+    for (const pair of record.uses ?? []) {
+      const found = model.partUses?.(pair[0])?.[pair[1]];
+      if (found)
+        resolvedUses.push({
+          row: pair[0],
+          use: pair[1],
+          matrix: found.matrix,
+          instances: [...found.instances],
+        });
+    }
     const kind = record.change;
-    const change = { record };
-    const load = (location) =>
-      loadPlaced(record.blob, partLocation(location), current, record.target, record.part);
-    if (['changed', 'new', 'removed'].includes(kind) && record.blob) {
-      change.model = await load(record.location);
-      if (!change.model) return;
-      // The transfer's own colours, which the revision slider draws its stops in.
-      change.own = instancesOf(change.model).map((instance) =>
-        ownStyles(instance, ['color', 'opacity']),
-      );
-      change.faces = drawChange(change.model, record);
+    const wholeTarget =
+      kind === 'failed' &&
+      record.old === undefined &&
+      record.new === undefined &&
+      (!record.uses || record.uses.length === 0);
+    const resolvedInstances = wholeTarget
+      ? instancesOf(model)
+      : resolvedUses.flatMap((use) => use.instances);
+    const label = record.name ?? target;
+    const loaded = [];
+    const cleanup = async () => {
+      for (const item of loaded) await removeOwned(item.model);
+    };
+
+    if (kind === 'changed' && record.blob) {
+      for (const use of resolvedUses) {
+        const changeModel = await loadPlaced(record.blob, use.matrix, current, target, label);
+        if (!changeModel) {
+          await cleanup();
+          return;
+        }
+        const own = instancesOf(changeModel).map((instance) =>
+          ownStyles(instance, ['color', 'opacity', 'visible']),
+        );
+        const faces = drawChange(changeModel, record);
+        const hasKept = instancesOf(changeModel).some(
+          (instance) => changeRole(instance.name) === 'kept',
+        );
+        loaded.push({
+          model: changeModel,
+          matrix: use.matrix,
+          instances: use.instances,
+          own,
+          faces,
+          hasKept,
+        });
+      }
+    } else if (kind === 'removed' && record.blob) {
+      for (const matrix of record.placements ?? []) {
+        const changeModel = await loadPlaced(record.blob, matrix, current, target, label);
+        if (!changeModel) {
+          await cleanup();
+          return;
+        }
+        const own = instancesOf(changeModel).map((instance) =>
+          ownStyles(instance, ['color', 'opacity', 'visible']),
+        );
+        const faces = drawChange(changeModel, record);
+        loaded.push({ model: changeModel, matrix, instances: [], own, faces, hasKept: false });
+      }
     } else if (kind === 'moved' && record.blob) {
-      change.outline = await load(record.old_location);
-      if (!change.outline) return;
-      drawOldPlace(change.outline);
+      for (const matrix of record.placements ?? []) {
+        const outlineModel = await loadPlaced(record.blob, matrix, current, target, label);
+        if (!outlineModel) {
+          await cleanup();
+          return;
+        }
+        drawOldPlace(outlineModel);
+        loaded.push({ model: outlineModel, matrix, instances: [] });
+      }
     }
-    if (kind === 'same') {
-      // The part is as it was: the saved part shows.
-      await removeOwned(entry.streamed?.model);
-      entry.streamed = undefined;
-      diff.same.add(record.part);
-    } else {
-      entry.change = change;
-      diff.same.delete(record.part);
+    if (!current()) {
+      await cleanup();
+      return;
     }
-    if (kind === 'failed' && entry.streamed)
-      for (const item of instancesOf(entry.streamed.model)) item.style(OUTLINE);
-    cover(entry, modelFor(record.target));
-    forget(diff, entry);
+    entry.drawn = loaded;
+    entry.instances = resolvedInstances;
+    entry.wholeTarget = wholeTarget;
+    entry.appliedFingerprint = record.fingerprint;
+    entry.appliedModel = model;
+    coverRecord(entry, model);
+  }
+
+  /** Applies every pending or active `part_diff` record for `target` against its loaded model. */
+  async function applyTargetDiffs(target) {
+    const diff = diffs.get(target);
+    if (!diff) return;
+    for (const entry of [...diff.records.values()]) await applyRecord(diff, entry);
+    recover(target);
     syncCompare();
-    // The run card offers the changes once they are known.
     changed();
   }
 
   /**
-   * A finished run's saved model shows: the parts it streamed go, and the changes it found cover the
-   * saved parts in their place.
+   * Records a `part_diff` for `record.target` and draws it once the saved model with
+   * `record.fingerprint` is loaded. Older runs never replace a newer run.
    */
-  async function handOff(target) {
-    const diff = diffs.get(target);
-    if (!diff) return;
-    diff.handed = true;
-    if (following()) await leaveReplay();
-    const model = modelFor(target);
-    for (const entry of [...diff.parts.values()]) {
-      await removeOwned(entry.streamed?.model);
-      entry.streamed = undefined;
-      cover(entry, model);
-      forget(diff, entry);
+  async function showDiff(record, settled = false) {
+    viewer = ensureViewer() ?? viewer;
+    if (
+      !viewer ||
+      stopped ||
+      typeof record?.target !== 'string' ||
+      typeof record?.fingerprint !== 'string' ||
+      typeof record?.change !== 'string'
+    )
+      return;
+    const run = `${record.activity}`;
+    let diff = diffs.get(record.target);
+    if (diff && Number(diff.run) > Number(record.activity)) return;
+    if (!diff || Number(diff.run) < Number(record.activity)) {
+      diff = await diffFor(record.target, run);
+      if (!diff) return;
+      if (settled || runFinished(record.activity)) {
+        diff.finished = true;
+        diff.handed = true;
+      }
     }
+    const key = diffKey(record);
+    const existing = diff.records.get(key);
+    if (existing && sameDiff(existing.record, record)) {
+      await applyRecord(diff, existing);
+      syncCompare();
+      changed();
+      return;
+    }
+    if (existing) await dropRecord(existing);
+    const entry = {
+      key,
+      diff,
+      record,
+      drawn: [],
+      held: new Map(),
+      instances: [],
+      wholeTarget: false,
+      appliedFingerprint: undefined,
+      appliedModel: undefined,
+    };
+    diff.records.set(key, entry);
+    const handoff = handoffs.get(record.target);
+    if (handoff && handoff.run === run && !handoff.fingerprint) {
+      handoff.fingerprint = record.fingerprint;
+      if (catalogVisible[record.target] === record.fingerprint) {
+        handoffs.delete(record.target);
+        await handOff(record.target, run);
+      }
+    }
+    await applyRecord(diff, entry);
     syncCompare();
+    changed();
   }
 
-  /** A target's saved model changed: the changes cover the parts of the new one. */
+  /**
+   * Records that comparisons finished for `record.target` at `record.fingerprint`. Events with
+   * `cut: true` are ignored so a cancelled older run never marks a target done.
+   */
+  async function showDiffDone(record, settled = false) {
+    if (
+      stopped ||
+      !record ||
+      record.cut === true ||
+      typeof record.target !== 'string' ||
+      typeof record.fingerprint !== 'string'
+    )
+      return;
+    const run = `${record.activity}`;
+    let diff = diffs.get(record.target);
+    if (diff && Number(diff.run) > Number(record.activity)) return;
+    if (!diff || Number(diff.run) < Number(record.activity)) {
+      diff = await diffFor(record.target, run);
+      if (!diff) return;
+      if (settled || runFinished(record.activity)) {
+        diff.finished = true;
+        diff.handed = true;
+      }
+    }
+    diff.done = true;
+    diff.doneFingerprint = record.fingerprint;
+    const handoff = handoffs.get(record.target);
+    if (handoff && handoff.run === run && !handoff.fingerprint) {
+      handoff.fingerprint = record.fingerprint;
+      if (catalogVisible[record.target] === record.fingerprint) {
+        handoffs.delete(record.target);
+        await handOff(record.target, run);
+      }
+    }
+    syncCompare();
+    changed();
+  }
+
+  /**
+   * A finished run's saved model shows: the parts it streamed go, and any `part_diff` records
+   * waiting for its fingerprint apply in their place.
+   */
+  async function handOff(target, expectedRun) {
+    const diff = diffs.get(target);
+    if (!diff || (expectedRun !== undefined && diff.run !== expectedRun)) return;
+    diff.handed = true;
+    if (following()) await leaveReplay();
+    for (const entry of [...diff.streamed.values()]) {
+      await dropStreamed(entry);
+      diff.streamed.delete(entry.path);
+    }
+    await applyTargetDiffs(target);
+  }
+
+  /** A target's saved model or visibility changed: re-cover streamed parts and saved diffs. */
   function recover(target) {
     const diff = diffs.get(target);
     if (!diff) return;
     const model = modelFor(target);
-    const instances = instancesOf(model);
-    const match = partMatcher(instances);
-    for (const entry of diff.parts.values()) cover(entry, model, instances[match(entry.path)]);
+    if (diff.streamed.size) {
+      const instances = instancesOf(model);
+      const match = partMatcher(instances);
+      for (const entry of diff.streamed.values())
+        coverStreamed(entry, model, instances[match(entry.path)]);
+    }
+    for (const entry of diff.records.values())
+      coverRecord(entry, modelForFingerprint(target, entry.record.fingerprint));
   }
 
   /** A build or analysis finished. `replayed`: the page opened after it; only its state is kept. */
   async function finishRun(activity, replayed = false) {
     const run = `${activity.id}`;
+    finishedRuns.add(run);
+    const compared = comparedOf(activity);
+    if (compared) runCompared.set(run, compared);
     going.delete(run);
-    for (const key of knownSame) if (JSON.parse(key)[0] === run) knownSame.delete(key);
     const target = runTarget(activity) ?? targets.get(run);
     targets.delete(run);
     if (activity.arguments?.entry) running.delete(activity.arguments.entry);
     if (target) running.delete(target);
+    const runDiffs = diffsOfRun(run);
     if (!target || replayed) {
-      if (target && diffs.get(target)?.run === run) await clearDiff(target);
+      for (const { target: name, diff } of runDiffs) {
+        for (const entry of [...diff.streamed.values()]) await dropStreamed(entry);
+        diff.streamed.clear();
+        if (!diff.records.size && !diff.done) await clearDiff(name);
+      }
       return;
     }
-    const diff = diffs.get(target);
     if (activity.error || activity.tool !== 'build') {
-      // The saved model stays as it was: drop what the run showed.
-      if (diff?.run === run) await clearDiff(target);
+      for (const { target: name, diff } of runDiffs) {
+        for (const entry of [...diff.streamed.values()]) await dropStreamed(entry);
+        diff.streamed.clear();
+        if (!diff.records.size && !diff.done) await clearDiff(name);
+        else {
+          diff.finished = true;
+          diff.handed = true;
+          await applyTargetDiffs(name);
+        }
+      }
       return;
     }
-    const current = await diffFor(target, run);
-    current.finished = true;
+    const existing = diffs.get(target);
+    const superseded = Boolean(existing && Number(existing.run) > Number(run));
+    if (superseded && !runDiffs.length) return;
+    if (!superseded) {
+      const current = await diffFor(target, run);
+      if (current && !runDiffs.some((item) => item.diff === current))
+        runDiffs.push({ target, diff: current });
+    }
     // Its parts are built.
-    for (const entry of current.parts.values()) built(entry.streamed?.model);
-    handoffs.set(target, { fingerprint: activity.result?.fingerprint, at: Date.now() });
+    for (const { diff: item } of runDiffs) {
+      item.finished = true;
+      for (const entry of item.streamed.values()) built(entry.model);
+    }
+    for (const { target: name, diff: item } of runDiffs) {
+      if (name === target && superseded) continue;
+      if (name !== target && item.streamed.size === 0) {
+        item.handed = true;
+        continue;
+      }
+      const fp = targetFingerprint(activity, target, name, item);
+      if (fp && catalogVisible[name] === fp) {
+        handoffs.delete(name);
+        await handOff(name, run);
+      } else {
+        handoffs.set(name, {
+          run,
+          main: target,
+          fingerprint: fp,
+          prior: catalogVisible[name],
+          at: Date.now(),
+        });
+      }
+    }
+    syncCompare();
+    changed();
   }
 
   /** The target of the saved model a render drew. */
@@ -1579,10 +1927,26 @@ export function createFollow({
       return viewer.capture(size);
     // The request on the model for the picture alone; the other models, the changes over the
     // saved parts, the query's colours and the out-of-date look are left out of it.
-    const colours = queried?.saved;
-    if (colours) unhighlight(colours);
+    const target = renderTarget(activity);
+    const diff = target ? diffs.get(target) : undefined;
+    const activeCompare = compare?.controller;
+    let suspended = false;
+    if (activeCompare?.setSuspended) {
+      try {
+        const count = thumbnailSuspends.get(activeCompare) ?? 0;
+        if (count === 0) activeCompare.setSuspended('presentation', true);
+        thumbnailSuspends.set(activeCompare, count + 1);
+        suspended = true;
+      } catch {
+        /* The controller was disposed. */
+      }
+    }
+    let colours;
     let scene;
     try {
+      if (diff) for (const entry of diff.records.values()) releaseRecordHolds(entry);
+      colours = queried?.saved;
+      if (colours) unhighlight(colours);
       scene = applyRender(viewer, model, request);
       const style = [
         ...(viewer.models ?? [])
@@ -1594,6 +1958,21 @@ export function createFollow({
       return await viewer.capture({ ...size, style });
     } finally {
       scene?.clear();
+      if (suspended) {
+        const left = (thumbnailSuspends.get(activeCompare) ?? 1) - 1;
+        if (left > 0) thumbnailSuspends.set(activeCompare, left);
+        else {
+          thumbnailSuspends.delete(activeCompare);
+          if (compare?.controller === activeCompare) {
+            try {
+              activeCompare.setSuspended('presentation', false);
+            } catch {
+              /* The controller was disposed while capturing. */
+            }
+          }
+        }
+      }
+      if (target) recover(target);
       if (colours && queried?.saved === colours) queried.saved = highlight(colours.target);
     }
   }
@@ -1659,7 +2038,7 @@ export function createFollow({
     const diff = diffs.get(record.target);
     const streamed =
       typeof record.part === 'string' && diff?.run === `${record.activity}`
-        ? diff.parts.get(record.part)?.streamed
+        ? diff.streamed.get(record.part)
         : undefined;
     const saved = streamed ? undefined : modelFor(record.target);
     const found = streamed
@@ -1681,12 +2060,127 @@ export function createFollow({
   }
 
   /**
-   * Draws the changes a snapshot gives (`part_changes`, of each target's latest run): a page that
-   * opens or reads its state again after a run shows them as one open then does, with no motion.
+   * Reconciles `diffs` with the snapshot or checkpoint's `part_diffs` and `part_diffs_done`:
+   * clears superseded targets and entries, and draws the current ones with no motion.
    */
   function showSnapshotChanges() {
-    for (const record of feed.state?.part_changes ?? [])
-      if (record && typeof record.target === 'string') later(() => showChange(record, true));
+    const snapshotDiffs = (feed.state?.part_diffs ?? []).filter(
+      (record) => record && typeof record.target === 'string',
+    );
+    const snapshotDone = (feed.state?.part_diffs_done ?? []).filter(
+      (record) => record && typeof record.target === 'string' && record.cut !== true,
+    );
+    later(async () => {
+      const expected = new Map();
+      const ensureExpected = (target, run) => {
+        let item = expected.get(target);
+        if (!item || run > item.run) {
+          item = { run, keys: new Set(), done: undefined };
+          expected.set(target, item);
+        }
+        return item;
+      };
+      for (const record of snapshotDiffs) {
+        const item = ensureExpected(record.target, Number(record.activity));
+        if (Number(record.activity) === item.run) item.keys.add(diffKey(record));
+      }
+      for (const record of snapshotDone) {
+        const item = ensureExpected(record.target, Number(record.activity));
+        if (Number(record.activity) === item.run) item.done = record;
+      }
+      let mutated = false;
+      for (const [target, diff] of [...diffs.entries()]) {
+        const want = expected.get(target);
+        if (!want) {
+          if (diff.streamed.size > 0 && going.has(diff.run)) {
+            for (const entry of [...diff.records.values()]) {
+              await dropRecord(entry);
+              mutated = true;
+            }
+            diff.records.clear();
+            if (diff.done || diff.doneFingerprint !== undefined) {
+              diff.done = false;
+              diff.doneFingerprint = undefined;
+              mutated = true;
+            }
+            showUnchanged(diff);
+          } else {
+            await clearDiff(target);
+            mutated = true;
+          }
+          continue;
+        }
+        if (Number(diff.run) > want.run) continue;
+        if (Number(diff.run) < want.run) {
+          await clearDiff(target);
+          mutated = true;
+          continue;
+        }
+        for (const [key, entry] of [...diff.records.entries()]) {
+          if (!want.keys.has(key)) {
+            await dropRecord(entry);
+            diff.records.delete(key);
+            mutated = true;
+          }
+        }
+        if (!want.done && (diff.done || diff.doneFingerprint !== undefined)) {
+          diff.done = false;
+          diff.doneFingerprint = undefined;
+          showUnchanged(diff);
+          mutated = true;
+        }
+        if (!going.has(diff.run)) {
+          if (diff.streamed.size > 0) {
+            for (const entry of [...diff.streamed.values()]) await dropStreamed(entry);
+            diff.streamed.clear();
+            mutated = true;
+          }
+          if (!diff.finished || !diff.handed) {
+            diff.finished = true;
+            diff.handed = true;
+            mutated = true;
+          }
+        }
+      }
+      for (const record of snapshotDiffs) await showDiff(record, true);
+      for (const record of snapshotDone) await showDiffDone(record, true);
+      if (mutated) {
+        syncCompare();
+        changed();
+      }
+    });
+  }
+
+  /**
+   * Clears older target diffs when a newer build or analysis starts, updates, or finishes with
+   * those targets in `activityTargets` (or `artifact`), matching `golf-feed.js`.
+   */
+  function clearOlderTargets(runId, activityTargets, artifact) {
+    if (!Number.isSafeInteger(runId)) return;
+    const names = new Set();
+    for (const entry of activityTargets ?? []) {
+      if (
+        typeof entry?.target === 'string' &&
+        (entry.state === 'building' || entry.state === 'built' || entry.state === 'failed')
+      )
+        names.add(entry.target);
+    }
+    if (typeof artifact === 'string') names.add(artifact);
+    if (!names.size) return;
+    later(async () => {
+      let cleared = false;
+      for (const target of names) {
+        const existing = diffs.get(target);
+        if (existing && Number(existing.run) < runId) {
+          await clearDiff(target);
+          cleared = true;
+        }
+      }
+      if (cleared) {
+        syncCompare();
+        changed();
+      }
+    });
   }
 
   /** The runs going are those the feed's state has not seen finish. */
@@ -1759,12 +2253,20 @@ export function createFollow({
       drawExploration(latestExploration());
     if (change?.type === 'generation') drawExploration(null);
     if (change?.type === 'generation') {
-      knownSame.clear();
       queries.clear();
-      later(clearAll);
+      later(async () => {
+        runOff.clear();
+        finishedRuns.clear();
+        runCompared.clear();
+        await clearAll();
+      });
       later(() => leaveReplay());
     }
-    if (change?.type === 'generation' || change?.type === 'snapshot') {
+    if (
+      change?.type === 'generation' ||
+      change?.type === 'snapshot' ||
+      change?.type === 'state_changed'
+    ) {
       syncGoing();
       showSnapshotChanges();
     }
@@ -1780,17 +2282,32 @@ export function createFollow({
       // The parts the feed caught up on include this one.
       else if (!caughtUp.length) later(() => showPart(data));
     }
-    // Changes come after their run finished, and a page that opens later replays them: those of
+    // Changes arrive once a target publishes, and a page that opens later replays them: those of
     // each target's latest run draw until the next run of the target.
-    if (change?.type === 'part_change' && data && typeof data.target === 'string') {
-      if (data.change === 'same' && typeof data.of === 'string' && !replayed)
-        knownSame.add(sameKey(data.activity, data.part, data.of));
-      later(() => showChange(data));
-    }
+    if (change?.type === 'part_diff' && data && typeof data.target === 'string')
+      later(() => showDiff(data));
+    if (change?.type === 'part_diff_done' && data && typeof data.target === 'string')
+      later(() => showDiffDone(data));
     // The commands and their targets say which models to show; parts and queries do not.
-    if (!['part_shown', 'part_change', 'query', 'blob_registered', 'status'].includes(change?.type))
+    if (
+      !['part_shown', 'part_diff', 'part_diff_done', 'query', 'blob_registered', 'status'].includes(
+        change?.type,
+      )
+    )
       syncFocus();
     const activity = data?.activity;
+    if (change?.type === 'activity_targets' && data && Array.isArray(data.targets)) {
+      clearOlderTargets(Number(data.activity), data.targets, undefined);
+    }
+    if (
+      (change?.type === 'activity_started' ||
+        change?.type === 'activity_updated' ||
+        change?.type === 'activity_finished') &&
+      activity &&
+      RUN_TOOLS.includes(activity.tool)
+    ) {
+      clearOlderTargets(activity.id, activity.targets, activity.result?.artifact);
+    }
     if (change?.type === 'activity_started' && activity) {
       if (RUN_TOOLS.includes(activity.tool) && !runFinished(activity.id)) {
         const run = `${activity.id}`;
@@ -1798,7 +2315,10 @@ export function createFollow({
         const target = runTarget(activity);
         if (target) {
           running.add(target);
-          later(() => diffFor(target, run));
+          later(async () => {
+            const existing = diffs.get(target);
+            if (!existing || Number(existing.run) < Number(activity.id)) await diffFor(target, run);
+          });
         }
       }
     }
@@ -1870,17 +2390,36 @@ export function createFollow({
       syncFocus();
       for (const item of waiting.filter((other) => visible[other.target] !== undefined))
         item.resolve();
+      const readyHandoffs = new Set();
+      const now = Date.now();
       for (const [target, handoff] of handoffs) {
         const fingerprint = visible[target];
-        // Wait for the saved model of the run; without its fingerprint, for any new model.
-        if (handoff.fingerprint ? fingerprint !== handoff.fingerprint : !handoff.replaced) {
-          if (Date.now() - handoff.at < 10000) continue;
-        }
-        handoffs.delete(target);
-        later(() => handOff(target));
+        // Wait for the saved model of the run; without its fingerprint, for a replaced or new model.
+        const matched = handoff.fingerprint
+          ? fingerprint === handoff.fingerprint
+          : Boolean(handoff.replaced) ||
+            (fingerprint !== undefined && fingerprint !== handoff.prior);
+        if (matched || now - handoff.at >= 10000) readyHandoffs.add(target);
       }
-      // The changes stay on the parts of each target's saved model, whichever is shown.
-      for (const target of diffs.keys()) later(async () => recover(target));
+      // Once the build's main target is ready (or has no pending handoff), any input target that
+      // streamed parts with no saved replacement in the catalog (or with an unchanged saved model
+      // and no expected new fingerprint) drops its temporary streamed models too.
+      const catalogNames = new Set(entries);
+      for (const [target, handoff] of handoffs) {
+        if (readyHandoffs.has(target) || target === handoff.main) continue;
+        const mainPending = handoffs.has(handoff.main) && !readyHandoffs.has(handoff.main);
+        if (mainPending) continue;
+        const fingerprint = visible[target];
+        if (!catalogNames.has(target) || (!handoff.fingerprint && fingerprint !== undefined))
+          readyHandoffs.add(target);
+      }
+      for (const target of readyHandoffs) {
+        const handoff = handoffs.get(target);
+        handoffs.delete(target);
+        later(() => handOff(target, handoff?.run));
+      }
+      // Apply any pending `part_diff` records whose fingerprint now matches, and re-cover the rest.
+      for (const target of diffs.keys()) later(() => applyTargetDiffs(target));
       // A render shows only its own model, also when others load while it shows.
       if (showing) for (const model of viewer?.models ?? []) putAway(model);
       if (!same) changed();
@@ -1926,64 +2465,126 @@ export function createFollow({
      */
     partMarks(target, instances) {
       const out = new Map();
-      const entries = [...(diffs.get(target)?.parts.values() ?? [])];
-      if (!entries.length) return out;
-      const match = partMatcher(instances);
-      for (const entry of entries) {
-        const mark = entry.change
-          ? CHANGE_MARKS[entry.change.record.change]
-          : entry.streamed
-            ? 'streamed'
-            : undefined;
-        const index = mark ? match(entry.path) : -1;
-        if (index >= 0) out.set(instances[index], mark);
+      const diff = diffs.get(target);
+      if (!diff) return out;
+      const fp = catalogVisible[target];
+      const byPath = new Map(instances.map((inst) => [inst.path, inst]));
+      for (const entry of diff.records.values()) {
+        if (entry.appliedFingerprint !== fp) continue;
+        const mark = CHANGE_MARKS[entry.record.change];
+        if (!mark) continue;
+        for (const inst of entry.instances) {
+          const matched = byPath.get(inst.path);
+          if (matched) out.set(matched, mark);
+        }
+      }
+      if (diff.streamed.size) {
+        const match = partMatcher(instances);
+        for (const entry of diff.streamed.values()) {
+          if (!entry.model) continue;
+          const index = match(entry.path);
+          if (index >= 0 && !out.has(instances[index])) out.set(instances[index], 'streamed');
+        }
       }
       return out;
     },
     /**
-     * The parts a build of `target` sent or added that its saved model `instances` lack, as
+     * The parts a build of `target` sent or removed that its saved model `instances` lack, as
      * `{ path, mark, instances }`: `instances` are those of the model the follower lists for the
      * part in the assembly tree, under the saved model.
      */
     newParts(target, instances) {
       const out = [];
-      const entries = [...(diffs.get(target)?.parts.values() ?? [])];
-      if (!entries.length) return out;
-      const match = partMatcher(instances);
-      for (const entry of entries) {
-        const model = listedOf(entry);
-        if (!model || match(entry.path) >= 0) continue;
-        out.push({
-          path: entry.path,
-          mark: entry.change ? (CHANGE_MARKS[entry.change.record.change] ?? 'added') : 'added',
-          instances: instancesOf(model),
-        });
+      const diff = diffs.get(target);
+      if (!diff) return out;
+      const fp = catalogVisible[target];
+      for (const entry of diff.records.values()) {
+        if (entry.appliedFingerprint !== fp || entry.record.change !== 'removed') continue;
+        for (const item of entry.drawn) {
+          out.push({
+            path: entry.record.name ?? 'removed',
+            mark: CHANGE_MARKS.removed,
+            instances: instancesOf(item.model),
+          });
+        }
+      }
+      if (diff.streamed.size) {
+        const match = partMatcher(instances);
+        for (const entry of diff.streamed.values()) {
+          if (!entry.model || match(entry.path) >= 0) continue;
+          out.push({
+            path: entry.path,
+            mark: 'added',
+            instances: instancesOf(entry.model),
+          });
+        }
       }
       return out;
     },
     /**
-     * What build `id` (an activity id) changed, while the page draws its changes: `{ target, parts,
-     * on }`, `parts` the number of parts it changed, added, removed or moved (0 when golf live found
-     * every part as it was), `on` whether they show. `undefined` for a run with no changes found.
+     * What build `id` (an activity id) changed across all its targets while the page draws them:
+     * `{ target, parts, on, failures? }`, `parts` the total number of changed part records across
+     * its targets (0 once every compared target has its `part_diff_done` event with no changes),
+     * `on` whether the run's changes show, and `failures` (`{ name, reason }[]`) when any
+     * comparison failed. `undefined` while no finished target has changes and comparisons are not
+     * all done.
      */
     runChanges(id) {
-      const found = diffOfRun(id);
-      if (!found?.diff.finished) return undefined;
-      const entries = [...found.diff.parts.values()].filter((entry) => entry.change);
-      if (!entries.length && !found.diff.same.size) return undefined;
-      const parts = entries.filter((entry) => entry.change.record.change !== 'same').length;
-      return { target: found.target, parts, on: !found.diff.off };
+      const run = `${id}`;
+      const found = diffsOfRun(run).filter(({ diff }) => diff.finished);
+      if (!found.length) return undefined;
+      let parts = 0;
+      const failures = [];
+      for (const { target, diff } of found) {
+        parts += diff.records.size;
+        for (const entry of diff.records.values()) {
+          if (entry.record.change !== 'failed') continue;
+          failures.push({
+            name:
+              typeof entry.record.name === 'string' && entry.record.name
+                ? entry.record.name
+                : target,
+            reason: typeof entry.record.reason === 'string' ? entry.record.reason : '',
+          });
+        }
+      }
+      if (!parts) {
+        const activity = feed.state?.activities?.find((item) => `${item?.id}` === run);
+        const expected = runCompared.get(run) ?? comparedOf(activity);
+        const byTarget = new Map(found.map(({ target, diff }) => [target, diff]));
+        const allDone = expected?.length
+          ? expected.every((name) => byTarget.get(name)?.done === true)
+          : found.every(({ diff }) => diff.done);
+        if (!allDone) return undefined;
+      }
+      return {
+        target: found[0].target,
+        parts,
+        on: !runOff.has(run),
+        ...(failures.length ? { failures } : {}),
+      };
     },
     /**
-     * Shows (`on`) or hides the changes of build `id` and the revision slider of them. Hidden, the
-     * saved parts show as they are. A new run of the target draws its own changes again.
+     * Shows (`on`) or hides the changes of build `id` across every target of the run, including
+     * targets whose records arrive later, and updates the revision slider once. Hidden, the saved
+     * parts show as they are. A new run of a target draws its own changes again.
      */
     setRunChanges(id, on) {
       return later(async () => {
-        const found = diffOfRun(id);
-        if (!found || found.diff.off === !on) return;
-        found.diff.off = !on;
-        recover(found.target);
+        const run = `${id}`;
+        const off = !on;
+        const had = runOff.has(run);
+        if (off) runOff.add(run);
+        else runOff.delete(run);
+        const found = diffsOfRun(run);
+        let toggled = had !== off;
+        for (const { target, diff } of found) {
+          if (Boolean(diff.off) === off) continue;
+          diff.off = off;
+          recover(target);
+          toggled = true;
+        }
+        if (!toggled) return;
         syncCompare();
         changed();
       });
@@ -2069,6 +2670,9 @@ export function createFollow({
       void (async () => {
         for (const target of kept) await clearDiff(target);
         handoffs.clear();
+        runOff.clear();
+        finishedRuns.clear();
+        runCompared.clear();
       })().catch((error) => console.warn('golf follow:', error));
       overlay.remove();
     },

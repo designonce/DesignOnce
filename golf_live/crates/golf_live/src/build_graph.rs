@@ -335,8 +335,11 @@ pub(super) struct Request<'a> {
     root: &'a Path,
     settings: &'a Settings,
     start: Instant,
-    /// Where the worker's phases and placed parts go: the page server that recorded the command.
+    /// Where the worker's phases, placed parts, and published snapshots go.
     feed: Option<&'a Feed<'a>>,
+    /// Whether the worker creates per-publication comparison snapshots (set when an artifact page
+    /// is recorded or a live server runs).
+    compare: bool,
     /// The targets the build resolved so far, for the page's history.
     progress: RefCell<Progress>,
 }
@@ -349,12 +352,15 @@ impl<'a> Request<'a> {
             settings,
             start: Instant::now(),
             feed: None,
+            compare: false,
             progress: RefCell::default(),
         }
     }
 
-    /// Sends the worker's phases to `feed`, and its placed parts where a page watches.
+    /// Sends the worker's phases, placed parts, and published snapshots to `feed`, and enables
+    /// comparison snapshots whenever a feed is present.
     pub(super) fn feed(mut self, feed: Option<&'a Feed<'a>>) -> Self {
+        self.compare = feed.is_some();
         self.feed = feed;
         self
     }
@@ -402,6 +408,9 @@ impl<'a> Request<'a> {
         if let Some(out) = &args.out {
             command.arg("--out").arg(out);
         }
+        if self.compare && job.is_none() {
+            command.arg("--compare");
+        }
         match self.feed.and_then(Feed::stream_folder) {
             Some(folder) => command.env(STREAM, folder),
             None => command.env_remove(STREAM),
@@ -409,9 +418,19 @@ impl<'a> Request<'a> {
         let result = self.process(command, args, job.is_some(), |_| {
             anyhow::bail!("Unexpected warm probe reply")
         });
-        if job.is_none() && result.is_err() {
-            let changes = self.progress.borrow_mut().fail();
-            self.report(&changes);
+        if job.is_none() {
+            if let Ok(ref value) = result {
+                if let Some(feed) = self.feed {
+                    feed.merge_targets(&value["targets"]);
+                }
+            } else {
+                let changes = self.progress.borrow_mut().fail();
+                self.report(&changes);
+            }
+            if let Some(feed) = self.feed {
+                // Waits for headless comparisons after the graph ends, outside the script timeout.
+                feed.finish_comparisons();
+            }
         }
         result
     }
@@ -545,6 +564,15 @@ impl<'a> Request<'a> {
             if let Some(query) = message.get("query") {
                 if let Some(feed) = self.feed {
                     feed.query(query);
+                }
+                continue;
+            }
+            if let Some(published) = message.get("published") {
+                if let (Some(feed), Some(publication)) = (
+                    self.feed,
+                    crate::live::part_diff::parse_published_message(published),
+                ) {
+                    feed.published(publication);
                 }
                 continue;
             }

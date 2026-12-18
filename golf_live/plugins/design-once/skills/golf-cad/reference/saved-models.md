@@ -52,9 +52,9 @@ reuse a fixed import, capture it with `golf snapshot` and bind the snapshot as a
 
 If you can capture external values, store them in a declared file or parameter. If the builder must
 read live environment or network values, use `cache = "volatile"`. Use `golf cache status` to see
-disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads and
-unreferenced `.golf/page-files/` entries (reported in `page_files`). Pruning protects snapshots,
-explicitly requested results and reports.
+disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads,
+unreferenced `.golf/page-files/` entries (`page_files`), and expired part-comparison files
+(`part_changes`). Pruning protects snapshots, explicitly requested results and reports.
 
 A reused result keeps its saved bytes and fingerprint. Each run of a builder gives its parts new
 part keys, so a model built again has a new fingerprint even where its shapes are the same, and its

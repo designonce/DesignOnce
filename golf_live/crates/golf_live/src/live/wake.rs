@@ -535,6 +535,23 @@ enum Request {
     Finish {
         entry: Option<usize>,
         outcome: Outcome,
+        /// Targets built in this run whose prior and new saved models are compared.
+        #[serde(default)]
+        publications: Vec<super::part_diff::Publication>,
+        /// Pre-computed comparison events forwarded when a live server took over a headless run.
+        #[serde(default)]
+        diffs: Vec<(String, Value)>,
+    },
+    /// Compares a target's prior and new saved models in a snapshot made during `activity`.
+    Compare {
+        activity: usize,
+        target: String,
+        fingerprint: String,
+        snapshot: String,
+    },
+    /// Waits for every compared target of `activity` to finish comparing and write `part_diff_done`.
+    AwaitComparisons {
+        activity: usize,
     },
     /// A phase of a command that runs in its own process starts.
     Phase {
@@ -730,19 +747,93 @@ impl Live {
                 // these commands when no local page is open, and never with the state locked.
                 let streams = begun.entry.is_some() && matches!(tool.as_str(), "build" | "analyse");
                 let watching = streams && (self.state().connected() || self.site_push.page_open());
-                // A watched run's changed parts are compared with the saved models before it.
-                if let (true, Some(entry)) = (watching, begun.entry) {
-                    self.keep_models(entry);
-                }
                 Ok(json!({"entry": begun.entry, "note": begun.note, "watching": watching}))
             }
-            Request::Finish { entry, mut outcome } => {
-                let known = entry.is_none_or(|activity| activity < self.state().activities.len());
-                if !known {
-                    return Err(invalid("the page has no such command"));
+            Request::Finish {
+                entry,
+                mut outcome,
+                publications,
+                diffs,
+            } => {
+                let tool = {
+                    let state = self.state();
+                    if let Some(activity) = entry {
+                        let Some(item) = state.activities.get(activity) else {
+                            return Err(invalid("the page has no such command"));
+                        };
+                        Some(item.tool.clone())
+                    } else {
+                        None
+                    }
+                };
+                let forwarded_diffs = !diffs.is_empty();
+                if let Some(activity) = entry
+                    && forwarded_diffs
+                {
+                    self.record_diff_events(activity, diffs)?;
                 }
                 self.after(entry, &mut outcome, &AtomicBool::new(false));
+                if let Some(activity) = entry
+                    && matches!(tool.as_deref(), Some("build" | "analyse"))
+                    && !forwarded_diffs
+                {
+                    if let Some(artifact) = outcome.value["artifact"].as_str() {
+                        self.cancel_older_diffs(artifact, activity);
+                    }
+                    let superseded: std::collections::HashSet<String> = {
+                        let state = self.state();
+                        publications
+                            .iter()
+                            .filter(|p| {
+                                Self::latest_building_activity(&state.activities, &p.target)
+                                    > Some(activity)
+                            })
+                            .map(|p| p.target.clone())
+                            .collect()
+                    };
+                    self.diffs
+                        .finish_activity_with_superseded(activity, publications, &superseded);
+                }
                 Ok(serde_json::to_value(outcome)?)
+            }
+            Request::Compare {
+                activity,
+                target,
+                fingerprint,
+                snapshot,
+            } => {
+                if !super::part_diff::valid_snapshot_id(&snapshot) {
+                    return Err(invalid("invalid comparison snapshot id"));
+                }
+                let newer = {
+                    let state = self.state();
+                    let item = state
+                        .activities
+                        .get(activity)
+                        .ok_or_else(|| invalid("the page has no such command"))?;
+                    if !matches!(item.tool.as_str(), "build" | "analyse") {
+                        return Err(invalid("only builds and analyses compare parts"));
+                    }
+                    Self::latest_building_activity(&state.activities, &target) > Some(activity)
+                };
+                let publication = super::part_diff::Publication {
+                    target: target.clone(),
+                    fingerprint,
+                    snapshot: Some(snapshot),
+                    reason: None,
+                };
+                if newer {
+                    self.diffs.compare_superseded(activity, publication);
+                } else {
+                    self.cancel_older_diffs(&target, activity);
+                    self.diffs.compare(activity, publication);
+                }
+                Ok(json!({}))
+            }
+            Request::AwaitComparisons { activity } => {
+                let timeout = self.diffs.limits().run + Duration::from_secs(15);
+                let cut_off = self.diffs.await_activity(activity, timeout)?;
+                Ok(json!({"cut_off": cut_off}))
             }
             Request::Phase { entry, phase } => {
                 self.publish_phase(entry, &phase);
@@ -2526,5 +2617,81 @@ mod tests {
                 .is_some_and(|r| r.contains("delivering")),
             "{agent}"
         );
+    }
+
+    #[test]
+    fn finish_turns_a_bad_snapshot_id_into_a_per_target_failure() {
+        let page = Page::new("finish-bad-snapshot", false);
+        page.live.compare_parts();
+        let begun = page
+            .request(json!({
+                "request": "begin",
+                "tool": "build",
+                "arguments": {"entry": "stand"},
+            }))
+            .expect("begin build");
+        let entry = begun["entry"].as_u64().expect("activity id") as usize;
+        let fp_bad = "1".repeat(64);
+        let fp_other = "2".repeat(64);
+        let finished = page
+            .request(json!({
+                "request": "finish",
+                "entry": entry,
+                "outcome": {
+                    "value": {"artifact": "stand", "fingerprint": fp_other},
+                    "images": [],
+                    "error": false,
+                },
+                "publications": [
+                    {
+                        "target": "bad_target",
+                        "fingerprint": fp_bad,
+                        "snapshot": "../escape",
+                    },
+                    {
+                        "target": "other_target",
+                        "fingerprint": fp_other,
+                        "reason": "snapshot unavailable",
+                    },
+                ],
+                "diffs": [],
+            }))
+            .expect("finish succeeds even when one publication has a bad snapshot id");
+        assert_eq!(finished["error"], false);
+        page.request(json!({
+            "request": "await_comparisons",
+            "activity": entry,
+        }))
+        .expect("await comparisons");
+
+        let snap = page.live.page_snapshot();
+        assert!(
+            snap["activities"][entry]["finished"].is_number(),
+            "activity finished: {}",
+            snap["activities"][entry]
+        );
+        let diffs = snap["part_diffs"].as_array().expect("part_diffs");
+        let bad = diffs
+            .iter()
+            .find(|r| r["target"] == "bad_target")
+            .expect("per-target failure for bad snapshot id");
+        assert_eq!(bad["change"], "failed");
+        assert_eq!(bad["reason"], "invalid comparison snapshot id");
+        let other = diffs
+            .iter()
+            .find(|r| r["target"] == "other_target")
+            .expect("other target still processed");
+        assert_eq!(other["change"], "failed");
+        assert_eq!(other["reason"], "snapshot unavailable");
+        let done = snap["part_diffs_done"].as_array().expect("part_diffs_done");
+        assert!(
+            done.iter()
+                .any(|d| d["target"] == "bad_target" && d["cut"] == false)
+        );
+        assert!(
+            done.iter()
+                .any(|d| d["target"] == "other_target" && d["cut"] == false)
+        );
+        page.live.stop_for_test();
     }
 }

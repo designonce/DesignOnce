@@ -998,7 +998,10 @@ draw the same things meanwhile.
   each part occurrence. Drawing and picking read them directly from the transfer tree.
   `hit.occurrenceRef` and `Instance.occurrenceRef` expose the same portable value, including when
   several rendered owners share the placement. `sameOccurrence(a, b)` compares those values.
-  `model.resolveOccurrence(ref)` finds the rendered owners in the model the caller supplies.
+  `model.resolveOccurrence(ref)` finds the rendered owners in the model the caller supplies. For a
+  model loaded from a split transfer index, `model.partUses(row)` returns each placement of index
+  row `row` in leaf order as `{ matrix, instances }` (part-to-world 4x4 matrix and body instances),
+  or `undefined` for whole transfer models and other sources.
 - A part's `threads` rows are the threads it records on cylinders and does not model. The reader
   keeps each row's faces, designation, side, hand, starts, pitch, frame, radius, phase, band now
   (`extent`) and diameters on the part, and a part change adds, replaces and removes rows by id.

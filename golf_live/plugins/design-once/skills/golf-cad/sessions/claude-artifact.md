@@ -157,12 +157,16 @@ confirm pick display. Report display as unconfirmed unless observed in the viewe
   the warning, fix its cause (for example overlay limits), and act on the repair command's `page`
   (or `golf page send`).
 
-- A send after a build compares its changed parts first, for up to 45 s; wait for the command to
-  return before starting the next build.
+- When an artifact page is recorded, each build (or analysis that rebuilds an input model) compares
+  its changed parts before returning, waiting up to 30 s after the build ends (45 s when a live
+  server also runs) and reporting `comparisons_cut_off` if the limit stopped some; `golf page send`
+  does not compare. Wait for the command to return before starting the next build.
 
 - A model's page geometry is a small `.golf-index` file plus one file per part, shared by every
-  model that uses the part. An unchanged part is not uploaded again, though a moved (`move_by`) or
-  recoloured part is a new part file; sends are not faster, but uploads are smaller.
+  model that uses the part. An unchanged part is not uploaded again, a shared part's change is
+  compared and uploaded once across part and assembly targets, and a new part has no change file; a
+  moved (`move_by`) or recoloured part is a new part file. Sends are not faster, but uploads are
+  smaller.
 
 - Always pass the `upload_asset` (or `list_assets`) reply JSON to `golf page deliver` unchanged (no
   summary or reformatting). To type less, you may pass only
@@ -202,10 +206,10 @@ confirm pick display. Report display as unconfirmed unless observed in the viewe
 
 - **Failed uploads, lost replies and golf updates:**
 
-  - After a golf update that changes the page format, sends fail with
-    `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old page shows
-    `"Project geometry asset is not available"` or
-    `"transfer: version 22; this viewer reads version 21"`. When a send is refused with that
+  - After a golf update that changes the page format (currently format 24), sends to an older page
+    fail with `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old
+    page shows no part changes, `"Project geometry asset is not available"`, or
+    `"transfer: version 23; this viewer reads version 22"`. When a send is refused with that
     message, run `golf page prepare`, publish every returned file to the same URL (checking audience
     first), then run a full send (`golf page send --full`).
   - If an `upload_asset` call fails or is refused, report the tool error unchanged and call the same

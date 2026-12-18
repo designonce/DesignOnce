@@ -54,6 +54,7 @@ import {
   faceIdentity,
   fileLocalPartRevision,
   idText,
+  indexPartUses,
   instanceColours,
   isTransfer,
   joinTransfer,
@@ -61,6 +62,7 @@ import {
   modelEvents,
   readTransfer,
   type TransferModel,
+  type TransferPartUse,
   threadLines,
   transferOwnerKey,
 } from '../transfer/read.ts';
@@ -1439,10 +1441,15 @@ export class Viewer implements ModelHost, SectionHost {
       const model = allocateName();
       this.showing.add(model);
       const { nodes, bodies, instances } = modelEvents(model, transferModel);
+      const partUses =
+        file.kind === 'index'
+          ? indexPartUses(transferModel, instances, file.index.parts.length)
+          : undefined;
       this.session.transfers.set(model, {
         name,
         bytes,
         ...(partBytes ? { parts: partBytes } : {}),
+        ...(partUses ? { partUses } : {}),
         changes: [],
         file: transferModel,
         selections: new TransferSelections(
@@ -2916,6 +2923,13 @@ export class Viewer implements ModelHost, SectionHost {
     return this.session.host?.model(model)?.partLocation(path);
   }
 
+  partUses(model: string, row: number): readonly TransferPartUse[] | undefined {
+    const uses = this.session.transfers.get(model)?.partUses;
+    if (uses === undefined) return undefined;
+    if (!Number.isInteger(row) || row < 0 || row >= uses.length) return [];
+    return uses[row];
+  }
+
   async toPage(model: string, name: string): Promise<GolfPart> {
     const bytes = await this.request<Uint8Array>('toStep', { model, name });
     const imported = (await pageGolf(kernelDir(this.options.assets?.kernelBaseUrl))).import_step(
@@ -3244,9 +3258,11 @@ export class Viewer implements ModelHost, SectionHost {
               'suspension',
               'needs an active slider and a playback or presentation reason',
             );
-          if (on) suspended.add(reason);
+          const next = Boolean(on);
+          if (suspended.has(reason) === next) return;
+          if (next) suspended.add(reason);
           else suspended.delete(reason);
-          queuePaint();
+          paint();
         },
         dispose: () => {
           if (disposed) return;
@@ -3659,6 +3675,9 @@ export class Viewer implements ModelHost, SectionHost {
     entry.file = next;
     entry.selections = new TransferSelections(next, update.instances);
     entry.instances = update.instances;
+    if (entry.partUses !== undefined) {
+      entry.partUses = indexPartUses(next, update.instances, entry.partUses.length);
+    }
     entry.colours = instanceColours(next, update.instances);
     entry.changes.push(bytes);
     const revision = this.session.models.get(model)?.revision;

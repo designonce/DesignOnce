@@ -19,6 +19,7 @@ import {
   type instanceColours,
   type TransferInstance,
   type TransferModel,
+  type TransferPartUse,
   transferOwnerKey,
 } from '../transfer/read.ts';
 import { pageGolf } from './golf.ts';
@@ -133,6 +134,8 @@ export class Session {
       bytes: Uint8Array;
       /** Part files by 64-hex SHA-256 when `bytes` is a split transfer index. */
       parts?: Map<string, Uint8Array>;
+      /** Placements per index part row in leaf order when `bytes` is a split transfer index. */
+      partUses?: TransferPartUse[][];
       changes: Uint8Array[];
       file: TransferModel;
       selections?: import('../transfer/selection.ts').TransferSelections;

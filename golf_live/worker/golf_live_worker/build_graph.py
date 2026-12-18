@@ -6,6 +6,7 @@
 import json
 import shlex
 import shutil
+import sys
 import uuid
 
 from .artifact import GOLF_PROTOCOL, SCHEMA, _build_id, _check_python_envelope, _locked, _reclaim_payloads, _replace
@@ -32,13 +33,15 @@ class NeedValues(Exception):
 
 
 class Request:
-    def __init__(self, project, scratch, run, runtime):
+    def __init__(self, project, scratch, run, runtime, *, compare=False, send=None):
         self.project = project
         self.root = project.root
         self.targets = project.targets
         self.scratch = scratch
         self.run = run
         self.runtime = runtime
+        self.compare = compare
+        self.send = send
         self.inventory = self.targets.inventory()
         self.config_hash = project.config_hash
         self.attempt = None
@@ -47,6 +50,7 @@ class Request:
         self.trace = {}
         self.commands = {}
         self.observed_inputs = {}
+        self._snapshots = {}
         self.commit_dir = self.root / ".golf"
         self.commit_dir.mkdir(exist_ok=True)
 
@@ -156,7 +160,16 @@ class Request:
             volatile = volatile or (f"{name}: {observed['volatile']}" if observed.get("volatile") else None)
             state = self.publish(name, staged, recipe, requested, observed, volatile, reply)
         record = state["build_record"]
-        self.trace[name] = dict(status="built", reason=reason, retention=record["retention"], bytes=record["bytes"])
+        entry = dict(status="built", reason=reason, retention=record["retention"], bytes=record["bytes"])
+        if not report and state.get("fingerprint"):
+            entry["fingerprint"] = state["fingerprint"]
+        if (snap := self._snapshots.pop(name, None)) is not None:
+            snap_id, snap_error = snap
+            if snap_id is not None:
+                entry["snapshot"] = snap_id
+            elif snap_error is not None:
+                entry["snapshot_error"] = snap_error
+        self.trace[name] = entry
         result = dict(path=staged, fingerprint=state.get("fingerprint"), volatile=volatile, reply=reply)
         self.values[name] = result
         return result
@@ -264,6 +277,41 @@ class Request:
         self.values[name] = result
         return result
 
+    def _make_compare_snapshot(self, folder, prior, state):
+        if not prior or not prior.get("build_record", {}).get("retained", True):
+            return None, None
+        prior_fp = prior.get("fingerprint")
+        new_fp = state.get("fingerprint")
+        if not prior_fp or not new_fp or prior_fp == new_fp:
+            return None, None
+        try:
+            old_payload = payload(folder, prior)
+            new_payload = payload(folder, state)
+        except ValueError:
+            return None, None
+        if old_payload.is_symlink() or not old_payload.is_file():
+            return None, None
+        snapshot_id = state["build_record"]["generation"]
+        compare_dir = self.commit_dir / "compare"
+        staging = compare_dir / f".staging-{snapshot_id}-{uuid.uuid4().hex}"
+        destination = compare_dir / snapshot_id
+        try:
+            compare_dir.mkdir(parents=True, exist_ok=True)
+            for side, side_manifest, source_payload in (
+                ("old", prior, old_payload),
+                ("new", state, new_payload),
+            ):
+                side_dir = staging / side
+                link(source_payload, payload(side_dir, side_manifest))
+                (side_dir / "manifest.json").write_bytes(_json(side_manifest))
+                (side_dir / ".lock").write_bytes(b"")
+            staging.rename(destination)
+            return snapshot_id, None
+        except Exception as error:
+            shutil.rmtree(staging, ignore_errors=True)
+            print(f"warning: could not write comparison snapshot for {folder}: {error}", file=sys.stderr)
+            return None, str(error)
+
     def publish(self, name, staged, recipe, requested, observed, volatile, reply):
         folder = self.targets.outputs[name]
         report = self.targets.operations[name] == "analyse"
@@ -272,6 +320,7 @@ class Request:
         inputs = recipe["inputs"]
         state = manifest(staged)
         folder.mkdir(parents=True, exist_ok=True)
+        published_info = None
         with _locked(folder):
             prior = check_destination(folder, manifest(folder), report)
             keep_request = requested or prior.get("build_record", {}).get("requested", False)
@@ -338,13 +387,26 @@ class Request:
                     shutil.rmtree(folder / "generations" / uuid.UUID(hex=old["id"]).hex, ignore_errors=True)
                 reply["report"] = str(folder / "report.json")
             else:
+                if self.compare and keep:
+                    snap_id, snap_error = self._make_compare_snapshot(folder, prior, state)
+                    if snap_id is not None or snap_error is not None:
+                        published_info = (prior["fingerprint"], snap_id, snap_error)
+                        self._snapshots[name] = (snap_id, snap_error)
                 if (folder / "payloads").exists():
                     _reclaim_payloads(folder / "payloads", payload(folder, state) if keep else None)
                 reply.update(model=str(folder), artifact=name)
+        if published_info is not None and self.send is not None:
+            prior_fp, snap_id, snap_error = published_info
+            message = {"target": name, "fingerprint": state["fingerprint"], "prior": prior_fp}
+            if snap_id is not None:
+                message["snapshot"] = snap_id
+            else:
+                message["reason"] = snap_error
+            self.send({"published": message})
         return state
 
 
-def run_named(project, command, entry, params, output, run, build, protocol):
+def run_named(project, command, entry, params, output, run, build, protocol, *, compare=False, send=None):
     from .project import _bindings
 
     targets = project.targets
@@ -377,7 +439,7 @@ def run_named(project, command, entry, params, output, run, build, protocol):
         targets.outputs[key] = destination
         name = key
     with request_directory(project) as scratch:
-        request = Request(project, scratch, run, environment(project, build, protocol))
+        request = Request(project, scratch, run, environment(project, build, protocol), compare=compare, send=send)
         if variant:
             cmd = ["golf", "build", entry or project.default]
             for param in params:

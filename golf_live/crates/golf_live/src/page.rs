@@ -59,8 +59,11 @@ const PACK_MEMBER_REGISTRATION_BYTES: usize = 100;
 const PACK_RECORD_OVERHEAD_BYTES: usize = 400;
 /// Pack registration record size budget (about 1,500 members per pack, within `DOCUMENT_LIMIT`).
 const PACK_RECORD_BUDGET_BYTES: usize = 150_000;
-/// Transfer format version supported by pages prepared with this Golf build.
-const PAGE_FORMAT: u16 = golf::transfer::VERSION;
+/// Format version required by pages prepared with this Golf build. Raise it when the page needs
+/// new data (format 24: part changes) and whenever `golf::transfer::VERSION` changes, so `prepare`
+/// clears uploads made for an older page.
+const PAGE_FORMAT: u16 = 24;
+const _: () = assert!(PAGE_FORMAT >= golf::transfer::VERSION);
 const UPLOAD_LIMIT: usize = 16_000_000;
 const PIECE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum raw transfer-file bytes for one published overlay (before base64 piece splitting).
@@ -1034,8 +1037,9 @@ struct PlannedOverlay<'a> {
 
 struct PlannedGeometry<'a> {
     models: Vec<PlannedModel<'a>>,
+    seen_blobs: BTreeSet<String>,
     used_packs: BTreeMap<String, Vec<(String, u64, u64)>>,
-    new_packs: Vec<Vec<PackInput>>,
+    unmapped: Vec<PackInput>,
     overlays: Vec<PlannedOverlay<'a>>,
 }
 
@@ -1262,26 +1266,125 @@ fn plan_geometry<'a>(
             bytes,
         });
     }
-    for (pack_sha, members) in &mut used_packs {
-        members.sort_by_key(|(_, offset, _)| *offset);
-        let pieces = match &state.packs[pack_sha].asset {
-            MappedAsset::Single { .. } => 1,
-            MappedAsset::Split { pieces, .. } => pieces.len(),
-        };
-        if pack_record_estimated_bytes(members.len(), pieces) > budget.record_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                format!("Pack {pack_sha} registration exceeds the artifact send budget"),
-            ));
-        }
-    }
-    let new_packs = pack_items(unmapped, budget)?;
     Ok(PlannedGeometry {
         models,
+        seen_blobs,
         used_packs,
-        new_packs,
+        unmapped,
         overlays,
     })
+}
+
+fn collect_part_diff_files<'a>(
+    diffs: impl Iterator<Item = &'a Value>,
+    catalog: Option<&Catalog>,
+) -> Vec<(String, u64, bool)> {
+    let Some(catalog) = catalog else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for diff in diffs {
+        let Some(target) = diff["target"].as_str() else {
+            continue;
+        };
+        if !catalog.has_model(target) {
+            continue;
+        }
+        let blob = diff["blob"].as_str();
+        for item in diff["files"].as_array().into_iter().flatten() {
+            let Some(pair) = item.as_array().filter(|pair| pair.len() == 2) else {
+                continue;
+            };
+            let (Some(sha), Some(bytes)) =
+                (pair[0].as_str().filter(|s| valid_sha(s)), pair[1].as_u64())
+            else {
+                continue;
+            };
+            out.push((sha.to_owned(), bytes, blob == Some(sha)));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_part_diff_files(
+    project: &Project,
+    state: &State,
+    piece_size: usize,
+    files: Vec<(String, u64, bool)>,
+    seen_blobs: &mut BTreeSet<String>,
+    used_packs: &mut BTreeMap<String, Vec<(String, u64, u64)>>,
+    unmapped: &mut Vec<PackInput>,
+    direct_blobs: &mut Vec<Value>,
+) -> io::Result<()> {
+    for (sha, bytes, is_index) in files {
+        if !seen_blobs.insert(sha.clone()) {
+            continue;
+        }
+        if let Some((pack_sha, _, offset)) = state.mapped_pack_member(&sha, bytes, piece_size) {
+            used_packs
+                .entry(pack_sha.to_owned())
+                .or_default()
+                .push((sha, offset, bytes));
+            continue;
+        }
+        if let Some(mapped) = state.assets.get(&sha)
+            && mapped.is_complete(bytes, piece_size)
+        {
+            direct_blobs.push(blob_data_from_mapped("file", json!(&sha), &sha, mapped)?);
+            continue;
+        }
+        let opened = match live::http::stored_file(project, &sha) {
+            Ok(path) => match fs::File::open(&path) {
+                Ok(mut source) => {
+                    if source.metadata()?.len() == bytes {
+                        let (actual_sha, actual_bytes) =
+                            hash_file_stream(&mut source, Some(bytes))?;
+                        if actual_bytes == bytes && actual_sha == sha {
+                            Some(path)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let Some(path) = opened else {
+            direct_blobs.push(json!({
+                "kind": "file",
+                "sha256": sha,
+                "asset": null,
+                "reason": "missing or mismatch",
+                "encoding": "base64",
+                "bytes": null
+            }));
+            continue;
+        };
+        unmapped.push(PackInput {
+            sha256: sha,
+            bytes,
+            path,
+            is_index,
+        });
+    }
+    Ok(())
+}
+
+fn take_snapshot_array(snapshot: &mut Value, key: &str) -> Vec<Value> {
+    snapshot
+        .as_object_mut()
+        .and_then(|obj| obj.insert(key.to_owned(), json!([])))
+        .and_then(|value| match value {
+            Value::Array(items) => Some(items),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn pack_blob_data(
@@ -1672,14 +1775,9 @@ impl AssetCollector<'_> {
                     .push(blob(self.state, data, self.records.len(), self.send_id));
                 continue;
             }
-            // A posted file, else a placed part's transfer.
-            let posted = self.project.out().join("files").join(sha);
-            let file = if posted.exists() {
-                posted
-            } else {
-                self.project.out().join(live::PARTS).join(sha)
-            };
-            let opened = match fs::File::open(&file) {
+            let opened = match live::http::stored_file(self.project, sha)
+                .and_then(|file| fs::File::open(&file))
+            {
                 Ok(mut source) => {
                     if source.metadata()?.len() != *expected_bytes {
                         None
@@ -2403,10 +2501,6 @@ fn send_with_full_locked(
     check_stage_format(state)?;
     let open_pending = read_pending(project)?
         .filter(|pending| pending.generation == state.generation && pending.url == page.url);
-    // The changes of the builds since the last send go with it.
-    if let Err(error) = live::part_diff::compare_for_send(project) {
-        eprintln!("golf page send: could not compare the changed parts: {error}");
-    }
     let read = live::headless::records_after(root, state.printed)?;
     let catalog = Catalog::read(root)?;
     let warnings = report_warnings(catalog.as_ref())?;
@@ -2433,135 +2527,228 @@ fn send_with_full_locked(
     let piece_size = budget.upload.piece_size();
     let mut records = Vec::new();
     let mut needed = NeededUploads::default();
-    let mut collector_posts = None;
+    let mut collector_checkpoint = None;
+    let mut seen_blobs = BTreeSet::new();
+    let mut used_packs: BTreeMap<String, Vec<(String, u64, u64)>> = BTreeMap::new();
+    let mut unmapped: Vec<PackInput> = Vec::new();
+    let mut direct_blobs: Vec<Value> = Vec::new();
+    let mut planned_models = Vec::new();
+    let mut planned_overlays = Vec::new();
 
-    if checkpoint {
+    let (mut snapshot, posts) = if checkpoint {
         let mut snapshot = live::static_snapshot(project)?;
         let posts = snapshot
             .as_object_mut()
             .and_then(|data| data.remove("posts"))
             .unwrap_or(Value::Null);
-        if let Some(catalog) = &catalog {
-            if include_files {
-                // Plan and check every overlay and geometry budget before staging any upload file.
-                let planned = plan_geometry(catalog, state, budget)?;
-                for (pack_sha, members) in planned.used_packs {
-                    let pack = state
-                        .packs
-                        .get(&pack_sha)
-                        .ok_or_else(|| io::Error::other("missing mapped pack record"))?;
-                    let data = pack_blob_data(&pack_sha, &pack.asset, &members)?;
-                    let record = blob(state, data, records.len(), next_send_id);
-                    if !fits(&record)? {
-                        return Err(io::Error::new(
-                            io::ErrorKind::FileTooLarge,
-                            "Pack registration exceeds the artifact document limit",
-                        ));
-                    }
-                    records.push(record);
-                }
-                for pack_items in &planned.new_packs {
-                    stage_pack(&uploads_abs, state, pack_items, budget.upload, &mut needed)?;
-                }
-                for model in planned.models {
-                    let record = blob(
-                        state,
-                        json!({
-                            "kind": "project_geometry",
-                            "path": model.path,
-                            "sha256": model.index_sha,
-                            "bytes": model.index_bytes,
-                        }),
-                        records.len(),
-                        next_send_id,
-                    );
-                    if !fits(&record)? {
-                        return Err(io::Error::new(
-                            io::ErrorKind::FileTooLarge,
-                            "Project geometry registration exceeds the artifact document limit",
-                        ));
-                    }
-                    records.push(record);
-                }
-                for mut overlay in planned.overlays {
-                    let (raw_sha, total) =
-                        hash_file_stream(&mut overlay.asset.file, Some(overlay.bytes))?;
-                    crate::model_artifacts::check_public_digest(
-                        overlay.asset.sha256.as_deref(),
-                        &raw_sha,
-                    )?;
-                    if let Some(mapped) = state.assets.get(&raw_sha)
-                        && mapped.is_complete(total, piece_size)
-                    {
-                        push_project_geometry_blob(
-                            state,
-                            overlay.path,
-                            &raw_sha,
-                            mapped,
-                            next_send_id,
-                            &mut records,
-                        )?;
-                    } else {
-                        overlay.asset.file.rewind()?;
-                        stage_reader(
-                            &uploads_abs,
-                            state.assets.get(&raw_sha),
-                            StageTarget {
-                                sha: &raw_sha,
-                                bytes: total,
-                                pack: false,
-                                role: PendingRole::Overlay,
-                            },
-                            overlay.asset.file,
-                            budget.upload,
-                            &mut needed,
-                        )?;
-                    }
-                }
-            }
-            let catalog_bytes = serde_json::to_vec(catalog)?;
-            snapshot["catalog"] = json!(catalog);
-            snapshot["catalog_id"] = json!(catalog_id);
-            let checkpoint_record = json!({
+        (Some(snapshot), posts)
+    } else {
+        (None, Value::Null)
+    };
+
+    if checkpoint
+        && include_files
+        && let Some(catalog) = &catalog
+    {
+        // Plan and check every overlay and geometry budget before staging any upload file.
+        let planned = plan_geometry(catalog, state, budget)?;
+        seen_blobs = planned.seen_blobs;
+        used_packs = planned.used_packs;
+        unmapped = planned.unmapped;
+        planned_models = planned.models;
+        planned_overlays = planned.overlays;
+    }
+
+    let part_diff_files = if let Some(snapshot) = &snapshot {
+        collect_part_diff_files(
+            snapshot["part_diffs"].as_array().into_iter().flatten(),
+            catalog.as_ref(),
+        )
+    } else {
+        collect_part_diff_files(
+            read.records
+                .iter()
+                .filter(|record| record["type"] == "part_diff")
+                .map(|record| &record["data"]),
+            catalog.as_ref(),
+        )
+    };
+    plan_part_diff_files(
+        project,
+        state,
+        piece_size,
+        part_diff_files,
+        &mut seen_blobs,
+        &mut used_packs,
+        &mut unmapped,
+        &mut direct_blobs,
+    )?;
+
+    for (pack_sha, members) in &mut used_packs {
+        members.sort_by_key(|(_, offset, _)| *offset);
+        let pieces = match &state.packs[pack_sha].asset {
+            MappedAsset::Single { .. } => 1,
+            MappedAsset::Split { pieces, .. } => pieces.len(),
+        };
+        if pack_record_estimated_bytes(members.len(), pieces) > budget.record_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("Pack {pack_sha} registration exceeds the artifact send budget"),
+            ));
+        }
+    }
+    let new_packs = pack_items(unmapped, budget)?;
+
+    for (pack_sha, members) in used_packs {
+        let pack = state
+            .packs
+            .get(&pack_sha)
+            .ok_or_else(|| io::Error::other("missing mapped pack record"))?;
+        let data = pack_blob_data(&pack_sha, &pack.asset, &members)?;
+        let record = blob(state, data, records.len(), next_send_id);
+        if !fits(&record)? {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Pack registration exceeds the artifact document limit",
+            ));
+        }
+        records.push(record);
+    }
+    for data in direct_blobs {
+        records.push(blob(state, data, records.len(), next_send_id));
+    }
+    for pack_items in &new_packs {
+        stage_pack(&uploads_abs, state, pack_items, budget.upload, &mut needed)?;
+    }
+    for model in planned_models {
+        let record = blob(
+            state,
+            json!({
+                "kind": "project_geometry",
+                "path": model.path,
+                "sha256": model.index_sha,
+                "bytes": model.index_bytes,
+            }),
+            records.len(),
+            next_send_id,
+        );
+        if !fits(&record)? {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Project geometry registration exceeds the artifact document limit",
+            ));
+        }
+        records.push(record);
+    }
+    for mut overlay in planned_overlays {
+        let (raw_sha, total) = hash_file_stream(&mut overlay.asset.file, Some(overlay.bytes))?;
+        crate::model_artifacts::check_public_digest(overlay.asset.sha256.as_deref(), &raw_sha)?;
+        if let Some(mapped) = state.assets.get(&raw_sha)
+            && mapped.is_complete(total, piece_size)
+        {
+            push_project_geometry_blob(
+                state,
+                overlay.path,
+                &raw_sha,
+                mapped,
+                next_send_id,
+                &mut records,
+            )?;
+        } else {
+            overlay.asset.file.rewind()?;
+            stage_reader(
+                &uploads_abs,
+                state.assets.get(&raw_sha),
+                StageTarget {
+                    sha: &raw_sha,
+                    bytes: total,
+                    pack: false,
+                    role: PendingRole::Overlay,
+                },
+                overlay.asset.file,
+                budget.upload,
+                &mut needed,
+            )?;
+        }
+    }
+
+    if let Some(mut snapshot) = snapshot.take() {
+        let mut overflow_part_diffs = Vec::new();
+        let mut overflow_part_diffs_done = Vec::new();
+        let checkpoint_record = |data: &Value| {
+            json!({
                 "id": format!("{}:checkpoint:{}:{next_send_id}", state.generation, read.last),
                 "schema": 1,
                 "type": "state_changed",
                 "at": now_ms() / 1000,
-                "data": snapshot,
-            });
-            if !fits(&checkpoint_record)? {
-                snapshot
+                "data": data,
+            })
+        };
+        let mut offload_catalog: Option<(String, Vec<u8>)> = None;
+        if let Some(catalog) = &catalog {
+            let catalog_bytes = serde_json::to_vec(catalog)?;
+            snapshot["catalog"] = json!(catalog);
+            snapshot["catalog_id"] = json!(catalog_id);
+            if !fits(&checkpoint_record(&snapshot))? {
+                let raw_sha = live::site_push::sha256_hex(&catalog_bytes);
+                let mut without_catalog = snapshot.clone();
+                without_catalog
                     .as_object_mut()
                     .ok_or_else(|| io::Error::other("snapshot is not an object"))?
                     .remove("catalog");
-                let raw_sha = live::site_push::sha256_hex(&catalog_bytes);
-                let total = catalog_bytes.len() as u64;
-                snapshot["catalog_file"] = json!(raw_sha);
-                if let Some(mapped) = state.assets.get(&raw_sha)
-                    && mapped.is_complete(total, piece_size)
-                {
-                    let data = blob_data_from_mapped("file", json!(raw_sha), &raw_sha, mapped)?;
-                    records.push(blob(state, data, records.len(), next_send_id));
+                without_catalog["catalog_file"] = json!(&raw_sha);
+                if fits(&checkpoint_record(&without_catalog))? {
+                    snapshot = without_catalog;
+                    offload_catalog = Some((raw_sha, catalog_bytes));
                 } else {
-                    stage_reader(
-                        &uploads_abs,
-                        state.assets.get(&raw_sha),
-                        StageTarget {
-                            sha: &raw_sha,
-                            bytes: total,
-                            pack: false,
-                            role: PendingRole::Catalog,
-                        },
-                        catalog_bytes.as_slice(),
-                        budget.upload,
-                        &mut needed,
-                    )?;
+                    overflow_part_diffs = take_snapshot_array(&mut snapshot, "part_diffs");
+                    overflow_part_diffs_done =
+                        take_snapshot_array(&mut snapshot, "part_diffs_done");
+                    if !fits(&checkpoint_record(&snapshot))? {
+                        snapshot
+                            .as_object_mut()
+                            .ok_or_else(|| io::Error::other("snapshot is not an object"))?
+                            .remove("catalog");
+                        snapshot["catalog_file"] = json!(&raw_sha);
+                        offload_catalog = Some((raw_sha, catalog_bytes));
+                    }
                 }
             }
+        } else if !fits(&checkpoint_record(&snapshot))? {
+            overflow_part_diffs = take_snapshot_array(&mut snapshot, "part_diffs");
+            overflow_part_diffs_done = take_snapshot_array(&mut snapshot, "part_diffs_done");
         }
-        drop(catalog);
-        collector_posts = Some((snapshot, posts));
+        if let Some((raw_sha, catalog_bytes)) = offload_catalog {
+            let total = catalog_bytes.len() as u64;
+            if let Some(mapped) = state.assets.get(&raw_sha)
+                && mapped.is_complete(total, piece_size)
+            {
+                let data = blob_data_from_mapped("file", json!(raw_sha), &raw_sha, mapped)?;
+                records.push(blob(state, data, records.len(), next_send_id));
+            } else {
+                stage_reader(
+                    &uploads_abs,
+                    state.assets.get(&raw_sha),
+                    StageTarget {
+                        sha: &raw_sha,
+                        bytes: total,
+                        pack: false,
+                        role: PendingRole::Catalog,
+                    },
+                    catalog_bytes.as_slice(),
+                    budget.upload,
+                    &mut needed,
+                )?;
+            }
+        }
+        collector_checkpoint = Some((
+            snapshot,
+            overflow_part_diffs,
+            overflow_part_diffs_done,
+            posts,
+        ));
     }
+    drop(catalog);
 
     let mut collector = AssetCollector {
         project,
@@ -2573,13 +2760,9 @@ fn send_with_full_locked(
         needed,
         seen: Assets::default(),
     };
-    if let Some((snapshot, posts)) = collector_posts {
-        // The change transfers the checkpoint's `part_changes` name come before it.
-        let mut changes = Assets::default();
-        for change in snapshot["part_changes"].as_array().into_iter().flatten() {
-            changes.part(change);
-        }
-        collector.append(changes)?;
+    if let Some((snapshot, overflow_part_diffs, overflow_part_diffs_done, posts)) =
+        collector_checkpoint
+    {
         collector.records.extend(checkpoint_records(json!({
             "id": format!("{}:checkpoint:{}:{next_send_id}", state.generation, read.last),
             "schema": 1,
@@ -2587,6 +2770,30 @@ fn send_with_full_locked(
             "at": now_ms() / 1000,
             "data": snapshot,
         }))?);
+        for (index, mut diff) in overflow_part_diffs.into_iter().enumerate() {
+            if let Some(obj) = diff.as_object_mut() {
+                obj.remove("progress_id");
+            }
+            collector.records.push(json!({
+                "id": format!("{}:part_diff:{next_send_id}:{index}", state.generation),
+                "schema": 1,
+                "type": "part_diff",
+                "at": now_ms() / 1000,
+                "data": diff,
+            }));
+        }
+        for (index, mut done) in overflow_part_diffs_done.into_iter().enumerate() {
+            if let Some(obj) = done.as_object_mut() {
+                obj.remove("progress_id");
+            }
+            collector.records.push(json!({
+                "id": format!("{}:part_diff_done:{next_send_id}:{index}", state.generation),
+                "schema": 1,
+                "type": "part_diff_done",
+                "at": now_ms() / 1000,
+                "data": done,
+            }));
+        }
         for (index, post) in posts.as_array().into_iter().flatten().enumerate() {
             let mut post_assets = Assets::default();
             post_assets.post(post);
@@ -2627,7 +2834,7 @@ fn send_with_full_locked(
             files.post(&record["data"]);
             collector.append(files)?;
         }
-        if record["type"] == "part_shown" || record["type"] == "part_change" {
+        if record["type"] == "part_shown" {
             let mut files = Assets::default();
             files.part(&record["data"]);
             collector.append(files)?;
@@ -6533,6 +6740,12 @@ mod tests {
     }
 
     #[test]
+    fn page_format_moves_with_transfer_version() {
+        // Raise PAGE_FORMAT with every transfer version, then update this pair.
+        assert_eq!((PAGE_FORMAT, golf::transfer::VERSION), (24, 23));
+    }
+
+    #[test]
     fn send_refuses_recorded_page_with_missing_or_older_page_format() {
         let dir = project();
         let root = dir.path();
@@ -6556,9 +6769,10 @@ mod tests {
             "{err}"
         );
 
-        // Older page_format (21) is also refused.
-        raw["page_format"] = json!(PAGE_FORMAT - 1);
-        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v21 state");
+        assert_eq!(PAGE_FORMAT, 24);
+        // A page prepared before part changes (format 23) is also refused.
+        raw["page_format"] = json!(23);
+        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v23 state");
         let err_old = send_with_session(root).expect_err("older page_format refused");
         assert_eq!(err_old.kind(), io::ErrorKind::InvalidData);
         assert!(
@@ -6621,7 +6835,7 @@ mod tests {
 
         // Updating page_format (as `golf page prepare` does) allows the send to proceed.
         raw["page_format"] = json!(PAGE_FORMAT);
-        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v22 state");
+        fs::write(&path, serde_json::to_vec(&raw).expect("encode")).expect("write v24 state");
         let ok = send_with_session(root)
             .expect("send after update")
             .expect("upload");
@@ -6873,5 +7087,861 @@ mod tests {
             fs::write(out, serde_json::to_string_pretty(&fixture).expect("json"))
                 .expect("write packed fixture");
         }
+    }
+
+    fn write_test_page_file(root: &Path, bytes: &[u8]) -> (String, u64) {
+        let sha = live::site_push::sha256_hex(bytes);
+        crate::model_artifacts::write_page_file(root, &sha, bytes).expect("write page file");
+        (sha, bytes.len() as u64)
+    }
+
+    fn record_part_diff_in_log(
+        root: &Path,
+        target: &str,
+        fingerprint: &str,
+        diff: Value,
+        include_done: bool,
+    ) {
+        let live = live::Live::new(Project::new(root));
+        live.load_log().expect("load log");
+        let activity = live
+            .before("build", &json!({"target": target}), None)
+            .expect("begin build")
+            .expect("activity id");
+        live.part_diff(activity, target, diff)
+            .expect("record part_diff");
+        if include_done {
+            live.part_diff_done(activity, target, fingerprint, false)
+                .expect("record part_diff_done");
+        }
+        let mut outcome = crate::server::Outcome {
+            value: json!({"artifact": target, "fingerprint": fingerprint}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(activity),
+            &mut outcome,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+    }
+
+    #[test]
+    fn part_diff_files_are_packed_on_fresh_page_reused_on_new_generation_and_skipped_for_uncatalogued_targets()
+     {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"diff-fresh");
+        let model_idx = synthetic_part(1, 64);
+        let model_part = synthetic_part(2, 96);
+        let entry = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp,
+            &model_idx,
+            &[&model_part],
+        );
+        let new_part_sha = entry.parts[0].sha256.clone();
+
+        let (change_idx_sha, change_idx_len) = write_test_page_file(root, &synthetic_part(10, 80));
+        let (before_sha, before_len) = write_test_page_file(root, &synthetic_part(11, 112));
+        let (added_sha, added_len) = write_test_page_file(root, &synthetic_part(12, 72));
+        let (uncatalogued_sha, uncatalogued_len) =
+            write_test_page_file(root, &synthetic_part(13, 88));
+
+        record_part_diff_in_log(
+            root,
+            "stand",
+            &fp,
+            json!({
+                "fingerprint": fp,
+                "change": "changed",
+                "old": before_sha,
+                "new": new_part_sha,
+                "uses": [[0, 0]],
+                "blob": change_idx_sha,
+                "files": [
+                    [change_idx_sha, change_idx_len],
+                    [before_sha, before_len],
+                    [added_sha, added_len],
+                ],
+                "method": "exact",
+                "added_mm3": 12.5,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "stand.top",
+            }),
+            true,
+        );
+        record_part_diff_in_log(
+            root,
+            "intermediate",
+            &"9".repeat(64),
+            json!({
+                "fingerprint": "9".repeat(64),
+                "change": "changed",
+                "old": before_sha,
+                "new": "8".repeat(64),
+                "uses": [[0, 0]],
+                "blob": uncatalogued_sha,
+                "files": [[uncatalogued_sha, uncatalogued_len]],
+                "method": "exact",
+                "added_mm3": 1.0,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "intermediate",
+            }),
+            true,
+        );
+
+        let step1 = send_with_session(root)
+            .expect("fresh send")
+            .expect("upload");
+        assert_eq!(step1["next"], "upload");
+        let write1 = deliver_all(root, &step1, "pd1");
+        assert_eq!(write1["next"], "write");
+        let records1 = write_records(&write1);
+
+        let checkpoint_pos = records1
+            .iter()
+            .position(|r| r["type"] == "state_changed")
+            .expect("checkpoint record");
+        let pack_members: BTreeSet<String> = records1[..checkpoint_pos]
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .flat_map(|r| {
+                r["data"]["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m[0].as_str().map(str::to_owned))
+            })
+            .collect();
+        for expected in [&change_idx_sha, &before_sha, &added_sha] {
+            assert!(
+                pack_members.contains(expected),
+                "expected {expected} packed before checkpoint, got {pack_members:?}"
+            );
+        }
+        assert!(
+            !pack_members.contains(&uncatalogued_sha),
+            "uncatalogued target file must not be uploaded"
+        );
+        let state_after = read_state(&proj).expect("state").expect("present");
+        assert!(!state_after.files.contains_key(&uncatalogued_sha));
+
+        let checkpoint = &records1[checkpoint_pos]["data"];
+        assert!(checkpoint.get("part_changes").is_none());
+        assert_eq!(checkpoint["part_diffs"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            checkpoint["part_diffs_done"].as_array().map(Vec::len),
+            Some(2)
+        );
+
+        // Start a new generation on the same URL from another session: all packs are reused with
+        // zero uploads, and every change file is registered before the new generation's checkpoint.
+        let other_env =
+            |name: &str| (name == "GOLF_PAGE_SESSION_ID").then(|| "session-new-gen".to_owned());
+        let rerecord = record_guarded_env(
+            &proj,
+            RecordOptions {
+                url: "https://claude.ai/artifact/x",
+                slug: None,
+                audience: Audience::Private,
+                title: None,
+                confirmed_by_user: false,
+                replace_other_session: true,
+            },
+            &other_env,
+        )
+        .expect("new generation");
+        assert_eq!(rerecord["page"]["next"], "write");
+        let records2 = write_records(&rerecord["page"]);
+        let checkpoint2_pos = records2
+            .iter()
+            .position(|r| r["type"] == "state_changed")
+            .expect("new generation checkpoint");
+        let pack_members2: BTreeSet<String> = records2[..checkpoint2_pos]
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .flat_map(|r| {
+                r["data"]["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m[0].as_str().map(str::to_owned))
+            })
+            .collect();
+        for expected in [&change_idx_sha, &before_sha, &added_sha] {
+            assert!(
+                pack_members2.contains(expected),
+                "new generation must register {expected} before checkpoint"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_send_packs_new_part_diff_files_reuses_before_and_skips_identical_change() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"inc-diff");
+        let model_idx = synthetic_part(20, 64);
+        let old_part = synthetic_part(21, 100);
+        let entry = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp,
+            &model_idx,
+            &[&old_part],
+        );
+        let old_part_sha = entry.parts[0].sha256.clone();
+        let old_part_len = entry.parts[0].bytes;
+
+        // First send uploads the model index and `old_part`.
+        let step1 = send_with_session(root).expect("send 1").expect("upload 1");
+        let write1 = deliver_all(root, &step1, "inc1");
+        assert_eq!(write1["next"], "write");
+        let state1 = read_state(&proj).expect("state 1").expect("present");
+        let old_pack_sha = state1
+            .files
+            .get(&old_part_sha)
+            .expect("old_part mapped")
+            .clone();
+
+        // Append a `part_diff` reusing `old_part` and introducing two new change files without
+        // changing the catalog (so this send is incremental, not a checkpoint).
+        let (change_idx_sha, change_idx_len) = write_test_page_file(root, &synthetic_part(22, 84));
+        let (added_sha, added_len) = write_test_page_file(root, &synthetic_part(23, 92));
+        let diff = json!({
+            "fingerprint": fp,
+            "change": "changed",
+            "old": old_part_sha,
+            "new": "a".repeat(64),
+            "uses": [[0, 0]],
+            "blob": change_idx_sha,
+            "files": [
+                [change_idx_sha, change_idx_len],
+                [old_part_sha, old_part_len],
+                [added_sha, added_len],
+            ],
+            "method": "exact",
+            "added_mm3": 5.0,
+            "removed_mm3": 0.0,
+            "ignored": 0,
+            "name": "stand.top",
+        });
+        record_part_diff_in_log(root, "stand", &fp, diff.clone(), true);
+
+        let step2 = send_with_session(root).expect("send 2").expect("upload 2");
+        assert_eq!(step2["next"], "upload");
+        let pending2 = read_pending(&proj).expect("pending 2").expect("present");
+        assert!(!pending2.full);
+        assert_eq!(pending2.packs.len(), 1);
+        let staged_members: BTreeSet<String> = pending2
+            .packs
+            .values()
+            .flat_map(|pack| pack.members.iter().map(|(sha, _, _)| sha.clone()))
+            .collect();
+        assert_eq!(
+            staged_members,
+            BTreeSet::from([change_idx_sha.clone(), added_sha.clone()]),
+            "already-uploaded old_part must not be re-uploaded"
+        );
+
+        let write2 = deliver_all(root, &step2, "inc2");
+        assert_eq!(write2["next"], "write");
+        let records2 = write_records(&write2);
+        let diff_pos = records2
+            .iter()
+            .position(|r| r["type"] == "part_diff")
+            .expect("incremental part_diff event");
+        let done_pos = records2
+            .iter()
+            .position(|r| r["type"] == "part_diff_done")
+            .expect("incremental part_diff_done event");
+        assert!(diff_pos < done_pos);
+        let registered_before: BTreeSet<String> = records2[..diff_pos]
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .flat_map(|r| {
+                r["data"]["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m[0].as_str().map(str::to_owned))
+            })
+            .collect();
+        assert!(registered_before.contains(&old_part_sha));
+        assert!(registered_before.contains(&change_idx_sha));
+        assert!(registered_before.contains(&added_sha));
+        assert!(records2[..diff_pos].iter().any(|r| {
+            r["type"] == "blob_registered"
+                && r["data"]["kind"] == "pack"
+                && r["data"]["sha256"] == old_pack_sha
+        }));
+
+        // A second identical change uploads nothing.
+        record_part_diff_in_log(root, "stand", &fp, diff, true);
+        let step3 = send_with_session(root).expect("send 3").expect("write 3");
+        assert_eq!(step3["next"], "write");
+    }
+
+    #[test]
+    fn large_part_diffs_checkpoint_splits_into_records_after_state_changed() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+        let fp = model_fixture(root, "stand", b"large-assembly-diff");
+        let model_idx = synthetic_part(30, 64);
+        let model_part = synthetic_part(31, 64);
+        crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp,
+            &model_idx,
+            &[&model_part],
+        );
+        let (change_idx_sha, change_idx_len) = write_test_page_file(root, &synthetic_part(32, 64));
+        let (piece_sha, piece_len) = write_test_page_file(root, &synthetic_part(33, 64));
+
+        // 250 distinct changed parts on one assembly (~250 KB JSON, exceeding DOCUMENT_LIMIT = 200,000).
+        let live = live::Live::new(Project::new(root));
+        live.load_log().expect("load log");
+        let activity = live
+            .before("build", &json!({"target": "stand"}), None)
+            .expect("begin")
+            .expect("activity id");
+        for i in 0..250_u32 {
+            let old_sha = format!("{i:064x}");
+            let new_sha = format!("{:064x}", i + 10_000);
+            let hidden_faces: Vec<String> = (0..12).map(|f| format!("face_{i}_{f:03}")).collect();
+            live.part_diff(
+                activity,
+                "stand",
+                json!({
+                    "fingerprint": fp,
+                    "change": "changed",
+                    "old": old_sha,
+                    "new": new_sha,
+                    "uses": [[i, 0], [i, 1]],
+                    "blob": change_idx_sha,
+                    "files": [
+                        [change_idx_sha, change_idx_len],
+                        [piece_sha, piece_len],
+                    ],
+                    "method": "exact",
+                    "added_mm3": 12.5,
+                    "removed_mm3": 3.25,
+                    "ignored": 0,
+                    "hidden": { "kept[0]": hidden_faces },
+                    "name": format!("stand.subassembly_{i:03}.bracket_{i:03}"),
+                }),
+            )
+            .expect("part_diff");
+        }
+        live.part_diff_done(activity, "stand", &fp, false)
+            .expect("part_diff_done");
+        let mut outcome = crate::server::Outcome {
+            value: json!({"artifact": "stand", "fingerprint": fp}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(activity),
+            &mut outcome,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+
+        let step = send_with_session(root).expect("send").expect("upload");
+        let write = deliver_all(root, &step, "big");
+        assert_eq!(write["next"], "write");
+        let docs = write_documents(&write);
+        assert!(docs.len() >= 2, "large diff set spans multiple documents");
+        for (_, doc) in &docs {
+            let encoded_len = serde_json::to_vec(doc).expect("encode doc").len();
+            assert!(
+                encoded_len <= MAX_DOCUMENT_BYTES,
+                "document size {encoded_len} exceeded {MAX_DOCUMENT_BYTES}"
+            );
+        }
+
+        let records = write_records(&write);
+        assert!(
+            !records.iter().any(|r| r["type"] == "record_omitted"),
+            "checkpoint must not be omitted"
+        );
+        let checkpoint_pos = records
+            .iter()
+            .position(|r| r["type"] == "state_changed")
+            .expect("state_changed present");
+        let checkpoint = &records[checkpoint_pos]["data"];
+        assert!(
+            checkpoint.get("catalog").is_some(),
+            "small catalog stays inline when part_diffs are split out"
+        );
+        assert_eq!(checkpoint["part_diffs"], json!([]));
+        assert_eq!(checkpoint["part_diffs_done"], json!([]));
+
+        // All blob registrations come before state_changed.
+        let pack_pos = records
+            .iter()
+            .position(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .expect("pack registration");
+        assert!(pack_pos < checkpoint_pos);
+
+        // Overflow part_diff and part_diff_done records follow state_changed with no progress_id
+        // so a fresh page applies them after the checkpoint advances its progress cursor.
+        let overflow_diffs: Vec<_> = records[checkpoint_pos + 1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r["type"] == "part_diff" && r["data"].get("progress_id").is_none())
+            .collect();
+        let overflow_done: Vec<_> = records[checkpoint_pos + 1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r["type"] == "part_diff_done" && r["data"].get("progress_id").is_none()
+            })
+            .collect();
+        assert_eq!(overflow_diffs.len(), 250);
+        assert_eq!(overflow_done.len(), 1);
+        let last_diff_idx = overflow_diffs.last().expect("last diff").0;
+        let first_done_idx = overflow_done.first().expect("done").0;
+        assert!(
+            last_diff_idx < first_done_idx,
+            "all overflow part_diff records must precede part_diff_done"
+        );
+    }
+
+    #[test]
+    fn legacy_part_change_records_never_reach_sends_or_checkpoints() {
+        // Incremental log with legacy part_change followed by activity_finished and content_posted.
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        let log_dir = root.join(".golf/live");
+        fs::create_dir_all(&log_dir).expect("live dir");
+        let legacy_lines = [
+            json!({
+                "kind": "snapshot",
+                "schema": 2,
+                "id": 1,
+                "state": {
+                    "progress_id": 1,
+                    "activities": [{
+                        "id": 0, "tool": "build", "arguments": {}, "started": 1,
+                        "finished": null, "error": false, "presentation": {}
+                    }],
+                    "posts": [],
+                    "part_changes": [{"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}],
+                }
+            }),
+            json!({
+                "kind": "event",
+                "schema": 2,
+                "id": 2,
+                "at": 2000,
+                "type": "part_change",
+                "data": {"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}
+            }),
+            json!({
+                "kind": "event",
+                "schema": 2,
+                "id": 3,
+                "at": 3000,
+                "type": "activity_finished",
+                "data": {"activity": {
+                    "id": 0, "tool": "build", "arguments": {}, "started": 1,
+                    "finished": 3, "error": false, "result": {"artifact": "stand"}, "presentation": {}
+                }}
+            }),
+            json!({
+                "kind": "event",
+                "schema": 2,
+                "id": 4,
+                "at": 4000,
+                "type": "content_posted",
+                "data": {"name": "note", "value": "after-legacy"}
+            }),
+        ];
+        fs::write(
+            log_dir.join("live.jsonl"),
+            legacy_lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
+        )
+        .expect("write legacy log");
+
+        let read = live::headless::records_after(root, 0).expect("records_after");
+        assert_eq!(read.last, 4);
+        assert!(
+            !read.records.iter().any(|r| r["type"] == "part_change"),
+            "records_after must filter legacy part_change"
+        );
+        let write = send_with_session(root).expect("send").expect("write");
+        assert_eq!(write["next"], "write");
+        let records = write_records(&write);
+        assert!(
+            !records.iter().any(|r| r["type"] == "part_change"),
+            "legacy part_change must never be sent"
+        );
+        let checkpoint = records
+            .iter()
+            .find(|r| r["type"] == "state_changed")
+            .expect("checkpoint");
+        assert!(checkpoint["data"].get("part_changes").is_none());
+        assert_eq!(checkpoint["data"]["part_diffs"], json!([]));
+        assert_eq!(checkpoint["data"]["part_diffs_done"], json!([]));
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == "content_posted" && r["data"]["value"] == "after-legacy")
+        );
+
+        // Compacted log whose checkpoint carries legacy part_changes followed by a finish and post.
+        let compacted_lines = [
+            json!({
+                "kind": "snapshot",
+                "schema": 2,
+                "id": 10,
+                "state": {
+                    "progress_id": 10,
+                    "activities": [{
+                        "id": 0, "tool": "build", "arguments": {}, "started": 1,
+                        "finished": null, "error": false, "presentation": {}
+                    }],
+                    "posts": [],
+                    "part_changes": [{"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}],
+                }
+            }),
+            json!({
+                "kind": "event",
+                "schema": 2,
+                "id": 11,
+                "at": 11000,
+                "type": "activity_finished",
+                "data": {"activity": {
+                    "id": 0, "tool": "build", "arguments": {}, "started": 1,
+                    "finished": 11, "error": false, "result": {"artifact": "stand"}, "presentation": {}
+                }}
+            }),
+            json!({
+                "kind": "event",
+                "schema": 2,
+                "id": 12,
+                "at": 12000,
+                "type": "content_posted",
+                "data": {"name": "note", "value": "after-compacted-legacy"}
+            }),
+        ];
+        fs::write(
+            log_dir.join("live.jsonl"),
+            compacted_lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
+        )
+        .expect("write compacted legacy log");
+        let write2 = send_with_session(root)
+            .expect("compacted send")
+            .expect("write");
+        assert_eq!(write2["next"], "write");
+        let records2 = write_records(&write2);
+        assert!(!records2.iter().any(|r| r["type"] == "part_change"));
+        let checkpoint2 = records2
+            .iter()
+            .find(|r| r["type"] == "state_changed")
+            .expect("compacted checkpoint");
+        assert!(checkpoint2["data"].get("part_changes").is_none());
+        assert!(records2.iter().any(|r| {
+            r["type"] == "content_posted" && r["data"]["value"] == "after-compacted-legacy"
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_live_build_and_failing_analyse_wait_for_delayed_comparisons_before_automatic_send() {
+        let dir = project();
+        let root = dir.path();
+        let proj = Project::new(root);
+        recorded(root);
+        crate::model_artifacts::fixture::configure(root);
+
+        let fp1 = model_fixture(root, "stand", b"auto-build-v1");
+        let entry1 = crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp1,
+            &synthetic_part(1, 64),
+            &[&synthetic_part(2, 96)],
+        );
+        let new_sha_1 = entry1.parts[0].sha256.clone();
+
+        let (change_idx_1, change_idx_1_len) = write_test_page_file(root, &synthetic_part(10, 80));
+        let (before_1, before_1_len) = write_test_page_file(root, &synthetic_part(11, 112));
+        let (added_1, added_1_len) = write_test_page_file(root, &synthetic_part(12, 72));
+
+        let (change_idx_2, change_idx_2_len) = write_test_page_file(root, &synthetic_part(20, 84));
+        let (before_2, before_2_len) = write_test_page_file(root, &synthetic_part(21, 116));
+        let (added_2, added_2_len) = write_test_page_file(root, &synthetic_part(22, 76));
+
+        let snap_build = "00000000000000000000000000000090";
+        let snap_analyse = "00000000000000000000000000000091";
+        for snap_id in [snap_build, snap_analyse] {
+            let snap_dir = live::part_diff::compare_dir(root).join(snap_id);
+            fs::create_dir_all(snap_dir.join("old")).expect("old dir");
+            fs::create_dir_all(snap_dir.join("new")).expect("new dir");
+            fs::write(snap_dir.join("new/.lock"), b"").expect("lock");
+        }
+
+        let new_sha_2 = live::site_push::sha256_hex(&synthetic_part(3, 100));
+        let script = format!(
+            r#"
+read -r _start
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  fp=$(printf '%s' "$line" | sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *{snap_build}*)
+      sleep 0.12
+      printf '{{"id":%s,"pairs":[{{"key":{{"old":"{before_1}","new":"{new_sha_1}"}},"uses":[[0,0]],"name":"stand.top"}}]}}\n' "$id"
+      printf '{{"id":%s,"start":{{"old":"{before_1}","new":"{new_sha_1}"}}}}\n' "$id"
+      printf '{{"id":%s,"key":{{"old":"{before_1}","new":"{new_sha_1}"}},"record":{{"fingerprint":"%s","change":"changed","old":"{before_1}","new":"{new_sha_1}","uses":[[0,0]],"blob":"{change_idx_1}","files":[["{change_idx_1}",{change_idx_1_len}],["{before_1}",{before_1_len}],["{added_1}",{added_1_len}]],"method":"exact","added_mm3":10.0,"removed_mm3":0.0,"ignored":0,"name":"stand.top"}}}}\n' "$id" "$fp"
+      printf '{{"id":%s,"done":true}}\n' "$id"
+      ;;
+    *{snap_analyse}*)
+      sleep 0.15
+      printf '{{"id":%s,"pairs":[{{"key":{{"old":"{before_2}","new":"{new_sha_2}"}},"uses":[[0,0]],"name":"stand.top"}}]}}\n' "$id"
+      printf '{{"id":%s,"start":{{"old":"{before_2}","new":"{new_sha_2}"}}}}\n' "$id"
+      printf '{{"id":%s,"key":{{"old":"{before_2}","new":"{new_sha_2}"}},"record":{{"fingerprint":"%s","change":"changed","old":"{before_2}","new":"{new_sha_2}","uses":[[0,0]],"blob":"{change_idx_2}","files":[["{change_idx_2}",{change_idx_2_len}],["{before_2}",{before_2_len}],["{added_2}",{added_2_len}]],"method":"exact","added_mm3":25.0,"removed_mm3":5.0,"ignored":0,"name":"stand.top"}}}}\n' "$id" "$fp"
+      printf '{{"id":%s,"done":true}}\n' "$id"
+      ;;
+  esac
+done
+"#
+        );
+
+        let limits = live::part_diff::Limits {
+            exact: std::time::Duration::from_secs(5),
+            part: std::time::Duration::from_secs(5),
+            run: std::time::Duration::from_secs(10),
+            load: std::time::Duration::from_secs(5),
+            snapshot_age: live::part_diff::SNAPSHOT_AGE,
+            concurrency: 2,
+            writer_version: Some("client-auto-send-v1".to_owned()),
+        };
+        let diffs = std::sync::Arc::new(live::part_diff::Diffs::with(
+            proj.clone(),
+            vec!["sh".into(), "-c".into(), script.into()],
+            limits,
+        ));
+        let server = live::Live::with_diffs(proj.clone(), diffs);
+        server.serve_commands();
+        server.compare_parts();
+        let mut endpoint = None;
+        server
+            .start_with_assets(Some(root.to_owned()), None, &mut endpoint)
+            .expect("start live server");
+
+        let settings =
+            crate::settings::Settings::resolve(&Default::default(), &|_| None, &Default::default())
+                .expect("default settings");
+        // 1. Build through the real client path (`live::client::report`) with a live server and
+        //    recorded artifact page: awaits the delayed comparison before returning, then the one
+        //    automatic send packs the change files and writes the records + one done event.
+        let build_out = live::client::report(
+            root,
+            None,
+            live::client::CadCommand {
+                tool: "build",
+                arguments: &json!({"entry": "stand"}),
+                about: None,
+            },
+            &settings,
+            false,
+            |feed| {
+                let feed = feed.expect("live feed");
+                feed.published(live::part_diff::Publication {
+                    target: "stand".to_owned(),
+                    fingerprint: fp1.clone(),
+                    snapshot: Some(snap_build.to_owned()),
+                    reason: None,
+                });
+                crate::server::Outcome {
+                    value: json!({"artifact": "stand", "fingerprint": fp1}),
+                    images: vec![],
+                    error: false,
+                }
+            },
+        );
+        assert!(
+            build_out.value["live_warning"].is_null(),
+            "{}",
+            build_out.value
+        );
+        let step1 = send_with_session(root)
+            .expect("first automatic send")
+            .expect("upload");
+        let write1 = if step1["next"] == "upload" {
+            deliver_all(root, &step1, "as1")
+        } else {
+            step1
+        };
+        assert_eq!(write1["next"], "write");
+        let records1 = write_records(&write1);
+        let cp1_pos = records1
+            .iter()
+            .position(|r| r["type"] == "state_changed")
+            .expect("build checkpoint");
+        let pack1: BTreeSet<String> = records1[..cp1_pos]
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .flat_map(|r| {
+                r["data"]["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m[0].as_str().map(str::to_owned))
+            })
+            .collect();
+        for expected in [&change_idx_1, &before_1, &added_1] {
+            assert!(
+                pack1.contains(expected),
+                "build send missing change file {expected}: {pack1:?}"
+            );
+        }
+        let cp1 = &records1[cp1_pos]["data"];
+        let diffs1 = cp1["part_diffs"].as_array().expect("build part_diffs");
+        assert_eq!(diffs1.len(), 1);
+        assert_eq!(diffs1[0]["blob"], change_idx_1);
+        let dones1 = cp1["part_diffs_done"]
+            .as_array()
+            .expect("build part_diffs_done");
+        assert_eq!(dones1.len(), 1);
+        assert_eq!(dones1[0]["fingerprint"], fp1);
+        assert_eq!(dones1[0]["cut"], false);
+
+        // 2. Failing analyse after a rebuilt input (`stand`) with a delayed comparison: client
+        //    awaits the delayed comparison before returning, then the one automatic send carries
+        //    the rebuilt input's record, its change files, and one effective done event.
+        let fp2 = model_fixture(root, "stand", b"auto-build-v2");
+        crate::model_artifacts::fixture::write_synthetic_page_files(
+            root,
+            &fp2,
+            &synthetic_part(4, 68),
+            &[&synthetic_part(3, 100)],
+        );
+        let analyse_out = live::client::report(
+            root,
+            None,
+            live::client::CadCommand {
+                tool: "analyse",
+                arguments: &json!({"entry": "check"}),
+                about: None,
+            },
+            &settings,
+            false,
+            |feed| {
+                let feed = feed.expect("live feed");
+                feed.merge_targets(&json!({
+                    "stand": {"fingerprint": fp2, "snapshot": snap_analyse}
+                }));
+                crate::server::Outcome {
+                    value: json!({"error": {"kind": "script", "message": "analyse failed"}}),
+                    images: vec![],
+                    error: true,
+                }
+            },
+        );
+        assert!(analyse_out.error);
+        assert!(
+            analyse_out.value["live_warning"].is_null(),
+            "{}",
+            analyse_out.value
+        );
+
+        let step2 = send_with_session(root)
+            .expect("failing analyse automatic send")
+            .expect("upload");
+        let write2 = if step2["next"] == "upload" {
+            deliver_all(root, &step2, "as2")
+        } else {
+            step2
+        };
+        assert_eq!(write2["next"], "write");
+        let records2 = write_records(&write2);
+        let cp2_pos = records2
+            .iter()
+            .position(|r| r["type"] == "state_changed")
+            .expect("failing analyse checkpoint");
+        let pack2: BTreeSet<String> = records2[..cp2_pos]
+            .iter()
+            .filter(|r| r["type"] == "blob_registered" && r["data"]["kind"] == "pack")
+            .flat_map(|r| {
+                r["data"]["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m[0].as_str().map(str::to_owned))
+            })
+            .collect();
+        for expected in [&change_idx_2, &before_2, &added_2] {
+            assert!(
+                pack2.contains(expected),
+                "analyse send missing rebuilt input change file {expected}: {pack2:?}"
+            );
+        }
+        let cp2 = &records2[cp2_pos]["data"];
+        let diffs2 = cp2["part_diffs"].as_array().expect("analyse part_diffs");
+        assert_eq!(diffs2.len(), 1);
+        assert_eq!(diffs2[0]["target"], "stand");
+        assert_eq!(diffs2[0]["fingerprint"], fp2);
+        assert_eq!(diffs2[0]["blob"], change_idx_2);
+        let dones2 = cp2["part_diffs_done"]
+            .as_array()
+            .expect("analyse part_diffs_done");
+        assert_eq!(dones2.len(), 1, "one effective done event: {dones2:?}");
+        assert_eq!(dones2[0]["target"], "stand");
+        assert_eq!(dones2[0]["fingerprint"], fp2);
+        assert_eq!(dones2[0]["cut"], false);
+        let cp2_progress = cp2["progress_id"].as_u64().expect("checkpoint progress_id");
+        let after_cp_dones: Vec<_> = records2[cp2_pos + 1..]
+            .iter()
+            .filter(|r| r["type"] == "part_diff_done")
+            .collect();
+        assert!(
+            after_cp_dones.iter().all(|r| {
+                r["data"]["progress_id"]
+                    .as_u64()
+                    .is_some_and(|id| id <= cp2_progress)
+            }),
+            "any part_diff_done after checkpoint must be at or below checkpoint progress_id: {after_cp_dones:?}"
+        );
+        assert_eq!(
+            after_cp_dones.len(),
+            1,
+            "raw log events include exactly one part_diff_done for the failing analyse: {after_cp_dones:?}"
+        );
+        let raw_log = live::headless::records_after(root, 0).expect("read live log");
+        let analyse_activity = diffs2[0]["activity"].as_u64().expect("analyse activity");
+        let raw_analyse_dones: Vec<_> = raw_log
+            .records
+            .iter()
+            .filter(|r| {
+                r["type"] == "part_diff_done"
+                    && r["data"]["activity"].as_u64() == Some(analyse_activity)
+            })
+            .collect();
+        assert_eq!(
+            raw_analyse_dones.len(),
+            1,
+            "exactly one part_diff_done in live.jsonl for failing analyse: {raw_analyse_dones:?}"
+        );
+
+        server.stop_for_test();
     }
 }

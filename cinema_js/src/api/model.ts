@@ -12,6 +12,7 @@ import { Vec3 } from '../core/vec3.ts';
 import type { Box } from '../core/views.ts';
 import type { GolfLocation, GolfPart } from '../kernel/golf-types.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
+import type { TransferPartUse } from '../transfer/read.ts';
 import type { ModelOwnerToken } from './model-owner.ts';
 import type { DisplayRecord } from './render-request.ts';
 import type { Feature } from './sources.ts';
@@ -57,6 +58,8 @@ export interface ModelHost {
   drawnFaces(model: string, part: string): ReadonlyMap<string, Float32Array>;
   /** The ids of a part's drawn edges. */
   drawnEdgeIds(model: string, part: string): string[];
+  /** The placements of split-index row `row`, or `undefined` when not loaded from an index. */
+  partUses(model: string, row: number): readonly TransferPartUse[] | undefined;
   /** The box of what a model or node draws, placed and moved by styles; `null` if it draws nothing. */
   boundsOf(target: Model | Node | Selection): Box | null;
   colorNames: Readonly<Record<string, number>>;
@@ -730,6 +733,14 @@ function instanceList(items: Instance[]): InstanceList {
   return list;
 }
 
+/** One placed use of a part row in a model loaded from a split transfer index. */
+export type PartUse = {
+  /** Part-to-world 4x4 matrix in column order (excluding per-body placement). */
+  readonly matrix: readonly number[];
+  /** The drawn body instances that belong to this placement, in leaf order. */
+  readonly instances: readonly Instance[];
+};
+
 /** One golf model. Its styles apply to every node and instance in it that does not set its own. */
 export class Model extends Styled {
   readonly name: string;
@@ -752,6 +763,21 @@ export class Model extends Styled {
       .nodes(this.name)
       .filter((node) => node.occurrenceRef && sameOccurrence(node.occurrenceRef, reference))
       .map((node) => this.instance(node.path));
+  }
+
+  /**
+   * The placements of part row `row` in leaf order for a model loaded from a split transfer index;
+   * `undefined` for models loaded from a whole transfer file or another source. Each entry holds
+   * the placement's part-to-world 4x4 matrix (column order) and its drawn body instances.
+   */
+  partUses(row: number): PartUse[] | undefined {
+    this.assertCurrent();
+    const uses = this.owner.partUses(this.name, row);
+    if (uses === undefined) return undefined;
+    return uses.map((use) => ({
+      matrix: [...use.matrix],
+      instances: use.paths.map((path) => this.instance(path)),
+    }));
   }
 
   get tokenValue(): ModelOwnerToken {

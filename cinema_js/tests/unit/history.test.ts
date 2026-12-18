@@ -507,9 +507,21 @@ test('the run card lists a run’s targets in build order, then its results', ()
     part: `stand.part${i}`,
     faces: [],
   }));
-  const done = card(built, { changes: { target: 'stand', parts: 2, on: true }, queries });
+  const done = card(built, {
+    changes: {
+      target: 'stand',
+      parts: 2,
+      on: true,
+      failures: [
+        { name: 'stand.bolt', reason: 'old part missing' },
+        { name: 'stand', reason: '' },
+      ],
+    },
+    queries,
+  });
   assert.equal(done.state, 'done');
   assert.deepEqual(done.results[0], { kind: 'changes', text: 'Changes · 2 parts', pressed: true });
+  assert.deepEqual(done.failures, ['stand.bolt: old part missing', 'stand: comparison failed']);
   const asked: Row[] = done.results.filter((result: Row) => result.kind === 'query');
   assert.equal(asked.length, history.CARD_QUERIES);
   assert.equal(asked[0].text, 'faces · part2', 'the newest queries');

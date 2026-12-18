@@ -186,28 +186,31 @@ class CommandLine(InitializedProject):
         built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
         self.assertEqual(code, 0, built)
         model = Path(built["model"])
-        # The saved model as golf live keeps it before a watched build: its manifest and payload.
-        manifest = json.loads((model / "manifest.json").read_text())
-        old = self.project.root / ".golf/live/before" / manifest["fingerprint"]
-        (old / "payloads").mkdir(parents=True)
-        shutil.copy(model / "manifest.json", old / "manifest.json")
-        (old / ".lock").touch()
-        payload = f"{manifest['payloads']['python']}.pickle"
-        shutil.copy(model / "payloads" / payload, old / "payloads" / payload)
-        self.set_height(6)
-        rebuilt, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
-        self.assertEqual(code, 0, rebuilt)
-        fingerprint = json.loads((model / "manifest.json").read_text())["fingerprint"]
-        parts = self.project.root / ".golf/live/parts"
+        # Build a comparison snapshot as the worker writes it: old/ and new/ under .golf/compare/.
+        snapshot = self.project.root / ".golf/compare/test-snap"
+        old = snapshot / "old"
+        new = snapshot / "new"
+        for side, build_step in ((old, None), (new, 6)):
+            if build_step is not None:
+                self.set_height(build_step)
+                rebuilt, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+                self.assertEqual(code, 0, rebuilt)
+            manifest = json.loads((model / "manifest.json").read_text())
+            (side / "payloads").mkdir(parents=True)
+            shutil.copy(model / "manifest.json", side / "manifest.json")
+            (side / ".lock").touch()
+            payload = f"{manifest['payloads']['python']}.pickle"
+            shutil.copy(model / "payloads" / payload, side / "payloads" / payload)
+        fingerprint = json.loads((new / "manifest.json").read_text())["fingerprint"]
+        page_files = self.project.root / ".golf/page-files"
 
-        def diff(exact_seconds):
+        def diff(exact_seconds, writer_version):
             start = {
                 "root": str(self.project.root),
-                "old": str(old),
-                "parts": str(parts),
                 "exact_seconds": exact_seconds,
+                "writer_version": writer_version,
             }
-            job = {"id": 7, "model": str(model), "fingerprint": fingerprint, "skip": []}
+            job = {"id": 7, "snapshot": str(snapshot), "fingerprint": fingerprint, "skip": []}
             began = time.monotonic()
             done = subprocess.run(
                 [GOLF_LIVE_BUILT, "--project", str(self.project.root), "live", "diff-parts"],
@@ -221,30 +224,35 @@ class CommandLine(InitializedProject):
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = [json.loads(line) for line in done.stdout.splitlines()]
             self.assertTrue(all(line["id"] == 7 for line in lines), lines)
-            changes = [line for line in lines if "change" in line]
+            changes = [line["record"] for line in lines if "record" in line]
             self.assertEqual(len(changes), 1, lines)
             return lines, changes[0]
 
-        lines, change = diff(5)
+        lines, change = diff(5, "exact-v1")
         self.assertEqual(change["change"], "changed", change)
         self.assertEqual(change["method"], "exact", change)
+        self.assertEqual(change["fingerprint"], fingerprint)
+        self.assertEqual(change["uses"], [[0, 0]])
         # The 10 mm square box grew from 4 to 6 mm about its middle: 1 mm more at each end.
         self.assertAlmostEqual(change["added_mm3"], 200, places=3)
         self.assertEqual(change["removed_mm3"], 0)
-        blob = (parts / change["blob"]).read_bytes()
-        self.assertEqual(len(blob), change["bytes"])
-        self.assertEqual(hashlib.sha256(blob).hexdigest(), change["blob"])
+        for sha, size in change["files"]:
+            blob = (page_files / sha).read_bytes()
+            self.assertEqual(len(blob), size)
+            self.assertEqual(hashlib.sha256(blob).hexdigest(), sha)
+        self.assertIn(change["blob"], [sha for sha, _ in change["files"]])
         self.assertEqual(sorted(change["hidden"]), ["added[0]", "added[1]", "kept[0]"], change)
         self.assertEqual(lines[-1], {"id": 7, "done": True})
 
-        # With no time for the exact Booleans, the meshes give the change, and the child ends after
-        # the part, leaving the comparison it gave up on.
-        lines, change = diff(0)
+        # With no time for the exact Booleans (and a fresh writer version so the cache does not
+        # serve the exact result), the meshes give the change and the child finishes the job before
+        # exiting.
+        lines, change = diff(0, "mesh-v1")
         self.assertEqual(change["change"], "changed", change)
         self.assertEqual(change["method"], "mesh", change)
         self.assertIn("exact Booleans took more than 0", change["fallback"])
         self.assertAlmostEqual(change["added_mm3"], 200, delta=1)
-        self.assertNotIn({"id": 7, "done": True}, lines)
+        self.assertEqual(lines[-1], {"id": 7, "done": True})
 
     def test_site_snapshot_serves_authored_pages_and_saved_geometry(self):
         root = self.project.root

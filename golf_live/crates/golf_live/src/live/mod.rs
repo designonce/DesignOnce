@@ -122,18 +122,34 @@ pub(super) struct PartShown {
     pub skipped: Option<String>,
 }
 
-/// The kinds of change a `part_change` record gives.
-const PART_CHANGES: [&str; 6] = ["same", "moved", "changed", "new", "removed", "failed"];
-/// The most solids of a change whose faces a `part_change` record hides, and the most face ids.
+/// The kinds of change a `part_diff` record gives (unchanged parts get no record).
+const PART_DIFF_CHANGES: [&str; 5] = ["moved", "changed", "new", "removed", "failed"];
+/// The most solids of a change whose faces a `part_diff` record hides, and the most face ids.
 const MAX_HIDDEN_SOLIDS: usize = 256;
 const MAX_HIDDEN_FACES: usize = 8192;
-/// The most UTF-8 bytes of a `part_change` record's reasons.
+/// The most UTF-8 bytes of a `part_diff` record's reasons.
 const MAX_REASON: usize = 400;
+/// The most old part-to-world matrices a `moved` or `removed` record lists before `more`.
+pub(super) const MAX_PLACEMENTS: usize = 256;
+/// The most `[row, use]` entries a `part_diff` record lists.
+pub(super) const MAX_USES: usize = 4096;
+/// The most `[sha, bytes]` file entries a `part_diff` record names.
+pub(super) const MAX_CHANGE_FILES: usize = 512;
 
-/// Checks a `part_change` record's data (without its activity and target), as `part_diff` makes
-/// it.
-fn check_part_change(target: &str, data: &Value) -> io::Result<()> {
-    let bad = |what: &str| Err(invalid(format!("a part's change {what}")));
+fn valid_uses(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.len() <= MAX_USES
+            && items.iter().all(|pair| {
+                pair.as_array().is_some_and(|pair| {
+                    pair.len() == 2 && pair[0].as_u64().is_some() && pair[1].as_u64().is_some()
+                })
+            })
+    })
+}
+
+/// Checks a `part_diff` record's data (without its activity and target), as `part_diff` makes it.
+pub(super) fn check_part_diff(target: &str, data: &Value) -> io::Result<()> {
+    let bad = |what: &str| Err(invalid(format!("a part's diff {what}")));
     let Some(fields) = data.as_object() else {
         return bad("is not an object");
     };
@@ -147,26 +163,46 @@ fn check_part_change(target: &str, data: &Value) -> io::Result<()> {
             items.len() == 16 && items.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
         })
     };
-    if target.is_empty() || target.len() > MAX_PART_NAME || !text(&data["part"], MAX_PART_NAME) {
-        return bad(&format!(
-            "names a target and part of 1 to {MAX_PART_NAME} bytes"
-        ));
+    if target.is_empty() || target.len() > MAX_PART_NAME {
+        return bad(&format!("names a target of 1 to {MAX_PART_NAME} bytes"));
     }
-    if !data["change"]
+    if !data["fingerprint"]
         .as_str()
-        .is_some_and(|c| PART_CHANGES.contains(&c))
+        .is_some_and(crate::page::valid_sha)
     {
-        return bad(&format!("is one of {}", PART_CHANGES.join(", ")));
+        return bad("names a valid model fingerprint");
     }
+    let Some(change) = data["change"]
+        .as_str()
+        .filter(|c| PART_DIFF_CHANGES.contains(c))
+    else {
+        return bad(&format!("is one of {}", PART_DIFF_CHANGES.join(", ")));
+    };
     for (key, value) in fields {
         let fits = match key.as_str() {
-            "part" | "change" => true,
-            "location" | "old_location" => matrix(value),
-            "of" | "blob" => value.as_str().is_some_and(crate::page::valid_sha),
-            "bytes" | "ignored" => value.as_u64().is_some(),
+            "fingerprint" | "change" => true,
+            "old" | "new" | "blob" => value.as_str().is_some_and(crate::page::valid_sha),
+            "uses" => valid_uses(value),
+            "placements" => value
+                .as_array()
+                .is_some_and(|items| items.len() <= MAX_PLACEMENTS && items.iter().all(matrix)),
+            "more" => value.as_u64().is_some_and(|n| n >= 1),
+            "files" => value.as_array().is_some_and(|items| {
+                !items.is_empty()
+                    && items.len() <= MAX_CHANGE_FILES
+                    && items.iter().all(|pair| {
+                        pair.as_array().is_some_and(|pair| {
+                            pair.len() == 2
+                                && pair[0].as_str().is_some_and(crate::page::valid_sha)
+                                && pair[1].as_u64().is_some()
+                        })
+                    })
+            }),
+            "ignored" => value.as_u64().is_some(),
             "added_mm3" | "removed_mm3" => value.as_f64().is_some_and(f64::is_finite),
             "method" => matches!(value.as_str(), Some("exact" | "mesh")),
             "reason" | "fallback" => text(value, MAX_REASON),
+            "name" => text(value, MAX_PART_NAME),
             "hidden" => value.as_object().is_some_and(|solids| {
                 solids.len() <= MAX_HIDDEN_SOLIDS
                     && solids
@@ -187,8 +223,47 @@ fn check_part_change(target: &str, data: &Value) -> io::Result<()> {
             return bad(&format!("has a {key} that is not valid"));
         }
     }
-    if data.get("blob").is_some() != data.get("bytes").is_some() {
-        return bad("has both a blob and its size, or neither");
+    if data.get("more").is_some() && data.get("placements").is_none() {
+        return bad("has more without placements");
+    }
+    match (data.get("blob").and_then(Value::as_str), data.get("files")) {
+        (Some(blob), Some(files)) => {
+            let names_blob = files
+                .as_array()
+                .is_some_and(|items| items.iter().any(|pair| pair[0].as_str() == Some(blob)));
+            if !names_blob {
+                return bad("has a blob not listed in files");
+            }
+        }
+        (None, None) => {}
+        _ => return bad("has both a blob and files, or neither"),
+    }
+    match change {
+        "new" if data.get("old").is_some() || data.get("new").is_none() => {
+            return bad("new must have new and no old");
+        }
+        "removed" if data.get("old").is_none() || data.get("new").is_some() => {
+            return bad("removed must have old and no new");
+        }
+        "moved" | "changed" if data.get("old").is_none() || data.get("new").is_none() => {
+            return bad("must have both old and new");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Checks a `part_diff_done` record's target and fingerprint.
+pub(super) fn check_part_diff_done(target: &str, fingerprint: &str) -> io::Result<()> {
+    if target.is_empty() || target.len() > MAX_PART_NAME {
+        return Err(invalid(format!(
+            "a part diff done record names a target of 1 to {MAX_PART_NAME} bytes"
+        )));
+    }
+    if !crate::page::valid_sha(fingerprint) {
+        return Err(invalid(
+            "a part diff done record names a valid model fingerprint",
+        ));
     }
     Ok(())
 }
@@ -884,8 +959,8 @@ fn public_result(value: &Value) -> Value {
     value
 }
 
-/// What `live.jsonl` keeps: the commands, oldest first, the posts, and the latest `part_change`
-/// records of each target's latest run.
+/// What `live.jsonl` keeps: the commands, oldest first, the posts, and the latest `part_diff`
+/// records and `part_diff_done` state of each target's latest run.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
@@ -894,9 +969,15 @@ struct Saved {
     activities: Vec<Activity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     posts: Vec<Value>,
-    /// Each one's data, as [`progress::keep_part_changes`] keeps them.
+    /// Legacy field kept only to deserialize pre-PR-3 checkpoints; never written back.
+    #[serde(rename = "part_changes", default, skip_serializing)]
+    _part_changes: Vec<Value>,
+    /// Each one's data, as [`progress::keep_part_diffs`] keeps them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    part_changes: Vec<Value>,
+    part_diffs: Vec<Value>,
+    /// Latest `part_diff_done` record of each target's latest run (excluding `cut: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    part_diffs_done: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress_id: Option<u64>,
 }
@@ -1011,11 +1092,12 @@ pub struct Live {
     pub(crate) site_push: site_push::SitePush,
     /// The thread that runs golf's headless browser.
     browser_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// The comparisons of the parts watched builds change with the saved models before them.
+    /// The comparisons of the parts builds change with the saved models before them.
     pub(crate) diffs: Arc<part_diff::Diffs>,
-    /// The data of the `part_change` records the log keeps, as [`progress::keep_part_changes`]
-    /// keeps them. Locked after the state and the log.
-    part_changes: Mutex<Vec<Value>>,
+    /// The data of the `part_diff` records and done state the log keeps, as
+    /// [`progress::keep_part_diffs`] keeps them. Locked after the state and the log.
+    pub(super) part_diffs: Mutex<Vec<Value>>,
+    pub(super) part_diffs_done: Mutex<Vec<Value>>,
     /// Wakes the thread that watches the saved models' files, while it runs.
     models_wake: Mutex<Option<std::sync::mpsc::Sender<models::Wake>>>,
 }
@@ -1073,12 +1155,16 @@ pub(crate) fn static_snapshot(project: &Project) -> io::Result<Value> {
     let exploration = saved
         .as_ref()
         .map_or_else(Vec::new, |s| s.exploration.clone());
-    let part_changes = saved.map_or_else(Vec::new, |s| s.part_changes);
+    let part_diffs = saved
+        .as_ref()
+        .map_or_else(Vec::new, |s| s.part_diffs.clone());
+    let part_diffs_done = saved.map_or_else(Vec::new, |s| s.part_diffs_done);
     Ok(json!({
         "activities": activities,
         "exploration": exploration,
         "posts": posts,
-        "part_changes": part_changes,
+        "part_diffs": part_diffs,
+        "part_diffs_done": part_diffs_done,
         "progress_id": log.id(),
     }))
 }
@@ -1184,7 +1270,8 @@ impl Live {
     pub(crate) fn with_diffs(project: Project, diffs: Arc<part_diff::Diffs>) -> Arc<Self> {
         Arc::new(Self {
             diffs,
-            part_changes: Mutex::new(Vec::new()),
+            part_diffs: Mutex::new(Vec::new()),
+            part_diffs_done: Mutex::new(Vec::new()),
             project,
             state: Mutex::new(State::default()),
             log: Mutex::new(progress::Log::default()),
@@ -1209,15 +1296,38 @@ impl Live {
         })
     }
 
-    /// Compares the parts runs change from now on and records what changed (`part_change`): for
-    /// the server and `golf page send`, not a process that records one command.
+    #[cfg(test)]
+    pub(crate) fn stop_for_test(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+        self.diffs.stop();
+        self.diffs.wait(part_diff::STOP_WAIT);
+    }
+
+    /// Connects this server's comparison runner so completed comparisons record `part_diff` and
+    /// `part_diff_done` events on the log.
     pub(crate) fn compare_parts(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
-        self.diffs.connect(Arc::new(move |run, target, data| {
-            if let Some(live) = me.upgrade()
-                && let Err(error) = live.part_change(run, target, data)
-            {
-                eprintln!("golf live: recording a part's change: {error}");
+        self.diffs.connect(Arc::new(move |event| {
+            let Some(live) = me.upgrade() else {
+                return;
+            };
+            match event {
+                part_diff::DiffEvent::Record { run, target, data } => {
+                    if let Err(error) = live.part_diff(run, &target, data) {
+                        eprintln!("golf live: recording a part's diff: {error}");
+                    }
+                }
+                part_diff::DiffEvent::Done {
+                    run,
+                    target,
+                    fingerprint,
+                    cut,
+                } => {
+                    if let Err(error) = live.part_diff_done(run, &target, &fingerprint, cut) {
+                        eprintln!("golf live: recording a part diff done: {error}");
+                    }
+                }
             }
         }));
     }
@@ -1272,12 +1382,14 @@ impl Live {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn saved(state: &State, part_changes: Vec<Value>) -> Saved {
+    fn saved(state: &State, part_diffs: Vec<Value>, part_diffs_done: Vec<Value>) -> Saved {
         Saved {
             activities: state.activities.clone(),
             exploration: state.exploration.clone(),
             posts: state.posts.clone(),
-            part_changes,
+            _part_changes: Vec::new(),
+            part_diffs,
+            part_diffs_done,
             progress_id: None,
         }
     }
@@ -1291,16 +1403,26 @@ impl Live {
         fs::create_dir_all(self.project.out())?;
         let path = self.project.out().join("live.jsonl");
         let mut log = calls::lock(&self.log);
-        let mut part_changes = calls::lock(&self.part_changes);
+        let mut part_diffs = calls::lock(&self.part_diffs);
+        let mut part_diffs_done = calls::lock(&self.part_diffs_done);
         if log.id() == 0 {
-            log.checkpoint(&path, Self::saved(previous, part_changes.clone()))?;
+            log.checkpoint(
+                &path,
+                Self::saved(previous, part_diffs.clone(), part_diffs_done.clone()),
+            )?;
         }
-        let mut next = part_changes.clone();
+        let mut next_diffs = part_diffs.clone();
+        let mut next_done = part_diffs_done.clone();
         for (kind, data) in &events {
-            progress::keep_part_changes(&mut next, kind, data);
+            progress::keep_part_diffs(&mut next_diffs, &mut next_done, kind, data);
         }
-        log.append(&path, events, Self::saved(state, next.clone()))?;
-        *part_changes = next;
+        log.append(
+            &path,
+            events,
+            Self::saved(state, next_diffs.clone(), next_done.clone()),
+        )?;
+        *part_diffs = next_diffs;
+        *part_diffs_done = next_done;
         self.changed.notify_all();
         Ok(())
     }
@@ -1374,6 +1496,15 @@ impl Live {
             state.activities[entry].targets = previous.activities[entry].targets.clone();
             eprintln!("golf live: recording targets: {error}");
         }
+        drop(state);
+        for change in changes {
+            if matches!(
+                change.state,
+                TargetState::Building | TargetState::Built | TargetState::Failed
+            ) {
+                self.cancel_older_diffs(&change.target, entry);
+            }
+        }
     }
 
     /// Records a part that a build or analysis, run in its own process, placed while a page
@@ -1416,15 +1547,6 @@ impl Live {
             (_, skipped) => data["skipped"] = json!(skipped),
         }
         let entry = shown.entry;
-        let compare = shown.blob.clone().map(|blob| {
-            (
-                shown.target.clone(),
-                shown.part.clone(),
-                blob,
-                shown.replaces.clone(),
-            )
-        });
-        let location = shown.location;
         self.record_streamed(entry, "part_shown", data, |state, record| {
             let streamed = state.streamed.entry(entry).or_default();
             if streamed.parts >= MAX_PARTS {
@@ -1443,45 +1565,57 @@ impl Live {
             streamed.shown.push(record.clone());
             Ok(())
         })?;
-        if let (Some((target, part, blob, replaces)), Some(run)) = (compare, self.run_ids(entry)) {
-            self.diffs
-                .sent(run, &target, &part, &blob, location, replaces.as_deref());
-        }
         Ok(())
     }
 
-    /// The activity id of the command at `entry`, while it runs.
-    fn run_ids(&self, entry: usize) -> Option<usize> {
-        let state = self.state();
-        let item = state.activities.get(entry)?;
-        item.finished.is_none().then_some(item.id)
+    /// The newest build or analysis activity id that is building, built or failed `target`.
+    pub(super) fn latest_building_activity(activities: &[Activity], target: &str) -> Option<usize> {
+        activities
+            .iter()
+            .rev()
+            .filter(|a| matches!(a.tool.as_str(), "build" | "analyse"))
+            .find(|a| {
+                a.targets.iter().any(|t| {
+                    t.target == target
+                        && matches!(
+                            t.state,
+                            TargetState::Building | TargetState::Built | TargetState::Failed
+                        )
+                }) || a.result.as_ref().and_then(|r| r["artifact"].as_str()) == Some(target)
+            })
+            .map(|a| a.id)
     }
 
-    /// Keeps the saved models as they are before the build or analysis at `entry`, which a page
-    /// watches, for the parts it changes to be compared with.
-    pub(super) fn keep_models(&self, entry: usize) {
-        let Some(run) = self.run_ids(entry) else {
-            return;
-        };
-        if let Err(error) = part_diff::keep_models(&self.project, run) {
-            eprintln!("golf live: could not keep the saved models before the build: {error}");
-        }
+    /// Cancels pending comparison jobs for `target` from activities older than `newer_run`.
+    pub(super) fn cancel_older_diffs(&self, target: &str, newer_run: usize) {
+        self.diffs.cancel_target(target, newer_run);
     }
 
-    /// Records what a part of run `run` (its activity id) changed, as `part_diff` found. It may
-    /// come after the run ended. A change the record cannot hold is recorded as `failed`, with why.
-    pub(crate) fn part_change(&self, run: usize, target: &str, mut data: Value) -> io::Result<()> {
-        if let Err(error) = check_part_change(target, &data) {
+    /// Records what a part of run `run` (its activity id) changed, as `part_diff` found. A record
+    /// from an activity older than the target's latest building activity is refused. A change the
+    /// record cannot hold is recorded as `failed` keeping `target`, `fingerprint` and valid `uses`.
+    pub(crate) fn part_diff(&self, run: usize, target: &str, mut data: Value) -> io::Result<()> {
+        if let Err(error) = check_part_diff(target, &data) {
             let reason = part_diff::cut(
                 format!("the change does not fit its record: {error}"),
                 MAX_REASON,
             );
-            let mut failed = json!({"part": data["part"], "change": "failed", "reason": reason});
-            if let Some(location) = data.get("location") {
-                failed["location"] = location.clone();
+            let mut failed = json!({
+                "fingerprint": data["fingerprint"],
+                "change": "failed",
+                "reason": reason,
+            });
+            if let Some(uses) = data.get("uses").filter(|uses| valid_uses(uses)) {
+                failed["uses"] = uses.clone();
+            }
+            if let Some(name) = data["name"]
+                .as_str()
+                .filter(|name| !name.is_empty() && name.len() <= MAX_PART_NAME)
+            {
+                failed["name"] = json!(name);
             }
             data = failed;
-            check_part_change(target, &data)?;
+            check_part_diff(target, &data)?;
         }
         let mut state = self.state();
         let item = state
@@ -1491,10 +1625,81 @@ impl Live {
         if !matches!(item.tool.as_str(), "build" | "analyse") {
             return Err(invalid("only builds and analyses change parts"));
         }
+        if Self::latest_building_activity(&state.activities, target) > Some(run) {
+            return Err(invalid("a newer run builds this target"));
+        }
         data["activity"] = json!(run);
         data["target"] = json!(target);
         let state = &mut *state;
-        self.save_events(state, state, vec![("part_change", data)])
+        self.save_events(state, state, vec![("part_diff", data)])
+    }
+
+    /// Records that comparisons for `target` in run `run` ended. When `cut` is true, or a newer
+    /// run already builds `target`, `cut: true` is recorded and never kept as done state.
+    pub(crate) fn part_diff_done(
+        &self,
+        run: usize,
+        target: &str,
+        fingerprint: &str,
+        mut cut: bool,
+    ) -> io::Result<()> {
+        check_part_diff_done(target, fingerprint)?;
+        let mut state = self.state();
+        let item = state
+            .activities
+            .get(run)
+            .ok_or_else(|| invalid("the page has no such command"))?;
+        if !matches!(item.tool.as_str(), "build" | "analyse") {
+            return Err(invalid("only builds and analyses change parts"));
+        }
+        if Self::latest_building_activity(&state.activities, target) > Some(run) {
+            cut = true;
+        }
+        let data = json!({
+            "activity": run,
+            "target": target,
+            "fingerprint": fingerprint,
+            "cut": cut,
+        });
+        let state = &mut *state;
+        self.save_events(state, state, vec![("part_diff_done", data)])
+    }
+
+    /// Records pre-computed headless `part_diff` and `part_diff_done` events for `run`.
+    pub(crate) fn record_diff_events(
+        &self,
+        run: usize,
+        events: Vec<(String, Value)>,
+    ) -> io::Result<()> {
+        for (kind, mut data) in events {
+            match kind.as_str() {
+                "part_diff" => {
+                    let Some(target) = data
+                        .as_object_mut()
+                        .and_then(|o| o.remove("target"))
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                    else {
+                        continue;
+                    };
+                    if let Some(o) = data.as_object_mut() {
+                        o.remove("activity");
+                    }
+                    let _ = self.part_diff(run, &target, data);
+                }
+                "part_diff_done" => {
+                    let (Some(target), Some(fingerprint), Some(cut)) = (
+                        data["target"].as_str(),
+                        data["fingerprint"].as_str(),
+                        data["cut"].as_bool(),
+                    ) else {
+                        continue;
+                    };
+                    let _ = self.part_diff_done(run, target, fingerprint, cut);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Records a geometry query that a build or analysis, run in its own process, made while a
@@ -1535,8 +1740,7 @@ impl Live {
     }
 
     /// Removes the placed parts' transfers that only finished builds and analyses sent, and those
-    /// no build of this page server sent that are older than [`ORPHAN_PART_AGE`]. Transfers that
-    /// a running command sent, or a kept `part_change` record names, stay.
+    /// no build of this page server sent that are older than [`ORPHAN_PART_AGE`].
     fn remove_finished_parts(&self) {
         let (finished, kept) = {
             let mut state = self.state();
@@ -1550,23 +1754,17 @@ impl Live {
                 .streamed
                 .keys()
                 .copied()
-                .filter(|&entry| done(&state, entry) && !self.diffs.holds(entry))
+                .filter(|&entry| done(&state, entry))
                 .collect::<Vec<_>>();
             let finished = ended
                 .iter()
                 .filter_map(|entry| state.streamed.remove(entry))
                 .flat_map(|streamed| streamed.blobs)
                 .collect::<std::collections::BTreeSet<_>>();
-            // The change transfers the kept `part_change` records name stay too.
-            let changes = calls::lock(&self.part_changes)
-                .iter()
-                .filter_map(|change| change["blob"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
             let kept = state
                 .streamed
                 .values()
                 .flat_map(|streamed| streamed.blobs.iter().cloned())
-                .chain(changes)
                 .collect::<std::collections::BTreeSet<_>>();
             (finished, kept)
         };
@@ -1737,7 +1935,7 @@ impl Live {
                         &self.project.out().join("live.jsonl"),
                         saved
                             .clone()
-                            .unwrap_or_else(|| Self::saved(&state, Vec::new())),
+                            .unwrap_or_else(|| Self::saved(&state, Vec::new(), Vec::new())),
                     )?;
                     if let Some(notice) = &log.notice {
                         eprintln!("golf live: {notice}");
@@ -1748,7 +1946,8 @@ impl Live {
                     state.activities = saved.activities;
                     state.exploration = saved.exploration;
                     state.posts = saved.posts;
-                    *calls::lock(&self.part_changes) = saved.part_changes;
+                    *calls::lock(&self.part_diffs) = saved.part_diffs;
+                    *calls::lock(&self.part_diffs_done) = saved.part_diffs_done;
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1758,7 +1957,7 @@ impl Live {
         Ok(())
     }
 
-    pub(super) fn start_with_assets(
+    pub(crate) fn start_with_assets(
         self: &Arc<Self>,
         assets: Option<std::path::PathBuf>,
         page_error: Option<String>,
@@ -1798,10 +1997,11 @@ impl Live {
             let mut log = calls::lock(&self.log);
             if log.id() == 0 {
                 fs::create_dir_all(self.project.out())?;
-                let part_changes = calls::lock(&self.part_changes).clone();
+                let part_diffs = calls::lock(&self.part_diffs).clone();
+                let part_diffs_done = calls::lock(&self.part_diffs_done).clone();
                 log.checkpoint(
                     &self.project.out().join("live.jsonl"),
-                    Self::saved(&state, part_changes),
+                    Self::saved(&state, part_diffs, part_diffs_done),
                 )?;
             }
         }
@@ -1857,7 +2057,8 @@ impl Live {
         if parts {
             snapshot["parts_shown"] = json!(state.parts_shown());
             snapshot["model_states"] = json!(state.model_states.values().collect::<Vec<_>>());
-            snapshot["part_changes"] = json!(*calls::lock(&self.part_changes));
+            snapshot["part_diffs"] = json!(*calls::lock(&self.part_diffs));
+            snapshot["part_diffs_done"] = json!(*calls::lock(&self.part_diffs_done));
         }
         snapshot
     }
@@ -1939,17 +2140,6 @@ impl Live {
                 "streamed".to_owned(),
                 json!({"parts": streamed.shown.len(), "queries": streamed.queries}),
             );
-        }
-        if matches!(item.tool.as_str(), "build" | "analyse") {
-            let value = &outcome.value;
-            let saved = (item.tool == "build")
-                .then(|| {
-                    value["artifact"]
-                        .as_str()
-                        .zip(value["fingerprint"].as_str())
-                })
-                .flatten();
-            self.diffs.ended(item.id, saved, outcome.error);
         }
         let render = item.tool == "render" && !item.error;
         // A saved model the page cannot read, one outside the project, is not sent to it.
@@ -4158,7 +4348,7 @@ mod tests {
     }
 
     #[test]
-    fn part_changes_reach_late_pages_and_go_when_their_target_builds_again() {
+    fn part_diffs_and_done_reach_late_pages_refuse_late_records_and_clear_on_newer_build() {
         let dir = tempfile::tempdir().expect("project");
         let project = Project::new(dir.path());
         let live = Live::new(project.clone());
@@ -4167,52 +4357,97 @@ mod tests {
             .before("build", &json!({}), None)
             .expect("begin")
             .expect("recorded");
-        let change = |part: &str, change: &str| json!({"part": part, "change": change});
-        live.part_change(first, "stand", change("stand.top", "same"))
-            .expect("recorded");
-        live.part_change(first, "plate", change("plate", "same"))
-            .expect("recorded");
-        // A change its record cannot hold arrives as a failure that says why.
-        let mut too_big = change("stand.leg", "changed");
-        too_big["hidden"] = json!({"removed[0]": vec!["Face(1v1)"; MAX_HIDDEN_FACES + 1]});
-        live.part_change(first, "stand", too_big).expect("recorded");
+        let fp = "f".repeat(64);
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        live.part_diff(
+            first,
+            "stand",
+            json!({"fingerprint": fp, "change": "new", "new": sha_a, "uses": [[0, 0]], "name": "stand.top"}),
+        )
+        .expect("recorded");
+        live.part_diff(
+            first,
+            "plate",
+            json!({"fingerprint": fp, "change": "new", "new": sha_b, "uses": [[0, 0]], "name": "plate"}),
+        )
+        .expect("recorded");
+        // A change its record cannot hold arrives as a failure keeping target, fingerprint and uses.
+        let too_big = json!({
+            "fingerprint": fp,
+            "change": "changed",
+            "old": sha_a,
+            "new": sha_b,
+            "uses": [[1, 0]],
+            "name": "stand.leg",
+            "hidden": {"removed[0]": vec!["Face(1v1)"; MAX_HIDDEN_FACES + 1]},
+        });
+        live.part_diff(first, "stand", too_big).expect("recorded");
+        live.part_diff_done(first, "stand", &fp, false)
+            .expect("done stand");
+        live.part_diff_done(first, "plate", &fp, false)
+            .expect("done plate");
         let mut outcome = Outcome {
-            value: json!({"artifact": "stand", "fingerprint": "f"}),
+            value: json!({"artifact": "stand", "fingerprint": fp}),
             images: vec![],
             error: false,
         };
         live.after(Some(first), &mut outcome, &AtomicBool::new(false));
-        let parts = |snapshot: &Value| {
-            snapshot["part_changes"]
+        let diffs_summary = |snapshot: &Value| {
+            snapshot["part_diffs"]
                 .as_array()
-                .expect("part changes")
+                .expect("part diffs")
                 .iter()
                 .map(|c| {
                     let text = |key: &str| c[key].as_str().unwrap_or_default().to_owned();
-                    (text("target"), text("part"), text("change"))
+                    (text("target"), text("name"), text("change"))
                 })
                 .collect::<Vec<_>>()
         };
         let want = [
-            ("stand".into(), "stand.top".into(), "same".into()),
-            ("plate".into(), "plate".into(), "same".into()),
+            ("stand".into(), "stand.top".into(), "new".into()),
+            ("plate".into(), "plate".into(), "new".into()),
             ("stand".into(), "stand.leg".into(), "failed".into()),
         ];
         let snapshot = live.page_snapshot();
-        assert_eq!(parts(&snapshot), want);
-        assert_eq!(snapshot["part_changes"][2]["activity"], first);
+        assert_eq!(diffs_summary(&snapshot), want);
+        assert_eq!(snapshot["part_diffs"][2]["activity"], first);
+        assert_eq!(snapshot["part_diffs"][2]["fingerprint"], fp);
+        assert_eq!(snapshot["part_diffs"][2]["uses"], json!([[1, 0]]));
         assert!(
-            snapshot["part_changes"][2]["reason"]
+            snapshot["part_diffs"][2]["reason"]
                 .as_str()
                 .is_some_and(|why| why.starts_with("the change does not fit its record")),
             "{snapshot}"
         );
-        // A page server started again, and an artifact page's send, read them from the log.
+        assert_eq!(
+            snapshot["part_diffs_done"].as_array().expect("done").len(),
+            2
+        );
+
+        // Reload and static_snapshot restore both part_diffs and part_diffs_done (even for a target
+        // with no change records, like an unchanged target with only a done event).
+        let third = live
+            .before("build", &json!({}), None)
+            .expect("begin")
+            .expect("recorded");
+        live.part_diff_done(third, "unchanged_target", &fp, false)
+            .expect("done unchanged");
         let again = Live::new(project.clone());
         again.load_log().expect("the log loads");
-        assert_eq!(parts(&again.page_snapshot()), want);
-        assert_eq!(parts(&static_snapshot(&project).expect("snapshot")), want);
-        // The next build of stand clears stand's changes.
+        assert_eq!(diffs_summary(&again.page_snapshot()), want);
+        let static_snap = static_snapshot(&project).expect("snapshot");
+        assert_eq!(diffs_summary(&static_snap), want);
+        assert!(
+            static_snap["part_diffs_done"]
+                .as_array()
+                .expect("done")
+                .iter()
+                .any(|d| d["target"] == "unchanged_target" && d["cut"] == false)
+        );
+
+        // A newer build of stand clears stand's diffs and done state; a late record from `first`
+        // is refused, and a `cut: true` done event from `first` is not kept as done state.
         let second = live
             .before("build", &json!({}), None)
             .expect("begin")
@@ -4224,10 +4459,36 @@ mod tests {
                 state: TargetState::Building,
             }],
         );
-        let left = [("plate".into(), "plate".into(), "same".into())];
-        assert_eq!(parts(&live.page_snapshot()), left);
+        let err = live
+            .part_diff(
+                first,
+                "stand",
+                json!({"fingerprint": fp, "change": "new", "new": sha_b, "uses": [[0, 0]]}),
+            )
+            .expect_err("late record refused");
+        assert!(err.to_string().contains("newer run"), "{err}");
+        live.part_diff_done(first, "stand", &fp, true)
+            .expect("cut done logged");
+        let snap_after = live.page_snapshot();
+        let left = [("plate".into(), "plate".into(), "new".into())];
+        assert_eq!(diffs_summary(&snap_after), left);
+        assert!(
+            !snap_after["part_diffs_done"]
+                .as_array()
+                .expect("done")
+                .iter()
+                .any(|d| d["target"] == "stand"),
+            "stand is still not compared yet after older cut done"
+        );
         let replayed = Live::new(project);
         replayed.load_log().expect("the log loads");
-        assert_eq!(parts(&replayed.page_snapshot()), left);
+        assert_eq!(diffs_summary(&replayed.page_snapshot()), left);
+        assert!(
+            !replayed.page_snapshot()["part_diffs_done"]
+                .as_array()
+                .expect("done")
+                .iter()
+                .any(|d| d["target"] == "stand")
+        );
     }
 }

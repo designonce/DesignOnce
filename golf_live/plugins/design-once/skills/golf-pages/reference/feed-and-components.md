@@ -44,22 +44,24 @@ part of the selection record. The two-argument helper also starts selection shar
 acknowledgement; supplied callbacks customize these.
 
 The generated stage also follows the agent: parts as a build makes them (pulsing and drawn over
-everything while they are being built: a part an unchanged input gave does not pulse, and a part
-stops once golf finds what it changed or the build ends), the material each changed part added and
-removed (added green, removed red, unchanged faint; a part whose change golf could not compute gets
-an outline), and the agent's camera and picks as overlays while **Follow agent** is on. Renders and
-queries leave the user's camera alone. On golf-live's local page, a run card at the top left, right
-of the assembly tree, names the latest run with its state and shows its docstring, once it ends its
-results (a Changes toggle that shows the changes with the revision slider at the top centre, query
-buttons, or its error), and last its targets in build order, folded to one line. Its history, which
-the run card's history button opens under it, lists each command the agent ran, newest first; each
-finished row but the newest is one line, the run's title such as `build drill`, until the user opens
-it. On a phone the model fills the screen, the run card shows as one line at the top, and a sheet
-from the bottom holds the run card, the history and the assembly tree under tabs. Only when the user
-asks for a run history, add `data-run-card` to `#stage` in `pages/index.html` on an artifact or Site
-to show the run card, history and phone sheet. Do not add these for a comparison or review by
-default. Without that attribute, the stage does not create them. Only when the user asks for a run
-history on a custom page, import `createFollow` from `./follow.js`, pass
+everything while they are being built: a part an unchanged input gave does not pulse, and a streamed
+part stops when its saved model loads or the build ends), the material each changed part added and
+removed once its target is saved (added green, removed red, kept faint, drawn at every placement of
+the part; a failed comparison outlines the part, or the whole target when it failed before pairing;
+unchanged parts hide in the tree only after the target's comparison ends), and the agent's camera
+and picks as overlays while **Follow agent** is on. Renders and queries leave the user's camera
+alone. On golf-live's local page, a run card at the top left, right of the assembly tree, names the
+latest run with its state and shows its docstring, once it ends its results (a Changes toggle that
+shows the changes with the revision slider at the top centre, query buttons, or its error), and last
+its targets in build order, folded to one line. Its history, which the run card's history button
+opens under it, lists each command the agent ran, newest first; each finished row but the newest is
+one line, the run's title such as `build drill`, until the user opens it. On a phone the model fills
+the screen, the run card shows as one line at the top, and a sheet from the bottom holds the run
+card, the history and the assembly tree under tabs. Only when the user asks for a run history, add
+`data-run-card` to `#stage` in `pages/index.html` on an artifact or Site to show the run card,
+history and phone sheet. Do not add these for a comparison or review by default. Without that
+attribute, the stage does not create them. Only when the user asks for a run history on a custom
+page, import `createFollow` from `./follow.js`, pass
 `follow: createFollow({ feed, element: stage })` to `openProjectViewer`, and call its `dispose()` on
 teardown. For the history, import `createHistory` and `createRunCards` from `./history.js`, call
 `createHistory({ feed, element, follow })` with an element inside the stage, where it floats under
@@ -98,6 +100,29 @@ target asked for last; they change while it runs, through `activity_targets` rec
 served by `golf live open` or a connected Site; an artifact page gets each run's targets as they
 ended.
 
+`feed.state.part_diffs` holds the latest `part_diff` records of each target's latest run, and
+`feed.state.part_diffs_done` holds the latest non-cut `part_diff_done` record per target (the older
+`part_change` record type and `part_changes` snapshot field are gone). Each `part_diff` record has
+`activity`, `target`, `fingerprint`, `change` (`changed`, `new`, `removed`, `moved` or `failed`),
+optional `old`/`new` part SHA-256s (`old` absent for `new`, `new` absent for `removed`), optional
+`name` (display name only, not for matching), and:
+
+- `uses`: `[[row, use], ...]` in the new split index (for `changed`, `new`, `moved` and per-part
+  `failed`; absent for `removed` and target-level `failed`). On a custom page, call
+  `model.partUses(row)[use]` to get `{ matrix, instances }` for each placement of that part.
+- `placements`: old part-to-world 4×4 matrices in column order for `removed`, `moved`, and a
+  `failed` record of a removed or moved pair (up to 256, then `more`).
+- `blob` and `files`: split change index SHA-256 and `[[sha, bytes], ...]` for the index and every
+  part file it names (for `changed`, `moved` and `removed`; `new` has no change file). Pass
+  `{ parts: (sha, opts) => feed.partBlob(sha, opts) }` when loading `blob`.
+- For `changed`: `method` (`exact` or `mesh`), `added_mm3`, `removed_mm3`, `ignored`, and optional
+  `hidden` and `fallback`. For `failed`: `reason`.
+
+Each `part_diff_done` record has `activity`, `target`, `fingerprint` and `cut` (boolean). Treat
+saved instances without a `part_diff` record as unchanged only after a `part_diff_done` with
+`cut: false` arrives for the loaded `fingerprint`; `cut: true` means a newer run superseded the
+comparison and is not kept in `part_diffs_done`.
+
 A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
 Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user
 to sign in. Show loading until the model succeeds. The stage shows no renderer error or still image.
@@ -111,7 +136,7 @@ change. For selection, dispose its handle **before** the viewer.
 
 | Feed API                     | Meaning                                                                                                                                                                                                    |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`                                                                                                   |
+| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`, `part_diffs`, `part_diffs_done`                                                                  |
 | `feed.status`                | `kind`: `connecting`, `live`, `catching-up`, `not-live`, `signed-out`; `missing` flags a gap; `snapshotMadeAt` is milliseconds when known                                                                  |
 | `feed.projectGeometry(path)` | Loads public geometry (`.golf-index` or overlay) from the hosted project catalog                                                                                                                           |
 | `feed.partBlob(sha, opts?)`  | Loads a part file by SHA-256 (accepting `{ signal, progress }`), cached across generations and models; pass `parts: (sha, opts) => feed.partBlob(sha, opts)` when calling `viewer.load` on a `.golf-index` |

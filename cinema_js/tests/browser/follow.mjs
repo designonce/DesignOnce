@@ -3,7 +3,7 @@
 
 // The stage follows the agent with no action from it: a build's history row, phase and what its
 // script says it does, the parts the build places as it places them, the volumes golf live finds
-// each part added and removed (`part_change` records), and the camera move and labelled capture
+// each part added and removed (`part_diff` and `part_diff_done` records), and the camera move and labelled capture
 // scan of a render. Pressing on the view does not stop following; a render waits for the pointer to
 // come up. A render the page follows shows on the view as its capture drew it, until the next
 // query; a click on a render row shows it too, until Back to model or Escape. Once the user turns
@@ -17,30 +17,31 @@
 // the saved model's parts with marks for what changed, and parts the user hides there stay hidden.
 // Work on another target tree clears the models shown once Follow agent is on.
 
-import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-/** The transfers of make-follow-transfers.cjs by name, read once the page is served. */
+/** The split transfer fixture from make-follow-transfers.cjs, read once the page is served. */
+let fixtureData;
+/** All content-addressed transfer files by 64-hex SHA-256. */
+let fileBytes;
+/** Streamed part buffers and SHAs by name (`block`, `oldBlock`, `bracket`, `bolt`). */
 let bytes;
-/** Their SHA-256 digests by name. */
 let sha;
 /** The project's saved models, as `golf/project.json` gives them. */
-let models = { stand: { fingerprint: 'a'.repeat(64), geometry: '/saved/before.golf-transfer' } };
+let models = { stand: { fingerprint: 'a'.repeat(64), geometry: '/saved/before.golf-index' } };
 
 async function readFixture(page, url) {
-  if (bytes) return;
-  const fixture = await (
-    await page.request.get(new URL('/follow-transfers.json', url).href)
-  ).json();
-  bytes = Object.fromEntries(
-    Object.entries(fixture).map(([name, base64]) => [name, Buffer.from(base64, 'base64')]),
-  );
-  sha = Object.fromEntries(
-    Object.entries(bytes).map(([name, data]) => [
-      name,
-      createHash('sha256').update(data).digest('hex'),
+  if (fixtureData) return;
+  fixtureData = await (await page.request.get(new URL('/follow-transfers.json', url).href)).json();
+  fileBytes = Object.fromEntries(
+    Object.entries(fixtureData.files).map(([digest, base64]) => [
+      digest,
+      Buffer.from(base64, 'base64'),
     ]),
+  );
+  sha = { ...fixtureData.streamed };
+  bytes = Object.fromEntries(
+    Object.entries(fixtureData.streamed).map(([name, digest]) => [name, fileBytes[digest]]),
   );
 }
 
@@ -121,17 +122,19 @@ export async function init(page) {
   await page.route('**/golf/project.json', (route) =>
     route.fulfill({ json: { models, reports: {} } }),
   );
-  // The saved models, and the content-addressed files of the parts the build places.
-  await page.route('**/saved/*.golf-transfer', async (route) => {
+  // The saved split model indexes, and the content-addressed part, streamed, and change files.
+  await page.route('**/saved/*.golf-index', async (route) => {
     await readFixture(page, route.request().url());
     const name = new URL(route.request().url()).pathname.split('/').at(-1).split('.')[0];
-    return route.fulfill({ body: bytes[name] });
+    const indexSha = fixtureData.models[name]?.index;
+    return indexSha ? route.fulfill({ body: fileBytes[indexSha] }) : route.fulfill({ status: 404 });
   });
   await page.route('**/files/*', async (route) => {
     await readFixture(page, route.request().url());
     const digest = new URL(route.request().url()).pathname.split('/').at(-1);
-    const name = Object.keys(sha).find((key) => sha[key] === digest);
-    return name ? route.fulfill({ body: bytes[name] }) : route.fulfill({ status: 404 });
+    return fileBytes[digest]
+      ? route.fulfill({ body: fileBytes[digest] })
+      : route.fulfill({ status: 404 });
   });
 }
 
@@ -542,68 +545,33 @@ export async function run(page) {
     `the saved block is hidden, takes clicks, and keeps its colours: ${JSON.stringify(drawn[savedName].block)}`,
   );
 
-  // golf live finds the block gained a hole: the hole's volume shows red and see-through in place of
-  // the block, which is faint; the face of the cylinder on the wall of the hole is not drawn.
-  const blockHidden = JSON.parse(bytes.blockHidden.toString());
-  await send('part_change', {
+  // A part_diff for the upcoming saved model ('b'.repeat(64)) arriving before that model loads
+  // waits without drawing on the current saved model ('a'.repeat(64)).
+  const blockHidden = fixtureData.blockHidden;
+  const blockDiffRecord = {
     activity: 0,
     target: 'stand',
-    part: 'stand.block',
+    fingerprint: 'b'.repeat(64),
     change: 'changed',
-    of: sha.block,
-    blob: sha.blockChange,
-    bytes: bytes.blockChange.length,
+    old: fixtureData.models.before.rows[0],
+    new: fixtureData.models.after.rows[0],
+    uses: [[0, 0]],
+    blob: fixtureData.changes.block.index,
+    files: fixtureData.changes.block.files,
     method: 'exact',
     added_mm3: 0,
     removed_mm3: 3141.6,
     hidden: blockHidden,
-  });
-  await page.waitForFunction((count) => window.__viewer.models.length === count + 3, before, {
-    timeout: 10000,
-  });
-  drawn = await page.evaluate(() => window.__drawn());
-  const changeName = Object.keys(drawn).find((name) => drawn[name]['removed[0]']);
-  check(changeName, `a model draws the change: ${Object.keys(drawn)}`);
-  const changeDrawn = drawn[changeName];
+    name: 'stand.block',
+  };
+  await send('part_diff', blockDiffRecord);
+  await page.waitForTimeout(400);
   check(
-    Object.keys(changeDrawn).sort().join() === 'kept[0],removed[0]',
-    `only the kept block and the hole's volume are drawn: ${Object.keys(changeDrawn)}`,
-  );
-  const hole = changeDrawn['removed[0]'];
-  check(
-    hole.color === '#db2924' &&
-      hole.opacity > 0 &&
-      hole.opacity < 1 &&
-      hole.pickable === false &&
-      Math.abs(hole.size[0] - 10) < 0.5 &&
-      Math.abs(hole.size[1] - 10) < 0.5,
-    `the hole's volume, 10 mm across, is see-through red and takes no clicks: ${JSON.stringify(hole)}`,
-  );
-  check(
-    JSON.stringify(hole.faces.filter((face) => !face.visible).map((face) => face.id)) ===
-      JSON.stringify(blockHidden['removed[0]']),
-    `the cylinder's side on the hole's wall is not drawn: ${JSON.stringify(hole.faces)}`,
-  );
-  const keptBlock = changeDrawn['kept[0]'];
-  check(
-    Math.abs(keptBlock.opacity - 0.2) < 1e-6 &&
-      keptBlock.pickable === false &&
-      keptBlock.faces.every((face) => !face.color),
-    `the block it kept is faint and not marked: ${JSON.stringify(keptBlock)}`,
-  );
-  const streamedBlock = Object.entries(drawn).find(
-    ([name, parts]) => name !== savedName && parts.block,
-  );
-  check(
-    streamedBlock &&
-      (await page.evaluate(
-        (name) => window.__viewer.models.find((model) => model.name === name).hidden,
-        streamedBlock[0],
-      )),
-    'the streamed block gives way to the change',
+    (await page.evaluate(() => window.__viewer.models.length)) === before + 2,
+    'a part_diff waits for its matching saved model fingerprint instead of drawing on the old model',
   );
 
-  // The plate stays clickable: a click on its top, beside the holes, selects the saved block.
+  // The streamed plate stays clickable through its cover: a click on its top selects the saved block.
   const top = await page.evaluate(() => {
     const { min, max } = window.__presentedBlock.bounds();
     const p = window.__viewer.screenPosition([min[0] + 4, (min[1] + max[1]) / 2, max[2]]);
@@ -619,26 +587,31 @@ export async function run(page) {
   });
   check(
     picked?.model === savedName && picked?.name === 'block',
-    `a click on the changed block selects the saved block: ${JSON.stringify(picked)}`,
+    `a click on the streamed block selects the saved block: ${JSON.stringify(picked)}`,
   );
-  // While the user selects it, the saved block shows in place of the change, so the selection's
-  // colours show on what is drawn; the change draws again once nothing is selected.
+  // While the user selects it, the saved block shows in place of the streamed block; once
+  // deselected, the streamed block covers it again and leaves the presentation's colour intact.
+  const streamedBlockName = await page.evaluate(() => {
+    const drawn = window.__drawn();
+    return Object.entries(drawn).find(
+      ([name, parts]) => name !== window.__presentedBlock.model.name && parts.block,
+    )?.[0];
+  });
   const covered = (want) =>
     page.waitForFunction(
-      ({ saved, change, want }) => {
+      ({ saved, streamed, want }) => {
         const models = window.__viewer.models;
         const block = models.find((model) => model.name === saved)?.find('block');
-        const drawn = models.find((model) => model.name === change);
+        const drawn = models.find((model) => model.name === streamed);
         const shows = block?.style()?.visible !== false;
         return drawn && (want ? !shows && !drawn.hidden : shows && drawn.hidden);
       },
-      { saved: savedName, change: changeName, want },
+      { saved: savedName, streamed: streamedBlockName, want },
       { timeout: 10000 },
     );
   await covered(false);
   await page.evaluate(() => window.__viewer.select([]));
   await covered(true);
-  // The change covers the saved block and leaves the presentation's colour on it.
   const presented = await page.evaluate(
     (id) => window.__presentedBlock.faces([id]).style()?.color ?? null,
     presentedFace,
@@ -701,28 +674,10 @@ export async function run(page) {
     (await page.evaluate(() => window.__viewer.models.length)) === beforeBolt + 1,
     'the bolt moved; no model was added',
   );
-  // golf live compared the bolt where the sub-assembly placed it: that is no old place of the bolt,
-  // so the page draws no outline for the shorter path.
-  await send('part_change', {
-    activity: 0,
-    target: 'stand',
-    part: 'side.bolt',
-    change: 'moved',
-    blob: sha.bolt,
-    bytes: bytes.bolt.length,
-    location: translation(0, 80, 0),
-    old_location: translation(0, 0, 0),
-  });
-  await page.waitForTimeout(1000);
-  check(
-    (await page.evaluate(() => window.__viewer.models.length)) === beforeBolt + 1,
-    'a change of a part placed in a sub-assembly that a longer path replaced is not drawn',
-  );
-
-  // The build saves its model and finishes: its history row says so, the parts it showed give way to the
-  // saved model. golf live then finds what changed in each part: the block's hole, the new bracket,
-  // and the pin as it was. The changed parts of the saved model are hidden, not marked.
-  models = { stand: { fingerprint: 'b'.repeat(64), geometry: '/saved/after.golf-transfer' } };
+  // The build saves its split index and finishes: the parts it streamed give way to the saved
+  // model, and the pending part_diff for `block` applies at once. Then `bracket` (`new`, styled
+  // directly on the saved instance with no extra model) and `part_diff_done` arrive.
+  models = { stand: { fingerprint: 'b'.repeat(64), geometry: '/saved/after.golf-index' } };
   // golf live's finished activity keeps the targets its run listed.
   await send('activity_finished', {
     activity: {
@@ -743,18 +698,8 @@ export async function run(page) {
       .querySelector('.golf-history-row[data-key="0"] .golf-history-line')
       ?.textContent.startsWith('Built stand · '),
   );
-  // The parts are built: none pulses or draws over the rest any longer.
-  await page.waitForFunction(
-    () =>
-      window.__viewer.models.every((model) => {
-        const { depthMode, opacity } = model.style();
-        return depthMode === 'normal' && opacity === 1;
-      }),
-    null,
-    { timeout: 5000 },
-  );
-  // The new saved model, and the block's change golf live sent while the run went: the parts the
-  // run streamed, the bolt too, went with the hand-off.
+  // The new saved model and the pending block change index load; the streamed parts (bolt too) go
+  // with the hand-off.
   await page.waitForFunction(
     () => {
       const shown = window.__viewer.models;
@@ -763,31 +708,44 @@ export async function run(page) {
         model.traverse((node) => {
           if (node.name === 'bolt') bolt = true;
         });
-      return shown.length === 2 && shown.some((model) => model.find('bracket')) && !bolt;
+      return (
+        shown.length === 2 &&
+        shown.some((model) => model.find('bracket')) &&
+        shown.some((model) => model.find('removed[0]')) &&
+        !bolt
+      );
     },
     null,
     { timeout: 15000 },
   );
-  const change = (part, kind, extra = {}) =>
-    send('part_change', { activity: 0, target: 'stand', part, change: kind, ...extra });
-  await change('stand.block', 'changed', {
-    blob: sha.blockChange,
-    bytes: bytes.blockChange.length,
-    method: 'exact',
-    hidden: blockHidden,
+  // Before part_diff_done arrives, the unchanged pin stays visible in the tree.
+  const pinBeforeDone = await page.evaluate(
+    () => window.__viewer.models.find((model) => model.find('pin')).find('pin').hidden,
+  );
+  check(pinBeforeDone === false, 'unchanged pin is not hidden before part_diff_done');
+
+  await send('part_diff', {
+    activity: 0,
+    target: 'stand',
+    fingerprint: 'b'.repeat(64),
+    change: 'new',
+    new: fixtureData.models.after.rows[2],
+    uses: [[2, 0]],
+    name: 'stand.bracket',
   });
-  await change('stand.bracket', 'new', {
-    blob: sha.bracketChange,
-    bytes: bytes.bracketChange.length,
+  await send('part_diff_done', {
+    activity: 0,
+    target: 'stand',
+    fingerprint: 'b'.repeat(64),
+    cut: false,
   });
-  await change('stand.pin', 'same');
-  await page.waitForFunction(() => window.__viewer.models.length === 3, null, { timeout: 15000 });
   await page
     .waitForFunction(
       () =>
         document
           .querySelector('.golf-run-card [data-action="changes"]')
-          ?.getAttribute('aria-pressed') === 'true',
+          ?.getAttribute('aria-pressed') === 'true' &&
+        window.__viewer.models.find((model) => model.find('pin'))?.find('pin').hidden === true,
       null,
       { timeout: 10000 },
     )
@@ -799,32 +757,44 @@ export async function run(page) {
   drawn = await page.evaluate(() => window.__drawn());
   const savedAfter = Object.keys(drawn).find((name) => drawn[name].pin);
   const plainParts = drawn[savedAfter];
+  // `new` styles the saved bracket green directly (no extra model: 2 models total).
   check(
-    !plainParts.block.visible &&
-      plainParts.block.pickable === 'hidden' &&
-      !plainParts.bracket.visible &&
-      plainParts.bracket.pickable === 'hidden' &&
-      // The pin, which the build left as it was, is hidden in the tree while the changes show.
+    Object.keys(drawn).length === 2 &&
+      plainParts.bracket.color === '#2eb842' &&
+      plainParts.bracket.opacity === 1 &&
       !plainParts.pin.visible &&
       plainParts.pin.pickable === true &&
-      Object.values(plainParts).every((part) => part.faces.every((face) => !face.color)),
-    `the saved model is not marked; its changed parts are hidden: ${JSON.stringify(plainParts)}`,
+      plainParts.block.faces.every((face) => !face.color) &&
+      plainParts.pin.faces.every((face) => !face.color),
+    `the new bracket is styled green directly and the unchanged pin is hidden: ${JSON.stringify(plainParts)}`,
   );
-  const added = Object.values(drawn).find((parts) => parts['added[0]'])?.['added[0]'];
+  const changeModelName = Object.keys(drawn).find((name) => drawn[name]['removed[0]']);
   check(
-    added?.color === '#2eb842' && added.opacity === 1 && added.pickable === false,
-    `the new bracket is solid green: ${JSON.stringify(added)}`,
+    changeModelName &&
+      Object.keys(drawn[changeModelName]).sort().join() === 'before,kept[0],removed[0]',
+    `the split change index has one named instance per solid: ${JSON.stringify(drawn[changeModelName])}`,
   );
   // The build's card stays, with a check, and a toggle for its changes: on, with main's revision
   // slider over the changed block, starting halfway between before and after.
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('.golf-run-card [data-action="changes"]')
-        ?.getAttribute('aria-pressed') === 'true' && document.querySelector('.golf-revisions'),
-    null,
-    { timeout: 10000 },
-  );
+  await page
+    .waitForFunction(
+      () => {
+        const button = document.querySelector('.golf-run-card [data-action="changes"]');
+        return (
+          button?.getAttribute('aria-pressed') === 'true' &&
+          button?.textContent?.trim() === 'Changes · 2 parts' &&
+          Boolean(document.querySelector('.golf-revisions'))
+        );
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .catch(async (error) => {
+      throw new Error(
+        `the finished build's card redraws with both changes: ${JSON.stringify(await cards())}`,
+        { cause: error },
+      );
+    });
   const builtCards = await cards();
   check(
     builtCards.state === 'done' &&
@@ -967,11 +937,8 @@ export async function run(page) {
   await page.waitForFunction(
     () =>
       document.querySelector('.golf-revisions') &&
-      window.__viewer.models
-        .find((model) => model.find('pin'))
-        .find('block')
-        .style()?.visible === false &&
-      window.__viewer.models.find((model) => model.find('pin')).find('pin').hidden,
+      window.__viewer.models.find((model) => model.find('pin')).find('pin').hidden &&
+      window.__viewer.models.find((model) => model.find('kept[0]'))?.hidden === false,
     null,
     { timeout: 10000 },
   );
@@ -1034,12 +1001,8 @@ export async function run(page) {
   );
   state = await blockState();
   check(
-    state.hidden === false &&
-      state.shown === false &&
-      state.visible === false &&
-      state.pickable === 'hidden' &&
-      state.change === false,
-    `showing the part draws its change again, not the saved part over it: ${JSON.stringify(state)}`,
+    state.hidden === false && state.shown === false && state.change === false,
+    `showing the part draws its change again: ${JSON.stringify(state)}`,
   );
   await nameRow('block').locator('.golf-assembly-isolate[aria-label="Isolate block"]').click();
   await page.waitForFunction(
@@ -1049,7 +1012,7 @@ export async function run(page) {
   );
   state = await blockState();
   check(
-    !state.shown && state.visible === false && state.change === false,
+    !state.shown && state.change === false,
     `isolating the changed part leaves its change drawn: ${JSON.stringify(state)}`,
   );
   await nameRow('block')
@@ -1470,18 +1433,9 @@ export async function run(page) {
     blob: sha.oldBlock,
     bytes: bytes.oldBlock.length,
   });
-  // The saved block and the streamed one. golf live could not compute the change: the streamed
-  // block shows with an outline.
+  // The saved block and the streamed one: the query's colour is on the saved block, so it shows
+  // in place of the run's streamed block while the colour lasts.
   await page.waitForFunction(() => window.__viewer.models.length === 2, null, { timeout: 10000 });
-  await change('stand.block', 'failed', { activity: 6, of: sha.oldBlock, reason: 'timeout: 15 s' });
-  await page.waitForFunction(
-    () => {
-      const streamed = window.__viewer.models.find((model) => !model.find('pin'));
-      return streamed?.find('block')?.style()?.outline === '#e0a100';
-    },
-    null,
-    { timeout: 10000 },
-  );
   const savedNow = await page.evaluate(() => window.__savedBlock().model.name);
   const during = await page.evaluate(() => window.__drawn());
   // The query's colour is on the saved block, so it shows in place of the run's block while the
@@ -1897,20 +1851,6 @@ export async function run(page) {
   await page.waitForFunction((count) => window.__viewer.models.length === count + 1, modelCount, {
     timeout: 10000,
   });
-  await send('part_change', {
-    activity: 50,
-    target: 'stand',
-    part: 'stand.block',
-    change: 'changed',
-    of: sha.oldBlock,
-    blob: sha.blockChange,
-    bytes: bytes.blockChange.length,
-    method: 'exact',
-    hidden: blockHidden,
-  });
-  await page.waitForFunction((count) => window.__viewer.models.length === count + 2, modelCount, {
-    timeout: 10000,
-  });
   const hiddenDrawn = await page.evaluate(() => {
     const block = window.__savedBlock();
     return {
@@ -1924,7 +1864,7 @@ export async function run(page) {
   check(
     hiddenDrawn.saved &&
       hiddenDrawn.pickable !== 'hidden' &&
-      hiddenDrawn.followers.length === 2 &&
+      hiddenDrawn.followers.length === 1 &&
       hiddenDrawn.followers.every(Boolean),
     `follow draws nothing of a part the user hid: ${JSON.stringify(hiddenDrawn)}`,
   );
@@ -1953,7 +1893,7 @@ export async function run(page) {
   models = {
     stand: models.stand,
     // Many parts with many edges, for the out-of-date look below.
-    shelf: { fingerprint: 'c'.repeat(64), geometry: '/saved/rack.golf-transfer' },
+    shelf: { fingerprint: 'c'.repeat(64), geometry: '/saved/rack.golf-index' },
   };
   const finishedRun = (id, entry, targets) => ({
     activity: {
@@ -2060,8 +2000,8 @@ export async function run(page) {
     await look('ghost-complex');
   }
 
-  // A build that changed no part: golf live finds each part as it was, and the run card says so
-  // with no Changes toggle.
+  // A build that changed no part: only part_diff_done arrives (no part_diff records), and the run
+  // card says "No geometry changed" with no Changes toggle.
   const sameBuild = { ...build, id: 55, started: now() };
   await send('activity_started', { activity: sameBuild });
   await send('activity_finished', {
@@ -2072,8 +2012,12 @@ export async function run(page) {
       targets: [],
     },
   });
-  for (const part of ['stand.block', 'stand.pin', 'stand.bracket'])
-    await send('part_change', { activity: 55, target: 'stand', part, change: 'same' });
+  await send('part_diff_done', {
+    activity: 55,
+    target: 'stand',
+    fingerprint: models.stand.fingerprint,
+    cut: false,
+  });
   await page
     .waitForFunction(
       () =>
@@ -2095,6 +2039,118 @@ export async function run(page) {
     `a build that changed nothing has no Changes toggle or slider: ${JSON.stringify(unchanged)}`,
   );
   await shot('no-geometry-changed');
+
+  // One changed part placed twice (multi.golf-index: row 0 at x=0 and x=80, row 1 = unchanged pin):
+  // one part_diff with uses [[0, 0], [0, 1]] loads one change model per placement, marks both
+  // placements in the tree, and hides the unchanged pin once part_diff_done arrives.
+  const fpMulti = 'd'.repeat(64);
+  models = {
+    ...models,
+    stand: { fingerprint: fpMulti, geometry: '/saved/multi.golf-index' },
+  };
+  const multiBuild = { ...build, id: 56, started: now() };
+  await send('activity_started', { activity: multiBuild });
+  await send('activity_finished', {
+    activity: {
+      ...multiBuild,
+      finished: now(),
+      result: { artifact: 'stand', fingerprint: fpMulti },
+      targets: [{ target: 'stand', state: 'built' }],
+    },
+  });
+  await page.waitForFunction(
+    () => window.__viewer.models.some((model) => model.find('block_b')),
+    null,
+    { timeout: 15000 },
+  );
+  await send('part_diff', {
+    activity: 56,
+    target: 'stand',
+    fingerprint: fpMulti,
+    change: 'changed',
+    old: fixtureData.models.before.rows[0],
+    new: fixtureData.models.multi.rows[0],
+    uses: [
+      [0, 0],
+      [0, 1],
+    ],
+    blob: fixtureData.changes.block.index,
+    files: fixtureData.changes.block.files,
+    method: 'exact',
+    added_mm3: 0,
+    removed_mm3: 3141.6,
+    hidden: blockHidden,
+    name: 'stand.block_a',
+  });
+  await send('part_diff_done', { activity: 56, target: 'stand', fingerprint: fpMulti, cut: false });
+  await page.waitForFunction(
+    () => {
+      const changes = window.__viewer.models.filter((model) => model.find('removed[0]'));
+      const saved = window.__viewer.models.find((model) => model.find('block_b'));
+      return changes.length === 2 && saved?.find('pin')?.hidden === true;
+    },
+    null,
+    { timeout: 15000 },
+  );
+  const multiInfo = await page.evaluate(() => {
+    const positions = window.__viewer.models
+      .filter((model) => model.find('removed[0]'))
+      .map((model) => model.style()?.position)
+      .sort((a, b) => (a?.[0] ?? 0) - (b?.[0] ?? 0));
+    const marks = {};
+    for (const row of document.querySelectorAll('.golf-assembly-row'))
+      marks[row.querySelector('.golf-assembly-name').textContent] = row.dataset.marks;
+    return { positions, marks };
+  });
+  check(
+    JSON.stringify(multiInfo.positions) === '[[0,0,0],[80,0,0]]' &&
+      multiInfo.marks.block_a === 'changed' &&
+      multiInfo.marks.block_b === 'changed' &&
+      multiInfo.marks.pin === undefined,
+    `one part_diff draws both placements at their partUses matrices: ${JSON.stringify(multiInfo)}`,
+  );
+
+  // A target-level failed record (no uses) outlines every instance of the target and keeps the
+  // whole target visible after part_diff_done.
+  const failedTargetBuild = { ...build, id: 57, started: now() };
+  await send('activity_started', { activity: failedTargetBuild });
+  await send('activity_finished', {
+    activity: {
+      ...failedTargetBuild,
+      finished: now(),
+      result: { artifact: 'stand', fingerprint: fpMulti },
+      targets: [{ target: 'stand', state: 'built' }],
+    },
+  });
+  await send('part_diff', {
+    activity: 57,
+    target: 'stand',
+    fingerprint: fpMulti,
+    change: 'failed',
+    reason: 'load timed out',
+  });
+  await send('part_diff_done', { activity: 57, target: 'stand', fingerprint: fpMulti, cut: false });
+  await page.waitForFunction(
+    () => {
+      const saved = window.__viewer.models.find((model) => model.find('block_b'));
+      if (!saved) return false;
+      return ['block_a', 'block_b', 'pin'].every(
+        (name) => !saved.find(name).hidden && saved.find(name).style()?.outline === '#e0a100',
+      );
+    },
+    null,
+    { timeout: 10000 },
+  );
+  // Restore stand to after.golf-index for the rest of the scenario.
+  models = {
+    ...models,
+    stand: { fingerprint: 'b'.repeat(64), geometry: '/saved/after.golf-index' },
+  };
+  await page.waitForFunction(
+    () => window.__viewer.models.some((model) => model.find('bracket')),
+    null,
+    { timeout: 15000 },
+  );
 
   // On a phone the view fills the screen. Over it only the run strip at the top; the run card, the
   // history and the assembly tree are in a sheet at the bottom, and Follow agent in a row above
@@ -2370,24 +2426,6 @@ export async function run(page) {
   check(
     (await page.evaluate(() => window.__viewer.models.length)) === savedCount + 2,
     'only the two parts being built loaded',
-  );
-  // golf live finds the block as it was: its pulse stops at once and the saved block shows.
-  const sameAt = Date.now();
-  await send('part_change', {
-    activity: 80,
-    target: 'stand',
-    part: 'stand.block',
-    change: 'same',
-    of: sha.block,
-  });
-  await page.waitForFunction((count) => window.__viewer.models.length === count + 1, savedCount, {
-    timeout: 3000,
-  });
-  check(Date.now() - sameAt < 1500, `the pulse of a part found the same stops at once`);
-  const afterSame = await looks();
-  check(
-    afterSame.streamed[1].depthMode === 'overlay' && afterSame.streamed[1].high > 0.9,
-    `the part the script made still pulses: ${JSON.stringify(afterSame)}`,
   );
   await send('activity_finished', {
     activity: {

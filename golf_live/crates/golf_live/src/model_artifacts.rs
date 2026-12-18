@@ -878,12 +878,19 @@ pub(crate) fn page_file_path(root: &Path, sha: &str) -> PathBuf {
     page_files_dir(root).join(sha)
 }
 
-fn page_files_writer_version() -> String {
+pub(crate) fn page_files_writer_version() -> String {
     #[cfg(test)]
     let writer = crate::build_id::own().unwrap_or(FIXTURE_BUILD);
     #[cfg(not(test))]
     let writer = crate::build_id::own().unwrap_or(env!("CARGO_PKG_VERSION"));
     format!("{writer}-v{}", golf::transfer::VERSION)
+}
+
+/// Writes one content-addressed blob under `.golf/page-files/<sha256>` atomically.
+pub(crate) fn write_page_file(root: &Path, sha256: &str, bytes: &[u8]) -> io::Result<()> {
+    let dir = page_files_dir(root);
+    fs::create_dir_all(&dir)?;
+    write_page_blob(&dir, sha256, bytes)
 }
 
 fn page_files_entry_path(root: &Path, fingerprint: &str) -> PathBuf {
@@ -1169,6 +1176,10 @@ pub(crate) struct PrunedPageFiles {
     pub(crate) removed_entries: usize,
     pub(crate) removed_files: usize,
     pub(crate) removed_bytes: u64,
+    pub(crate) removed_pair_results: usize,
+    pub(crate) removed_pair_bytes: u64,
+    pub(crate) removed_snapshots: usize,
+    pub(crate) removed_before: bool,
 }
 
 fn retained_fingerprints(root: &Path) -> io::Result<BTreeSet<String>> {
@@ -1204,76 +1215,287 @@ fn retained_fingerprints(root: &Path) -> io::Result<BTreeSet<String>> {
     Ok(retained)
 }
 
-pub(crate) fn prune_page_files(root: &Path) -> io::Result<PrunedPageFiles> {
-    prune_page_files_at(root, SystemTime::now(), PAGE_FILE_PRUNE_GRACE)
+fn collect_change_file_refs(
+    value: &serde_json::Value,
+    referenced: &mut BTreeSet<String>,
+    indexes: &mut BTreeSet<String>,
+) {
+    if let Some(blob) = value["blob"]
+        .as_str()
+        .filter(|sha| crate::page::valid_sha(sha))
+    {
+        referenced.insert(blob.to_owned());
+        indexes.insert(blob.to_owned());
+    }
+    for item in value["files"].as_array().into_iter().flatten() {
+        if let Some(sha) = item
+            .as_array()
+            .and_then(|pair| pair.first())
+            .and_then(serde_json::Value::as_str)
+            .filter(|sha| crate::page::valid_sha(sha))
+        {
+            referenced.insert(sha.to_owned());
+        }
+    }
 }
 
+pub(crate) fn prune_page_files(root: &Path) -> io::Result<PrunedPageFiles> {
+    prune_page_files_with(
+        root,
+        SystemTime::now(),
+        PAGE_FILE_PRUNE_GRACE,
+        crate::live::part_diff::SNAPSHOT_AGE,
+    )
+}
+
+#[cfg(test)]
 fn prune_page_files_at(
     root: &Path,
     now: SystemTime,
     grace: Duration,
 ) -> io::Result<PrunedPageFiles> {
-    let dir = page_files_dir(root);
-    if !dir.is_dir() {
-        return Ok(PrunedPageFiles::default());
-    }
-    let retained = retained_fingerprints(root)?;
-    let mut referenced = BTreeSet::new();
+    prune_page_files_with(root, now, grace, crate::live::part_diff::SNAPSHOT_AGE)
+}
+
+fn prune_page_files_with(
+    root: &Path,
+    now: SystemTime,
+    grace: Duration,
+    snapshot_age: Duration,
+) -> io::Result<PrunedPageFiles> {
+    let is_expired = |meta: &fs::Metadata, limit: Duration| {
+        meta.modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= limit)
+    };
+
     let mut pruned = PrunedPageFiles::default();
-    let models_dir = dir.join("models");
-    if models_dir.is_dir() {
-        for entry in fs::read_dir(&models_dir)? {
+    let mut referenced = BTreeSet::new();
+    let mut change_indexes = BTreeSet::new();
+    let mut kept_pairs = BTreeSet::new();
+
+    let project = crate::project::Project::new(root);
+    let snapshot = crate::live::static_snapshot(&project)?;
+    for diff in snapshot["part_diffs"].as_array().into_iter().flatten() {
+        if let (Some(old), Some(new)) = (
+            diff["old"]
+                .as_str()
+                .filter(|sha| crate::page::valid_sha(sha)),
+            diff["new"]
+                .as_str()
+                .filter(|sha| crate::page::valid_sha(sha)),
+        ) {
+            kept_pairs.insert(format!("{old}-{new}"));
+        }
+        collect_change_file_refs(diff, &mut referenced, &mut change_indexes);
+    }
+
+    let part_changes_root = root.join(".golf/part-changes");
+    let current_writer = page_files_writer_version();
+    if part_changes_root.is_dir() {
+        for entry in fs::read_dir(&part_changes_root)? {
             let entry = entry?;
             let path = entry.path();
-            if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json") {
+            if entry.file_name().to_str() != Some(current_writer.as_str()) {
+                if path.is_dir() {
+                    let (count, bytes) = fs::read_dir(&path)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|child| child.path().extension().is_some_and(|ext| ext == "json"))
+                        .fold((0usize, 0u64), |(count, bytes), child| {
+                            let len = child.metadata().map_or(0, |m| m.len());
+                            (count + 1, bytes + len)
+                        });
+                    if fs::remove_dir_all(&path).is_ok() {
+                        pruned.removed_pair_results += count;
+                        pruned.removed_pair_bytes += bytes;
+                    }
+                } else if path.is_file() {
+                    let _ = fs::remove_file(&path);
+                }
                 continue;
             }
-            let keep = fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<PageFiles>(&bytes).ok())
-                .filter(|item| retained.contains(&item.fingerprint));
-            if let Some(item) = keep {
-                referenced.insert(item.index.sha256);
-                referenced.extend(item.parts.into_iter().map(|part| part.sha256));
-            } else if fs::remove_file(&path).is_ok() {
-                pruned.removed_entries += 1;
+            if !path.is_dir() {
+                continue;
+            }
+            let mut kept_stems = BTreeSet::new();
+            let mut other_files = Vec::new();
+            for item in fs::read_dir(&path)? {
+                let item = item?;
+                let file_path = item.path();
+                if !item.file_type()?.is_file() {
+                    continue;
+                }
+                if file_path.extension().is_none_or(|ext| ext != "json") {
+                    other_files.push(file_path);
+                    continue;
+                }
+                let stem = file_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned);
+                let keep = if stem.as_deref().is_some_and(|s| kept_pairs.contains(s)) {
+                    true
+                } else {
+                    match item.metadata() {
+                        Ok(meta) if !is_expired(&meta, grace) => true,
+                        Ok(_) => {
+                            if let Ok(current) = fs::metadata(&file_path)
+                                && current.is_file()
+                                && is_expired(&current, grace)
+                                && fs::remove_file(&file_path).is_ok()
+                            {
+                                pruned.removed_pair_results += 1;
+                                pruned.removed_pair_bytes += current.len();
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        Err(_) => false,
+                    }
+                };
+                if keep {
+                    if let Some(stem) = stem {
+                        kept_stems.insert(stem);
+                    }
+                    if let Ok(bytes) = fs::read(&file_path)
+                        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    {
+                        collect_change_file_refs(&value, &mut referenced, &mut change_indexes);
+                    }
+                }
+            }
+            for file_path in other_files {
+                let is_lock = file_path.extension().is_some_and(|ext| ext == "lock");
+                let is_kept_lock = is_lock
+                    && file_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|stem| kept_stems.contains(stem) || kept_pairs.contains(stem));
+                if is_kept_lock {
+                    continue;
+                }
+                if let Ok(current) = fs::metadata(&file_path)
+                    && current.is_file()
+                    && is_expired(&current, grace)
+                {
+                    if is_lock {
+                        let Ok(lock_file) = fs::OpenOptions::new().write(true).open(&file_path)
+                        else {
+                            continue;
+                        };
+                        if lock_file.try_lock().is_err() {
+                            continue;
+                        }
+                        let _ = fs::remove_file(&file_path);
+                        drop(lock_file);
+                    } else {
+                        let _ = fs::remove_file(&file_path);
+                    }
+                }
             }
         }
     }
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
+
+    let dir = page_files_dir(root);
+    if dir.is_dir() {
+        for index_sha in &change_indexes {
+            if let Ok(bytes) = fs::read(page_file_path(root, index_sha))
+                && let Ok(golf::transfer::File::Index { index }) =
+                    golf::transfer::File::from_bytes(&bytes)
+            {
+                for part in index.parts {
+                    if crate::page::valid_sha(&part.sha256) {
+                        referenced.insert(part.sha256);
+                    }
+                }
+            }
         }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if referenced.contains(name) {
-            continue;
+        let retained = retained_fingerprints(root)?;
+        let models_dir = dir.join("models");
+        if models_dir.is_dir() {
+            for entry in fs::read_dir(&models_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json")
+                {
+                    continue;
+                }
+                let keep = fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<PageFiles>(&bytes).ok())
+                    .filter(|item| retained.contains(&item.fingerprint));
+                if let Some(item) = keep {
+                    referenced.insert(item.index.sha256);
+                    referenced.extend(item.parts.into_iter().map(|part| part.sha256));
+                } else if fs::remove_file(&path).is_ok() {
+                    pruned.removed_entries += 1;
+                }
+            }
         }
-        let path = entry.path();
-        let is_expired = |meta: &fs::Metadata| {
-            meta.modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age >= grace)
-        };
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !is_expired(&meta) {
-            continue;
-        }
-        // Re-read metadata from disk right before deleting in case a writer reused this file.
-        let Ok(current) = fs::metadata(&path) else {
-            continue;
-        };
-        if current.is_file() && is_expired(&current) && fs::remove_file(&path).is_ok() {
-            pruned.removed_files += 1;
-            pruned.removed_bytes += current.len();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if referenced.contains(name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !is_expired(&meta, grace) {
+                continue;
+            }
+            // Re-read metadata from disk right before deleting in case a writer reused this file.
+            let Ok(current) = fs::metadata(&path) else {
+                continue;
+            };
+            if current.is_file() && is_expired(&current, grace) && fs::remove_file(&path).is_ok() {
+                pruned.removed_files += 1;
+                pruned.removed_bytes += current.len();
+            }
         }
     }
+
+    let compare_dir = crate::live::part_diff::compare_dir(root);
+    if compare_dir.is_dir() {
+        for entry in fs::read_dir(&compare_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                let probe = path.join("new/.lock");
+                let meta = fs::metadata(&probe).or_else(|_| fs::metadata(&path));
+                if meta.is_ok_and(|m| is_expired(&m, snapshot_age))
+                    && fs::remove_dir_all(&path).is_ok()
+                {
+                    pruned.removed_snapshots += 1;
+                }
+            } else if path.is_file() && entry.metadata().is_ok_and(|m| is_expired(&m, snapshot_age))
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    let before_dir = project.out().join("before");
+    if before_dir.is_dir() {
+        if fs::remove_dir_all(&before_dir).is_ok() {
+            pruned.removed_before = true;
+        }
+    } else if before_dir.exists() && fs::remove_file(&before_dir).is_ok() {
+        pruned.removed_before = true;
+    }
+
     Ok(pruned)
 }
 
@@ -1350,6 +1572,10 @@ impl Catalog {
                 fingerprint: model.fingerprint.clone(),
             }),
         )?)
+    }
+
+    pub(crate) fn has_model(&self, name: &str) -> bool {
+        self.models.contains_key(name)
     }
 
     pub(crate) fn fingerprints(&self) -> BTreeMap<&str, &str> {
@@ -2495,5 +2721,218 @@ output='output/future'"
             read_page_files_entry(root.path(), &second_fp).expect("read new entry"),
             Some(second)
         );
+    }
+
+    #[test]
+    fn prune_keeps_latest_part_diff_files_and_pairs_and_cleans_stale_artifacts() {
+        let root = tempfile::tempdir().expect("project");
+        fixture::configure(root.path());
+        let now = SystemTime::now();
+        let past_grace = now - PAGE_FILE_PRUNE_GRACE - Duration::from_secs(60);
+        let past_snapshot_age =
+            now - crate::live::part_diff::SNAPSHOT_AGE - Duration::from_secs(60);
+        let fresh = now - Duration::from_secs(30);
+
+        let set_mtime = |path: &Path, time: SystemTime| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open for mtime")
+                .set_modified(time)
+                .expect("set mtime");
+        };
+
+        let write_aged_blob = |bytes: &[u8], mtime: SystemTime| -> (String, u64) {
+            let sha = crate::live::site_push::sha256_hex(bytes);
+            write_page_file(root.path(), &sha, bytes).expect("write page file");
+            set_mtime(&page_file_path(root.path(), &sha), mtime);
+            (sha, bytes.len() as u64)
+        };
+
+        let (kept_idx, kept_idx_len) = write_aged_blob(b"kept-change-index", past_grace);
+        let (kept_part, kept_part_len) = write_aged_blob(b"kept-change-part", past_grace);
+        let (recent_pair_part, recent_pair_len) = write_aged_blob(b"recent-pair-part", past_grace);
+        let (stale_blob, _) = write_aged_blob(b"stale-change-blob", past_grace);
+        let (fresh_blob, _) = write_aged_blob(b"fresh-change-blob", fresh);
+
+        let kept_old = "a".repeat(64);
+        let kept_new = "b".repeat(64);
+        let recent_old = "c".repeat(64);
+        let recent_new = "d".repeat(64);
+        let stale_old = "e".repeat(64);
+        let stale_new = "f".repeat(64);
+
+        // Record latest part_diff for target `stand` referencing `kept_old -> kept_new` and its files.
+        let live = crate::live::Live::new(crate::project::Project::new(root.path()));
+        live.load_log().expect("load log");
+        let fp = "1".repeat(64);
+        let run = live
+            .before("build", &serde_json::json!({}), None)
+            .expect("begin")
+            .expect("run id");
+        live.part_diff(
+            run,
+            "stand",
+            serde_json::json!({
+                "fingerprint": fp,
+                "change": "changed",
+                "old": kept_old,
+                "new": kept_new,
+                "uses": [[0, 0]],
+                "blob": kept_idx,
+                "files": [
+                    [kept_idx, kept_idx_len],
+                    [kept_part, kept_part_len],
+                ],
+                "method": "exact",
+                "added_mm3": 1.0,
+                "removed_mm3": 0.0,
+                "ignored": 0,
+                "name": "stand.top",
+            }),
+        )
+        .expect("record part_diff");
+        let mut outcome = crate::server::Outcome {
+            value: serde_json::json!({"artifact": "stand", "fingerprint": fp}),
+            error: false,
+            images: vec![],
+        };
+        live.after(
+            Some(run),
+            &mut outcome,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+
+        // Pair cache: current writer version (kept, recent, stale) + another writer version.
+        let writer = page_files_writer_version();
+        let current_pair_dir = crate::live::part_diff::pair_cache_dir(root.path(), &writer);
+        fs::create_dir_all(&current_pair_dir).expect("current pair dir");
+
+        let kept_pair_json = current_pair_dir.join(format!("{kept_old}-{kept_new}.json"));
+        let kept_pair_lock = current_pair_dir.join(format!("{kept_old}-{kept_new}.lock"));
+        fs::write(
+            &kept_pair_json,
+            serde_json::to_vec(&serde_json::json!({
+                "outcome": "changed",
+                "blob": kept_idx,
+                "files": [[kept_idx, kept_idx_len], [kept_part, kept_part_len]],
+            }))
+            .expect("encode kept pair"),
+        )
+        .expect("write kept pair");
+        fs::write(&kept_pair_lock, b"").expect("write kept lock");
+        set_mtime(&kept_pair_json, past_grace);
+        set_mtime(&kept_pair_lock, past_grace);
+
+        let recent_pair_json = current_pair_dir.join(format!("{recent_old}-{recent_new}.json"));
+        let recent_pair_lock = current_pair_dir.join(format!("{recent_old}-{recent_new}.lock"));
+        fs::write(
+            &recent_pair_json,
+            serde_json::to_vec(&serde_json::json!({
+                "outcome": "changed",
+                "files": [[recent_pair_part, recent_pair_len]],
+            }))
+            .expect("encode recent pair"),
+        )
+        .expect("write recent pair");
+        fs::write(&recent_pair_lock, b"").expect("write recent lock");
+        set_mtime(&recent_pair_json, fresh);
+        set_mtime(&recent_pair_lock, fresh);
+
+        let stale_pair_json = current_pair_dir.join(format!("{stale_old}-{stale_new}.json"));
+        let stale_pair_lock = current_pair_dir.join(format!("{stale_old}-{stale_new}.lock"));
+        let stale_pair_bytes = b"{\"outcome\":\"same\"}";
+        fs::write(&stale_pair_json, stale_pair_bytes).expect("write stale pair");
+        fs::write(&stale_pair_lock, b"").expect("write stale lock");
+        set_mtime(&stale_pair_json, past_grace);
+        set_mtime(&stale_pair_lock, past_grace);
+
+        // An expired `.lock` file currently held by an active worker must not be unlinked.
+        let active_lock_path =
+            current_pair_dir.join(format!("{}-{}.lock", "a".repeat(64), "b".repeat(64)));
+        fs::write(&active_lock_path, b"").expect("write active lock");
+        set_mtime(&active_lock_path, past_grace);
+        let active_lock = fs::OpenOptions::new()
+            .write(true)
+            .open(&active_lock_path)
+            .expect("open active lock");
+        active_lock.lock().expect("hold active lock");
+
+        let old_writer_dir = crate::live::part_diff::pair_cache_dir(root.path(), "older-writer-v0");
+        fs::create_dir_all(&old_writer_dir).expect("old writer dir");
+        let old_writer_json = old_writer_dir.join(format!("{kept_old}-{kept_new}.json"));
+        let old_writer_bytes = b"{\"outcome\":\"same\"}";
+        fs::write(&old_writer_json, old_writer_bytes).expect("write old writer pair");
+        set_mtime(&old_writer_json, fresh);
+
+        // Compare snapshots: one > 1 h old (removed), one < 1 h old (kept).
+        let old_snap_dir = crate::live::part_diff::compare_dir(root.path()).join("snap-old/new");
+        let fresh_snap_dir =
+            crate::live::part_diff::compare_dir(root.path()).join("snap-fresh/new");
+        fs::create_dir_all(&old_snap_dir).expect("old snap");
+        fs::create_dir_all(&fresh_snap_dir).expect("fresh snap");
+        let old_snap_lock = old_snap_dir.join(".lock");
+        let fresh_snap_lock = fresh_snap_dir.join(".lock");
+        fs::write(&old_snap_lock, b"").expect("old snap lock");
+        fs::write(&fresh_snap_lock, b"").expect("fresh snap lock");
+        set_mtime(&old_snap_lock, past_snapshot_age);
+        set_mtime(&fresh_snap_lock, fresh);
+
+        // Obsolete `.golf/live/before/` directory.
+        let before_dir = root.path().join(".golf/live/before/legacy-fp");
+        fs::create_dir_all(&before_dir).expect("before dir");
+        fs::write(before_dir.join("manifest.json"), b"{}").expect("before manifest");
+
+        let stale_blob_len = fs::metadata(page_file_path(root.path(), &stale_blob))
+            .expect("stale blob meta")
+            .len();
+        let pruned = prune_page_files_with(
+            root.path(),
+            now,
+            PAGE_FILE_PRUNE_GRACE,
+            crate::live::part_diff::SNAPSHOT_AGE,
+        )
+        .expect("prune");
+
+        assert_eq!(pruned.removed_files, 1);
+        assert_eq!(pruned.removed_bytes, stale_blob_len);
+        assert_eq!(pruned.removed_pair_results, 2);
+        assert_eq!(
+            pruned.removed_pair_bytes,
+            (stale_pair_bytes.len() + old_writer_bytes.len()) as u64
+        );
+        assert_eq!(pruned.removed_snapshots, 1);
+        assert!(pruned.removed_before);
+        assert!(
+            active_lock_path.is_file(),
+            "actively locked pair lock must not be unlinked"
+        );
+        drop(active_lock);
+
+        assert!(page_file_path(root.path(), &kept_idx).is_file());
+        assert!(page_file_path(root.path(), &kept_part).is_file());
+        assert!(page_file_path(root.path(), &recent_pair_part).is_file());
+        assert!(page_file_path(root.path(), &fresh_blob).is_file());
+        assert!(!page_file_path(root.path(), &stale_blob).exists());
+
+        assert!(kept_pair_json.is_file());
+        assert!(kept_pair_lock.is_file());
+        assert!(recent_pair_json.is_file());
+        assert!(recent_pair_lock.is_file());
+        assert!(!stale_pair_json.exists());
+        assert!(!stale_pair_lock.exists());
+        assert!(!old_writer_dir.exists());
+
+        assert!(
+            !crate::live::part_diff::compare_dir(root.path())
+                .join("snap-old")
+                .exists()
+        );
+        assert!(
+            crate::live::part_diff::compare_dir(root.path())
+                .join("snap-fresh")
+                .is_dir()
+        );
+        assert!(!root.path().join(".golf/live/before").exists());
     }
 }

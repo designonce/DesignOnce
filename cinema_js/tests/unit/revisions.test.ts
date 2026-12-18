@@ -288,7 +288,23 @@ test('revision stops retain source styles; intermediate frames fade regions with
   assert.equal(row(added.name).face.opacity, 0.65);
   replacement.setPosition(0.25);
   const suspended = viewer.revisions(options);
+  let revisionPaints = 0;
+  const origSetDisplayLayer = viewer.setDisplayLayer.bind(viewer);
+  viewer.setDisplayLayer = ((
+    name: string,
+    entries: Parameters<typeof viewer.setDisplayLayer>[1],
+  ) => {
+    if (name === 'revisions') revisionPaints += 1;
+    return origSetDisplayLayer(name, entries);
+  }) as typeof viewer.setDisplayLayer;
+  suspended.setSuspended('presentation', false);
+  suspended.setSuspended('playback', false);
+  assert.equal(revisionPaints, 0, 'no-op setSuspended(false) does not paint');
   suspended.setSuspended('presentation', true);
+  assert.equal(revisionPaints, 1, 'changing to suspended paints once');
+  suspended.setSuspended('presentation', true);
+  assert.equal(revisionPaints, 1, 'repeated setSuspended(true) does not paint again');
+  viewer.setDisplayLayer = origSetDisplayLayer;
   port.tick(0);
   await Promise.resolve();
   assert.equal(row(a.name).face.visible, true);

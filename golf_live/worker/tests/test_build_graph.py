@@ -261,6 +261,317 @@ class BuildGraph(unittest.TestCase):
         self.assertFalse(retention("auto", slow, 256 * 1024**2, False)[0])
         self.assertTrue(retention("auto", quick, 256 * 1024**2, True)[0])
 
+    def _run_with_size(self, sizes, *, compare=False, send=None):
+        def execute_job(job):
+            w, d, h = sizes[job["target"]]
+            part = golf_py.Part.cuboid(w, d, h)
+            state = save_model(Path(job["output"]), part, {"command": job["command"], "inputs": {}})
+            return {
+                "reply": {"fingerprint": state["fingerprint"]},
+                "observed": {
+                    "build_seconds": 0.5,
+                    "write_seconds": 0.01,
+                    "load_seconds": {},
+                    "assets": {},
+                    "sources": {},
+                },
+            }
+
+        return Request(
+            self.project,
+            self.scratch,
+            execute_job,
+            {"editable": [], "build": "test"},
+            compare=compare,
+            send=send,
+        )
+
+    def test_compare_snapshot_requires_retained_prior_and_new_with_different_fingerprints(self):
+        # First build has no prior -> no snapshot.
+        sent = []
+        first = self._run_with_size({"bracket": (1, 2, 3)}, compare=True, send=sent.append)
+        r1 = first.resolve("bracket", True, requested=True)
+        self.assertEqual(sent, [])
+        self.assertNotIn("snapshot", first.trace["bracket"])
+        self.assertFalse((self.root / ".golf/compare").exists())
+
+        # Equal fingerprint rebuild (force via volatile policy, copying exact prior staged output)
+        # -> no snapshot.
+        self.project.targets.specs["bracket"]["cache"] = "volatile"
+        sent.clear()
+        bracket_folder = self.project.targets.outputs["bracket"]
+        prior_manifest = manifest(bracket_folder)
+        prior_pickle = payload(bracket_folder, prior_manifest).read_bytes()
+
+        def replay_same(job):
+            out = Path(job["output"])
+            (out / "payloads").mkdir(parents=True, exist_ok=True)
+            (out / "payloads" / f"{prior_manifest['fingerprint']}.pickle").write_bytes(prior_pickle)
+            (out / "manifest.json").write_text(json.dumps(prior_manifest))
+            return {
+                "reply": {"fingerprint": prior_manifest["fingerprint"]},
+                "observed": {
+                    "build_seconds": 0.5,
+                    "write_seconds": 0.01,
+                    "load_seconds": {},
+                    "assets": {},
+                    "sources": {},
+                },
+            }
+
+        same = Request(
+            self.project,
+            self.scratch,
+            replay_same,
+            {"editable": [], "build": "test"},
+            compare=True,
+            send=sent.append,
+        )
+        same.resolve("bracket", True, requested=True)
+        self.assertEqual(sent, [])
+        self.assertNotIn("snapshot", same.trace["bracket"])
+        self.assertFalse((self.root / ".golf/compare").exists())
+
+        # Different fingerprint with both retained -> writes snapshot and sends `published`.
+        sent.clear()
+        changed = self._run_with_size({"bracket": (4, 2, 3)}, compare=True, send=sent.append)
+        r2 = changed.resolve("bracket", True, requested=True)
+        self.assertNotEqual(r1["fingerprint"], r2["fingerprint"])
+        self.assertEqual(len(sent), 1)
+        pub = sent[0]["published"]
+        self.assertEqual(pub["target"], "bracket")
+        self.assertEqual(pub["prior"], r1["fingerprint"])
+        self.assertEqual(pub["fingerprint"], r2["fingerprint"])
+        snap_id = pub["snapshot"]
+        self.assertEqual(changed.trace["bracket"]["snapshot"], snap_id)
+        self.assertEqual(changed.trace["bracket"]["fingerprint"], r2["fingerprint"])
+        snap_dir = self.root / ".golf/compare" / snap_id
+        self.assertTrue((snap_dir / "old/manifest.json").is_file())
+        self.assertTrue((snap_dir / "old/.lock").is_file())
+        self.assertTrue((snap_dir / "old/payloads" / f"{r1['fingerprint']}.pickle").is_file())
+        self.assertTrue((snap_dir / "new/manifest.json").is_file())
+        self.assertTrue((snap_dir / "new/.lock").is_file())
+        self.assertTrue((snap_dir / "new/payloads" / f"{r2['fingerprint']}.pickle").is_file())
+
+        # Without compare=True -> no snapshot and no message.
+        sent.clear()
+        no_compare = self._run_with_size({"bracket": (5, 2, 3)}, compare=False, send=sent.append)
+        no_compare.resolve("bracket", True, requested=True)
+        self.assertEqual(sent, [])
+        self.assertNotIn("snapshot", no_compare.trace["bracket"])
+
+        # Non-retained new value (cache = False, not requested) -> no snapshot.
+        self.project.targets.specs["bracket"]["cache"] = False
+        bracket_folder = self.project.targets.outputs["bracket"]
+        prior_state = manifest(bracket_folder)
+        prior_state["build_record"]["requested"] = False
+        (bracket_folder / "manifest.json").write_text(json.dumps(prior_state))
+        sent.clear()
+        unretained_new = self._run_with_size({"bracket": (6, 2, 3)}, compare=True, send=sent.append)
+        unretained_new.resolve("bracket", True, requested=False)
+        self.assertEqual(sent, [])
+        self.assertNotIn("snapshot", unretained_new.trace["bracket"])
+
+        # Prior is now unretained -> rebuilding as retained produces no snapshot.
+        self.project.targets.specs["bracket"]["cache"] = True
+        sent.clear()
+        unretained_prior = self._run_with_size({"bracket": (7, 2, 3)}, compare=True, send=sent.append)
+        unretained_prior.resolve("bracket", True, requested=True)
+        self.assertEqual(sent, [])
+        self.assertNotIn("snapshot", unretained_prior.trace["bracket"])
+
+    def test_failed_compare_snapshot_still_publishes_and_reports_reason(self):
+        from golf_live_worker import build_graph
+
+        self._run_with_size({"bracket": (1, 2, 3)}, compare=True).resolve("bracket", True, requested=True)
+        self.project.targets.specs["bracket"]["cache"] = "volatile"
+        sent = []
+        req = self._run_with_size({"bracket": (9, 2, 3)}, compare=True, send=sent.append)
+        real_link = build_graph.link
+
+        def fail_snapshot_link(source, destination):
+            if ".golf/compare/" in destination.as_posix():
+                raise OSError("disk full")
+            return real_link(source, destination)
+
+        with patch.object(build_graph, "link", fail_snapshot_link):
+            result = req.resolve("bracket", True, requested=True)
+        self.assertEqual(manifest(self.project.targets.outputs["bracket"])["fingerprint"], result["fingerprint"])
+        self.assertEqual(len(sent), 1)
+        pub = sent[0]["published"]
+        self.assertEqual(pub["target"], "bracket")
+        self.assertNotIn("snapshot", pub)
+        self.assertIn("disk full", pub["reason"])
+        self.assertIn("disk full", req.trace["bracket"]["snapshot_error"])
+        # Partial staging directory was cleaned up.
+        compare_dir = self.root / ".golf/compare"
+        self.assertEqual(list(compare_dir.iterdir()) if compare_dir.exists() else [], [])
+
+    def test_published_sent_once_on_resolved_and_replacement_graph_branches(self):
+        from golf_live_worker import build_graph
+
+        # Build bracket and machine initially so both have retained priors.
+        init = self._run_with_size({"bracket": (1, 2, 3), "machine": (2, 2, 3)}, compare=False)
+        init.resolve("bracket", True)
+        init.resolve("machine", True, requested=True)
+        cache(self.project, True)
+        self.project.targets.specs["machine"]["cache"] = "volatile"
+
+        # Case 1: normal `resolved` branch via run_named.
+        sent = []
+        executions = []
+
+        def run_graph(sizes):
+            events_seen = []
+
+            def make_schedule():
+                steps = [
+                    {"target": "bracket", "value": False, "requested": False},
+                    {"target": "machine", "value": True, "requested": True},
+                ]
+                idx = 0
+
+                def exchange(msg):
+                    nonlocal idx
+                    if "event" in msg:
+                        events_seen.append(msg["event"])
+                        if msg["event"] == "need":
+                            return {"target": msg["targets"][0], "value": True, "requested": False}
+                        if msg["event"] == "graph" and len(events_seen) > 1:
+                            steps.clear()
+                            steps.extend(
+                                [
+                                    {"target": "bracket", "value": True, "requested": False},
+                                    {"target": "machine", "value": True, "requested": True},
+                                ]
+                            )
+                            idx = 0
+                        if idx < len(steps):
+                            step = steps[idx]
+                            idx += 1
+                            return step
+                        return {"complete": True}
+                    executions.append(msg["target"])
+                    w, d, h = sizes[msg["target"]]
+                    part = golf_py.Part.cuboid(w, d, h)
+                    state = save_model(Path(msg["output"]), part, {"command": msg["command"], "inputs": {}})
+                    return {
+                        "reply": {"fingerprint": state["fingerprint"]},
+                        "observed": {
+                            "build_seconds": 0.5,
+                            "write_seconds": 0.01,
+                            "load_seconds": {},
+                            "assets": {},
+                            "sources": {},
+                        },
+                    }
+
+                return exchange
+
+            with patch.object(build_graph, "environment", return_value={"editable": []}):
+                result = build_graph.run_named(
+                    self.project,
+                    "build",
+                    "machine",
+                    [],
+                    None,
+                    make_schedule(),
+                    "test",
+                    1,
+                    compare=True,
+                    send=sent.append,
+                )
+            return result, events_seen
+
+        result, events_seen = run_graph({"bracket": (1, 2, 3), "machine": (3, 2, 3)})
+        self.assertIn("resolved", events_seen)
+        self.assertEqual([m["published"]["target"] for m in sent], ["machine"])
+        self.assertIn("snapshot", result["targets"]["machine"])
+
+        # Case 2: replacement `graph` branch when a pruned intermediate rebuilds with a new fingerprint.
+        self.project.targets.specs["bracket"]["cache"] = True
+        self.project.targets.specs["machine"]["cache"] = True
+        self.project.targets.specs["line"]["cache"] = "volatile"
+        self.project.targets.specs["line"]["inputs"] = {"machine": "machine", "bracket": "bracket"}
+        prep = self._run_with_size({"bracket": (1, 2, 3), "machine": (3, 2, 3), "line": (4, 2, 3)}, compare=False)
+        prep.resolve("bracket", True)
+        prep.resolve("machine", True, requested=True)
+        prep.resolve("line", True, requested=True)
+        # Prune bracket (non-requested); machine and line stay retained because requested=True.
+        cache(self.project, True)
+        sent.clear()
+        executions.clear()
+        events_seen2 = []
+        plan_steps = [
+            {"target": "bracket", "value": False, "requested": False},
+            {"target": "machine", "value": False, "requested": False},
+            {"target": "line", "value": True, "requested": True},
+        ]
+        step_idx = 0
+        rebuilt_graph = False
+
+        def exchange_replacement(msg):
+            nonlocal step_idx, rebuilt_graph
+            if "event" in msg:
+                events_seen2.append(msg["event"])
+                if msg["event"] == "need":
+                    # Resolve missing inputs in reverse order so bracket (pruned) runs and
+                    # changes fingerprint, triggering forget_consumers -> replacement graph.
+                    return {"target": "bracket", "value": True, "requested": False}
+                if msg["event"] == "graph" and len(events_seen2) > 1:
+                    rebuilt_graph = True
+                    plan_steps.clear()
+                    plan_steps.extend(
+                        [
+                            {"target": "bracket", "value": True, "requested": False},
+                            {"target": "machine", "value": True, "requested": False},
+                            {"target": "line", "value": True, "requested": True},
+                        ]
+                    )
+                    step_idx = 0
+                if step_idx < len(plan_steps):
+                    s = plan_steps[step_idx]
+                    step_idx += 1
+                    return s
+                return {"complete": True}
+            executions.append(msg["target"])
+            sizes = {"bracket": (8, 2, 3), "machine": (9, 2, 3), "line": (10, 2, 3)}
+            w, d, h = sizes[msg["target"]]
+            part = golf_py.Part.cuboid(w, d, h)
+            state = save_model(Path(msg["output"]), part, {"command": msg["command"], "inputs": {}})
+            return {
+                "reply": {"fingerprint": state["fingerprint"]},
+                "observed": {
+                    "build_seconds": 0.5,
+                    "write_seconds": 0.01,
+                    "load_seconds": {},
+                    "assets": {},
+                    "sources": {},
+                },
+            }
+
+        with patch.object(build_graph, "environment", return_value={"editable": [], "build": "test"}):
+            result2 = build_graph.run_named(
+                self.project,
+                "build",
+                "line",
+                [],
+                None,
+                exchange_replacement,
+                "test",
+                1,
+                compare=True,
+                send=sent.append,
+            )
+        self.assertTrue(rebuilt_graph, f"expected replacement graph event, got {events_seen2}")
+        self.assertEqual(executions.count("bracket"), 1)
+        self.assertEqual(executions.count("machine"), 1)
+        self.assertEqual(executions.count("line"), 1)
+        pub_targets = [m["published"]["target"] for m in sent]
+        self.assertEqual(pub_targets, ["machine", "line"])
+        self.assertIn("snapshot", result2["targets"]["machine"])
+        self.assertIn("snapshot", result2["targets"]["line"])
+
 
 class EntryArguments(unittest.TestCase):
     """`golf build module:function` builds the configured target with that entry, if one has it."""

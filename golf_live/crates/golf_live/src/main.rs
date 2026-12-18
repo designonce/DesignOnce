@@ -208,6 +208,12 @@ fn cache_command(action: &str, root: &std::path::Path, settings: &Settings) -> E
                     "removed_files": pruned.removed_files,
                     "removed_bytes": pruned.removed_bytes,
                 });
+                value["part_changes"] = json!({
+                    "removed_pair_results": pruned.removed_pair_results,
+                    "removed_bytes": pruned.removed_pair_bytes,
+                    "removed_snapshots": pruned.removed_snapshots,
+                    "removed_before": pruned.removed_before,
+                });
             }
             Ok(value)
         });
@@ -328,6 +334,12 @@ fn project_activity(
         if let Some(message) = error_message {
             reply["error"]["message"] = json!(message);
         }
+        if let Some(cut_off) = outcome.value.get("comparisons_cut_off") {
+            reply["comparisons_cut_off"] = cut_off.clone();
+        }
+        if let Some(warning) = outcome.value.get("live_warning") {
+            reply["live_warning"] = warning.clone();
+        }
         page::attach(root, &mut reply);
         println!("{reply:#}");
         return ExitCode::FAILURE;
@@ -356,6 +368,7 @@ fn project_activity(
         "route_failures",
         "route_note",
         "build_warning",
+        "comparisons_cut_off",
     ] {
         if let Some(value) = outcome.value.get(field) {
             result[field] = value.clone();

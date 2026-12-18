@@ -1210,6 +1210,8 @@ button.golf-run-card-step:hover { background: var(--h-hover); }
 .golf-run-card-step[data-state='failed'] { color: var(--h-error); }
 .golf-run-card-step[data-state='queued'], .golf-run-card-step[data-state='skipped'] { color: var(--h-muted); }
 .golf-run-card-error { color: var(--h-error); overflow-wrap: anywhere; }
+.golf-run-card-failures { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.golf-run-card-failure { color: var(--h-error); overflow-wrap: anywhere; }
 .golf-run-card-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .golf-run-card-actions button { min-height: 22px; padding: 1px 8px; border: 1px solid var(--h-line); background: var(--h-raised); cursor: pointer; }
 .golf-run-card-actions button:hover { background: var(--h-hover); }
@@ -1288,7 +1290,7 @@ export function statusCard(entry, host, status) {
 
 /**
  * What the run card shows of `entry` (`runEntries`) at `now`, in seconds: `{ key, kind, state,
- * name, seconds, about, question, line, steps, results, error }`.
+ * name, seconds, about, question, line, steps, results, error, failures }`.
  *
  * - `steps`: a script's sub-targets, in the order they build (`{ name, state, text }`, `state` a
  *   `TARGET_STATES` key), with `targets` the line that sums them up (`targetsLine`), or each
@@ -1299,6 +1301,10 @@ export function statusCard(entry, host, status) {
  *   last `CARD_QUERIES` of `queries`, the queries a script made, and `{ kind: 'more', text }` for
  *   the rest; `{ kind: 'details', text }` for a failed entry, whose `error` is its error's first
  *   line.
+ * - `failures`: lines naming any part or target whose change comparison failed (`changes.failures`).
+ *
+ * @param {any} entry
+ * @param {{ now?: number, changes?: { target?: string, parts?: number, on?: boolean, failures?: Array<{ name?: string, reason?: string }> }, queries?: any[] }} [options]
  */
 export function runCard(entry, { now = Date.now() / 1000, changes, queries = [] } = {}) {
   const latest = entry.rows.at(-1);
@@ -1315,6 +1321,7 @@ export function runCard(entry, { now = Date.now() / 1000, changes, queries = [] 
     targets: '',
     results: [],
     error: entry.failed ? entryError(entry) : '',
+    failures: [],
   };
   if (entry.kind === 'script') {
     card.line = [latest.title, ...latest.status.filter((part) => part !== latest.time)].join(' · ');
@@ -1331,12 +1338,25 @@ export function runCard(entry, { now = Date.now() / 1000, changes, queries = [] 
     if (!entry.running && !entry.failed) {
       if (latest.tool === 'build' && changes && !changes.parts)
         card.line = `${card.line} · No geometry changed`;
-      else if (latest.tool === 'build' && changes?.parts)
+      else if (latest.tool === 'build' && changes?.parts) {
         card.results.push({
           kind: 'changes',
           text: `Changes · ${counted(changes.parts, 'part')}`,
           pressed: Boolean(changes.on),
         });
+        for (const failure of changes.failures ?? []) {
+          const name = typeof failure?.name === 'string' && failure.name ? failure.name : '';
+          const reason =
+            typeof failure?.reason === 'string' && failure.reason ? failure.reason : '';
+          card.failures.push(
+            name && reason
+              ? `${name}: ${reason}`
+              : name
+                ? `${name}: comparison failed`
+                : reason || 'Comparison failed',
+          );
+        }
+      }
       for (const query of queries.slice(-CARD_QUERIES)) {
         const part = typeof query.part === 'string' ? query.part.split('.').at(-1) : '';
         card.results.push({
@@ -1500,6 +1520,12 @@ export function createRunCards({
         actions.append(button);
       }
       body.append(actions);
+    }
+    if (model.failures.length) {
+      const failures = node('ul', 'golf-run-card-failures');
+      failures.setAttribute('aria-label', 'Comparison failures');
+      for (const text of model.failures) failures.append(node('li', 'golf-run-card-failure', text));
+      body.append(failures);
     }
     if (model.steps.length) {
       const steps = node('ol', 'golf-run-card-steps');

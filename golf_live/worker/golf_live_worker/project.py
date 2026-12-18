@@ -671,7 +671,16 @@ def dispatch(project, args, exchange):
                 "Named targets take inputs from pyproject.toml. Use an explicit Python entry with --model."
             )
         return build_graph.run_named(
-            project, args.command, entry, args.param, args.out, exchange, args.runtime_build, args.runtime_protocol
+            project,
+            args.command,
+            entry,
+            args.param,
+            args.out,
+            exchange,
+            args.runtime_build,
+            args.runtime_protocol,
+            compare=getattr(args, "compare", False),
+            send=_send,
         )
     return execute(project, args.command, args.entry, args.model, args.param, args.out)
 
@@ -709,6 +718,7 @@ def main(argv=None):
     parser.add_argument("--model", action="append", default=[])
     parser.add_argument("--param", action="append", default=[])
     parser.add_argument("--out")
+    parser.add_argument("--compare", action="store_true")
     args = parser.parse_args(argv)
     # Reserve a private reply stream. Native code and subprocesses also inherit stderr for fd 1.
     with (

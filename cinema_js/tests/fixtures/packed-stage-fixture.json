@@ -69,7 +69,8 @@
             "reports": {}
           },
           "catalog_id": "4a2fa940a89f52c79b7b5ae97f62109789f7139d08a2ebed9ee2559502324f90",
-          "part_changes": [],
+          "part_diffs": [],
+          "part_diffs_done": [],
           "progress_id": 0
         },
         "id": "c22aa4fd8af0f689:checkpoint:0:2",

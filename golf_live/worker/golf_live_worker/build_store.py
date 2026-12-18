@@ -44,6 +44,8 @@ def link(source, destination):
 
 
 def publish_pickle(source, folder, state):
+    # Payloads are replaced by rename and never rewritten in place, because comparison snapshots
+    # share their inode.
     destination = payload(folder, state)
     destination.parent.mkdir(exist_ok=True)
     if destination.is_symlink() or not destination.exists() or file_hash(destination) != state["fingerprint"]:

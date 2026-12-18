@@ -106,11 +106,19 @@ fn apply(state: &mut Saved, kind: &str, data: Value) -> io::Result<()> {
             }
         }
         "part_change" => {
-            // What a part of a build changed, which the page draws; the state keeps nothing of it.
+            // Legacy record from before `part_diff`: skipped so later activity and posts still load.
+        }
+        "part_diff" => {
             id()?;
             let _: String = serde_json::from_value(field("target")?)?;
-            let _: String = serde_json::from_value(field("part")?)?;
+            let _: String = serde_json::from_value(field("fingerprint")?)?;
             let _: String = serde_json::from_value(field("change")?)?;
+        }
+        "part_diff_done" => {
+            id()?;
+            let _: String = serde_json::from_value(field("target")?)?;
+            let _: String = serde_json::from_value(field("fingerprint")?)?;
+            let _: bool = serde_json::from_value(field("cut")?)?;
         }
         "query" => {
             // The page plays the query while its command runs; the state keeps nothing of it.
@@ -141,19 +149,25 @@ fn apply(state: &mut Saved, kind: &str, data: Value) -> io::Result<()> {
         }
     }
     if let Some(data) = changes {
-        keep_part_changes(&mut state.part_changes, kind, &data);
+        keep_part_diffs(
+            &mut state.part_diffs,
+            &mut state.part_diffs_done,
+            kind,
+            &data,
+        );
     }
     Ok(())
 }
 
-/// The most `part_change` records the state keeps; the oldest go first.
-pub(super) const MAX_PART_CHANGES: usize = 4 * super::MAX_PARTS;
+/// The most `part_diff` records the state keeps; the oldest go first.
+pub(super) const MAX_PART_DIFFS: usize = 4 * super::MAX_PARTS;
 
-/// Whether a record of `kind` can change the `part_change` records the state keeps.
+/// Whether a record of `kind` can change the `part_diff` records or done state kept in `Saved`.
 fn changes_part(kind: &str) -> bool {
     matches!(
         kind,
-        "part_change"
+        "part_diff"
+            | "part_diff_done"
             | "activity_started"
             | "activity_updated"
             | "activity_finished"
@@ -161,41 +175,79 @@ fn changes_part(kind: &str) -> bool {
     )
 }
 
-/// Keeps `changes`, the data of the latest `part_change` record of each part of each target's
-/// latest run, up to date with a record of `kind` with `data`. A target's changes go when a newer
-/// run builds the target or records a change of it.
-pub(super) fn keep_part_changes(changes: &mut Vec<Value>, kind: &str, data: &Value) {
+/// Keeps `diffs` and `done` up to date with a record of `kind` with `data`. A target's records and
+/// done state go when a newer run builds the target or records a diff for it. `part_diff_done`
+/// records with `cut: true` are never kept as done state.
+pub(super) fn keep_part_diffs(
+    diffs: &mut Vec<Value>,
+    done: &mut Vec<Value>,
+    kind: &str,
+    data: &Value,
+) {
     if !changes_part(kind) {
         return;
     }
-    let run = |change: &Value| change["activity"].as_u64();
-    // Drops the changes of `target` that runs before `newer` recorded.
-    let older = |changes: &mut Vec<Value>, target: &str, newer: u64| {
-        changes.retain(|change| change["target"] != target || run(change) >= Some(newer));
+    let run = |record: &Value| record["activity"].as_u64();
+    let older = |diffs: &mut Vec<Value>, done: &mut Vec<Value>, target: &str, newer: u64| {
+        diffs.retain(|record| record["target"] != target || run(record) >= Some(newer));
+        done.retain(|record| record["target"] != target || run(record) >= Some(newer));
     };
-    if kind == "part_change" {
-        let (Some(target), Some(part), Some(this)) =
-            (data["target"].as_str(), data["part"].as_str(), run(data))
+    let has_newer = |diffs: &[Value], done: &[Value], target: &str, this: u64| {
+        diffs
+            .iter()
+            .chain(done.iter())
+            .any(|record| record["target"] == target && run(record) > Some(this))
+    };
+    if kind == "part_diff" {
+        let (Some(target), Some(change), Some(this)) =
+            (data["target"].as_str(), data["change"].as_str(), run(data))
         else {
             return;
         };
-        if changes
-            .iter()
-            .any(|change| change["target"] == target && run(change) > Some(this))
-        {
+        if has_newer(diffs, done, target, this) {
             return;
         }
-        older(changes, target, this);
-        changes.retain(|change| change["target"] != target || change["part"] != part);
-        changes.push(data.clone());
-        let over = changes.len().saturating_sub(MAX_PART_CHANGES);
-        changes.drain(..over);
+        older(diffs, done, target, this);
+        let old = data.get("old").and_then(Value::as_str);
+        let new = data.get("new").and_then(Value::as_str);
+        diffs.retain(|record| {
+            !(record["target"] == target
+                && record["change"] == change
+                && record.get("old").and_then(Value::as_str) == old
+                && record.get("new").and_then(Value::as_str) == new)
+        });
+        diffs.push(data.clone());
+        let over = diffs.len().saturating_sub(MAX_PART_DIFFS);
+        diffs.drain(..over);
+        return;
+    }
+    if kind == "part_diff_done" {
+        if data["cut"] == true {
+            return;
+        }
+        let (Some(target), Some(this)) = (data["target"].as_str(), run(data)) else {
+            return;
+        };
+        if has_newer(diffs, done, target, this) {
+            return;
+        }
+        older(diffs, done, target, this);
+        done.retain(|record| record["target"] != target);
+        done.push(data.clone());
+        let over = done.len().saturating_sub(MAX_PART_DIFFS);
+        done.drain(..over);
         return;
     }
     let (this, activity) = match kind {
         "activity_targets" => (data["activity"].as_u64(), data),
         _ => (data["activity"]["id"].as_u64(), &data["activity"]),
     };
+    if kind != "activity_targets"
+        && let Some(tool) = activity["tool"].as_str()
+        && !matches!(tool, "build" | "analyse")
+    {
+        return;
+    }
     let Some(this) = this else {
         return;
     };
@@ -212,7 +264,7 @@ pub(super) fn keep_part_changes(changes: &mut Vec<Value>, kind: &str, data: &Val
         .filter_map(|target| target["target"].as_str())
         .chain(activity["result"]["artifact"].as_str());
     for target in built.collect::<Vec<_>>() {
-        older(changes, target, this);
+        older(diffs, done, target, this);
     }
 }
 
@@ -354,7 +406,7 @@ impl Log {
             if let Some(saved) = saved {
                 records.push(
                     json!({"schema":PAGE_FORMAT,"type":"state_changed","at":super::wake::now_ms()/1000,
-                    "data":{"activities":saved.activities,"exploration":saved.exploration,"progress_id":last}}),
+                    "data":{"activities":saved.activities,"exploration":saved.exploration,"part_diffs":saved.part_diffs,"part_diffs_done":saved.part_diffs_done,"progress_id":last}}),
                 );
                 records.extend(saved.posts.into_iter().map(|post| json!({
                     "schema":PAGE_FORMAT,"type":"content_posted","at":super::wake::now_ms()/1000,"data":post
@@ -864,7 +916,9 @@ mod tests {
             activities: Vec::new(),
             exploration: Vec::new(),
             posts: Vec::new(),
-            part_changes: Vec::new(),
+            _part_changes: Vec::new(),
+            part_diffs: Vec::new(),
+            part_diffs_done: Vec::new(),
             progress_id: None,
         }
     }
@@ -1413,60 +1467,232 @@ mod tests {
     }
 
     #[test]
-    fn part_changes_keep_each_targets_latest_run_and_go_when_it_builds_again() {
-        let change = |run: u64, target: &str, part: &str| json!({"activity": run, "target": target, "part": part, "change": "same"});
-        let mut changes = Vec::new();
+    fn part_diffs_keep_each_targets_latest_run_and_go_when_it_builds_again() {
+        let sha = |ch: &str| ch.repeat(64);
+        let diff = |run: u64, target: &str, change: &str, old: Option<&str>, new: Option<&str>| {
+            let mut value = json!({"activity": run, "target": target, "fingerprint": sha("f"), "change": change});
+            if let Some(old) = old {
+                value["old"] = json!(old);
+            }
+            if let Some(new) = new {
+                value["new"] = json!(new);
+            }
+            value
+        };
+        let done_event = |run: u64, target: &str, cut: bool| json!({"activity": run, "target": target, "fingerprint": sha("f"), "cut": cut});
+        let mut diffs = Vec::new();
+        let mut done = Vec::new();
+        let (a, b, c) = (sha("a"), sha("b"), sha("c"));
         for record in [
-            change(1, "stand", "stand.top"),
-            change(1, "stand", "stand.leg"),
-            change(1, "plate", "plate"),
-            // The same part again: the later record takes its place.
-            change(1, "stand", "stand.top"),
+            diff(1, "stand", "changed", Some(&a), Some(&b)),
+            diff(1, "stand", "new", None, Some(&c)),
+            diff(1, "plate", "changed", Some(&a), Some(&b)),
+            // Same replacement key (target, change, old, new): replaces the earlier entry.
+            diff(1, "stand", "changed", Some(&a), Some(&b)),
         ] {
-            keep_part_changes(&mut changes, "part_change", &record);
+            keep_part_diffs(&mut diffs, &mut done, "part_diff", &record);
         }
-        let names = |changes: &[Value]| {
-            changes
+        keep_part_diffs(
+            &mut diffs,
+            &mut done,
+            "part_diff_done",
+            &done_event(1, "stand", false),
+        );
+        keep_part_diffs(
+            &mut diffs,
+            &mut done,
+            "part_diff_done",
+            &done_event(1, "plate", false),
+        );
+        let keys = |items: &[Value]| {
+            items
                 .iter()
-                .map(|c| {
+                .map(|r| {
                     format!(
-                        "{}:{}",
-                        c["activity"],
-                        c["part"].as_str().unwrap_or_default()
+                        "{}:{}:{}",
+                        r["activity"],
+                        r["target"].as_str().unwrap_or(""),
+                        r["change"].as_str().unwrap_or("")
                     )
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&changes), ["1:stand.leg", "1:plate", "1:stand.top"]);
-        // Run 2 builds stand: run 1's changes of stand go, and a late one of run 1 is not kept.
+        assert_eq!(
+            keys(&diffs),
+            ["1:stand:new", "1:plate:changed", "1:stand:changed"]
+        );
+        assert_eq!(done.len(), 2);
+
+        // Run 2 builds stand: run 1's diffs and done state of stand go.
         let building = json!({"activity": 2, "targets": [{"target": "stand", "state": "building"},
             {"target": "plate", "state": "queued"}]});
-        keep_part_changes(&mut changes, "activity_targets", &building);
-        assert_eq!(names(&changes), ["1:plate"]);
-        keep_part_changes(
-            &mut changes,
-            "part_change",
-            &change(2, "stand", "stand.top"),
+        keep_part_diffs(&mut diffs, &mut done, "activity_targets", &building);
+        assert_eq!(keys(&diffs), ["1:plate:changed"]);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0]["target"], "plate");
+
+        // A `cut: true` done event from run 1 is never kept as done state.
+        keep_part_diffs(
+            &mut diffs,
+            &mut done,
+            "part_diff_done",
+            &done_event(1, "stand", true),
         );
-        keep_part_changes(
-            &mut changes,
-            "part_change",
-            &change(1, "stand", "stand.leg"),
+        assert_eq!(done.len(), 1);
+
+        keep_part_diffs(
+            &mut diffs,
+            &mut done,
+            "part_diff",
+            &diff(2, "stand", "changed", Some(&b), Some(&c)),
         );
-        assert_eq!(names(&changes), ["1:plate", "2:stand.top"]);
-        // A finished run of plate whose result names it clears it too.
-        let finished =
-            json!({"activity": {"id": 3, "targets": [], "result": {"artifact": "plate"}}});
-        keep_part_changes(&mut changes, "activity_finished", &finished);
-        assert_eq!(names(&changes), ["2:stand.top"]);
-        for index in 0..MAX_PART_CHANGES + 1 {
-            keep_part_changes(
-                &mut changes,
-                "part_change",
-                &change(2, "stand", &format!("p{index}")),
+        // Late record from run 1 is ignored because run 2 exists for stand.
+        keep_part_diffs(
+            &mut diffs,
+            &mut done,
+            "part_diff",
+            &diff(1, "stand", "new", None, Some(&c)),
+        );
+        assert_eq!(keys(&diffs), ["1:plate:changed", "2:stand:changed"]);
+
+        // A finished build of plate whose result names it clears plate's diffs and done state.
+        let finished = json!({"activity": {"id": 3, "tool": "build", "targets": [], "result": {"artifact": "plate"}}});
+        keep_part_diffs(&mut diffs, &mut done, "activity_finished", &finished);
+        assert_eq!(keys(&diffs), ["2:stand:changed"]);
+        assert!(done.is_empty());
+
+        // A finished render of stand does NOT clear stand's diffs.
+        let rendered = json!({"activity": {"id": 4, "tool": "render", "targets": [], "result": {"artifact": "stand"}}});
+        keep_part_diffs(&mut diffs, &mut done, "activity_finished", &rendered);
+        assert_eq!(keys(&diffs), ["2:stand:changed"]);
+
+        for index in 0..MAX_PART_DIFFS + 1 {
+            let new_sha = format!("{index:064x}");
+            keep_part_diffs(
+                &mut diffs,
+                &mut done,
+                "part_diff",
+                &diff(2, "stand", "new", None, Some(&new_sha)),
             );
         }
-        assert_eq!(changes.len(), MAX_PART_CHANGES);
-        assert_eq!(changes[0]["part"], "p1", "the oldest go first");
+        assert_eq!(diffs.len(), MAX_PART_DIFFS);
+        assert_eq!(
+            diffs[0]["new"],
+            format!("{:064x}", 1),
+            "the oldest go first"
+        );
+    }
+
+    #[test]
+    fn legacy_part_change_records_and_compacted_part_changes_are_skipped_on_replay() {
+        let dir = tempfile::tempdir().expect("log directory");
+        let path = dir.path().join("live.jsonl");
+        let activity = |id: usize, finished: Option<u64>| -> Activity {
+            serde_json::from_value(json!({
+                "id": id,
+                "tool": "build",
+                "started": 1,
+                "finished": finished,
+                "arguments": {},
+                "result": finished.map(|_| json!({"artifact": "stand"})),
+                "error": false,
+                "presentation": {}
+            }))
+            .expect("activity")
+        };
+        // Incremental log with a legacy part_change event followed by activity_finished and content_posted.
+        let mut lines = Vec::new();
+        lines.push(json!({
+            "kind": "snapshot",
+            "schema": FORMAT,
+            "id": 1,
+            "state": {
+                "activities": [activity(0, None)],
+                "posts": [],
+                "part_changes": [{"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}],
+                "progress_id": 1
+            }
+        }));
+        lines.push(json!({
+            "kind": "event",
+            "schema": FORMAT,
+            "id": 2,
+            "at": 10,
+            "type": "part_change",
+            "data": {"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}
+        }));
+        lines.push(json!({
+            "kind": "event",
+            "schema": FORMAT,
+            "id": 3,
+            "at": 20,
+            "type": "activity_finished",
+            "data": {"activity": activity(0, Some(20))}
+        }));
+        lines.push(json!({
+            "kind": "event",
+            "schema": FORMAT,
+            "id": 4,
+            "at": 30,
+            "type": "content_posted",
+            "data": {"name": "note", "value": {"ok": true}}
+        }));
+        let text = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(&path, text.as_bytes()).expect("write legacy incremental log");
+        let (replayed, log) = Log::replay(text.as_bytes());
+        let state = replayed.expect("replayed state");
+        assert_eq!(log.id(), 4, "replay did not stop at legacy part_change");
+        assert!(state.activities[0].finished.is_some());
+        assert_eq!(state.posts.len(), 1);
+        assert_eq!(state.posts[0]["name"], "note");
+        assert!(state.part_diffs.is_empty());
+
+        // Re-serializing Saved drops the legacy part_changes field.
+        let serialized = serde_json::to_value(&state).expect("serialize Saved");
+        assert!(serialized.get("part_changes").is_none());
+
+        // Compacted log whose checkpoint carries legacy part_changes followed by a finish and a post.
+        let compacted_lines = [
+            json!({
+                "kind": "snapshot",
+                "schema": FORMAT,
+                "id": 10,
+                "state": {
+                    "activities": [activity(0, Some(20)), activity(1, None)],
+                    "posts": [],
+                    "part_changes": [{"activity": 0, "target": "stand", "part": "stand.top", "change": "changed"}],
+                    "progress_id": 10
+                }
+            }),
+            json!({
+                "kind": "event",
+                "schema": FORMAT,
+                "id": 11,
+                "at": 40,
+                "type": "activity_finished",
+                "data": {"activity": activity(1, Some(40))}
+            }),
+            json!({
+                "kind": "event",
+                "schema": FORMAT,
+                "id": 12,
+                "at": 50,
+                "type": "content_posted",
+                "data": {"name": "after", "value": {"ok": true}}
+            }),
+        ];
+        let compacted_text = compacted_lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        let (replayed_c, log_c) = Log::replay(compacted_text.as_bytes());
+        let state_c = replayed_c.expect("compacted state");
+        assert_eq!(log_c.id(), 12);
+        assert!(state_c.activities[1].finished.is_some());
+        assert_eq!(state_c.posts.len(), 1);
+        assert_eq!(state_c.posts[0]["name"], "after");
     }
 }

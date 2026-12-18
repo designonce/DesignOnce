@@ -104,7 +104,11 @@ handles turn yellow.
 For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
 before the kernel loads. The reference carries the assembly root and the ordered placement IDs.
 Compare references by value with `sameOccurrence(a, b)`. Use `model.resolveOccurrence(ref)` on your
-chosen model to find the rendered owners of the saved placement. Use `viewer.selectionFromHit(hit)`
+chosen model to find the rendered owners of the saved placement. For a model loaded from a split
+transfer index, `model.partUses(row)` returns each placement of part row `row` in leaf order as
+`{ matrix, instances }`, where `matrix` is the 16-number part-to-world transform (column order,
+excluding per-body placement) and `instances` are the body instances that share that placement; it
+returns `undefined` for whole transfer models and other sources. Use `viewer.selectionFromHit(hit)`
 to turn a current hit into a selection for highlighting or `viewer.inspect`. A geometry or tree
 commit ends the lifetime of those hits and their selections. A selection created with
 `instance.faces(ids)` keeps targeting its records while that instance remains at its path.

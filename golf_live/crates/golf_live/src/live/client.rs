@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! The `golf live` commands, and how other `golf` processes reach the page server it runs.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::io::BufRead;
@@ -1475,43 +1476,73 @@ pub(super) fn record_on_server(
     tool: &str,
     arguments: &Value,
     about: Option<&str>,
-    call: impl FnOnce() -> Outcome,
+    call: impl FnOnce(Option<&Feed>) -> Outcome,
 ) -> Outcome {
     let page = page(root);
     let begin = begin_request(tool, arguments, about, session());
-    let mut outcome = begin_finish(root, page, &begin, |_| call());
+    let mut outcome = begin_finish(root, page, &begin, call);
     outcome.value["worker"] = json!("local");
     outcome
 }
 
-/// Where a command that runs in this process sends what the page shows while it runs: the page
-/// server that recorded its `begin`.
-pub(crate) struct Feed<'a> {
-    page: &'a Page,
-    entry: &'a Value,
-    /// The folder for the placed parts' transfers, where a page watched when the command began.
-    files: Option<PathBuf>,
-    /// The parts sent so far.
-    shown: Cell<usize>,
-    /// The queries sent so far.
-    queried: Cell<usize>,
-    /// Whether the page server refused or missed a `targets` request: the build sends no more.
-    targets_failed: Cell<bool>,
+enum FeedMode<'a> {
+    Live {
+        page: &'a Page,
+        entry: &'a Value,
+        activity: usize,
+        /// The folder for the placed parts' transfers, where a page watched when the command began.
+        files: Option<PathBuf>,
+        /// The parts sent so far.
+        shown: Cell<usize>,
+        /// The queries sent so far.
+        queried: Cell<usize>,
+        /// Whether the page server refused or missed a `targets` request: the build sends no more.
+        targets_failed: Cell<bool>,
+        /// Compared publications reported by the build graph worker during this activity.
+        publications: RefCell<Vec<super::part_diff::Publication>>,
+    },
+    Headless {
+        runner: RefCell<super::part_diff::HeadlessRunner>,
+    },
 }
 
-impl Feed<'_> {
+/// Where a command that runs in this process sends what the page shows while it runs: either the
+/// live page server that recorded its `begin`, or a headless comparison runner for an artifact
+/// page.
+pub(crate) struct Feed<'a> {
+    mode: FeedMode<'a>,
+}
+
+impl<'a> Feed<'a> {
+    pub(crate) fn headless(project: Project, activity: usize) -> Self {
+        Self {
+            mode: FeedMode::Headless {
+                runner: RefCell::new(super::part_diff::HeadlessRunner::new(project, activity)),
+            },
+        }
+    }
+
     /// The folder the worker writes placed parts' transfers to, where a page watches.
     pub(crate) fn stream_folder(&self) -> Option<&Path> {
-        self.files.as_deref()
+        match &self.mode {
+            FeedMode::Live { files, .. } => files.as_deref(),
+            FeedMode::Headless { .. } => None,
+        }
     }
 
     /// Records the phase that starts as the command's `activity_phase`, where a page watches.
     pub(crate) fn phase(&self, phase: &str) {
-        if self.files.is_none() {
+        let FeedMode::Live {
+            page, entry, files, ..
+        } = &self.mode
+        else {
+            return;
+        };
+        if files.is_none() {
             return;
         }
-        let request = json!({"request": "phase", "entry": self.entry, "phase": phase});
-        if let Err(error) = self.page.request(&request, CONNECT) {
+        let request = json!({"request": "phase", "entry": entry, "phase": phase});
+        if let Err(error) = page.request(&request, CONNECT) {
             eprintln!("golf: the live page did not record the phase {phase}: {error}");
         }
     }
@@ -1519,13 +1550,98 @@ impl Feed<'_> {
     /// Records targets of the build that changed state on its activity, whether or not a page
     /// watches. After one failure it sends no more.
     pub(crate) fn targets(&self, changes: &[super::TargetChange]) {
-        if changes.is_empty() || self.targets_failed.get() {
+        let FeedMode::Live {
+            page,
+            entry,
+            targets_failed,
+            ..
+        } = &self.mode
+        else {
+            return;
+        };
+        if changes.is_empty() || targets_failed.get() {
             return;
         }
-        let request = json!({"request": "targets", "entry": self.entry, "targets": changes});
-        if let Err(error) = self.page.request(&request, CONNECT) {
-            self.targets_failed.set(true);
+        let request = json!({"request": "targets", "entry": entry, "targets": changes});
+        if let Err(error) = page.request(&request, CONNECT) {
+            targets_failed.set(true);
             eprintln!("golf: the live page did not record the build's targets: {error}");
+        }
+    }
+
+    /// Records a target publication from the worker and starts its comparison immediately.
+    pub(crate) fn published(&self, publication: super::part_diff::Publication) {
+        match &self.mode {
+            FeedMode::Live {
+                page,
+                activity,
+                publications,
+                ..
+            } => {
+                let snapshot = publication.snapshot.clone();
+                let target = publication.target.clone();
+                let fingerprint = publication.fingerprint.clone();
+                if !super::part_diff::push_publication(&mut publications.borrow_mut(), publication)
+                {
+                    return;
+                }
+                if let Some(snapshot) = snapshot {
+                    let request = json!({
+                        "request": "compare",
+                        "activity": activity,
+                        "target": target,
+                        "fingerprint": fingerprint,
+                        "snapshot": snapshot,
+                    });
+                    if let Err(error) = page.request(&request, CONNECT) {
+                        eprintln!("golf: the live page did not start comparing {target}: {error}");
+                    }
+                }
+            }
+            FeedMode::Headless { runner } => {
+                runner.borrow_mut().published(publication);
+            }
+        }
+    }
+
+    /// Merges compared publications listed in the build graph reply's `targets` map.
+    pub(crate) fn merge_targets(&self, targets: &Value) {
+        match &self.mode {
+            FeedMode::Live { publications, .. } => {
+                let mut list = publications.borrow_mut();
+                for publication in super::part_diff::publications_from_targets(targets) {
+                    super::part_diff::push_publication(&mut list, publication);
+                }
+            }
+            FeedMode::Headless { runner } => {
+                runner.borrow_mut().merge_targets(targets);
+            }
+        }
+    }
+
+    /// Waits for headless comparisons after the build graph ends (no-op on the live route, where
+    /// `Finish` starts the deadline on the server).
+    pub(crate) fn finish_comparisons(&self) {
+        if let FeedMode::Headless { runner } = &self.mode {
+            runner.borrow_mut().finish();
+        }
+    }
+
+    pub(super) fn take_publications(&self) -> Vec<super::part_diff::Publication> {
+        match &self.mode {
+            FeedMode::Live { publications, .. } => std::mem::take(&mut *publications.borrow_mut()),
+            FeedMode::Headless { .. } => Vec::new(),
+        }
+    }
+
+    pub(super) fn take_headless_results(&self) -> super::part_diff::HeadlessResults {
+        match &self.mode {
+            FeedMode::Headless { runner } => runner.borrow_mut().take_results(),
+            FeedMode::Live { .. } => super::part_diff::HeadlessResults {
+                events: Vec::new(),
+                cut_off: 0,
+                warning: None,
+            },
         }
     }
 
@@ -1533,7 +1649,10 @@ impl Feed<'_> {
     /// `skipped` and maybe `replaces` and `input`, as a `part_shown` record. Past
     /// [`super::MAX_PARTS`], parts are not sent.
     pub(crate) fn part(&self, part: &Value) {
-        if self.shown.get() >= super::MAX_PARTS {
+        let FeedMode::Live { page, shown, .. } = &self.mode else {
+            return;
+        };
+        if shown.get() >= super::MAX_PARTS {
             return;
         }
         let request = match self.part_request(part) {
@@ -1543,8 +1662,8 @@ impl Feed<'_> {
                 return;
             }
         };
-        self.shown.set(self.shown.get() + 1);
-        if let Err(error) = self.page.request(&request, CONNECT) {
+        shown.set(shown.get() + 1);
+        if let Err(error) = page.request(&request, CONNECT) {
             eprintln!("golf: the live page did not record a part: {error}");
         }
     }
@@ -1552,6 +1671,9 @@ impl Feed<'_> {
     /// Records a geometry query the worker sent, `{"target", "part", "faces", "call", "line"}`, as
     /// a `query` record. Only a watched command's worker sends them.
     pub(crate) fn query(&self, query: &Value) {
+        let FeedMode::Live { page, queried, .. } = &self.mode else {
+            return;
+        };
         let request = match self.query_request(query) {
             Ok(request) => request,
             Err(error) => {
@@ -1559,17 +1681,23 @@ impl Feed<'_> {
                 return;
             }
         };
-        self.queried.set(self.queried.get() + 1);
-        if let Err(error) = self.page.request(&request, CONNECT) {
+        queried.set(queried.get() + 1);
+        if let Err(error) = page.request(&request, CONNECT) {
             eprintln!("golf: the live page did not record a query: {error}");
         }
     }
 
     fn query_request(&self, query: &Value) -> anyhow::Result<Value> {
-        anyhow::ensure!(
-            self.files.is_some(),
-            "no page watched when the command began"
-        );
+        let FeedMode::Live {
+            entry,
+            files,
+            queried,
+            ..
+        } = &self.mode
+        else {
+            anyhow::bail!("no page watched when the command began");
+        };
+        anyhow::ensure!(files.is_some(), "no page watched when the command began");
         let part = &query["part"];
         anyhow::ensure!(
             part.is_null() || part.is_string(),
@@ -1582,15 +1710,23 @@ impl Feed<'_> {
             .map(|face| face.as_str().map(str::to_owned))
             .collect::<Option<Vec<_>>>()
             .context("a face id is not text")?;
-        Ok(json!({"request": "query", "entry": self.entry,
+        Ok(json!({"request": "query", "entry": entry,
             "target": text(query, "target")?, "part": part, "faces": faces,
             "call": text(query, "call")?, "line": text(query, "line")?,
-            "index": self.queried.get()}))
+            "index": queried.get()}))
     }
 
     fn part_request(&self, part: &Value) -> anyhow::Result<Value> {
-        let files = self
-            .files
+        let FeedMode::Live {
+            entry,
+            files,
+            shown,
+            ..
+        } = &self.mode
+        else {
+            anyhow::bail!("no page watched when the command began");
+        };
+        let files = files
             .as_deref()
             .context("no page watched when the command began")?;
         let bytes = part["bytes"].as_u64().context("it has no size")?;
@@ -1598,9 +1734,9 @@ impl Feed<'_> {
             .as_array()
             .filter(|numbers| numbers.len() == 16 && numbers.iter().all(Value::is_number))
             .context("its location is not 16 numbers")?;
-        let mut request = json!({"request": "part_shown", "entry": self.entry,
+        let mut request = json!({"request": "part_shown", "entry": entry,
             "target": text(part, "target")?, "part": text(part, "path")?,
-            "index": self.shown.get(), "bytes": bytes, "location": location});
+            "index": shown.get(), "bytes": bytes, "location": location});
         if !part["replaces"].is_null() {
             request["replaces"] = json!(text(part, "replaces")?);
         }
@@ -1665,7 +1801,7 @@ pub(crate) fn report(
             .flatten()
             .is_some()
         {
-            return super::headless::record(root, tool, arguments, about, || call(None));
+            return super::headless::record_with_feed(root, tool, arguments, about, call);
         }
         let mut outcome = call(None);
         outcome.value["worker"] = json!("local");
@@ -2023,15 +2159,23 @@ fn begin_finish(
             return outcome;
         }
     };
-    let feed = (!reply["entry"].is_null()).then(|| Feed {
-        page: &page,
-        entry: &reply["entry"],
-        files: (reply["watching"] == true).then(|| Project::new(root).out().join(super::PARTS)),
-        shown: Cell::new(0),
-        queried: Cell::new(0),
-        targets_failed: Cell::new(false),
+    let feed = reply["entry"].as_u64().map(|activity| Feed {
+        mode: FeedMode::Live {
+            page: &page,
+            entry: &reply["entry"],
+            activity: activity as usize,
+            files: (reply["watching"] == true).then(|| Project::new(root).out().join(super::PARTS)),
+            shown: Cell::new(0),
+            queried: Cell::new(0),
+            targets_failed: Cell::new(false),
+            publications: RefCell::new(Vec::new()),
+        },
     });
     let mut outcome = call(feed.as_ref());
+    let publications = feed
+        .as_ref()
+        .map(Feed::take_publications)
+        .unwrap_or_default();
     drop(feed);
     if let Some(note) = reply["note"].as_str() {
         outcome.value["live_warning"] = json!(note);
@@ -2039,17 +2183,51 @@ fn begin_finish(
     if reply["entry"].is_null() {
         return outcome;
     }
-    let finish = json!({"request": "finish", "entry": reply["entry"], "outcome": outcome});
-    match page
+    let finish = json!({
+        "request": "finish",
+        "entry": reply["entry"],
+        "outcome": outcome,
+        "publications": publications,
+    });
+    let mut shown = match page
         .request(&finish, FINISH)
         .and_then(|value| Ok(serde_json::from_value::<Outcome>(value)?))
     {
         Ok(shown) => shown,
         Err(e) => {
             outcome.value["live_warning"] = json!(format!("not recorded on the live page: {e}"));
-            outcome
+            return outcome;
+        }
+    };
+    if matches!(begin["tool"].as_str(), Some("build" | "analyse"))
+        && let Some(activity) = reply["entry"].as_u64()
+        && crate::page::recorded_page(&Project::new(root))
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        let timeout = super::part_diff::RUN_LIMIT + Duration::from_secs(15);
+        match page.request(
+            &json!({"request": "await_comparisons", "activity": activity}),
+            timeout,
+        ) {
+            Ok(waited) => {
+                if let Some(cut_off) = waited["cut_off"].as_u64().filter(|&n| n > 0) {
+                    shown.value["comparisons_cut_off"] = json!(cut_off);
+                }
+            }
+            Err(error) => {
+                let message = format!(
+                    "timed out waiting for part comparisons before sending the artifact page: {error}"
+                );
+                eprintln!("golf: {message}");
+                if shown.value.get("live_warning").is_none() {
+                    shown.value["live_warning"] = json!(message);
+                }
+            }
         }
     }
+    shown
 }
 
 #[cfg(test)]

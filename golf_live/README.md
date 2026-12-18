@@ -73,10 +73,12 @@ report and its prerequisites. `golf build` selects the default model.
 Golf reuses valid named results across commands in the same checkout. It records observed local
 Python imports and CAD files read through its path-based importers. Declare other file inputs.
 Inspect retention and disk use with `golf cache status`. Use `golf cache prune` to remove
-rebuildable intermediates and unreferenced `.golf/page-files/` entries (reporting `page_files` with
-`removed_entries`, `removed_files` and `removed_bytes`). Use `golf snapshot <name> --as <baseline>`
-to keep the last successful result as a comparison baseline. An upgrade does not migrate a schema-1
-project.
+rebuildable intermediates, unreferenced `.golf/page-files/` entries (reporting `page_files` with
+`removed_entries`, `removed_files` and `removed_bytes`), and expired part-comparison files in
+`.golf/part-changes/` and `.golf/compare/` (reporting `part_changes` with `removed_pair_results`,
+`removed_bytes`, `removed_snapshots` and `removed_before`). Use
+`golf snapshot <name> --as <baseline>` to keep the last successful result as a comparison baseline.
+An upgrade does not migrate a schema-1 project.
 
 Read the [runnable machine example](plugins/design-once/skills/golf-cad/reference/saved-models.md)
 for the target schema, retention, migration, model edits and contextual overlays. The installed CLI
@@ -303,10 +305,21 @@ answers there. Publish requested in-depth analyses on named project pages linked
 - `.golf/live/live.jsonl` is format 2: a flat list of activities, one for each command. golf sets a
   log written by an older golf aside (renamed `live.jsonl.<time>.<n>.set-aside`) with an error that
   says so; nothing converts it. Records name their run by `activity` id. An `activity_targets`
-  record carries the targets of a run that changed state. Its checkpoints, the page's state and a
-  Site's or artifact page's checkpoint keep `part_changes`: the latest `part_change` record of each
-  part of each target's latest run, until a newer run builds that target. Their change transfers
-  stay while they are kept.
+  record carries the targets of a run that changed state. When a live server runs or an artifact
+  page is recorded, builds (and analyses that rebuild input models) compare each rebuilt target's
+  changed parts against the parts they replace in a child process (15 s per part, 30 s per run after
+  the build ends); `golf page send` does not compare. On an artifact page the build waits up to 30 s
+  for comparisons (45 s when a live server also runs) and reports `comparisons_cut_off` if the limit
+  stopped some. On a live page, changes appear after their target is saved, not while parts stream.
+  A part shared by a part target and its assemblies is compared and uploaded once, a new part has no
+  change file, and a failed comparison outlines the part (or the whole target when it failed before
+  pairing). Checkpoints, `/state`, and Site or artifact checkpoints keep `part_diffs` (the latest
+  `part_diff` records of each target's latest run) and `part_diffs_done` (the latest non-cut
+  `part_diff_done` per target, after which unchanged parts hide in the tree), until a newer run
+  builds that target; legacy `part_change` records in older logs are skipped. Change files live in
+  `.golf/page-files/` and stay while referenced by the latest `part_diffs`; cached pair results live
+  in `.golf/part-changes/` and comparison snapshots in `.golf/compare/` (pruned under `part_changes`
+  by `golf cache prune`).
 - Only a page served by `golf live open`, and a connected Site, get each target's state while a
   build runs. An artifact page (`golf page send`) gets each run's targets as they ended.
 - On a locally connected page, the only event is the test event the page sends when the user first
@@ -379,12 +392,14 @@ ready-made `mcp__claude-artifacts__*` tool inputs: when `page.next` is `"upload"
 entry, run its `then` (`golf page deliver --pending <id> --uploaded -`) at once with the reply JSON
 unchanged, and act on the `page` that `deliver` returns (not the rest of the earlier upload list);
 when `page.next` is `"write"`, call `db_write_files` and check the owner's acknowledgement against
-the `generation`, `catalog_id`, and `models` in `page.acknowledgement`. After a golf update,
-republish an older page with `golf page prepare` and publish to the same URL, then send a full
-checkpoint (`golf page send --full`); until then sends fail with
+the `generation`, `catalog_id`, and `models` in `page.acknowledgement`. After a golf update that
+changes the page format (currently format 24), republish an older artifact page with
+`golf page prepare` and publish to the same URL, then send a full checkpoint
+(`golf page send --full`); until then sends fail with
 `` republish the stage (`golf page prepare`, then publish to the same URL) ``, and older pages show
-`"Project geometry asset is not available"` or
-`"transfer: version 22; this viewer reads version 21"`.
+no part changes, `"Project geometry asset is not available"`, or
+`"transfer: version 23; this viewer reads version 22"`. A Site published before such an update shows
+no part changes until it is republished (`golf site init .` and deploy).
 
 - Run installation and any optional setup in the sandbox first. Installing golf needs network access
   to PyPI or GitHub. Leave the sandbox only after an install or setup write or network failure, or

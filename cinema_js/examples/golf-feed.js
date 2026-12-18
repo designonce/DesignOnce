@@ -31,6 +31,8 @@ const digestPattern = /^[a-f0-9]{64}$/;
  * @property {unknown} [agent]
  * @property {Record<string, string>} [project_files] Each project file's SHA-256, by path.
  * @property {number[]} [unavailable_models]
+ * @property {Record<string, unknown>[]} [part_diffs]
+ * @property {Record<string, unknown>[]} [part_diffs_done]
  */
 /**
  * @typedef {object} FeedChange What a feed's listeners hear: a record's type, or a change of the feed's own.
@@ -65,12 +67,130 @@ const isPartShown = (data) =>
   typeof data.part === 'string' &&
   Number.isSafeInteger(data.activity);
 
-/** Whether `data` is a `part_change` record's data the page can draw. */
-const isPartChange = (data) =>
-  typeof data?.target === 'string' &&
-  typeof data.part === 'string' &&
-  typeof data.change === 'string' &&
-  Number.isSafeInteger(data.activity);
+const PART_DIFF_CHANGES = new Set(['moved', 'changed', 'new', 'removed', 'failed']);
+const MAX_PART_DIFF_USES = 4096;
+const MAX_PART_DIFF_PLACEMENTS = 256;
+const MAX_PART_DIFF_FILES = 512;
+
+const isMatrix = (value) =>
+  Array.isArray(value) && value.length === 16 && value.every(Number.isFinite);
+
+const isPartDiffUses = (value) =>
+  Array.isArray(value) &&
+  value.length <= MAX_PART_DIFF_USES &&
+  value.every(
+    (pair) =>
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      Number.isSafeInteger(pair[0]) &&
+      pair[0] >= 0 &&
+      Number.isSafeInteger(pair[1]) &&
+      pair[1] >= 0,
+  );
+
+const isPartDiffFiles = (value) =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.length <= MAX_PART_DIFF_FILES &&
+  value.every(
+    (pair) =>
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      typeof pair[0] === 'string' &&
+      digestPattern.test(pair[0]) &&
+      Number.isSafeInteger(pair[1]) &&
+      pair[1] >= 0,
+  );
+
+/** Whether `data` is a `part_diff` record's data the page can draw. */
+const isPartDiff = (data) => {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    typeof data.target !== 'string' ||
+    !data.target.length ||
+    !Number.isSafeInteger(data.activity) ||
+    data.activity < 0 ||
+    typeof data.fingerprint !== 'string' ||
+    !digestPattern.test(data.fingerprint) ||
+    !PART_DIFF_CHANGES.has(data.change)
+  )
+    return false;
+  if (data.old !== undefined && (typeof data.old !== 'string' || !digestPattern.test(data.old)))
+    return false;
+  if (data.new !== undefined && (typeof data.new !== 'string' || !digestPattern.test(data.new)))
+    return false;
+  if (data.change === 'new' && (data.old !== undefined || data.new === undefined)) return false;
+  if (data.change === 'removed' && (data.old === undefined || data.new !== undefined)) return false;
+  if (
+    (data.change === 'moved' || data.change === 'changed') &&
+    (data.old === undefined || data.new === undefined)
+  )
+    return false;
+  if (data.uses !== undefined && !isPartDiffUses(data.uses)) return false;
+  if (
+    data.placements !== undefined &&
+    (!Array.isArray(data.placements) ||
+      data.placements.length > MAX_PART_DIFF_PLACEMENTS ||
+      !data.placements.every(isMatrix))
+  )
+    return false;
+  if (
+    data.more !== undefined &&
+    (data.placements === undefined || !Number.isSafeInteger(data.more) || data.more < 1)
+  )
+    return false;
+  if (data.blob !== undefined || data.files !== undefined) {
+    if (
+      typeof data.blob !== 'string' ||
+      !digestPattern.test(data.blob) ||
+      !isPartDiffFiles(data.files) ||
+      !data.files.some((pair) => pair[0] === data.blob)
+    )
+      return false;
+  }
+  return true;
+};
+
+/** Whether `data` is a `part_diff_done` record's data. */
+const isPartDiffDone = (data) =>
+  Boolean(data) &&
+  typeof data === 'object' &&
+  typeof data.target === 'string' &&
+  data.target.length > 0 &&
+  Number.isSafeInteger(data.activity) &&
+  data.activity >= 0 &&
+  typeof data.fingerprint === 'string' &&
+  digestPattern.test(data.fingerprint) &&
+  typeof data.cut === 'boolean';
+
+const partDiffHasNewer = (state, target, run) =>
+  (state.part_diffs ?? []).some((item) => item.target === target && item.activity > run) ||
+  (state.part_diffs_done ?? []).some((item) => item.target === target && item.activity > run);
+
+const dropOlderPartDiffs = (state, target, run) => {
+  if (state.part_diffs)
+    state.part_diffs = state.part_diffs.filter(
+      (item) => item.target !== target || item.activity >= run,
+    );
+  if (state.part_diffs_done)
+    state.part_diffs_done = state.part_diffs_done.filter(
+      (item) => item.target !== target || item.activity >= run,
+    );
+};
+
+const clearBuiltTargets = (state, run, targets, artifact) => {
+  const names = new Set();
+  for (const entry of targets ?? []) {
+    if (
+      typeof entry?.target === 'string' &&
+      (entry.state === 'building' || entry.state === 'built' || entry.state === 'failed')
+    )
+      names.add(entry.target);
+  }
+  if (typeof artifact === 'string') names.add(artifact);
+  for (const target of names) dropOlderPartDiffs(state, target, run);
+};
 
 /** Whether `data` is a `model_state` record's data. */
 const isModelState = (data) => typeof data?.model === 'string' && typeof data.state === 'string';
@@ -86,11 +206,16 @@ function snapshot(data, generation) {
       (item) => isModelState(item) && item.state !== 'current',
     );
   else delete state.model_states;
-  // The local server and a Site's snapshot give what golf live found each part of each target's
-  // latest run changed, so a page that opens after the run draws it.
-  if (Array.isArray(data.part_changes))
-    state.part_changes = state.part_changes.filter(isPartChange);
-  else delete state.part_changes;
+  // The local server, artifact checkpoint and Site snapshot give what golf live found each part of
+  // each target's latest run changed and which targets finished comparing.
+  if (Array.isArray(data.part_diffs)) state.part_diffs = data.part_diffs.filter(isPartDiff);
+  else delete state.part_diffs;
+  if (Array.isArray(data.part_diffs_done))
+    state.part_diffs_done = data.part_diffs_done.filter(
+      (item) => isPartDiffDone(item) && item.cut !== true,
+    );
+  else delete state.part_diffs_done;
+  delete state.part_changes;
   state.posts = new Map();
   const posts = data.posts;
   if (Array.isArray(posts)) {
@@ -134,6 +259,8 @@ function apply(state, type, data) {
         if (state.parts_shown) state.parts_shown = state.parts_shown.filter(other);
         if (state.queries) state.queries = state.queries.filter(other);
       }
+      if (item.tool === 'build' || item.tool === 'analyse')
+        clearBuiltTargets(state, item.id, item.targets, item.result?.artifact);
       break;
     }
     case 'activity_phase': {
@@ -146,6 +273,7 @@ function apply(state, type, data) {
       // Only the targets that changed; each replaces the one of the same name.
       const item = activity(data.activity);
       if (!item || !Array.isArray(data.targets)) return false;
+      clearBuiltTargets(state, data.activity, data.targets, undefined);
       if (item.finished) break;
       item.targets ??= [];
       for (const target of data.targets) {
@@ -203,16 +331,38 @@ function apply(state, type, data) {
       state.queries.push(data);
       break;
     }
-    case 'part_change': {
+    case 'part_diff': {
       // What golf live found each part of a target's latest run changed: a record of a later run
-      // of the target replaces those of earlier runs, and one for the same part the earlier.
-      if (!isPartChange(data)) return false;
-      state.part_changes = (state.part_changes ?? []).filter(
+      // of the target replaces those of earlier runs, and within a run the key is
+      // (target, change, old, new).
+      if (!isPartDiff(data)) return false;
+      if (partDiffHasNewer(state, data.target, data.activity)) break;
+      dropOlderPartDiffs(state, data.target, data.activity);
+      const oldSha = data.old ?? null;
+      const newSha = data.new ?? null;
+      state.part_diffs = (state.part_diffs ?? []).filter(
         (item) =>
-          item.target !== data.target ||
-          (item.activity === data.activity && item.part !== data.part),
+          !(
+            item.target === data.target &&
+            item.change === data.change &&
+            (item.old ?? null) === oldSha &&
+            (item.new ?? null) === newSha
+          ),
       );
-      state.part_changes.push(data);
+      state.part_diffs.push(data);
+      break;
+    }
+    case 'part_diff_done': {
+      // Comparison finished for a target. Events with `cut: true` (cancelled by a newer build)
+      // are never kept as done state.
+      if (!isPartDiffDone(data)) return false;
+      if (data.cut === true) break;
+      if (partDiffHasNewer(state, data.target, data.activity)) break;
+      dropOlderPartDiffs(state, data.target, data.activity);
+      state.part_diffs_done = (state.part_diffs_done ?? []).filter(
+        (item) => item.target !== data.target,
+      );
+      state.part_diffs_done.push(data);
       break;
     }
     case 'model_state': {
@@ -505,8 +655,13 @@ class Feed {
     for (const item of this.state.parts_shown ?? []) {
       if (digestPattern.test(item?.blob)) retained.add(item.blob);
     }
-    for (const item of this.state.part_changes ?? []) {
+    for (const item of this.state.part_diffs ?? []) {
       if (digestPattern.test(item?.blob)) retained.add(item.blob);
+      if (Array.isArray(item?.files)) {
+        for (const pair of item.files) {
+          if (Array.isArray(pair) && digestPattern.test(pair[0])) retained.add(pair[0]);
+        }
+      }
     }
     const catalogPaths = new Set();
     // The local page and a saved Site read their catalog themselves and pass it; on an artifact

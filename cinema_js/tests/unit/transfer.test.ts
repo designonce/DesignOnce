@@ -2782,3 +2782,240 @@ test('a view without the identity table keeps row keys private', async () => {
     viewer.dispose();
   }
 });
+
+test('model.partUses returns placements in leaf order for index models and undefined for whole models', async () => {
+  const { whole, index, parts } = loadSplitFixture();
+  const { viewer } = await transferViewer(false);
+  try {
+    // Rust-written split fixture: row 0 = plate at x=0, row 1 = pin_a at x=10 and x=20,
+    // row 2 = pin_b at x=30 (same SHA as row 1, separate index row).
+    const splitModel = await viewer.load(index, {
+      parts: async (sha) => {
+        const bytes = parts.get(sha);
+        assert.ok(bytes, `missing part ${sha}`);
+        return bytes;
+      },
+    });
+    const wholeModel = await viewer.load(whole);
+    assert.equal(wholeModel.partUses(0), undefined, 'whole File::Model returns undefined');
+
+    const row0 = splitModel.partUses(0);
+    const row1 = splitModel.partUses(1);
+    const row2 = splitModel.partUses(2);
+    assert.ok(row0 && row1 && row2);
+    assert.equal(row0.length, 1);
+    assert.deepEqual(
+      row0[0].instances.map((i) => i.name),
+      ['plate'],
+    );
+    assert.deepEqual(row0[0].matrix.slice(12, 15), [0, 0, 0]);
+
+    assert.equal(row1.length, 2, 'row 1 placed twice');
+    assert.deepEqual(
+      row1[0].instances.map((i) => i.name),
+      ['pin_a_1'],
+    );
+    assert.deepEqual(row1[0].matrix.slice(12, 15), [10, 0, 0]);
+    assert.deepEqual(
+      row1[1].instances.map((i) => i.name),
+      ['pin_a_2'],
+    );
+    assert.deepEqual(row1[1].matrix.slice(12, 15), [20, 0, 0]);
+
+    assert.equal(row2.length, 1, 'row 2 shares SHA with row 1 but stays its own row');
+    assert.deepEqual(
+      row2[0].instances.map((i) => i.name),
+      ['pin_b'],
+    );
+    assert.deepEqual(row2[0].matrix.slice(12, 15), [30, 0, 0]);
+    assert.deepEqual(splitModel.partUses(3), [], 'out-of-range row on index model returns []');
+    assert.deepEqual(splitModel.partUses(-1), [], 'negative row on index model returns []');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('model.partUses groups multi-body placements and returns partToWorld without bodyToPart', async () => {
+  const { createHash } = await import('node:crypto');
+  const { viewer } = await transferViewer(false);
+  try {
+    // Two-body part placed twice, with non-identity body placements inside the part frame.
+    const a = golf.Part.cuboid(6, 6, 6);
+    const b = golf.Part.cuboid(6, 6, 6);
+    b.move_by(golf.Location.translation(20, 0, 0));
+    a.fuse(b);
+    a.set_name('twin');
+    const group = new golf.Group('root').with_part(a, 'twin_a').with_part(a, 'twin_b');
+    const whole = golf.export_transfer(group, 0.1, 15);
+    const [, rawModel] = decodeFile(whole);
+    const rawParts = rawModel[0] as unknown[][];
+    const rawAssembly = rawModel[3] as [unknown, unknown[][], unknown[][], unknown[]];
+    const rawUses = rawModel[4] as unknown[][] | null;
+    const rawSlots = rawModel[5] as unknown[][] | null;
+    const rawLayout = rawModel[6];
+
+    // Give each body in the part a non-identity bodyToPart offset (+3 in Y and -3 in Y)
+    // and place the second occurrence (twin_b, leaves 2 and 3) at translation (50, 0, 0).
+    const bodies = (rawParts[0][7] as unknown[])[1] as unknown[][];
+    assert.equal(bodies.length, 2, 'twin part has two bodies');
+    bodies[0][2] = [
+      [0, 3, 0],
+      [0, 0, 0, 1],
+    ];
+    bodies[1][2] = [
+      [0, -3, 0],
+      [0, 0, 0, 1],
+    ];
+    assert.equal(rawAssembly[2].length, 4, 'two bodies placed twice -> four leaves');
+    for (const idx of [2, 3]) {
+      rawAssembly[2][idx][4] = [
+        [50, 0, 0],
+        [0, 0, 0, 1],
+      ];
+    }
+    if (Array.isArray(rawUses) && rawUses.length >= 2) {
+      rawUses[1][6] = [
+        [50, 0, 0],
+        [0, 0, 0, 1],
+      ];
+    }
+
+    // Split into File::Index + File::Part matching golf_transfer::split.
+    const fileLocal = (row1: number) => [
+      '0'.repeat(48),
+      row1.toString(16).padStart(16, '0'),
+      '0000000000000001',
+    ];
+    const revMap = new Map<string, string[]>();
+    rawParts.forEach((part, idx) => {
+      revMap.set(JSON.stringify((part[7] as unknown[])[0]), fileLocal(idx + 1));
+    });
+    for (const leaf of rawAssembly[2]) {
+      const mapped = revMap.get(JSON.stringify(leaf[1]));
+      assert.ok(mapped);
+      leaf[1] = mapped;
+    }
+    if (Array.isArray(rawUses)) {
+      for (const use of rawUses) {
+        const mapped = revMap.get(JSON.stringify(use[2]));
+        assert.ok(mapped);
+        use[2] = mapped;
+      }
+    }
+    const partMap = new Map<string, Uint8Array>();
+    const partRefs: [string, number][] = [];
+    rawParts.forEach((part, idx) => {
+      const copy = part.slice();
+      const own = (copy[7] as unknown[]).slice();
+      own[0] = fileLocal(1);
+      copy[7] = own;
+      const partBytes = fileBytes(['part', copy, Array.isArray(rawSlots) ? rawSlots[idx] : null]);
+      const digest = createHash('sha256').update(partBytes).digest('hex');
+      partRefs.push([digest, partBytes.byteLength]);
+      partMap.set(digest, partBytes);
+    });
+    const indexBytes = fileBytes([
+      'index',
+      [partRefs, rawModel[1], rawModel[2], rawAssembly, rawUses ?? null, rawLayout ?? null],
+    ]);
+
+    const loaded = await viewer.load(indexBytes, {
+      parts: async (sha) => {
+        const bytes = partMap.get(sha);
+        assert.ok(bytes, `missing part ${sha}`);
+        return bytes;
+      },
+    });
+    const uses = loaded.partUses(0);
+    assert.ok(uses);
+    assert.equal(uses.length, 2, 'two placements of the two-body part');
+    assert.equal(uses[0].instances.length, 2, 'first placement groups both bodies');
+    assert.equal(uses[1].instances.length, 2, 'second placement groups both bodies');
+    assert.deepEqual(
+      uses[0].matrix.slice(12, 15),
+      [0, 0, 0],
+      'first placement matrix is partToWorld (excludes bodyToPart +/-3 in Y)',
+    );
+    assert.deepEqual(
+      uses[1].matrix.slice(12, 15),
+      [50, 0, 0],
+      'second placement matrix is partToWorld (excludes bodyToPart +/-3 in Y)',
+    );
+    // Confirm the body instances actually have distinct world bounds from bodyToPart.
+    const y0 = uses[0].instances[0].bounds().min[1];
+    const y1 = uses[0].instances[1].bounds().min[1];
+    assert.ok(Math.abs(y0 - y1 - 6) < 0.2, `bodies offset in Y by 6mm (${y0} vs ${y1})`);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('model.partUses matches Rust part_diff_uses_fixture across multi-body, rotated sub-assembly, and shared-SHA rows', async () => {
+  const { viewer } = await transferViewer(false);
+  try {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../data/part-diff-uses-fixture.json', import.meta.url), 'utf8'),
+    ) as {
+      index_base64: string;
+      parts: Record<string, string>;
+      row_shas: string[];
+      uses: Array<{
+        row: number;
+        use: number;
+        sha256: string;
+        bodies: number;
+        path: string[];
+        matrix: number[];
+      }>;
+    };
+    const indexBytes = Uint8Array.from(Buffer.from(fixture.index_base64, 'base64'));
+    const splitModel = await viewer.load(indexBytes, {
+      parts: async (sha) => {
+        const b64 = fixture.parts[sha];
+        assert.ok(b64, `missing part ${sha}`);
+        return Uint8Array.from(Buffer.from(b64, 'base64'));
+      },
+    });
+    const expectedByRow = new Map<number, typeof fixture.uses>();
+    for (const entry of fixture.uses) {
+      const list = expectedByRow.get(entry.row) ?? [];
+      list.push(entry);
+      expectedByRow.set(entry.row, list);
+    }
+    for (let row = 0; row < fixture.row_shas.length; row++) {
+      const actual = splitModel.partUses(row);
+      assert.ok(actual, `row ${row} should return an array`);
+      const expected = expectedByRow.get(row) ?? [];
+      assert.equal(actual.length, expected.length, `row ${row} use count`);
+      for (let i = 0; i < expected.length; i++) {
+        assert.equal(expected[i].use, i, `fixture use index matches array index`);
+        assert.equal(
+          actual[i].instances.length,
+          expected[i].bodies,
+          `row ${row} use ${i} body count`,
+        );
+        for (let k = 0; k < 16; k++) {
+          assert.ok(
+            Math.abs(actual[i].matrix[k] - expected[i].matrix[k]) < 1e-6,
+            `row ${row} use ${i} matrix[${k}]: ${actual[i].matrix[k]} vs ${expected[i].matrix[k]}`,
+          );
+        }
+      }
+    }
+    const row1 = splitModel.partUses(1);
+    assert.ok(row1 && row1.length === 2);
+    assert.equal(
+      row1[0].instances[0].name,
+      'pin_first',
+      'row 1 use 0 follows assembly.leaves order',
+    );
+    assert.equal(
+      row1[1].instances[0].name,
+      'pin_in_sub',
+      'row 1 use 1 follows assembly.leaves order',
+    );
+    assert.deepEqual(splitModel.partUses(fixture.row_shas.length), []);
+  } finally {
+    viewer.dispose();
+  }
+});

@@ -57,6 +57,7 @@ export type {
   Model,
   Node,
   OwnStyles,
+  PartUse,
   Script,
   Selection,
   Styled,

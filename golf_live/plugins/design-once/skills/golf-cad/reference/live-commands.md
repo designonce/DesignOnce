@@ -227,16 +227,21 @@ parts mid-slide.
   sheet with the tabs Run, History and Tree (the assembly tree).
 - When a page was open as a build began, each part the build places in an assembly appears as it is
   made, up to 256 per build. A local or Site page opened during that build shows the parts made so
-  far. Without a page open as the build began, pages show the saved model when the build ends. golf
-  then compares each changed part with the part before the build, in a separate process: the
-  material a part added shows solid green, the material it removed see-through red and the material
-  it kept mostly transparent, until the next run of that model or until the user turns the changes
-  off. Once the build ends, the revision slider shows the changed parts between Before and After,
-  and the parts the build did not change are hidden in the assembly tree until the changes go off. A
-  part that only moved shows a dashed outline where it was. A part whose comparison failed or took
-  more than 15 s gets an outline. Clicks on a changed part select the saved part, which keeps its
-  own colours under the change. Artifact sends attached to builds (or `golf page send`) make the
-  same comparisons for an artifact page.
+  far. Without a page open as the build began, pages show the saved model when the build ends. When
+  a live server runs or an artifact page is recorded, a build (or an analysis that rebuilds an input
+  model) compares each changed part with the part it replaces in a separate process;
+  `golf page send` does not compare. On a live page, a change appears when its target is saved (up
+  to 30 s after the build ends), not while parts stream. On an artifact page, the build waits up to
+  30 s for comparisons (45 s when a live server also runs) and reports `comparisons_cut_off` when
+  the limit stops some. Added material shows solid green, removed material see-through red and kept
+  material mostly transparent, drawn at every placement of the part, until the next run of that
+  model or until the user turns changes off; a part shared by a part target and its assemblies is
+  compared and uploaded once, and a new part has no change file. Once the build ends, the revision
+  slider shows changed parts between Before and After; unchanged parts are hidden in the assembly
+  tree only after the target's comparison ends, until changes go off. A moved part shows a dashed
+  outline where it was. A failed or timed-out comparison (over 15 s) outlines the part, or the whole
+  target when it failed before pairing. Clicks on a changed part select the saved part, which keeps
+  its own colours under the change.
 - Renders add a history entry. Inspections can colour queried faces. Neither moves the user's camera
   or plays a scan. Clicking a history entry can replay its view. **Back to model** or Escape
   restores the previous view.

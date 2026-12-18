@@ -1695,22 +1695,54 @@ test('a local page opened during a build gets the parts it showed so far', async
   }
 });
 
-test('a local page opened after a build gets the changes golf live found', async () => {
+test('a local page opened after a build gets part_diffs and part_diffs_done with key and cut rules', async () => {
   const oldFetch = globalThis.fetch;
   const oldEventSource = (globalThis as any).EventSource;
   let stream: any;
-  const change = {
+  const fp = 'f'.repeat(64);
+  const oldA = '1'.repeat(64);
+  const newA = '2'.repeat(64);
+  const newB = '3'.repeat(64);
+  const blobA = 'b'.repeat(64);
+  const partFile = 'c'.repeat(64);
+  const diffChanged = {
     activity: 4,
     target: 'frame',
-    part: 'frame.web',
+    fingerprint: fp,
     change: 'changed',
-    blob: 'b'.repeat(64),
-    bytes: 3,
+    old: oldA,
+    new: newA,
+    uses: [[0, 0]],
+    blob: blobA,
+    files: [
+      [blobA, 12],
+      [partFile, 34],
+    ],
+    name: 'frame.web',
   };
+  const doneFrame = { activity: 4, target: 'frame', fingerprint: fp, cut: false };
+  const cutDone = { activity: 4, target: 'other', fingerprint: fp, cut: true };
   try {
-    const changes = [change, { target: 'frame', part: 'frame.rail' }];
+    const initialDiffs = [
+      diffChanged,
+      { activity: -1, target: 'frame', fingerprint: fp, change: 'new', new: newB, uses: [[0, 0]] },
+      { activity: 4, target: 'frame', fingerprint: fp, change: 'same', old: oldA, new: oldA },
+      { activity: 4, target: 'frame', fingerprint: fp, change: 'new', old: oldA, new: newB },
+      { activity: 4, target: 'frame', fingerprint: fp, change: 'changed', blob: blobA },
+      { target: 'frame', part: 'frame.rail' },
+    ];
     globalThis.fetch = (async () =>
-      json({ activities: [], progress_id: 9, part_changes: changes })) as any;
+      json({
+        activities: [],
+        progress_id: 9,
+        part_diffs: initialDiffs,
+        part_diffs_done: [
+          doneFrame,
+          cutDone,
+          { activity: -1, target: 'frame', fingerprint: fp, cut: false },
+          { target: 'bad' },
+        ],
+      })) as any;
     (globalThis as any).EventSource = class {
       listeners = new Map();
       constructor() {
@@ -1722,24 +1754,168 @@ test('a local page opened after a build gets the changes golf live found', async
       close() {}
     };
     const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
-    assert.deepEqual((feed.state as any).part_changes, [change], 'invalid records are left out');
+    assert.deepEqual(
+      (feed.state as any).part_diffs,
+      [diffChanged],
+      'invalid part_diff records are left out',
+    );
+    assert.deepEqual(
+      (feed.state as any).part_diffs_done,
+      [doneFrame],
+      'cut and invalid part_diff_done records are left out',
+    );
+
     const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
-    const rail = { ...change, part: 'frame.rail', change: 'same', blob: undefined };
-    send(record(10, 'part_change', rail));
+    // Another change in the same run with a distinct (target, change, old, new) key is added.
+    const diffNew = {
+      activity: 4,
+      target: 'frame',
+      fingerprint: fp,
+      change: 'new',
+      new: newB,
+      uses: [[1, 0]],
+    };
+    send(record(10, 'part_diff', diffNew));
     assert.deepEqual(
-      (feed.state as any).part_changes.map((item: any) => item.part),
-      ['frame.web', 'frame.rail'],
-      'a change of another part of the same run is added',
+      (feed.state as any).part_diffs.map((item: any) => item.change),
+      ['changed', 'new'],
     );
-    send(record(11, 'part_change', { ...change, activity: 7, change: 'moved' }));
+    // Same (target, change, old, new) key in the same run replaces the earlier record.
+    send(
+      record(11, 'part_diff', {
+        ...diffChanged,
+        uses: [
+          [0, 0],
+          [0, 1],
+        ],
+      }),
+    );
+    assert.equal((feed.state as any).part_diffs.length, 2);
+    assert.deepEqual((feed.state as any).part_diffs.at(-1).uses, [
+      [0, 0],
+      [0, 1],
+    ]);
+    // Target-level failed record without uses is accepted.
+    const targetFailed = {
+      activity: 4,
+      target: 'bracket',
+      fingerprint: fp,
+      change: 'failed',
+      reason: 'load timed out',
+    };
+    send(record(12, 'part_diff', targetFailed));
+    assert.ok((feed.state as any).part_diffs.some((item: any) => item.target === 'bracket'));
+
+    // A later run replaces earlier runs' part_diffs and part_diffs_done for that target.
+    send(
+      record(13, 'part_diff', {
+        activity: 7,
+        target: 'frame',
+        fingerprint: fp,
+        change: 'moved',
+        old: oldA,
+        new: oldA,
+        uses: [[0, 0]],
+        placements: [[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]],
+      }),
+    );
     assert.deepEqual(
-      (feed.state as any).part_changes.map((item: any) => [item.activity, item.change]),
+      (feed.state as any).part_diffs
+        .filter((item: any) => item.target === 'frame')
+        .map((item: any) => [item.activity, item.change]),
       [[7, 'moved']],
-      "a later run's change replaces those of the run before",
     );
-    // A checkpoint without changes keeps them.
-    send(record(12, 'state_changed', { activities: [] }));
-    assert.equal((feed.state as any).part_changes.length, 1);
+    assert.deepEqual(
+      (feed.state as any).part_diffs_done.filter((item: any) => item.target === 'frame'),
+      [],
+      'newer run cleared prior done state',
+    );
+    // A late cut done event from an older run is not kept as done state.
+    send(
+      record(14, 'part_diff_done', { activity: 4, target: 'frame', fingerprint: fp, cut: true }),
+    );
+    assert.deepEqual(
+      (feed.state as any).part_diffs_done.filter((item: any) => item.target === 'frame'),
+      [],
+    );
+    // Non-cut done for run 7 is kept; a checkpoint without part_diffs keeps them.
+    send(
+      record(15, 'part_diff_done', { activity: 7, target: 'frame', fingerprint: fp, cut: false }),
+    );
+    assert.equal((feed.state as any).part_diffs_done.length, 1);
+    send(record(16, 'state_changed', { activities: [] }));
+    assert.equal((feed.state as any).part_diffs.length, 2);
+    assert.equal((feed.state as any).part_diffs_done.length, 1);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('pre-PR-3 feed reader with old isPartChange skips new part_diff records and keeps applying later events', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { moduleUrl } = await import('./module-url.ts');
+  const source = readFileSync(new URL('../../examples/golf-feed.js', import.meta.url), 'utf8');
+  // Patch the current feed source back to the pre-PR-3 `part_change`-only switch branch.
+  const oldReaderSource = source
+    .replaceAll('import.meta.url', "'https://example.test/golf-feed.js'")
+    .replace(
+      /case 'part_diff': \{[\s\S]*?case 'model_state': \{/,
+      `case 'part_change': {
+      if (typeof data?.target !== 'string' || typeof data.part !== 'string' || typeof data.change !== 'string' || !Number.isSafeInteger(data.activity)) return false;
+      state.part_changes = (state.part_changes ?? []).filter((item) => item.target !== data.target || (item.activity === data.activity && item.part !== data.part));
+      state.part_changes.push(data);
+      break;
+    }
+    case 'model_state': {`,
+    );
+  assert.notEqual(oldReaderSource, source, 'old reader patch applied');
+  const oldFeedMod = await import(moduleUrl(oldReaderSource, 'golf-feed-old-reader.js'));
+
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let stream: any;
+  let stateFetches = 0;
+  const fp = 'f'.repeat(64);
+  try {
+    globalThis.fetch = (async () => {
+      stateFetches += 1;
+      return json({ activities: [], progress_id: 0 });
+    }) as any;
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await oldFeedMod.openFeed({ host: 'local', base: 'https://example.test/' });
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    send(
+      record(1, 'part_diff', {
+        activity: 0,
+        target: 'stand',
+        fingerprint: fp,
+        change: 'new',
+        new: 'a'.repeat(64),
+        uses: [[0, 0]],
+      }),
+    );
+    send(
+      record(2, 'part_diff_done', { activity: 0, target: 'stand', fingerprint: fp, cut: false }),
+    );
+    send(record(3, 'content_posted', { name: 'summary', value: { ok: true } }));
+    assert.equal(stateFetches, 1, 'old reader did not recover/reset on new record types');
+    assert.equal(feed.state.progress_id, 3, 'progress advanced past new records');
+    assert.deepEqual(
+      feed.state.posts.get('summary'),
+      { value: { ok: true } },
+      'events after part_diff and part_diff_done still apply',
+    );
     feed.close();
   } finally {
     globalThis.fetch = oldFetch;
@@ -2115,15 +2291,107 @@ test('split pack checks pieces and reports progress; part cache survives generat
     assert.equal((feed as any).partCache.has(shaShown), true);
     assert.equal((feed as any).partCache.has(shaDrop), false, 'unused SHA is dropped');
 
-    // A part change's file stays cached while its record is kept.
-    (feed as any).state.part_changes = [{ change: 'changed', blob: shaShown }];
+    // Every file named by a part_diff record stays cached while its record is kept,
+    // and is dropped once a newer record or checkpoint replaces it.
+    (feed as any).partCache.set(shaDrop, partDrop);
+    (feed as any).state.part_diffs = [
+      {
+        activity: 1,
+        target: 'frame',
+        fingerprint: 'f'.repeat(64),
+        change: 'changed',
+        old: '1'.repeat(64),
+        new: '2'.repeat(64),
+        blob: shaShown,
+        files: [
+          [shaShown, partShown.length],
+          [shaDrop, partDrop.length],
+        ],
+      },
+    ];
     (feed as any).prunePartCache([]);
-    assert.equal((feed as any).partCache.has(shaShown), true, 'part change file is kept');
+    assert.equal((feed as any).partCache.has(shaShown), true, 'part diff index file is kept');
+    assert.equal((feed as any).partCache.has(shaDrop), true, 'part diff referenced part is kept');
+    const replacement = new Uint8Array([40, 41, 42]);
+    const shaReplacement = sha(replacement);
+    (feed as any).partCache.set(shaReplacement, replacement);
+    (feed as any).apply({
+      schema: 1,
+      type: 'part_diff',
+      data: {
+        activity: 2,
+        target: 'frame',
+        fingerprint: 'f'.repeat(64),
+        change: 'removed',
+        old: '3'.repeat(64),
+        placements: [[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]],
+        blob: shaReplacement,
+        files: [[shaReplacement, replacement.length]],
+      },
+    });
+    (feed as any).prunePartCache([]);
+    assert.equal((feed as any).partCache.has(shaReplacement), true, 'replacement diff blob kept');
+    assert.equal((feed as any).partCache.has(shaShown), false, 'replaced diff blob is dropped');
+    assert.equal((feed as any).partCache.has(shaDrop), false, 'replaced diff file is dropped');
     feed.close();
   } finally {
     globalThis.fetch = oldFetch;
     (globalThis as any).claude = oldClaude;
   }
+});
+
+test('artifact overflow part_diff and part_diff_done records after state_changed without progress_id apply', async () => {
+  await withArtifact(async (feed, send) => {
+    const fp = 'd'.repeat(64);
+    const oldSha = '1'.repeat(64);
+    const newSha = '2'.repeat(64);
+    const blobSha = '3'.repeat(64);
+    const partSha = '4'.repeat(64);
+    const overflowDoc = artifactDoc('1', [
+      artifactRecord(5, 'state_changed', {
+        activities: [{ id: 2, tool: 'build', started: 1, finished: 2, error: false }],
+        part_diffs: [],
+        part_diffs_done: [],
+      }),
+      {
+        id: 'g:part_diff:1:0',
+        schema: 1,
+        type: 'part_diff',
+        data: {
+          activity: 2,
+          target: 'stand',
+          fingerprint: fp,
+          change: 'changed',
+          old: oldSha,
+          new: newSha,
+          uses: [[0, 0]],
+          blob: blobSha,
+          files: [
+            [blobSha, 10],
+            [partSha, 20],
+          ],
+          name: 'stand.plate',
+        },
+      },
+      {
+        id: 'g:part_diff_done:1:0',
+        schema: 1,
+        type: 'part_diff_done',
+        data: {
+          activity: 2,
+          target: 'stand',
+          fingerprint: fp,
+          cut: false,
+        },
+      },
+    ]);
+    await send(overflowDoc);
+    assert.equal(feed.state.progress_id, 5, 'overflow records do not change progress_id');
+    assert.equal(feed.state.part_diffs?.length, 1, 'overflow part_diff applied');
+    assert.equal(feed.state.part_diffs?.[0]?.blob, blobSha);
+    assert.equal(feed.state.part_diffs_done?.length, 1, 'overflow part_diff_done applied');
+    assert.equal(feed.state.part_diffs_done?.[0]?.target, 'stand');
+  });
 });
 
 test('saved Site serves index and parts from static paths without /api/blobs/', async () => {
