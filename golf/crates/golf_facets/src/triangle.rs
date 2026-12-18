@@ -3,11 +3,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Closest points between points, segments and triangles.
 
-use golf_spaces::Coords;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::real;
-use golf_spaces::rounding;
+use robust::Coord3D;
+use robust::orient3d;
 
 pub(crate) type Triangle = [Point3; 3];
 
@@ -78,87 +78,105 @@ fn segment_closest((p1, q1): (&Point3, &Point3), (p2, q2): (&Point3, &Point3)) -
     [p1 + d1 * s, p2 + d2 * t]
 }
 
-/// Whether the segment from `p` to `q` passes through the triangle.
-fn crosses(segment: (&Point3, &Point3), triangle: &Triangle) -> bool {
-    crossing(segment, triangle).is_some()
+struct Contact {
+    point: Point3,
+    depth: f64,
 }
 
-/// Where the segment from `p` to `q` passes through the triangle.
-fn crossing((p, q): (&Point3, &Point3), [a, b, c]: &Triangle) -> Option<Point3> {
-    let (e1, e2, d) = (b - a, c - a, q - p);
-    let h = d.cross(e2);
-    let det = e1.dot(h);
-    if det.abs() <= f64::MIN_POSITIVE {
+fn orient(a: Point3, b: Point3, c: Point3, p: Point3) -> f64 {
+    let coord = |p: Point3| Coord3D {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+    };
+    orient3d(coord(a), coord(b), coord(c), coord(p))
+}
+
+/// A noncoplanar segment's contact, with zero depth at an endpoint.
+fn crossing((p, q): (&Point3, &Point3), [a, b, c]: &Triangle) -> Option<Contact> {
+    let (dp, dq) = (orient(*a, *b, *c, *p), orient(*a, *b, *c, *q));
+    // These comparisons are exact orientation signs, not determinant epsilon tests.
+    if (dp == 0. && dq == 0.) || (dp > 0. && dq > 0.) || (dp < 0. && dq < 0.) {
         return None;
     }
-    let s = p - a;
-    let u = s.dot(h) / det;
-    if !(0. ..=1.).contains(&u) {
+    let sides = [
+        orient(*p, *q, *a, *b),
+        orient(*p, *q, *b, *c),
+        orient(*p, *q, *c, *a),
+    ];
+    if !(sides.iter().all(|&s| s >= 0.) || sides.iter().all(|&s| s <= 0.)) {
         return None;
     }
-    let qv = s.cross(e1);
-    let v = d.dot(qv) / det;
-    if v < 0. || u + v > 1. {
-        return None;
-    }
-    let t = e2.dot(qv) / det;
-    (0. ..=1.).contains(&t).then(|| p + d * t)
+    let largest = dp.abs().max(dq.abs());
+    let (wp, wq) = (dp.abs() / largest, dq.abs() / largest);
+    let point = if wp <= wq {
+        p + (q - p) * (wp / (wp + wq))
+    } else {
+        q + (p - q) * (wq / (wp + wq))
+    };
+    let depth = dp.abs().min(dq.abs()) / (b - a).cross(c - a).length();
+    Some(Contact { point, depth })
 }
 
 fn edges(t: &Triangle) -> [(&Point3, &Point3); 3] {
     [(&t[0], &t[1]), (&t[1], &t[2]), (&t[2], &t[0])]
 }
 
-/// Whether the triangles cross, touch or overlap, apart from where they share a corner: `shared`
-/// names that corner of each. Triangles are in one plane where each corner of either is within
-/// `near` of the other's plane.
+/// Whether an edge passes strictly through the other beyond coordinate rounding.
+/// Coplanar overlap, endpoint contact and shared corners alone are touches.
 pub(crate) fn meet(a: &Triangle, b: &Triangle, shared: Option<(usize, usize)>, near: f64) -> bool {
-    if within_plane(a, b, near) && within_plane(b, a, near) {
-        return overlap(a, b, near);
+    let straddles = |t: &Triangle, of: &Triangle| {
+        let bound = near * (of[1] - of[0]).cross(of[2] - of[0]).length();
+        let sides = t.map(|p| orient(of[0], of[1], of[2], p));
+        sides.iter().any(|&s| s > bound) && sides.iter().any(|&s| s < -bound)
+    };
+    // An edge can meet an edge without crossing either triangle's interior.
+    if !straddles(a, b) || !straddles(b, a) {
+        return false;
     }
+    let direction = (a[1] - a[0])
+        .cross(a[2] - a[0])
+        .cross((b[1] - b[0]).cross(b[2] - b[0]))
+        .abs();
+    let axis = if direction.x >= direction.y && direction.x >= direction.z {
+        0
+    } else if direction.y >= direction.z {
+        1
+    } else {
+        2
+    };
+    let interval = |t: &Triangle, of: &Triangle| {
+        edges(t)
+            .into_iter()
+            .filter_map(|(p, q)| {
+                let (dp, dq) = (
+                    orient(of[0], of[1], of[2], *p),
+                    orient(of[0], of[1], of[2], *q),
+                );
+                if dp == 0. {
+                    Some((p - a[0])[axis])
+                } else if (dp > 0. && dq < 0.) || (dp < 0. && dq > 0.) {
+                    Some(((p - a[0]) + (q - p) * (dp / (dp - dq)))[axis])
+                } else {
+                    None
+                }
+            })
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                [lo.min(p), hi.max(p)]
+            })
+    };
+    let [alo, ahi] = interval(a, b);
+    let [blo, bhi] = interval(b, a);
+    // A single common endpoint has no overlap of the interval interiors.
+    if ahi.min(bhi) <= alo.max(blo) {
+        return false;
+    }
+    let crosses = |e, t| crossing(e, t).is_some_and(|contact| contact.depth > near);
     match shared {
         None => edges(a).iter().any(|e| crosses(*e, b)) || edges(b).iter().any(|e| crosses(*e, a)),
-        // Where they share a corner, they meet elsewhere only along a line from it, which leaves
-        // one of them through the side opposite that corner.
+        // A contact away from a shared corner leaves through its opposite side.
         Some((i, j)) => crosses(edges(a)[(i + 1) % 3], b) || crosses(edges(b)[(j + 1) % 3], a),
     }
-}
-
-/// Whether each corner of `t` is within `near` of the plane of `of`, which has an area.
-fn within_plane(t: &Triangle, of: &Triangle, near: f64) -> bool {
-    // Only a zero cross product has no normal. One within rounding of zero is still used: refusing
-    // it would send triangles that overlap in one plane to the test for crossing edges, which finds
-    // none there.
-    let normal = (of[1] - of[0])
-        .cross(of[2] - of[0])
-        .try_normalize_over(f64::MIN_POSITIVE);
-    normal.is_some_and(|n| t.iter().all(|p| (p - of[0]).dot(n).abs() <= near))
-}
-
-/// Whether triangles in one plane overlap by more than `near`: no side of either has the other
-/// wholly beyond it.
-fn overlap(a: &Triangle, b: &Triangle, near: f64) -> bool {
-    let (e1, e2) = (a[1] - a[0], a[2] - a[0]);
-    let normal = e1.cross(e2);
-    let corner = rounding::size_of(a.iter().chain(b).copied());
-    let beyond = |(u, v): (&Point3, &Point3)| {
-        // A product of three differences of points, each at most `longest`.
-        let longest = e1.length().max(e2.length()).max((v - u).length());
-        let flat = rounding::of_cross(corner, longest, longest) * longest;
-        let Some(out) = normal.cross(v - u).try_normalize_over(flat) else {
-            return false;
-        };
-        let span = |t: &Triangle| {
-            t.iter()
-                .map(|p| (p - u).dot(out))
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
-                    (lo.min(x), hi.max(x))
-                })
-        };
-        let ((a_lo, a_hi), (b_lo, b_hi)) = (span(a), span(b));
-        a_hi <= b_lo + near || b_hi <= a_lo + near
-    };
-    !edges(a).into_iter().chain(edges(b)).any(beyond)
 }
 
 /// The nearest points of two triangles, of `a` then of `b`: one point where they cross, otherwise
@@ -168,8 +186,8 @@ pub(crate) fn triangle_closest(a: &Triangle, b: &Triangle) -> [Point3; 2] {
         .iter()
         .find_map(|e| crossing(*e, b))
         .or_else(|| edges(b).iter().find_map(|e| crossing(*e, a)));
-    if let Some(p) = crossing {
-        return [p, p];
+    if let Some(contact) = crossing {
+        return [contact.point, contact.point];
     }
     let corners = a
         .iter()
@@ -206,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn a_triangle_inside_another_in_its_plane_crosses_it_far_from_the_origin() {
+    fn a_triangle_inside_another_in_its_plane_touches_it_far_from_the_origin() {
         for x in [0., 2_f64.powi(40)] {
             // The second triangle lies strictly inside the first.
             let corners = [(0., 0.), (1., 0.), (0., 1.)].into_iter().chain([
@@ -216,11 +234,215 @@ mod tests {
             ]);
             let points = corners.map(|(u, v)| Point3::new(x + u, v, 0.)).collect();
             let body = FacetBody::new(points, vec![[0, 1, 2], [3, 4, 5]]).expect("two triangles");
-            assert_eq!(
-                body.issues(),
-                [crate::FacetIssue::Crossing { triangles: [0, 1] }],
-                "at x = {x}"
-            );
+            assert_eq!(body.issues(), [], "at x = {x}");
+        }
+    }
+
+    fn assert_crossing(a: Triangle, b: Triangle, proper: bool) {
+        let permutations = [
+            [0, 1, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [0, 2, 1],
+            [2, 1, 0],
+            [1, 0, 2],
+        ];
+        for scale in [0.125, 1., 8.] {
+            for shift in [Vector3::ZERO, Vector3::splat(2_f64.powi(20))] {
+                for order in permutations {
+                    let a = order.map(|i| a[i] * scale + shift);
+                    let b = b.map(|p| p * scale + shift);
+                    for (a, b) in [(a, b), (b, a)] {
+                        let body = FacetBody::new(
+                            a.into_iter().chain(b).collect(),
+                            vec![[0, 1, 2], [3, 4, 5]],
+                        )
+                        .expect("two triangles have finite points");
+                        let expected = if proper {
+                            vec![crate::FacetIssue::Crossing { triangles: [0, 1] }]
+                        } else {
+                            vec![]
+                        };
+                        assert_eq!(body.issues(), expected, "scale {scale}, shift {shift:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edge_interiors_touch_at_one_point_without_crossing() {
+        let a = [Point3::ZERO, Point3::X * 2., Point3::Y * 2.];
+        let b = [
+            Point3::new(1., 1., -1.),
+            Point3::new(1., 1., 1.),
+            Point3::new(1., 3., 0.),
+        ];
+        assert_crossing(a, b, false);
+        for scale in [0.125, 1., 8.] {
+            for shift in [Vector3::ZERO, Vector3::splat(2_f64.powi(20))] {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let a = std::array::from_fn(|k| a[(k + i) % 3] * scale + shift);
+                        let b = std::array::from_fn(|k| b[(k + j) % 3] * scale + shift);
+                        assert_eq!(face(a).distance(&face(b)), 0.);
+                        assert!(!meet(&a, &b, None, 0.));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disjoint_triangles_beside_a_plane_line_do_not_cross() {
+        // The intersection line of these planes misses both triangle interiors.
+        let rise = 2_f64.powi(-40);
+        let a = [Point3::ZERO, Point3::X, Point3::Y];
+        let b = [
+            Point3::new(1.25, 0., -rise),
+            Point3::new(2., 0., rise),
+            Point3::new(1.25, 1., rise),
+        ];
+        assert_crossing(a, b, false);
+        assert!(face(a).distance(&face(b)) > 0.);
+    }
+
+    #[test]
+    fn near_parallel_segments_distinguish_crossing_from_disjoint() {
+        let a = [
+            Point3::ZERO,
+            Point3::new(1., 0., 0.3),
+            Point3::new(0., 1., 0.7),
+        ];
+        // Binary-grid x/y values with independently rounded heights on a tilted plane.
+        let p = Point3::new(-0.4375, 0.4375, 0.17500000000000018);
+        let q = Point3::new(1., -0.5, -0.05000000000000021);
+        for scale in [0.125, 1., 8.] {
+            for shift in [Vector3::ZERO, Vector3::X * 2_f64.powi(20)] {
+                for order in [
+                    [0, 1, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [0, 2, 1],
+                    [2, 1, 0],
+                    [1, 0, 2],
+                ] {
+                    let a = order.map(|i| a[i] * scale + shift);
+                    let (p, q) = (p * scale + shift, q * scale + shift);
+                    assert!(crossing((&p, &q), &a).is_none());
+                    assert!(crossing((&q, &p), &a).is_none());
+                }
+            }
+        }
+        assert_crossing(a, [p, q, p + Vector3::Z], false);
+        let flat = [Point3::ZERO, Point3::X, Point3::Y];
+        let rise = 2_f64.powi(-40);
+        let p = Point3::new(0.25, 0.25, -rise);
+        let q = Point3::new(0.5, 0.25, rise);
+        assert!(crossing((&p, &q), &flat).is_some());
+    }
+
+    #[test]
+    fn vertex_one_rounding_step_to_either_side_is_a_touch() {
+        let a = [Point3::ZERO, Point3::X * 2., Point3::Y * 2.];
+        for side in [-1., 1.] {
+            let b = [
+                Point3::new(0.25, 0.25, side * f64::EPSILON),
+                Point3::new(0.75, 0.25, 1.),
+                Point3::new(0.25, 0.75, 1.),
+            ];
+            assert_crossing(a, b, false);
+            if side < 0. {
+                assert_eq!(face(a).distance(&face(b)), 0.);
+            } else {
+                assert_eq!(face(a).distance(&face(b)), f64::EPSILON);
+            }
+        }
+    }
+
+    #[test]
+    fn clear_pass_through_is_a_proper_crossing() {
+        let a = [Point3::ZERO, Point3::X * 2., Point3::Y * 2.];
+        let b = [
+            Point3::new(0.25, 0.25, -0.5),
+            Point3::new(0.75, 0.25, 0.5),
+            Point3::new(0.25, 0.75, 0.5),
+        ];
+        assert_crossing(a, b, true);
+        assert_eq!(face(a).distance(&face(b)), 0.);
+    }
+
+    #[test]
+    fn passage_must_exceed_the_coordinate_rounding_depth() {
+        let a = [Point3::ZERO, Point3::X * 2., Point3::Y * 2.];
+        let rounding = face(a).coordinate_rounding_depth();
+        assert_eq!(rounding, 64. * f64::EPSILON * 2.);
+        for (depth, proper) in [
+            (rounding.next_down(), false),
+            (rounding, false),
+            (rounding.next_up(), true),
+        ] {
+            let b = [
+                Point3::new(0.25, 0.25, -depth),
+                Point3::new(0.75, 0.25, 1.),
+                Point3::new(0.25, 0.75, 1.),
+            ];
+            assert_eq!(meet(&a, &b, None, rounding), proper);
+            assert_eq!(face(a).distance(&face(b)), 0.);
+        }
+    }
+
+    #[test]
+    fn shared_point_indices_exclude_only_the_shared_contact() {
+        let points = vec![
+            Point3::ZERO,
+            Point3::X * 2.,
+            Point3::Y * 2.,
+            Point3::Z,
+            -Point3::X,
+        ];
+        let edge = FacetBody::new(points.clone(), vec![[0, 1, 2], [0, 1, 3]])
+            .expect("triangles share a side");
+        assert_eq!(edge.issues(), []);
+        let corner =
+            FacetBody::new(points, vec![[0, 1, 2], [0, 3, 4]]).expect("triangles share a corner");
+        assert_eq!(corner.issues(), []);
+        let folded = FacetBody::new(
+            vec![
+                Point3::ZERO,
+                Point3::X * 2.,
+                Point3::Y * 2.,
+                Point3::new(0.5, 0.5, -1.),
+                Point3::new(0.5, 0.5, 1.),
+            ],
+            vec![[0, 1, 2], [0, 3, 4]],
+        )
+        .expect("triangles share a corner and cross elsewhere");
+        assert_eq!(
+            folded.issues(),
+            [crate::FacetIssue::Crossing { triangles: [0, 1] }]
+        );
+    }
+
+    #[test]
+    fn endpoint_and_coplanar_contacts_are_touches() {
+        let a = [Point3::ZERO, Point3::X * 2., Point3::Y * 2.];
+        for b in [
+            [
+                Point3::new(0.25, 0.25, 0.),
+                Point3::new(0.75, 0.25, 1.),
+                Point3::new(0.25, 0.75, 1.),
+            ],
+            [
+                Point3::new(0.25, 0.25, 0.),
+                Point3::new(0.75, 0.25, 0.),
+                Point3::new(0.25, 0.75, 0.),
+            ],
+            [Point3::ZERO, -Point3::X, Point3::Z],
+            [Point3::ZERO, Point3::X * 2., Point3::Z],
+        ] {
+            assert_crossing(a, b, false);
+            assert_eq!(face(a).distance(&face(b)), 0.);
         }
     }
 

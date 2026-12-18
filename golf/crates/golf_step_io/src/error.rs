@@ -115,6 +115,9 @@ pub enum Problem {
     /// A void faced out of the cavity even after applying the shell's orientation.
     #[error("reversed an outward-facing void shell to enclose the cavity")]
     ReversedVoid,
+    /// A face's fitted pcurve was repaired without changing its spatial geometry or tolerances.
+    #[error("repaired crossing face trims within the existing measured edge gap")]
+    RepairedFaceTrims,
     /// A faceted face with more than one bound.
     #[error("a faceted face with holes isn't supported")]
     FacetedHoles,

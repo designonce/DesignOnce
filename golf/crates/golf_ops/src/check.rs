@@ -248,11 +248,11 @@ fn each_crossed_before(here: &[Crossing], own: Own, before: &[(Vec<Crossing>, Ow
         })
 }
 
-/// Where the loops of face `f` of `part` cross, in space, and the face's tolerance; `None` where
+/// Where the loops of face `f` cross in the part's frame, and its tolerance; `None` where
 /// the face has no parametric domain.
 fn crossings(part: &Part, f: golf_core::part::FaceKey) -> Option<(Vec<Crossing>, Own)> {
     let face = part.face(f).ok()?;
-    let g = face.ray_geometry_local()?;
+    let g = face.ray_geometry().ok()??;
     let at = |uv| g.surface.isometry * g.surface.geometry.point(uv);
     let found = g
         .domain
@@ -284,6 +284,93 @@ mod tests {
             Err(OpError::EmptyResult)
         );
         assert_eq!(checked(empty(), Empty::Allowed).map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn a_placed_tools_existing_crossing_is_compared_in_the_parts_frame() {
+        use std::sync::Arc;
+
+        use golf_core::geometry::BodyPlacement;
+        use golf_core::geometry::Curve;
+        use golf_core::geometry::Line;
+        use golf_core::geometry::Plane;
+        use golf_core::geometry::Surface;
+        use golf_core::geometry::Umm;
+        use golf_core::part::BASE_TOLERANCE;
+        use golf_core::part::Coedge;
+        use golf_spaces::Isometry3;
+
+        let mut operation = Operation::construction().expect("a construction stream");
+        let mut batch = operation.batch().expect("an editable construction");
+        let corners = [
+            Point3::ZERO,
+            Point3::new(3., 3., 0.),
+            Point3::new(0., 3., 0.),
+            Point3::new(2., 0., 0.),
+        ];
+        let vertices = corners.map(|p| batch.add_vertex(p, BASE_TOLERANCE).expect("a corner"));
+        let coedges = (0..4)
+            .map(|i| {
+                let j = (i + 1) % 4;
+                let (line, placement) =
+                    Line::between(&corners[i], &corners[j]).expect("distinct corners");
+                let length = line.length();
+                let curve = batch
+                    .add_free_curve(Arc::new(Curve::Line(line)))
+                    .expect("a line");
+                let edge = batch
+                    .add_edge(
+                        curve,
+                        placement,
+                        (Umm(0.), Umm(length)),
+                        [vertices[i], vertices[j]],
+                        BASE_TOLERANCE,
+                    )
+                    .expect("an edge");
+                Coedge::new(edge, false)
+            })
+            .collect();
+        let surface = batch
+            .add_surface(Arc::new(Surface::Plane(Plane)))
+            .expect("a plane");
+        let face = batch
+            .add_face(
+                surface,
+                Isometry3::IDENTITY,
+                true,
+                vec![coedges],
+                BASE_TOLERANCE,
+            )
+            .expect("a closed loop");
+        let shell = batch.add_shell(vec![face]).expect("a shell");
+        batch.add_sheet(shell, None).expect("a sheet");
+        batch
+            .materialize()
+            .expect("the crossing face has valid topology");
+        let mut tool = operation.commit().expect("the source is installed").0;
+        tool.edit(|op| op.move_by(&Isometry3::translation(10., 20., 30.)))
+            .expect("the tool is placed");
+        let from = tool.faces().next().expect("one source face").0;
+        assert_eq!(
+            crossings(&tool, from).expect("parametric source").0.len(),
+            1
+        );
+        let (mut result, _) = tool.fork().expect("a result copy");
+        result
+            .edit(|op| op.express_in_frame(BodyPlacement::identity()))
+            .expect("the same geometry in another frame");
+        let f = result.faces().next().expect("one result face").0;
+        let operation = Operation::new(result).expect("an operation for the report");
+        let mut record = operation.report().expect("a report");
+        record.sources = vec![(
+            Entity::Face(f),
+            tool.source(Entity::Face(from))
+                .expect("the source face")
+                .identity(),
+        )];
+        let candidate = operation.part().expect("the candidate");
+        assert!(crossed_before(&record, &[&tool], candidate, f));
+        assert!(!crossed_before(&record, &[], candidate, f));
     }
 
     #[test]
@@ -392,6 +479,200 @@ mod tests {
         assert_eq!(part.faces().count(), 6);
         assert_eq!(part.bodies().count(), 1);
         Operation::new(part).expect("the rejected edit releases the box");
+    }
+
+    #[test]
+    fn a_mixed_one_and_three_use_candidate_is_rejected_without_committing() {
+        use golf_core::part::Issue;
+
+        for containment in [Containment::Refused, Containment::Returned] {
+            let mut part = cube();
+            let before = part.snapshot().expect("accepted box snapshot");
+            let faces = part.faces().map(|(key, _)| key).collect::<Vec<_>>();
+            let [bottom, top] = [faces[4], faces[5]];
+            let bottom_edges = part
+                .face_record(bottom)
+                .expect("bottom cap")
+                .edges_uncached()
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            let cap = part.face_record(top).expect("top cap").clone();
+            let top_edges = cap.edges_uncached().into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(bottom_edges.len(), 4);
+            assert_eq!(top_edges.len(), 4);
+            assert!(bottom_edges.is_disjoint(&top_edges));
+            let shell = part.shells().next().expect("box shell").0;
+            let handles = faces
+                .iter()
+                .map(|&key| (key, part.tracked_id(key).expect("accepted face handle")))
+                .collect::<Vec<_>>();
+            let edge_handles = part
+                .edges()
+                .map(|(key, _)| (key, part.tracked_id(key).expect("accepted edge handle")))
+                .collect::<Vec<_>>();
+            let vertex_handles = part
+                .vertices()
+                .map(|(key, _)| (key, part.tracked_id(key).expect("accepted vertex handle")))
+                .collect::<Vec<_>>();
+            let mut expected = None;
+            let failure = part.edit(|operation| {
+                let mut batch = operation.batch().expect("candidate batch");
+                let removed = batch.face(bottom).expect("bottom cap reference");
+                batch.remove_face(removed).expect("remove bottom cap");
+                let loops = cap
+                    .loops()
+                    .iter()
+                    .map(|ring| ring.iter().map(|coedge| batch.coedge(coedge)).collect())
+                    .collect::<Result<Vec<Vec<_>>, _>>()
+                    .expect("duplicate cap coedges");
+                let surface = batch.surface(cap.surface_key()).expect("cap surface");
+                let duplicate = batch
+                    .add_face(
+                        surface,
+                        cap.placement_local,
+                        cap.same_sense(),
+                        loops,
+                        cap.tolerance(),
+                    )
+                    .expect("duplicate top cap");
+                let mut retained = faces
+                    .iter()
+                    .filter(|&&face| face != bottom)
+                    .map(|&face| batch.face(face))
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("remaining box faces");
+                retained.push(duplicate);
+                let shell = batch.shell(shell).expect("box shell reference");
+                batch
+                    .set_shell_faces(shell, retained)
+                    .expect("candidate shell membership");
+                let result = batch
+                    .materialize()
+                    .expect("structurally valid mixed-use candidate");
+                let mut uses = bottom_edges
+                    .iter()
+                    .map(|&edge| (edge, 1))
+                    .chain(top_edges.iter().map(|&edge| (edge, 3)))
+                    .map(|(edge, uses)| {
+                        let edge = result
+                            .changes()
+                            .edge(edge)
+                            .expect("edge revision")
+                            .expect("retained edge");
+                        (edge, uses)
+                    })
+                    .collect::<Vec<_>>();
+                uses.sort_by_key(|&(edge, _)| edge);
+                let issues = uses
+                    .into_iter()
+                    .map(|(edge, uses)| Issue::Unpaired { edge, uses })
+                    .collect::<Vec<_>>();
+                let candidate = operation.part().expect("mixed-use candidate");
+                assert_eq!(candidate.validate(), issues);
+                expected = Some(OpError::InvalidResult(issues).in_part(candidate.key()));
+                validate_from(operation, Empty::Refused, containment, &[])
+            });
+            assert_eq!(
+                failure.map(|_| ()),
+                Err(expected.expect("candidate reached validation"))
+            );
+            assert_eq!(part.key(), before.key());
+            assert_eq!(part.tracking_snapshot(), before.tracking_snapshot());
+            assert_eq!(part.validate(), []);
+            assert_eq!(
+                part.bounds().expect("accepted bounds"),
+                before.bounds().expect("saved bounds")
+            );
+            assert_eq!(part.faces().count(), 6);
+            assert_eq!(part.edges().count(), 12);
+            assert_eq!(part.vertices().count(), 8);
+            assert_eq!(part.shells().count(), 1);
+            assert_eq!(part.bodies().count(), 1);
+            for (key, handle) in handles {
+                assert_eq!(
+                    part.resolve(handle).expect("face handle survives refusal"),
+                    [key]
+                );
+                let face = part
+                    .face_record(key)
+                    .expect("accepted face remains readable");
+                let old = before.face_record(key).expect("saved face");
+                assert_eq!(face.surface_key(), old.surface_key());
+                assert!(face.surface_local().same_geometry(&old.surface_local()));
+                assert_eq!(face.placement_local, old.placement_local);
+                assert_eq!(face.same_sense(), old.same_sense());
+                assert_eq!(face.tolerance(), old.tolerance());
+                let loops = |face: &golf_core::part::Face| {
+                    face.loops()
+                        .iter()
+                        .map(|ring| {
+                            ring.iter()
+                                .map(|c| (c.edge_key(), c.reversed))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(loops(face), loops(old));
+                assert!(
+                    part.face(key)
+                        .expect("accepted face query")
+                        .domain()
+                        .is_ok()
+                );
+            }
+            for (key, handle) in edge_handles {
+                assert_eq!(
+                    part.resolve(handle).expect("edge handle survives refusal"),
+                    [key]
+                );
+                let edge = part
+                    .edge_record(key)
+                    .expect("accepted edge remains readable");
+                let old = before.edge_record(key).expect("saved edge");
+                assert_eq!(edge.curve_key(), old.curve_key());
+                assert_eq!(edge.placement_local, old.placement_local);
+                assert_eq!(edge.range(), old.range());
+                assert_eq!(edge.ends(), old.ends());
+                assert_eq!(edge.end_points_local(), old.end_points_local());
+                assert_eq!(
+                    edge.point_at_share_local(0.5),
+                    old.point_at_share_local(0.5)
+                );
+                assert_eq!(edge.tolerance(), old.tolerance());
+            }
+            for (key, handle) in vertex_handles {
+                assert_eq!(
+                    part.resolve(handle)
+                        .expect("vertex handle survives refusal"),
+                    [key]
+                );
+                let vertex = part.vertex(key).expect("accepted vertex remains readable");
+                let old = before.vertex(key).expect("saved vertex");
+                assert_eq!(vertex.point_local(), old.point_local());
+                assert_eq!(vertex.tolerance(), old.tolerance());
+            }
+            assert_eq!(
+                part.shell_record(shell)
+                    .expect("accepted shell")
+                    .face_keys()
+                    .collect::<Vec<_>>(),
+                before
+                    .shell_record(shell)
+                    .expect("saved shell")
+                    .face_keys()
+                    .collect::<Vec<_>>()
+            );
+            for (key, old) in before.bodies() {
+                let body = part.body(key).expect("accepted body remains readable");
+                assert_eq!(
+                    body.shells().collect::<Vec<_>>(),
+                    old.shells().collect::<Vec<_>>()
+                );
+                assert_eq!(body.placement, old.placement);
+                assert_eq!(body.colour, old.colour);
+            }
+            Operation::new(part).expect("refusal releases the accepted part for another edit");
+        }
     }
 
     fn turn(operation: &mut Operation, shell: ShellKey) -> ShellKey {

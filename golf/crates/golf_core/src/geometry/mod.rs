@@ -268,6 +268,7 @@ pub use records::StoredCurve;
 pub use records::ThreadBound;
 pub use records::ThreadEnd;
 pub use records::ThreadNote;
+pub use records::TrimPrecision;
 pub use records::Vertex;
 pub use records::Wireframe;
 pub use records::closed_by_face_uses;

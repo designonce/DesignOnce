@@ -631,6 +631,7 @@ pub(super) fn spine<'a>(
     let moved = [faces[0].moved(distances[0])?, faces[1].moved(distances[1])?];
     fn geometry(m: &OffsetFace) -> FaceGeometry<'_> {
         FaceGeometry {
+            trim_precision: None,
             surface: m.surface.borrowed(),
             domain: (&m.domain).into(),
             bounds: None,

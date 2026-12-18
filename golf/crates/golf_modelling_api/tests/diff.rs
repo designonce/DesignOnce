@@ -65,6 +65,70 @@ fn plate_with_hole(radius: f64) -> Part {
 }
 
 #[test]
+fn mesh_diff_refines_a_thin_spherical_shell_and_reports_the_used_chord() {
+    let outer = Part::sphere(5., None).expect("outer sphere");
+    let at = Location::translation(0.09, 0., 0.).expect("eccentric cavity");
+    let inner = Part::sphere(4.9, Some(&at)).expect("inner sphere");
+    let shell = Part::difference(&outer, &[&inner]).expect("thin spherical shell");
+    let empty = Part::empty().expect("empty comparison");
+    let options = DiffOptions {
+        chord: Some(0.05),
+        angle: 45.,
+        method: DiffMethod::Mesh,
+    };
+    let refined = shell
+        .diff(&empty, &options)
+        .expect("two halvings resolve shell crossings");
+    let fine = shell
+        .diff(
+            &empty,
+            &DiffOptions {
+                chord: Some(0.0125),
+                ..options
+            },
+        )
+        .expect("direct fine comparison");
+    assert_eq!(refined.chord, 0.0125);
+    assert_eq!(refined.deviation, fine.deviation);
+    assert_eq!(refined.fallback, None);
+    assert_eq!(
+        (
+            refined.removed.len(),
+            refined.added.len(),
+            refined.common.len()
+        ),
+        (1, 0, 0)
+    );
+    let region = &refined.removed[0];
+    assert_eq!(region.points, fine.removed[0].points);
+    assert_eq!(region.triangles, fine.removed[0].triangles);
+    assert_eq!(region.volume, fine.removed[0].volume);
+    assert!(closed_volume(region).is_some());
+    const SHELL_VOLUME: f64 = 4. / 3. * PI * (125. - 4.9 * 4.9 * 4.9);
+    assert!((region.volume - SHELL_VOLUME).abs() <= area(region) * refined.chord);
+    let (_made, sources) = region
+        .part_with_sources()
+        .expect("source faces remain available");
+    let source_faces = sources
+        .iter()
+        .flat_map(|row| row.sources[0].iter().copied())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(source_faces, shell.faces().into_iter().collect());
+    assert!(sources.iter().all(|row| row.sources[1].is_empty()));
+    let exact = shell
+        .diff(
+            &empty,
+            &DiffOptions {
+                method: DiffMethod::Exact,
+                ..options
+            },
+        )
+        .expect("exact comparison does not refine");
+    assert_eq!(exact.chord, 0.05);
+    assert_eq!(exact.method, DiffMethod::Exact);
+}
+
+#[test]
 fn totals_are_existing_region_sums() {
     let box_part = cube();
     let mut disjoint = cube();

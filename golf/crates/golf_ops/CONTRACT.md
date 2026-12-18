@@ -1467,10 +1467,13 @@ torus |
   face where that is less (`golf_core::geometry`'s
   [precision.md](../golf_core/src/geometry/precision.md)), so an edge on this face and off its other
   face gives this face no more than it is off this one. A face whose tolerance is a maximum takes
-  its own. Apart from the refit test, comparisons and tracing use this value. Where tracing a pair
-  of faces to it fails, or leaves a piece that is neither complete nor where the faces touch, the
-  pair is traced again to the tolerance the faces' edges' tolerances alone give. The first trace
-  stands where the second fails.
+  its own. Apart from the refit test, surface comparisons and the tracing solver use this value.
+  Trim membership instead uses each installed coedge's own share, floored by the face's own
+  tolerance and parameter rounding, and capped by the face's size limit. Repeated uses of one edge
+  take their looser share; parameter limits take only rounding. These allowances stay fixed across
+  tracing retries and boundary recovery. Where tracing a pair of faces to it fails, or leaves a
+  piece that is neither complete nor where the faces touch, the pair is traced again to the
+  tolerance the faces' edges' tolerances alone give. The first trace stands where the second fails.
 - A face on a sphere, with a pole where a surface of the other part touches it, as a cylinder of its
   radius about an axis through its centre does, first takes the same sphere with its poles along
   another axis and off its own edges, whose pcurves are fitted again, so that the curve they share

@@ -115,6 +115,30 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
 
 ## Post and send changes
 
+- `golf analyse --scratch NAME` reads the analysis's saved inputs with its TOML parameters, without
+  rebuilding or sending page activity. Scratch blocks golf publication functions but is not a
+  sandbox. `golf report list` inventories published reports without sending activity.
+
+- To retire a report, run `golf report remove NAME`. Local removal keeps its TOML declaration;
+  retirement on the page is complete only after its returned page step and matching runtime
+  acknowledgement. A `cleanup_warning` means local removal succeeded but a stale output registration
+  remains: remove that registration and still follow the returned page step. A failed send leaves
+  the local removal done: fix the `page_warning`, run `golf page send --full`, follow its page step,
+  and check acknowledgement. If the warning asks to republish the stage, follow the page-format
+  steps below first.
+
+- Each model's index and part files cannot exceed 48 MiB together; a part file counts again for each
+  separate part that uses it, but not for placements of one part. The distinct index and part files
+  of all models plus overlays cannot exceed 64 MiB, counting files already uploaded. Each overlay is
+  limited to 32 MiB; all overlays to 64 MiB. For a refusal, place one shared `Part` at several
+  locations instead of moved copies, reduce overlays and rerun the analysis, remove unneeded reports
+  with `golf report remove NAME`, or split the assembly. These limits lower the risk of a stalled
+  load but do not guarantee a successful load.
+
+- Each write call allows at most 50 files and 960 KiB including serialized tool input, document
+  bytes and a 16 KiB margin. A document cannot exceed 256 KiB. Split a document named by a size
+  refusal rather than dropping it or manually combining calls.
+
 - Every command that records activity (`golf build`, `golf analyse`, `golf inspect`,
   `golf features`, `golf validate`, `golf contacts`, `golf render`, `golf export`, `golf live post`,
   `golf report remove`) attaches `page` to its JSON reply automatically, including on failure when
@@ -123,11 +147,14 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
   to send only when there is no `page_warning`; if `page_warning` is present, report the warning,
   fix its cause (for example overlay limits), and act on the repair command's `page` (or
   `golf page send`).
+
 - A send after a build compares its changed parts first, for up to 45 s; wait for the command to
   return before starting the next build.
+
 - A model's page geometry is a small `.golf-index` file plus one file per part, shared by every
   model that uses the part. An unchanged part is not uploaded again, though a moved (`move_by`) or
   recoloured part is a new part file; sends are not faster, but uploads are smaller.
+
 - Always pass the `upload_asset` (or `list_assets`) reply JSON to `golf page deliver` unchanged (no
   summary or reformatting). To type less, you may pass only
   `{"assets":[{"opaque_id", "sha256", "size_bytes"}, ...]}` with those three values copied exactly
@@ -136,28 +163,36 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
   `next: "upload"` and `ignored` is non-empty after an `upload_asset` reply (not a `list_assets`
   reply), copy the reply carefully once more and rerun `deliver` rather than uploading again; if
   `ignored` is still non-empty after that second copy, act on the `page` that `deliver` returned.
+
 - If `deliver` replies `already_delivered` with a write `page`, make that write if you have not; it
   is safe to make again. With `page: null`, a later send replaced it: act on the latest reply.
+
 - `golf page status` shows the recorded URL, pending records, `last_send`, open `pending_send`
   unmapped files, mapped asset count and bytes beside the host's 5000-file / 1 GiB allowance, and
   acknowledgement instructions. `golf page files [model]` prints `{"fingerprint", "index", "parts"}`
   for a saved model. Asset uploads and database writes do not publish a new page version.
+
 - `printf '%s\n' '{"finding":"Check this bore"}' | golf live post findings` posts JSON content.
   `golf live post <name> [--clear]` uses `[a-z0-9][a-z0-9._-]{0,63}`; clear removes the post. Render
   post text as text, not HTML; exclude secrets. To post a file, use
   `golf live post simulation --file build/sim/run.json`. Split large content across posts, not model
   bytes inside post JSON. The stage (`pages/index.html`) does not show posts; they reach composed
   pages. See [golf-pages](../../golf-pages/SKILL.md).
+
 - `golf render` draws images here too, in golf's headless browser, for your own checks or a static
   file the user asked for; show geometry to the user on the page.
+
 - `page.warnings` and prepare's `warnings` name each stale or incomplete report and the command that
   updates it. For comparisons, follow the
   [last-analysis and stale-report checks](../../golf-review/reference/compare.md#check-the-page-report)
   before prepare and before acting on a `page` reply.
+
 - After each new revision analysis, run `golf page prepare` again for local revision-stop images.
   Republish only if page structure or runtime files changed. Data sends update the analysis without
   publishing new page files.
+
 - **Failed uploads, lost replies and golf updates:**
+
   - After a golf update that changes the page format, sends fail with
     `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old page shows
     `"Project geometry asset is not available"` or

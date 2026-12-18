@@ -198,6 +198,7 @@ mod query;
 
 pub use geometry::DomainRef;
 pub use geometry::FaceGeometry;
+pub use geometry::TrimPrecision;
 pub use kept::FaceDomain;
 pub(crate) use kept::FaceValues;
 pub use kept::FacetDomain;

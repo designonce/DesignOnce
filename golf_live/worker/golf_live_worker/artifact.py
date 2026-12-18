@@ -575,6 +575,9 @@ def save_model(folder, value, provenance, inputs=None):
     """Publish one pickle containing the return value and its geometry. `inputs`, the
     `input_parts` of each input by argument name, records in `provenance["parts"]` which drawn
     nodes came from which input (`_origins`)."""
+    from . import scratch
+
+    scratch.check("save a model")
     stream = io.BytesIO()
     try:
         writer = _ModelPickler(stream, value)

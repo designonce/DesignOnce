@@ -38,8 +38,9 @@ const DOCUMENT_MARGIN: usize = 400;
 const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 /// Maximum documents in one `db_write_files` call.
 const MAX_WRITE_FILES: usize = 50;
-/// Maximum total compact JSON document bytes in one `db_write_files` call (960 KiB).
+/// Maximum serialized tool input plus document bytes in one `db_write_files` call.
 const MAX_WRITE_BYTES: usize = 960 * 1024;
+const WRITE_MARGIN: usize = 16 * 1024;
 /// Maximum upload files in one `upload_asset` call.
 const MAX_UPLOAD_FILES: usize = 25;
 /// Maximum base64 text bytes for one file in `upload_asset` (32 MiB).
@@ -66,6 +67,13 @@ const PIECE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OVERLAY_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum raw transfer-file bytes across all overlays in the published catalog.
 const MAX_TOTAL_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum raw bytes a page joins and decodes for one model: its index plus the part file of each
+/// part row in the index.
+const MAX_MODEL_BYTES: u64 = 48 * 1024 * 1024;
+/// Maximum raw bytes of the distinct page files and overlays the published catalog loads; a page
+/// file several models share counts once.
+const MAX_TOTAL_GEOMETRY_BYTES: u64 = 64 * 1024 * 1024;
+const GEOMETRY_REMEDY: &str = "Place one shared Part at several locations instead of moved copies, remove unneeded reports with golf report remove NAME, or split the assembly. These limits lower the risk of a stalled load but do not guarantee a successful load.";
 const UPLOAD_NAME: &str = "golf.b64.txt";
 const RECOVER_TEXT: &str = "If an upload reply was lost, call list_assets {slug, limit: 5000} and pipe its reply to the same deliver command.";
 
@@ -935,12 +943,18 @@ struct GeometryBudget {
     record_bytes: usize,
     /// Maximum estimated JSON bytes for a pack registration record when closing packs.
     pack_record_bytes: usize,
+    /// Maximum raw bytes a page joins for one model (index plus the part file of each part row).
+    model_bytes: u64,
+    /// Maximum raw bytes of distinct page files and overlays in the catalog.
+    total_bytes: u64,
 }
 
 const GEOMETRY_BUDGET: GeometryBudget = GeometryBudget {
     upload: UPLOAD_LIMITS,
     record_bytes: DOCUMENT_LIMIT - DOCUMENT_MARGIN,
     pack_record_bytes: PACK_RECORD_BUDGET_BYTES,
+    model_bytes: MAX_MODEL_BYTES,
+    total_bytes: MAX_TOTAL_GEOMETRY_BYTES,
 };
 
 fn pack_record_estimated_bytes(member_count: usize, pieces: usize) -> usize {
@@ -959,6 +973,23 @@ struct NeededUploads {
     files: BTreeMap<String, PendingFile>,
     splits: BTreeMap<String, PendingSplit>,
     packs: BTreeMap<String, PendingPack>,
+    staged: StagedUploads,
+}
+
+#[derive(Default)]
+struct StagedUploads {
+    created: Vec<PathBuf>,
+    keep: bool,
+}
+
+impl Drop for StagedUploads {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.created.iter().for_each(|path| {
+                let _ = fs::remove_file(path);
+            });
+        }
+    }
 }
 
 impl NeededUploads {
@@ -1042,6 +1073,11 @@ fn plan_geometry<'a>(
     state: &State,
     budget: GeometryBudget,
 ) -> io::Result<PlannedGeometry<'a>> {
+    let GeometryBudget {
+        model_bytes,
+        total_bytes,
+        ..
+    } = budget;
     let mut total_overlay_bytes = 0_u64;
     for (report, overlay, file) in catalog.overlay_files() {
         let bytes = fs::metadata(file)?.len();
@@ -1049,7 +1085,7 @@ fn plan_geometry<'a>(
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 format!(
-                    "Report {report} overlay {overlay} is {bytes} bytes; limit is {MAX_OVERLAY_BYTES} bytes. Reduce or remove this report's overlays and rerun the analysis, or golf report remove {report}; then send again."
+                    "Report {report} overlay {overlay} is {bytes} bytes; limit is {MAX_OVERLAY_BYTES} bytes. Reduce or remove this report's overlays and rerun the analysis, or golf report remove {report}; then send again. {GEOMETRY_REMEDY}"
                 ),
             ));
         }
@@ -1058,7 +1094,15 @@ fn plan_geometry<'a>(
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 format!(
-                    "Report {report} overlay {overlay} brings total overlays to {total_overlay_bytes} bytes; limit is {MAX_TOTAL_OVERLAY_BYTES} bytes. Reduce or remove report overlays and rerun the analyses, or golf report remove NAME for an unneeded report; then send again."
+                    "Report {report} overlay {overlay} brings total overlays to {total_overlay_bytes} bytes; limit is {MAX_TOTAL_OVERLAY_BYTES} bytes. Reduce or remove report overlays and rerun the analyses, or golf report remove NAME for an unneeded report; then send again. {GEOMETRY_REMEDY}"
+                ),
+            ));
+        }
+        if total_overlay_bytes > total_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "Report {report} overlay {overlay} brings total geometry to {total_overlay_bytes} bytes; limit is {total_bytes} bytes. {GEOMETRY_REMEDY}"
                 ),
             ));
         }
@@ -1070,6 +1114,8 @@ fn plan_geometry<'a>(
         / PIECE_REGISTRATION_BYTES;
     let max_model_file_bytes =
         (max_pack_pieces.saturating_mul(piece_size)).max(budget.upload.ceiling) as u64;
+    // A page loads each distinct page file once, however many models name it.
+    let mut total_geometry = total_overlay_bytes;
     let mut registered = BTreeSet::new();
     let mut seen_blobs = BTreeSet::new();
     let mut models = Vec::new();
@@ -1083,7 +1129,9 @@ fn plan_geometry<'a>(
         let too_large = || {
             io::Error::new(
                 io::ErrorKind::FileTooLarge,
-                format!("Project geometry {path} exceeds the artifact send budget"),
+                format!(
+                    "Project geometry {path} exceeds the artifact send budget. {GEOMETRY_REMEDY}"
+                ),
             )
         };
         if let Some(page_files) = asset.page_files(max_model_file_bytes) {
@@ -1111,6 +1159,16 @@ fn plan_geometry<'a>(
             if serde_json::to_vec(&[pointer])?.len() > budget.record_bytes {
                 return Err(too_large());
             }
+            let name = asset.model_name().unwrap_or(path);
+            let joined_bytes = page_files.joined_bytes;
+            if joined_bytes > model_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    format!(
+                        "Model {name} is {joined_bytes} bytes as the page joins it (its index plus the part file of each part row); limit is {model_bytes} bytes. {GEOMETRY_REMEDY}"
+                    ),
+                ));
+            }
             models.push(PlannedModel {
                 path,
                 index_sha: page_files.index.sha256.clone(),
@@ -1121,6 +1179,15 @@ fn plan_geometry<'a>(
             {
                 if !seen_blobs.insert(item.sha256.clone()) {
                     continue;
+                }
+                total_geometry = total_geometry.saturating_add(item.bytes);
+                if total_geometry > total_bytes {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        format!(
+                            "Model {name} brings the distinct index and part files and the overlays to {total_geometry} bytes; limit is {total_bytes} bytes. {GEOMETRY_REMEDY}"
+                        ),
+                    ));
                 }
                 if let Some((pack_sha, _, offset)) =
                     state.mapped_pack_member(&item.sha256, item.bytes, piece_size)
@@ -1319,9 +1386,11 @@ fn write_or_reuse_base64(
     uploads_abs: &Path,
     filename: &str,
     raw_bytes: &[u8],
+    staged: &mut StagedUploads,
 ) -> io::Result<(String, u64, String)> {
     fs::create_dir_all(uploads_abs)?;
     let dest = uploads_abs.join(filename);
+    let existed = dest.try_exists()?;
     let expected_len = encoded_bytes(raw_bytes.len() as u64);
     let path_str = dest
         .to_str()
@@ -1339,6 +1408,9 @@ fn write_or_reuse_base64(
     let mut tmp = tempfile::NamedTempFile::new_in(uploads_abs)?;
     tmp.write_all(encoded.as_bytes())?;
     tmp.persist(&dest).map_err(|e| e.error)?;
+    if !existed {
+        staged.created.push(dest);
+    }
     Ok((text_sha, len, path_str))
 }
 
@@ -1366,8 +1438,12 @@ fn stage_reader(
     if !split {
         let mut raw = Vec::with_capacity(total as usize);
         reader.take(total).read_to_end(&mut raw)?;
-        let (text_sha, b64_len, path) =
-            write_or_reuse_base64(uploads_abs, &format!("{raw_sha}.b64.txt"), &raw)?;
+        let (text_sha, b64_len, path) = write_or_reuse_base64(
+            uploads_abs,
+            &format!("{raw_sha}.b64.txt"),
+            &raw,
+            &mut needed.staged,
+        )?;
         needed.files.entry(text_sha).or_insert_with(|| PendingFile {
             key: raw_sha.to_owned(),
             pack,
@@ -1421,7 +1497,8 @@ fn stage_reader(
             });
         if !already_mapped {
             let filename = format!("{raw_sha}.part{index:04}.b64.txt");
-            let (text_sha, b64_len, path) = write_or_reuse_base64(uploads_abs, &filename, &chunk)?;
+            let (text_sha, b64_len, path) =
+                write_or_reuse_base64(uploads_abs, &filename, &chunk, &mut needed.staged)?;
             match needed.files.entry(text_sha) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(PendingFile {
@@ -1813,6 +1890,7 @@ fn build_write_calls(
     generation: &str,
     send_id: u64,
     docs: &[(String, PathBuf, usize)],
+    max_bytes: usize,
 ) -> io::Result<Vec<Value>> {
     for (id, _, size) in docs {
         if *size > MAX_DOCUMENT_BYTES {
@@ -1822,48 +1900,50 @@ fn build_write_calls(
             ));
         }
     }
-    let mut batches: Vec<Vec<Value>> = Vec::new();
-    let mut current: Vec<Value> = Vec::new();
-    let mut current_bytes = 0_usize;
-    for (id, path, size) in docs {
-        if !current.is_empty()
-            && (current.len() >= MAX_WRITE_FILES || current_bytes + *size > MAX_WRITE_BYTES)
-        {
-            batches.push(std::mem::take(&mut current));
-            current_bytes = 0;
+    let input = |files: &[Value], call: usize| {
+        let key = format!("{generation}-{send_id:08}-{call:04}");
+        let mut input = json!({"slug": slug, "idempotencyKey": key, "files": files});
+        if let Some(shared_live) = page.audience.shared_live() {
+            input["shared_live"] = json!(shared_live);
         }
+        input
+    };
+    let mut calls = Vec::new();
+    let mut current = Vec::new();
+    let mut current_bytes = 0;
+    for (id, path, size) in docs {
         let path_str = path
             .to_str()
             .ok_or_else(|| io::Error::other("document path is not UTF-8"))?;
-        current.push(json!({
-            "op": "set",
-            "path": format!("{COLLECTION}/{id}"),
-            "file_path": path_str,
-        }));
-        current_bytes += *size;
+        let file =
+            json!({"op": "set", "path": format!("{COLLECTION}/{id}"), "file_path": path_str});
+        let mut candidate = current.clone();
+        candidate.push(file.clone());
+        let call_bytes = serde_json::to_vec(&input(&candidate, calls.len()))?.len()
+            + current_bytes
+            + size
+            + WRITE_MARGIN;
+        if !current.is_empty() && (candidate.len() > MAX_WRITE_FILES || call_bytes > max_bytes) {
+            calls.push(json!({"tool": "db_write_files", "input": input(&current, calls.len())}));
+            current.clear();
+            current_bytes = 0;
+        }
+        current.push(file);
+        current_bytes += size;
+        let call_bytes =
+            serde_json::to_vec(&input(&current, calls.len()))?.len() + current_bytes + WRITE_MARGIN;
+        if call_bytes > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "document {id} needs a {call_bytes}-byte write call including input and margin; limit is {max_bytes} bytes. Split the document."
+                ),
+            ));
+        }
     }
     if !current.is_empty() {
-        batches.push(current);
+        calls.push(json!({"tool": "db_write_files", "input": input(&current, calls.len())}));
     }
-    let calls = batches
-        .into_iter()
-        .enumerate()
-        .map(|(call, files)| {
-            let key = format!("{generation}-{send_id:08}-{call:04}");
-            let mut input = json!({
-                "slug": slug,
-                "idempotencyKey": key,
-                "files": files,
-            });
-            if let Some(shared_live) = page.audience.shared_live() {
-                input["shared_live"] = json!(shared_live);
-            }
-            json!({
-                "tool": "db_write_files",
-                "input": input,
-            })
-        })
-        .collect();
     Ok(calls)
 }
 
@@ -2094,7 +2174,14 @@ fn write_reply(
         .as_ref()
         .ok_or_else(|| io::Error::other("no artifact page is recorded"))?;
     let slug = state.target_slug()?;
-    let calls = build_write_calls(page, slug, &state.generation, send_id, docs)?;
+    let calls = build_write_calls(
+        page,
+        slug,
+        &state.generation,
+        send_id,
+        docs,
+        MAX_WRITE_BYTES,
+    )?;
     Ok(json!({
         "next": "write",
         "write": calls,
@@ -2488,7 +2575,7 @@ fn send_with_full_locked(
         collector.records.push(record);
     }
     let records = collector.records;
-    let needed = collector.needed;
+    let mut needed = collector.needed;
 
     if !needed.is_empty() {
         let pending_id = open_pending
@@ -2509,6 +2596,7 @@ fn send_with_full_locked(
         reply["warnings"] = json!(warnings);
         write_state(project, state)?;
         write_pending(project, &pending)?;
+        needed.staged.keep = true;
         prune_uploads(&uploads_abs, &pending.files);
         *recorded = next_state;
         return Ok(Some(reply));
@@ -3366,8 +3454,15 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        let calls = build_write_calls(&page, "slug-1", "0123456789abcdef", 7, &docs_55)
-            .expect("55 docs split");
+        let calls = build_write_calls(
+            &page,
+            "slug-1",
+            "0123456789abcdef",
+            7,
+            &docs_55,
+            MAX_WRITE_BYTES,
+        )
+        .expect("55 docs split");
         assert_eq!(calls.len(), 2);
         assert_eq!(
             calls[0]["input"]["files"].as_array().map(Vec::len),
@@ -3390,11 +3485,80 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        let calls = build_write_calls(&page, "slug-1", "0123456789abcdef", 8, &docs_size)
-            .expect("960 KiB split");
+        let calls = build_write_calls(
+            &page,
+            "slug-1",
+            "0123456789abcdef",
+            8,
+            &docs_size,
+            MAX_WRITE_BYTES,
+        )
+        .expect("960 KiB split");
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["input"]["files"].as_array().map(Vec::len), Some(4));
         assert_eq!(calls[1]["input"]["files"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn write_budget_includes_real_inputs_documents_and_margin() {
+        let dir = project();
+        let mut folder = dir.path().to_path_buf();
+        for _ in 0..10 {
+            folder.push("long-document-path".repeat(6));
+        }
+        fs::create_dir_all(&folder).expect("long document directory");
+        let page = ArtifactPage {
+            url: "https://claude.ai/artifact/x".into(),
+            audience: Audience::Users,
+        };
+        for (count, size, lengths) in [
+            (51, 100, vec![50, 1]),
+            (5, 200 * 1024, vec![4, 1]),
+            (4, 240 * 1024, vec![3, 1]),
+        ] {
+            let docs = (0..count)
+                .map(|index| {
+                    let id = format!("document-{index}");
+                    let path = folder.join(format!("{id}.json"));
+                    fs::write(&path, format!("\"{}\"", "x".repeat(size - 2))).expect("document");
+                    (id, path, size)
+                })
+                .collect::<Vec<_>>();
+            let calls = build_write_calls(&page, "slug", "generation", 1, &docs, MAX_WRITE_BYTES)
+                .expect("batched writes");
+            assert_eq!(
+                calls
+                    .iter()
+                    .map(|call| call["input"]["files"].as_array().expect("files").len())
+                    .collect::<Vec<_>>(),
+                lengths
+            );
+            for call in calls {
+                let input = &call["input"];
+                assert_eq!(input["shared_live"], "users");
+                let documents = input["files"]
+                    .as_array()
+                    .expect("files")
+                    .iter()
+                    .map(|file| {
+                        fs::read(file["file_path"].as_str().expect("path"))
+                            .expect("document bytes")
+                            .len()
+                    })
+                    .sum::<usize>();
+                assert!(
+                    serde_json::to_vec(input).expect("serialized input").len()
+                        + documents
+                        + WRITE_MARGIN
+                        <= MAX_WRITE_BYTES
+                );
+            }
+        }
+        let docs = vec![("cannot-fit".to_owned(), folder.join("single.json"), 100)];
+        let error = build_write_calls(&page, "slug", "generation", 1, &docs, WRITE_MARGIN + 100)
+            .expect_err("input overhead prevents a single document fitting");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert!(error.to_string().contains("cannot-fit"));
     }
 
     #[test]
@@ -3408,8 +3572,15 @@ mod tests {
             PathBuf::from("/abs/too-big.json"),
             MAX_DOCUMENT_BYTES + 1,
         )];
-        let error = build_write_calls(&page, "slug-1", "0123456789abcdef", 1, &docs)
-            .expect_err("document over 256 KiB must fail");
+        let error = build_write_calls(
+            &page,
+            "slug-1",
+            "0123456789abcdef",
+            1,
+            &docs,
+            MAX_WRITE_BYTES,
+        )
+        .expect_err("document over 256 KiB must fail");
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     }
 
@@ -3547,8 +3718,15 @@ mod tests {
                 url: "https://claude.ai/artifact/x".to_owned(),
                 audience: audience.clone(),
             };
-            let writes =
-                build_write_calls(&page, "slug-1", "0123456789abcdef", 1, &docs).expect("writes");
+            let writes = build_write_calls(
+                &page,
+                "slug-1",
+                "0123456789abcdef",
+                1,
+                &docs,
+                MAX_WRITE_BYTES,
+            )
+            .expect("writes");
             let uploads = build_upload_calls(&page, "slug-1", title, "p1", &files, &empty_packs)
                 .expect("uploads");
             assert_eq!(
@@ -4974,6 +5152,271 @@ mod tests {
         }
     }
 
+    /// The page files one saved model names: its index, then its part files.
+    fn model_page_files(root: &Path, model: &str) -> Vec<(String, u64)> {
+        let files =
+            crate::model_artifacts::page_files(root, Some(Path::new(model))).expect("page files");
+        std::iter::once(&files.index)
+            .chain(&files.parts)
+            .map(|file| (file.sha256.clone(), file.bytes))
+            .collect()
+    }
+
+    #[test]
+    fn raw_geometry_boundaries_count_shared_and_mapped_page_files_once() {
+        use crate::model_artifacts::fixture::write_synthetic_page_files;
+
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='one'\n[tool.golf.models]\none='build/one'\ntwo='build/two'\n",
+        )
+        .expect("config");
+        let fp_one = model_fixture(root, "one", b"one");
+        let fp_two = model_fixture(root, "two", b"two");
+        let shared = synthetic_part(1, 3000);
+        let one = write_synthetic_page_files(
+            root,
+            &fp_one,
+            &synthetic_part(10, 100),
+            &[&shared, &synthetic_part(2, 1000)],
+        );
+        let two = write_synthetic_page_files(
+            root,
+            &fp_two,
+            &synthetic_part(11, 120),
+            &[&shared, &synthetic_part(3, 500)],
+        );
+        let largest = one.joined_bytes.max(two.joined_bytes);
+        assert_eq!(largest, 100 + 3000 + 1000);
+        // The shared part file counts once.
+        let distinct = 100 + 120 + 3000 + 1000 + 500;
+        let proj = Project::new(root);
+        let mut state = read_state(&proj).expect("read state").expect("state");
+        for (budget, over) in [
+            (
+                GeometryBudget {
+                    model_bytes: largest - 1,
+                    ..GEOMETRY_BUDGET
+                },
+                largest,
+            ),
+            (
+                GeometryBudget {
+                    total_bytes: distinct - 1,
+                    ..GEOMETRY_BUDGET
+                },
+                distinct,
+            ),
+        ] {
+            let error = send_with_full_locked(&proj, true, &mut state, budget)
+                .expect_err("one byte over budget");
+            assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+            assert!(
+                error.to_string().contains(&format!("{over} bytes")),
+                "{error}"
+            );
+            assert!(!pending_path(&proj).exists());
+            assert!(!root.join(".golf/page/uploads").exists());
+        }
+        let budget = GeometryBudget {
+            model_bytes: largest,
+            total_bytes: distinct,
+            ..GEOMETRY_BUDGET
+        };
+        let step = send_with_full_locked(&proj, true, &mut state, budget)
+            .expect("exact boundary fits")
+            .expect("upload");
+        deliver_all_with_env(root, &step, "shared", &session_env, budget);
+        let mut state = read_state(&proj)
+            .expect("read mapped state")
+            .expect("state");
+        let reply = send_with_full_locked(&proj, true, &mut state, budget)
+            .expect("mapped boundary fits")
+            .expect("write");
+        assert_eq!(reply["next"], "write");
+        let error = send_with_full_locked(
+            &proj,
+            true,
+            &mut state,
+            GeometryBudget {
+                total_bytes: distinct - 1,
+                ..budget
+            },
+        )
+        .expect_err("mapped page files still count");
+        assert!(
+            error.to_string().contains(&format!("{distinct} bytes")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn models_and_overlays_share_the_raw_geometry_budget() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        run(root, 1);
+        let model_bytes = model_page_files(root, "build/stand")
+            .iter()
+            .map(|(_, bytes)| bytes)
+            .sum::<u64>();
+        let model = crate::model_artifacts::SavedModel::read(root, Some(Path::new("build/stand")))
+            .expect("model");
+        let report = root.join("build/reports/check");
+        let id = "a".repeat(32);
+        let generation = report.join("generations").join(&id);
+        fs::create_dir_all(&generation).expect("generation");
+        fs::write(report.join(".lock"), []).expect("lock");
+        fs::write(generation.join("report.json"), "{}").expect("summary");
+        fs::write(generation.join("overlay-0.golf-transfer"), b"overlay").expect("overlay");
+        fs::write(report.join("manifest.json"), json!({
+            "format":"golf-report", "schema":1, "attempt":{"status":"complete"},
+            "published":{"id":id,"provenance":{"inputs":{"model":model.fingerprint},
+                "input_paths":{"model":"build/stand"},"command":"golf analyse"},
+                "overlays":{"marker":{"file":"overlay-0.golf-transfer","model":"model","fingerprint":model.fingerprint}}}
+        }).to_string()).expect("manifest");
+        let proj = Project::new(root);
+        let mut state = read_state(&proj).expect("read state").expect("state");
+        let error = send_with_full_locked(
+            &proj,
+            true,
+            &mut state,
+            GeometryBudget {
+                total_bytes: model_bytes + 6,
+                ..GEOMETRY_BUDGET
+            },
+        )
+        .expect_err("model plus seven-byte overlay exceeds total by one");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("overlays to {} bytes", model_bytes + 7)),
+            "{error}"
+        );
+        assert!(!pending_path(&proj).exists());
+        assert!(!root.join(".golf/page/uploads").exists());
+    }
+
+    #[test]
+    fn staging_failure_removes_only_new_files_and_keeps_pending_usable() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        run(root, 1);
+        let old = send_with_session(root)
+            .expect("initial send")
+            .expect("pending upload");
+        let old_paths = upload_files_from_page(&old);
+        let old_reply = fake_upload_reply(&old_paths, "old");
+        let proj = Project::new(root);
+        let pending = fs::read(pending_path(&proj)).expect("old pending");
+        let previous = fs::read(state_path(&proj)).expect("old state");
+        fs::write(root.join("pyproject.toml"), "[tool.golf]\ndefault='stand'\n[tool.golf.models]\nstand='build/stand'\nvariant='build/variant'\n").expect("two models");
+        model_fixture(root, "variant", b"variant");
+        let posted = root.join("blocked.bin");
+        fs::write(&posted, b"blocked").expect("posted data");
+        post(root, "blocked", false, "", Some(&posted)).expect("post");
+        let uploads = root.join(".golf/page/uploads");
+        let blocked = uploads.join(format!(
+            "{}.b64.txt",
+            live::site_push::sha256_hex(b"blocked")
+        ));
+        fs::create_dir(&blocked).expect("make later staging fail");
+        assert!(send_full_with_session(root).is_err());
+        assert_eq!(
+            fs::read(pending_path(&proj)).expect("pending kept"),
+            pending
+        );
+        assert_eq!(fs::read(state_path(&proj)).expect("state kept"), previous);
+        let remaining = fs::read_dir(&uploads)
+            .expect("uploads")
+            .map(|entry| entry.expect("entry").path())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            remaining,
+            old_paths.iter().cloned().chain([blocked.clone()]).collect()
+        );
+        fs::remove_dir(blocked).expect("remove staging fault");
+        let delivered = deliver_env(
+            &proj,
+            &pending_id_from_upload(&old),
+            &old_reply,
+            &session_env,
+        )
+        .expect("old pending is usable");
+        assert_eq!(delivered["mapped"], 1);
+    }
+
+    #[test]
+    fn failed_second_pack_removes_the_first_pack_and_keeps_pending_usable() {
+        use crate::model_artifacts::fixture::configure;
+        use crate::model_artifacts::fixture::write_synthetic_page_files;
+
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        configure(root);
+        let fingerprint = model_fixture(root, "stand", b"packs");
+        write_synthetic_page_files(
+            root,
+            &fingerprint,
+            &synthetic_part(0, 64),
+            &[&synthetic_part(1, 256)],
+        );
+        let old = send_with_session(root)
+            .expect("initial send")
+            .expect("pending upload");
+        let old_paths = upload_files_from_page(&old);
+        let old_reply = fake_upload_reply(&old_paths, "old");
+        let proj = Project::new(root);
+        let pending = fs::read(pending_path(&proj)).expect("old pending");
+        let previous = fs::read(state_path(&proj)).expect("old state");
+
+        // Index and first part fill one pack; the second part needs a second pack.
+        let index = synthetic_part(10, 128);
+        let first = synthetic_part(11, 6_000_000);
+        let second = synthetic_part(12, 7_000_000);
+        write_synthetic_page_files(root, &fingerprint, &index, &[&first, &second]);
+        let first_pack = [index.as_slice(), first.as_slice()].concat();
+        let uploads = root.join(".golf/page/uploads");
+        let first_file = uploads.join(format!(
+            "{}.b64.txt",
+            live::site_push::sha256_hex(&first_pack)
+        ));
+        let blocked = uploads.join(format!("{}.b64.txt", live::site_push::sha256_hex(&second)));
+        fs::create_dir(&blocked).expect("make the second pack fail");
+        assert!(send_full_with_session(root).is_err());
+        assert!(
+            !first_file.exists(),
+            "the first pack's upload file is removed"
+        );
+        assert_eq!(
+            fs::read(pending_path(&proj)).expect("pending kept"),
+            pending
+        );
+        assert_eq!(fs::read(state_path(&proj)).expect("state kept"), previous);
+        let remaining = fs::read_dir(&uploads)
+            .expect("uploads")
+            .map(|entry| entry.expect("entry").path())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            remaining,
+            old_paths.iter().cloned().chain([blocked.clone()]).collect()
+        );
+        fs::remove_dir(blocked).expect("remove staging fault");
+        let delivered = deliver_env(
+            &proj,
+            &pending_id_from_upload(&old),
+            &old_reply,
+            &session_env,
+        )
+        .expect("old pending is usable");
+        assert_eq!(delivered["mapped"], old_paths.len());
+    }
+
     #[test]
     fn geometry_budget_failure_does_not_stage_or_advance_the_send() {
         let dir = project();
@@ -5670,7 +6113,14 @@ mod tests {
         parts60.extend((2..=5).map(|i| synthetic_part(i, 12_000_000)));
         let refs60: Vec<&[u8]> = parts60.iter().map(Vec::as_slice).collect();
         crate::model_artifacts::fixture::write_synthetic_page_files(root60, &fp60, &idx60, &refs60);
-        let step60 = send_with_session(root60)
+        // One 60 MB model is above the per-model page limit; this checks the upload calls only.
+        let proj60 = Project::new(root60);
+        let mut state60 = read_state(&proj60).expect("read state").expect("state");
+        let budget60 = GeometryBudget {
+            model_bytes: u64::MAX,
+            ..GEOMETRY_BUDGET
+        };
+        let step60 = send_with_full_locked(&proj60, false, &mut state60, budget60)
             .expect("send 60mb")
             .expect("upload");
         let calls = step60["upload"].as_array().expect("upload calls");
@@ -5872,8 +6322,8 @@ mod tests {
         // Depends on:
         // - ~1,500 members per pack record (PACK_RECORD_BUDGET_BYTES = 150,000 at 100 bytes/member,
         //   fitting inside DOCUMENT_LIMIT = 200,000);
-        // - ~10,000 part registrations per db_write_files call (MAX_WRITE_BYTES = 960 KiB,
-        //   MAX_WRITE_FILES = 50);
+        // - ~9,000 pack members per db_write_files call (MAX_WRITE_BYTES = 960 KiB, less the
+        //   serialized input and WRITE_MARGIN = 16 KiB; MAX_WRITE_FILES = 50);
         // - four full packs per upload_asset call (4 x 16,000,000 <= MAX_UPLOAD_BYTES = 64 MiB).
         let dir = project();
         let root = dir.path();

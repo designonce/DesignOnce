@@ -1526,6 +1526,7 @@ fn check_growth_and_crossings(
         let surf_ref = &pf.surface.surface;
         let domain = build_planned_domain(pf, surf_ref, tolerance)?;
         let geom = FaceGeometry {
+            trim_precision: None,
             surface: surf_ref.into(),
             domain: DomainRef::Shared(Arc::new(domain)),
             bounds: None,

@@ -286,9 +286,13 @@ def _bindings(arguments, *, values):
     return result
 
 
-def execute(project, command, entry, models, params, output, *, job=None):
+def execute(project, command, entry, models, params, output, *, job=None, scratch_name=None):
     imports = []
     with contextlib.ExitStack() as stack:
+        if command == "scratch":
+            from . import scratch
+
+            stack.enter_context(scratch.running())
         if job or command == "build":
             from .cad_imports import recording_step_imports
 
@@ -297,16 +301,27 @@ def execute(project, command, entry, models, params, output, *, job=None):
             stack.enter_context(_observe_project_sources(job["observed"]))
         excluded = project.targets.excluded_source_dirs() if project.targets else ()
         stack.enter_context(_read_project_source(project.root, project.src if job else None, excluded))
-        return _execute(project, command, entry, models, params, output, imports, job, scratch=command == "scratch")
+        return _execute(
+            project,
+            command,
+            entry,
+            models,
+            params,
+            output,
+            imports,
+            job,
+            scratch=command == "scratch",
+            scratch_name=scratch_name,
+        )
 
 
-def _execute(project, command, entry, models, params, output, imports, job, *, scratch=False):
+def _execute(project, command, entry, models, params, output, imports, job, *, scratch=False, scratch_name=None):
     if scratch:
         if output:
             raise ValueError("--scratch cannot be used with --out")
         if not entry or ":" not in entry:
             raise ValueError("--scratch requires a module:function or file.py:function entry")
-        if not models:
+        if not models and scratch_name is None:
             raise ValueError("--scratch requires --model with an already built input")
     sys.path[:0] = [str(project.src), str(project.root)]
     os.chdir(project.root)
@@ -338,13 +353,15 @@ def _execute(project, command, entry, models, params, output, imports, job, *, s
         destination = output or Path(project.config.get("reports", "build/reports")) / key / function_name
     destination = (project.root / destination).resolve()
     pages = (project.root / "pages").resolve()
-    if destination.is_relative_to(pages) or pages.is_relative_to(destination):
+    if not scratch and (destination.is_relative_to(pages) or pages.is_relative_to(destination)):
         raise ValueError("Model and report outputs must be outside the authored pages directory")
-    if project.targets and not job:
+    if project.targets and not job and not scratch:
         project.targets.separate(destination)
     for name, path in paths.items():
         source = (project.root / path).resolve()
-        if destination == source or destination.is_relative_to(source) or source.is_relative_to(destination):
+        if not scratch and (
+            destination == source or destination.is_relative_to(source) or source.is_relative_to(destination)
+        ):
             raise ValueError("Model input and output paths overlap")
         paths[name] = (
             source.relative_to(project.root).as_posix() if source.is_relative_to(project.root) else str(source)
@@ -396,6 +413,7 @@ def _execute(project, command, entry, models, params, output, imports, job, *, s
             publication,
             job,
             scratch=scratch,
+            scratch_name=scratch_name,
         )
         if publication is None and not scratch:
             record_output()
@@ -437,7 +455,19 @@ def _catalog_sources(project, paths, provenance):
 
 
 def _invoke(
-    project, entry, paths, params, file_modules, destination, provenance, imports, publication, job, *, scratch=False
+    project,
+    entry,
+    paths,
+    params,
+    file_modules,
+    destination,
+    provenance,
+    imports,
+    publication,
+    job,
+    *,
+    scratch=False,
+    scratch_name=None,
 ):
     _progress("prepare")
     function = project.entry(entry)
@@ -455,10 +485,21 @@ def _invoke(
             try:
                 snapshot = project.load_model(path)
                 # An analysis reads its inputs as saved; a builder or modifier edits its own copy.
-                loaded[path] = snapshot, *snapshot.load_with_display(read_only=publication is not None)
+                loaded[path] = snapshot, *snapshot.load_with_display(read_only=publication is not None or scratch)
             except Exception as error:
+                remedy = ""
+                if scratch_name is not None:
+                    target = project.targets.specs[scratch_name]["inputs"][name]
+                    if target.startswith("snapshot:"):
+                        snapshot_name = target.removeprefix("snapshot:")
+                        existing = (project.root / path).exists()
+                        problem = "cannot be read" if existing else "does not exist"
+                        replacement = " --replace" if existing else ""
+                        remedy = f" Snapshot {snapshot_name} {problem}: golf snapshot TARGET --as {snapshot_name}{replacement}"
+                    else:
+                        remedy = f" Build {target} first: golf build {target}"
                 raise ValueError(
-                    f"Cannot load {provenance['input_paths'].get(name or 'model', path)}: {error}"
+                    f"Cannot load {provenance['input_paths'].get(name or 'model', path)}: {error}.{remedy}"
                 ) from error
             if job:
                 job["observed"]["load_seconds"][name] = time.perf_counter() - start
@@ -604,6 +645,22 @@ def dispatch(project, args, exchange):
         return build_store.cache(project, args.entry == "prune")
     entry = args.entry
     if args.command == "scratch":
+        if entry and ":" not in entry:
+            if args.model or args.param:
+                raise ValueError(f"{entry} takes its inputs and parameters from pyproject.toml")
+            targets = project.targets
+            if targets is None or entry not in targets.specs:
+                raise ValueError(f"Unknown analysis {entry!r}")
+            targets.validate_graph(entry)
+            if targets.operations[entry] != "analyse":
+                raise ValueError(f"{entry} is not an analysis. Scratch runs analyses only.")
+            spec = targets.specs[entry]
+            models = [
+                f"{name}={targets.snapshots / target.removeprefix('snapshot:') if target.startswith('snapshot:') else targets.outputs[target]}"
+                for name, target in spec.get("inputs", {}).items()
+            ]
+            params = [f"{name}={json.dumps(value)}" for name, value in spec.get("params", {}).items()]
+            return execute(project, "scratch", spec["entry"], models, params, args.out, scratch_name=entry)
         return execute(project, "scratch", entry, args.model, args.param, args.out)
     if project.targets and ":" in (entry or "") and not (args.model or args.out):
         # Without inputs or an output, a configured target's own entry means that target.

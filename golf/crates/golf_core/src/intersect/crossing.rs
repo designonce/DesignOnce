@@ -2295,6 +2295,7 @@ mod tests {
             coedges,
         }]);
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,

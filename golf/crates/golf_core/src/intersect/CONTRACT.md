@@ -73,7 +73,13 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
   `known` stretches; it is called only where needed. A `Known` stretch is a range of a curve that
   the caller knows lies on both surfaces, as an edge of one face that lies on the other's surface
   does; a point is on it within its own reach, and no piece runs along it. Faces whose surfaces are
-  one where the faces overlap, as `on_one_surface` finds them, are coincident.
+  one where the faces overlap, as `on_one_surface` finds them, are coincident. Supplied
+  `trim_precision` controls membership independently of the solver tolerance: a distant loose coedge
+  does not widen a precise trim. A walk leaving a face without a boundary point reports
+  `Stop::TrimExit`, a short stop, rather than a complete end. Near tangency, surfaces without a
+  closed-form radius use the local bend of their gap to set the distance searched across a section.
+  A short spline-revolution contact is not a crossing merely because its trace has only two points;
+  sidedness still decides the classification.
 
   - In closed form, each curve is cut at boundary curves, supplied points within `reach`, and known
     stretches' ends. Boundary curves supply crossings even when the 3D edge points lie off the

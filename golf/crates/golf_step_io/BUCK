@@ -33,7 +33,8 @@ rust_library(
         "third_party//rust:glam",
     ],
     examples = ["read_step"],
-    tests = ["swept"],
+    tests = ["swept", "trim_repair"],
+    test_data_per_test = {"trim_repair": ["src/trim_repair_fixture.rs"]},
     visibility = ["oss//golf/..."],
 )
 

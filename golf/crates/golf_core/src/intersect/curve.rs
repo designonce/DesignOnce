@@ -499,6 +499,7 @@ mod tests {
 
     fn plane_face<'a>(plane: &'a Placed<Surface>, domain: &'a Domain) -> FaceGeometry<'a> {
         FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: domain.into(),
             bounds: None,

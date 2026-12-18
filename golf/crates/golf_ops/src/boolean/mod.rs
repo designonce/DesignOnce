@@ -225,7 +225,7 @@ pub(crate) fn apply_boolean(
         } else {
             operation.register_body_operands(tool.bodies().map(|(key, _)| (tool.key(), key)));
         }
-        build_boolean(operation, tool, op, mapping, sources, &[], threads)
+        build_boolean(operation, tool, op, mapping, sources, &[tool], threads)
     })
 }
 
@@ -526,7 +526,7 @@ fn build_in_frame(
             mapping,
             sources,
             prior_inputs,
-            LocalAction::Build,
+            LocalAction::Build(frame),
         )?
     } else {
         let (mut local_tool, mut revisions) = tool.fork()?;
@@ -546,16 +546,13 @@ fn build_in_frame(
             mapping,
             Some(&originals),
             prior_inputs,
-            LocalAction::Build,
+            LocalAction::Build(frame),
         )?
     };
     if !built {
         return apply_separated(operation, tool, op, sources);
     }
-    // A Boolean's parts hold only bodies: `build_boolean` refuses sheets.
-    place_new_owners(operation, frame, |owner| {
-        matches!(owner, golf_core::part::Owner::Body(_))
-    })
+    Ok(())
 }
 
 /// Places at `frame` each owner of the operation's part that `chosen` takes and that is placed at
@@ -792,7 +789,7 @@ fn append_operands(
 #[derive(Clone, Copy, PartialEq)]
 enum LocalAction {
     Probe,
-    Build,
+    Build(golf_core::geometry::BodyPlacement),
 }
 
 fn build_local_boolean(
@@ -817,7 +814,7 @@ fn build_local_boolean(
     // Whole spheres with a pole on the other operand are turned to put their poles off it.
     let target_turns = poles::turns(operation.part()?, tool, tolerances)?;
     if !target_turns.is_empty() {
-        if action == LocalAction::Build {
+        if matches!(action, LocalAction::Build(_)) {
             // Turning a sphere replaces its face even when only the untrimmed supports touch.
             let mut probe = Operation::new(operation.part()?.fork()?.0)?;
             if !build_local_boolean(
@@ -877,9 +874,9 @@ fn build_local_boolean(
     {
         return Ok(false);
     }
-    if action == LocalAction::Probe {
+    let LocalAction::Build(frame) = action else {
         return Ok(true);
-    }
+    };
     let model = crate::read_snapshot(operation)?;
     let origins = build::build(
         operation,
@@ -890,7 +887,18 @@ fn build_local_boolean(
         tolerances,
         build::Assembly::Boolean(sources),
     )?;
+    #[cfg(test)]
+    BEFORE_BOOLEAN_VALIDATION.with_borrow_mut(|hook| {
+        if let Some(hook) = hook.take() {
+            hook(operation);
+        }
+    });
     let operands = [&*model, tool];
+    // New bodies use the construction coordinates until they receive their placement.
+    // Crossing validation compares their geometry with the placed input geometry.
+    place_new_owners(operation, frame, |owner| {
+        matches!(owner, golf_core::part::Owner::Body(_))
+    })?;
     if prior_inputs.is_empty() {
         origins.validate(operation, empty, &operands)?;
         return Ok(true);
@@ -901,6 +909,14 @@ fn build_local_boolean(
         .collect::<Vec<_>>();
     origins.validate(operation, empty, &inputs)?;
     Ok(true)
+}
+
+#[cfg(test)]
+type BeforeBooleanValidation = Box<dyn FnOnce(&mut Operation)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_BOOLEAN_VALIDATION: std::cell::RefCell<Option<BeforeBooleanValidation>> = Default::default();
 }
 
 const LOOSE_BOUNDS: OpError = OpError::Unsupported(
@@ -2141,6 +2157,172 @@ mod query_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_split_keeps_inherited_crossings_but_rejects_new_ones() {
+        use std::sync::Arc;
+
+        use golf_core::geometry::Curve;
+        use golf_core::geometry::NurbsCurve;
+        use golf_core::geometry::Pcurve;
+        use golf_spaces::Isometry3;
+        use golf_spaces::Point2;
+
+        let mut target = crate::cuboid(3., 1., 1.).expect("target box").0;
+        let cap = target
+            .faces()
+            .find(|(_, face)| {
+                face.loops()
+                    .iter()
+                    .flatten()
+                    .all(|c| c.edge.vertex_positions_local().iter().all(|p| p.x == 3.))
+            })
+            .expect("right cap")
+            .0;
+        let domain = target
+            .face(cap)
+            .expect("cap")
+            .bound_domain()
+            .expect("cap domain");
+        let coedge = &domain
+            .domain
+            .parametric()
+            .expect("plane domain")
+            .domain
+            .loops()[0]
+            .coedges[0];
+        let (a, b) = coedge.ends();
+        let [p, q] = [a, b].map(|u| coedge.pcurve.point(u).0);
+        let (lo, hi) = domain
+            .domain
+            .parametric()
+            .expect("plane domain")
+            .domain
+            .parameter_box()
+            .expect("cap bounds");
+        let inward = ((lo + hi) / 2. - (p + q) / 2.).normalize();
+        let edge = domain.bindings.edges[&coedge.edge().expect("cap edge")].key;
+        let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
+            .expect("quadratic knots");
+        let [pcurve, new_pcurve] = [3., 4.].map(|height| {
+            let poles: Vec<Point2> = vec![p, (p + q) / 2. + inward * height, q];
+            let spline =
+                golf_core::nurbs::Spline::new(knots.clone(), poles, None).expect("bowed trim");
+            let (curve, placement) = NurbsCurve::standardised(spline).expect("nonconstant trim");
+            Arc::new(Pcurve::new(
+                Curve::Nurbs(curve),
+                golf_spaces::Rigid::new(placement).expect("rigid pcurve"),
+            ))
+        });
+        target
+            .edit(|op| -> Result<(), golf_core::part::OperationError> {
+                let record = op.part()?.face_record(cap)?.clone();
+                let mut batch = op.batch()?;
+                let loops = record
+                    .loops()
+                    .iter()
+                    .map(|l| {
+                        l.iter()
+                            .map(|c| {
+                                let mut coedge = golf_core::part::Coedge::new(
+                                    batch.edge(c.edge.key)?,
+                                    c.reversed,
+                                );
+                                if c.edge.key == edge {
+                                    coedge.set_pcurve(Some(pcurve.clone()));
+                                }
+                                Ok(coedge)
+                            })
+                            .collect::<Result<Vec<_>, golf_core::part::OperationError>>()
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let face = batch.face(cap)?;
+                batch.set_face_loops(face, loops)?;
+                batch.materialize().map(|_| ())
+            })
+            .expect("install crossing trim");
+        target
+            .edit(|op| op.move_by(&Isometry3::translation(10., 20., 30.)))
+            .expect("placed target");
+        let crossing_faces = |part: &Part| {
+            part.faces()
+                .filter(|(f, _)| {
+                    part.face(*f)
+                        .expect("face")
+                        .domain()
+                        .expect("domain")
+                        .parametric()
+                        .is_some_and(|d| d.domain.loops_cross())
+                })
+                .map(|(f, _)| f)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(crossing_faces(&target).len(), 1);
+        let mut tool = crate::cuboid(1., 3., 3.).expect("splitting tool").0;
+        tool.edit(|op| op.move_by(&Isometry3::translation(11., 19., 29.)))
+            .expect("placed tool");
+        for new_crossing in [false, true] {
+            let (mut result, _) = target.fork().expect("independent split");
+            let revision = result.key();
+            let new_pcurve = new_pcurve.clone();
+            BEFORE_BOOLEAN_VALIDATION.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move |op| {
+                    let part = op.part().expect("assembled candidate");
+                    assert_eq!(part.bodies().count(), 2);
+                    assert!(part.bodies().all(
+                        |(_, b)| b.placement == golf_core::geometry::BodyPlacement::identity()
+                    ));
+                    let f = crossing_faces(part)[0];
+                    let face = part.face_record(f).expect("crossing cap").clone();
+                    let mut batch = op.batch().expect("edit candidate");
+                    let reference = batch.face(f).expect("retained cap");
+                    // Make the retained cap a changed face so result validation checks it too.
+                    batch
+                        .set_face_tolerance(reference, face.tolerance() * 2., false)
+                        .expect("touch cap");
+                    if new_crossing {
+                        let loops = face
+                            .loops()
+                            .iter()
+                            .map(|l| {
+                                l.iter()
+                                    .map(|c| {
+                                        let mut made = golf_core::part::Coedge::new(
+                                            batch.edge(c.edge.key).expect("cap edge"),
+                                            c.reversed,
+                                        );
+                                        if c.pcurve.is_some() {
+                                            made.set_pcurve(Some(new_pcurve.clone()));
+                                        }
+                                        made
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        batch
+                            .set_face_loops(reference, loops)
+                            .expect("new crossing locations");
+                    }
+                    batch.materialize().expect("changed cap");
+                }))
+            });
+            let outcome = boolean(&mut result, &tool, BooleanOp::Cut);
+            if new_crossing {
+                assert!(
+                    matches!(outcome, Err(OpError::Context { source, .. }) if matches!(*source, OpError::CrossingLoops(_))),
+                    "new crossing must be refused"
+                );
+                assert_eq!(result.key(), revision);
+            } else {
+                outcome.expect("inherited crossing survives a split");
+                assert_eq!(result.bodies().count(), 2);
+                assert_eq!(result.validate(), vec![]);
+                assert_eq!(crossing_faces(&result).len(), 1);
+                assert!(result.bodies().all(|(_, b)| b.placement
+                    == target.bodies().next().expect("target body").1.placement));
+            }
+        }
+    }
 
     #[test]
     fn a_part_of_a_section_meets_its_loose_parts_only_where_they_overlap() {

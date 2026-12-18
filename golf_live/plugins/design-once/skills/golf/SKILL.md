@@ -19,12 +19,15 @@ unless an attempt stalls or fails; then report the delay or failure and next ste
 the first frame, give the link and one line describing what is shown, and update on long-running
 commands and failed attempts.
 
-Run project scripts only through golf. Use
-`golf analyse --scratch src/probe.py:analyse --model build/arm` for an inspection returned in the
-command reply, not the user's page. `--scratch` prevents golf from publishing that analysis, but it
-is not a sandbox: the function can still cause side effects. Do not call publication APIs from a
-scratch function. Use `golf analyse NAME` to publish findings; use `golf report remove NAME` to
-retire a published report. Never run project scripts with `python` or `python3`.
+Run project scripts only through golf. Use `golf analyse --scratch NAME` for a configured analysis
+of saved inputs, with its TOML parameters and no rebuild. For a one-off inspection, use
+`golf analyse --scratch src/probe.py:analyse --model build/arm`. Scratch returns a summary and input
+fingerprints only to the command, with no report or page activity. It blocks golf's report
+publication and model-saving functions but is not a sandbox: other side effects remain possible. Use
+`golf analyse NAME` to publish findings, `golf report list` to see published reports, and
+`golf report remove NAME` to retire one. On an artifact page, retirement is complete only after its
+returned page step and matching runtime acknowledgement. Never run project scripts with `python` or
+`python3`.
 
 ## Show geometry in 3D
 

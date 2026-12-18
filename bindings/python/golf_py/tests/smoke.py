@@ -167,6 +167,21 @@ def feature_names_preserve_existing_exports():
     assert assembly.measure(selections, references).minimum_distance == 10
     assert assembly.measure([vertex], references[:1]).items()[0].position() == vertex.point(block)
     assert isinstance(block.diff(block), golf_py.Diff)
+    shell = golf_py.Part.sphere(5)
+    shell.cut(golf_py.Part.sphere(4.9, at=golf_py.Location.translation(0.09, 0, 0)))
+    refined = shell.diff(golf_py.Part.empty(), chord=0.05, angle=45, method="mesh")
+    assert refined.chord() == 0.0125
+    assert refined.fallback() is None
+    assert (len(refined.removed()), len(refined.added()), len(refined.common())) == (1, 0, 0)
+    region = refined.removed()[0].part_with_sources()
+    sources = {face for row in region.sources() for face in row.sources(0)}
+    assert sources == set(shell.faces())
+    restored_shell, restored_region, restored_sources = pickle.loads(
+        pickle.dumps((shell, region.part(), sources), protocol=5)
+    )
+    resolved_sources = {face for source in restored_sources for face in source.resolve(restored_shell)}
+    assert resolved_sources == set(restored_shell.faces())
+    assert restored_region.volume() == region.part().volume()
     for name in ["Session", "Run", "Rendered", "RenderedView", "Renderer", "Reply", "Output"]:
         assert getattr(golf_py, name).__name__ == name
     for name in ["render", "default_renderer", "set_default_renderer"]:

@@ -1,6 +1,10 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+#[cfg(test)]
+#[path = "geometry_tests.rs"]
+mod tests;
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -58,6 +62,23 @@ impl From<Arc<Domain>> for DomainRef<'_> {
     }
 }
 
+/// Per-coedge allowances in a face domain's parameter metric.
+#[derive(Clone, Debug)]
+pub struct TrimPrecision {
+    /// Allowances in installed loop and coedge order, with the same shape as the domain's loops.
+    pub coedges: Vec<Vec<f64>>,
+}
+
+impl TrimPrecision {
+    fn on(&self, domain: &Domain, uv: UVmm) -> bool {
+        let largest = self.coedges.iter().flatten().copied().fold(0., f64::max);
+        domain
+            .coedges_near(uv, largest)
+            .into_iter()
+            .any(|((l, c), distance)| distance <= self.coedges[l][c])
+    }
+}
+
 /// A placed surface and the domain that trims it, with the face's bounds, leaves and their parts
 /// where they are known.
 #[derive(Clone)]
@@ -66,6 +87,8 @@ pub struct FaceGeometry<'a> {
     pub surface: crate::geometry::PlacedOwnerRef<'a, Surface>,
     /// The face's loops, in the surface's parameters.
     pub domain: DomainRef<'a>,
+    /// Operation-local trim allowances, where supplied separately from the solver tolerance.
+    pub trim_precision: Option<Arc<TrimPrecision>>,
     /// A box that holds the face, where it is known.
     pub bounds: Option<Aabb<Vector3>>,
     /// The face's leaves, where they are known.
@@ -104,7 +127,12 @@ impl<'a> FaceGeometry<'a> {
         let Some(uv) = self.uv_from(p, low) else {
             return false;
         };
-        let inside = |uv: UVmm| self.domain.locate(uv, tolerance) != Location::Outside;
+        self.in_window(uv, low, |uv| {
+            self.domain.locate(uv, tolerance) != Location::Outside
+        })
+    }
+
+    fn in_window(&self, uv: UVmm, low: Point2, inside: impl Fn(UVmm) -> bool) -> bool {
         if inside(uv) {
             return true;
         }
@@ -132,6 +160,43 @@ impl<'a> FaceGeometry<'a> {
                 .collect();
         }
         copies.into_iter().skip(1).any(|c| inside(UVmm(c)))
+    }
+
+    /// Classifies parameters using each installed coedge's allowance, or `tolerance` without
+    /// local precision.
+    pub fn locate_trim(&self, uv: UVmm, tolerance: f64) -> Location {
+        let Some(precision) = &self.trim_precision else {
+            return self.domain.locate(uv, tolerance);
+        };
+        if precision.on(&self.domain, uv) {
+            Location::On
+        } else if self.domain.winding(uv) != 0 {
+            Location::Inside
+        } else {
+            Location::Outside
+        }
+    }
+
+    /// Whether parameters are inside or within a coedge's own allowance.
+    pub fn contains_trim_uv(&self, uv: UVmm, tolerance: f64) -> bool {
+        match &self.trim_precision {
+            None => self.domain.locate(uv, tolerance) != Location::Outside,
+            Some(precision) => {
+                self.domain.locate(uv, 0.) != Location::Outside || precision.on(&self.domain, uv)
+            }
+        }
+    }
+
+    /// Whether a surface point belongs to the face under its local trim allowances.
+    /// Without local precision, uses `tolerance` uniformly.
+    pub fn contains_trim(&self, p: &Point3, tolerance: f64) -> bool {
+        self.holds_trim(p, self.low(), tolerance)
+    }
+
+    /// Like [`Self::contains_trim`], with a supplied period-window origin.
+    pub fn holds_trim(&self, p: &Point3, low: Point2, tolerance: f64) -> bool {
+        self.uv_from(p, low)
+            .is_some_and(|uv| self.in_window(uv, low, |uv| self.contains_trim_uv(uv, tolerance)))
     }
 
     /// Whether `p`, a point of the surface, is on the face's boundary within `tolerance` in the

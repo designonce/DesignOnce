@@ -89,6 +89,8 @@ pub enum Stop {
     Corrector,
     /// The branch reached the most points one may have.
     PointLimit,
+    /// The walk left a face without finding a boundary point to end on.
+    TrimExit,
     /// The branch reached an edge of a surface's clamped rectangle, where the surface ends: the
     /// branch ends there too, and is not short.
     SurfaceEnd,

@@ -642,7 +642,7 @@ impl Builder<'_> {
             if reach <= self.tolerances.merge() {
                 continue;
             }
-            let Some(g) = geometry(self.operands[face.0], face.1) else {
+            let Some(g) = self.geometry(face) else {
                 continue;
             };
             let at = g.surface.point(pcurve.point(Umm(t)));
@@ -901,7 +901,7 @@ impl Builder<'_> {
         let attach = self.tolerances.reach(self.pair_tolerance(a, b));
         let mut result: Vec<Hit> = Vec::new();
         for (from, onto) in [(a, b), (b, a)] {
-            let Some(g) = geometry(self.operands[onto.0], onto.1) else {
+            let Some(g) = self.geometry(onto) else {
                 continue;
             };
             for edge in self.edges_of(from) {
@@ -930,7 +930,9 @@ impl Builder<'_> {
                     tol,
                 ) {
                     let Some(hit) = m.as_point() else { continue };
-                    if (hit.point - missing.at).length() > attach || !g.contains(&hit.point, tol) {
+                    if (hit.point - missing.at).length() > attach
+                        || !g.contains_trim(&hit.point, tol)
+                    {
                         continue;
                     }
                     for &((other, dest), previous) in &result {

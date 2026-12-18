@@ -119,6 +119,12 @@ struct Options {
     fresh_worker: bool,
 }
 
+#[derive(Subcommand)]
+enum ReportCommand {
+    List,
+    Remove { name: String },
+}
+
 #[derive(Args)]
 struct ModelFunction {
     /// Project target, Python module:function or file.py:function.
@@ -142,6 +148,12 @@ impl ModelFunction {
         if self.scratch {
             if operation != "analyse" {
                 eprintln!("golf build: --scratch is only available for analyse");
+                return ExitCode::FAILURE;
+            }
+            if let Some(name) = self.entry.as_deref().filter(|name| !name.contains(':'))
+                && (!self.models.is_empty() || !self.params.is_empty())
+            {
+                eprintln!("{name} takes its inputs and parameters from pyproject.toml");
                 return ExitCode::FAILURE;
             }
             return print_project_result(
@@ -458,11 +470,10 @@ enum Command {
     /// Call a Python analysis function on previously built model artifacts.
     #[command(visible_alias = "analyze")]
     Analyse(ModelFunction),
-    /// Remove a published analysis report without changing its declaration.
+    /// List published reports or remove one without changing its declaration.
     Report {
-        #[arg(value_parser = ["remove"])]
-        action: String,
-        name: String,
+        #[command(subcommand)]
+        action: ReportCommand,
     },
     /// Capture the last published model, list snapshots, or remove a snapshot.
     Snapshot {
@@ -1344,12 +1355,26 @@ fn main() -> ExitCode {
         );
     }
     match &cli.command {
-        Command::Report { action: _, name } => {
+        Command::Report {
+            action: ReportCommand::List,
+        } => {
+            return print_project_result(
+                "report list",
+                model_artifacts::report_inventory(&project.root)
+                    .map(|reports| json!({"reports": reports})),
+            );
+        }
+        Command::Report {
+            action: ReportCommand::Remove { name },
+        } => {
             return print_project_result(
                 "report remove",
-                model_artifacts::remove_report(&project.root, name).map(|()| {
+                model_artifacts::remove_report(&project.root, name).map(|cleanup_warning| {
                     let mut reply = json!({"removed": name,
                         "page_notice": "The page still shows the old catalog until you act on page.next (or golf page send succeeds) and check acknowledgement."});
+                    if let Some(warning) = cleanup_warning {
+                        reply["cleanup_warning"] = json!(warning);
+                    }
                     page::attach(&project.root, &mut reply);
                     if let Some(warning) = reply["page_warning"].as_str() {
                         reply["page_warning"] = json!(format!(
@@ -1620,6 +1645,11 @@ mod tests {
 
     #[test]
     fn scratch_and_report_remove_parse_without_an_output() {
+        let named = Cli::try_parse_from(["golf", "analyse", "--scratch", "check"])
+            .expect("named scratch analysis syntax");
+        assert!(
+            matches!(named.command, Command::Analyse(ModelFunction { entry: Some(name), scratch: true, .. }) if name == "check")
+        );
         let cli = Cli::try_parse_from([
             "golf",
             "analyse",
@@ -1646,7 +1676,12 @@ mod tests {
         );
         let cli = Cli::try_parse_from(["golf", "report", "remove", "check"])
             .expect("report removal syntax");
-        assert!(matches!(cli.command, Command::Report { name, .. } if name == "check"));
+        assert!(
+            matches!(cli.command, Command::Report { action: ReportCommand::Remove { name } } if name == "check")
+        );
+        assert!(Cli::try_parse_from(["golf", "report", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["golf", "report", "list", "check"]).is_err());
+        assert!(Cli::try_parse_from(["golf", "report", "remove"]).is_err());
         assert!(Cli::try_parse_from(["golf", "report", "delete", "check"]).is_err());
     }
 

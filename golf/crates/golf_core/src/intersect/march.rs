@@ -321,6 +321,22 @@ impl Gap {
     }
 }
 
+pub(super) fn tangency_radius(
+    surfaces: [crate::geometry::PlacedOwnerRef<'_, Surface>; 2],
+    p: Point3,
+    tangent: Vector3,
+    tolerance: f64,
+) -> Option<f64> {
+    let (qa, normal, ua) = nearest(surfaces[0], &p, None, tolerance)?;
+    let (_, _, ub) = nearest(surfaces[1], &qa, None, tolerance)?;
+    let gap = Gap::at(surfaces, [ua, ub], normal)?;
+    let across = normal
+        .cross(tangent)
+        .try_normalize_over(rounding::of(tangent.length()))?;
+    let (bend, error) = gap.bend(across);
+    (bend.abs() > error).then(|| 1. / bend.abs())
+}
+
 /// How many second derivatives a surface's bend along a tangent sums.
 const BEND_TERMS: usize = 3;
 
@@ -1078,7 +1094,7 @@ impl Walk<'_, '_> {
         (0..2).all(|k| {
             let face = &self.faces[k];
             let at = uv[k].into_window(UVmm(self.lows[k]), face.surface.geometry.periods());
-            face.domain.locate(at, self.tolerance) != crate::geometry::Location::Outside
+            face.contains_trim_uv(at, self.tolerance)
         })
     }
 
@@ -1299,13 +1315,17 @@ impl Walk<'_, '_> {
                     }
                     // A step out of a face over a known stretch, which gives no start there, as
                     // where the face's edge lies on the other surface, ends where it crosses it.
-                    if !reached && let Some(q) = self.crossing_out(p, next, tangent, uv, h) {
-                        points.push(q);
-                    }
+                    let stopped =
+                        if !reached && let Some(q) = self.crossing_out(p, next, tangent, uv, h) {
+                            points.push(q);
+                            None
+                        } else {
+                            Some(Stop::TrimExit)
+                        };
                     return Some(Half {
                         points,
                         closed: false,
-                        stopped: None,
+                        stopped,
                         hugs,
                     });
                 };
@@ -2070,6 +2090,69 @@ mod tests {
     }
 
     #[test]
+    fn a_trim_exit_without_a_boundary_point_is_incomplete() {
+        let (saddle, level) = (saddle(), level());
+        let Surface::Nurbs(nurbs) = saddle.as_geometry() else {
+            panic!("the saddle is a NURBS");
+        };
+        let (lo, hi) = nurbs.spline().domain();
+        let cutoff = saddle
+            .project(&Point3::new(0., 0.51, 0.), None)
+            .expect("the cutoff lies on the saddle");
+        let domains = [
+            crate::intersect::face::tests::rectangle(
+                lo,
+                golf_spaces::Point2::new(hi.x, cutoff.v()),
+            ),
+            crate::intersect::face::tests::rectangle(
+                golf_spaces::Point2::splat(-2.),
+                golf_spaces::Point2::splat(2.),
+            ),
+        ];
+        let faces = [saddle.borrowed(), level.borrowed()]
+            .into_iter()
+            .zip(&domains)
+            .map(|(surface, domain)| FaceGeometry {
+                surface,
+                domain: domain.into(),
+                trim_precision: None,
+                bounds: None,
+                leaves: None,
+                parts: None,
+            })
+            .collect::<Vec<_>>();
+        let faces = [faces[0].clone(), faces[1].clone()];
+        let starts = [Point3::new(0., 0.25, 0.)];
+        let h = 1. / 64.;
+        let tolerance = 1e-7;
+        let walk = Walk {
+            lows: faces.each_ref().map(|f| f.low()),
+            faces,
+            starts: &starts,
+            known: &[],
+            step: h,
+            least: h,
+            turning: h,
+            tolerance,
+        };
+        let start = corrected(
+            saddle.borrowed(),
+            level.borrowed(),
+            starts[0],
+            None,
+            tolerance,
+        )
+        .expect("the start is on both surfaces");
+        let sign = if start.tangent.y > 0. { 1. } else { -1. };
+        let half = walk
+            .inside(&start, 0, sign, &mut [true])
+            .expect("walk reaches the trim");
+        assert_eq!(half.stopped, Some(Stop::TrimExit));
+        assert!(half.stopped.is_some_and(|stop| stop.short()));
+        assert!(!half.closed);
+    }
+
+    #[test]
     fn a_branch_that_stops_for_its_corrector_near_its_start_is_kept() {
         // From (0, 2 h) on the saddle's line x = 0, steps of h reach the origin, where the saddle
         // touches the plane z = 0 and the corrector stops. The start is nearer than the reach an
@@ -2087,6 +2170,7 @@ mod tests {
             ),
         ];
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: crate::geometry::DomainRef::Borrowed(domain),
             bounds: None,

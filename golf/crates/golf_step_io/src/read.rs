@@ -796,7 +796,7 @@ fn read_solid(
         warnings.extend(built);
         report = built_report;
         let result = result.at(solid)?;
-        let faces = read_faces
+        let mut faces = read_faces
             .into_iter()
             .map(|(id, face)| Ok((id, result.face(face)?)))
             .collect::<Result<HashMap<_, _>, golf_core::part::OperationError>>()
@@ -861,6 +861,29 @@ fn read_solid(
         batch.materialize().at(solid)?;
         let mut part = operation.commit().at(solid)?.0;
         split_sheets(&mut part).at(solid)?;
+        #[cfg(test)]
+        let before_repair = crate::trim_repair::tests::CAPTURE
+            .with(|capture| capture.get())
+            .then(|| {
+                (
+                    part.fork().expect("capture unrepaired import").0,
+                    faces.clone(),
+                    report.clone(),
+                )
+            });
+        crate::trim_repair::repair(&mut part, &mut faces, &mut warnings);
+        #[cfg(test)]
+        if let Some((before, old_faces, report)) = before_repair {
+            crate::trim_repair::tests::SNAPSHOT.with(|snapshot| {
+                *snapshot.borrow_mut() = Some((
+                    before,
+                    old_faces,
+                    report,
+                    part.fork().expect("capture repaired import").0,
+                    faces.clone(),
+                ));
+            });
+        }
         if !notes.threads.is_empty() {
             let file_tolerance = stated.unwrap_or(tolerance);
             match crate::threads::place(&mut part, &notes.threads, &faces, rep, file_tolerance) {

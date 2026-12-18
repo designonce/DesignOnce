@@ -15,6 +15,7 @@ from pathlib import Path
 
 import golf_py
 
+from . import scratch
 from .artifact import _locked, _replace, save_model
 
 
@@ -124,6 +125,7 @@ def _recover_summary(folder):
 
 class Publication:
     def __init__(self, folder, provenance, *, commit=contextlib.nullcontext):
+        scratch.check("publish a report")
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.token = uuid.uuid4().hex

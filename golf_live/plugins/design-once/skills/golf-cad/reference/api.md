@@ -1212,7 +1212,9 @@ placements changes their paths. You can return both `frame` and `bolt` from a bu
 loading that return preserves their shared reference.
 
 On a returned `StepImport`, `is_complete()` reports whether conversion and the STEP reader kept the
-source geometry. If it returns false, read `warnings()` for details.
+source geometry. If it returns false, read `warnings()` for details. A complete import and an empty
+`part.validate()` do not establish that every face meshes. Check `part.mesh(chord, angle).issues()`:
+`FaceNotMeshed` names the face that failed, including when its boundary crosses itself.
 
 `import_cad_file(path)` gives a `StepImport` from golf's native reader for Parasolid (`.x_t`,
 `.x_b`, `.xmt_txt`, `.xmt_bin`), SolidWorks parts (`.sldprt`) and assemblies (`.sldasm`), Solid Edge

@@ -43,12 +43,19 @@
   whether the result turns it over, and whether its corners lie on that triangle's plane within 1e-9
   of the bodies' size, which a triangle `boolmesh` merged across a curved surface may not.
   `untraced` counts the triangles with none.
-- `issues` lists what makes a body a wrong Boolean operand though it may be closed, found once and
-  kept with the body: each pair of triangles that cross, touch or overlap in one plane, apart from
-  at a point they share, leaving out pairs that share two points; and where there are none and the
-  body is closed, each shell, triangles joined through shared edges, that faces the wrong way for
-  the number of other shells it lies inside, out inside an even number and in inside an odd one. A
-  shell enclosing no more than the sum's rounding faces neither way.
+- `issues` reports proper crossings from the mesh alone: an edge passes strictly through the other
+  triangle, with its endpoints on opposite sides farther than `coordinate_rounding_depth(body)` from
+  that triangle's plane. Both triangles must extend beyond that bound on both sides of the other's
+  plane; meeting only along a side is a touch. The bound is
+  `64 * f64::EPSILON * max(1 mm, largest absolute body coordinate)`, not a chord or a geometric
+  tolerance. Endpoint contact, coplanar overlap and passage no deeper than that bound are touches,
+  not crossing issues. Shared corners alone are excluded; pairs sharing two point indices are not
+  compared. Contact and distance queries use the same intersection decision, without rounding a
+  positive gap down to zero.
+- Where no triangles properly cross and the body is closed, `issues` reports each shell, triangles
+  joined through shared edges, facing the wrong way for its nesting: out inside an even number of
+  shells, in inside an odd number. A shell enclosing no more than the sum's rounding faces neither
+  way. Issues are found once and kept with the body.
 - Repeated Booleans of the same bodies give the same result.
 - `solids` gives the triangles of each solid of a closed body, in the order of their first
   triangles: a shell that faces out, or encloses no more than rounding, with each shell facing in

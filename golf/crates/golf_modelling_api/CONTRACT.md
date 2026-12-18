@@ -1122,20 +1122,45 @@ attribution. Repeated materialisations have distinct histories.
   volume is about zero and the parts' boxes meet, it also fails where a point of either part's mesh
   is inside the other's mesh by more than its deviation. Its regions' measures are the solids' own,
   and `part()` gives the solid.
-- `DiffMethod::Mesh` takes `golf_facets::boolean` of the parts' meshes. A mesh is first repaired
-  where it is not closed or has triangles that cross: where they cross and each side is used as many
-  times each way, each triangle with the mesh's inside on both sides, at one of a few distances up
-  to twice the deviation, that crosses another or joins one that does through such triangles, is
-  dropped, as a wall inside the solid; each point of an open edge is joined to its nearest such
-  point within the deviation where each is the other's nearest; triangles left with a repeated
-  corner, and pairs over the same corners facing both ways, are dropped; and each loop of open edges
-  left is filled, split where it passes a point twice, where it is a crack: its fill's area at most
-  its perimeter times the deviation. Where sides are then still used more than once each way, as
-  where solids touch along a line, each fan of triangles round a point gets a point of its own,
-  moved 1e-6 of the box diagonal into its solid. Only these meshes are repaired, not the parts. A
-  part with an edge its faces use an odd number of times is not closed, and an invalid argument to
-  any method. A part whose mesh leaves out a face that could not be meshed, or is still open, is an
-  error.
+- `DiffMethod::Mesh` takes `golf_facets::boolean` of the parts' meshes. Independent material bodies
+  whose triangles properly cross are grouped by source-body labels and fused by clipping their
+  triangles, retaining source faces. Each body's inward cavity shells remain with its outer shell.
+  Edge-only contacts are separated into closed fans. Failed clipping or missing source labels is an
+  error, not a reason to delete whole triangles. Contained material is absorbed by the containing
+  material, never reclassified as a cavity of another body. Disjoint and touching bodies use the
+  ordinary mesh repair below.
+- The mesh method retries proper crossings of analytic faces at half the chord, at most twice. Each
+  attempt rebuilds both operands. Source-side values use the larger of the base tolerance and the
+  pair's largest edge tolerance. A crossing between faces of one body is refused without retry if
+  either face is a fixed mesh, or a complete non-touching source section has a midpoint or quarter
+  point strictly inside both face domains at their own tolerances. Straddling the supporting surface
+  without that trimmed-domain evidence requests refinement, not terminal refusal. Otherwise a
+  complete source section or coincident source surfaces accept contact without retry; distance to a
+  returned touching section does not limit acceptance. A crossing with no complete section, failed
+  surface projection, or within one analytic face can request refinement. Other meshing and Boolean
+  failures are not retried. Exhaustion names the attempted chords and source faces. `chord` is a
+  maximum, and `Diff.chord` and `deviation` report the successful attempt. Refinement is
+  demonstrated for crossings between shells of one body; no single-shell coarse-to-fine fixture has
+  established that guarantee.
+- Source checks use original faces, shells and operands through operand preparation, before matched
+  surface groups are applied. Refusals name the source faces, shells and operands. Offset and
+  restored meshes are not checked against sources. Triangles made by mesh repair retain the group
+  along their first side but are not checked against source faces. Fusion preserves these rules for
+  crossings within a source body and refuses unresolved crossings between different bodies. Auto
+  retains the mesh refusal's source selections and operand indices with the exact-failure reason.
+- A mesh is repaired where it is not closed or has triangles that cross: where they cross, or form
+  opposite coplanar walls, and each side is used as many times each way, each triangle with the
+  mesh's inside on both sides, at one of a few distances up to twice the deviation, that crosses
+  another or joins one that does through such triangles, is dropped, as a wall inside the solid;
+  each point of an open edge is joined to its nearest such point within the deviation where each is
+  the other's nearest; triangles left with a repeated corner, and pairs over the same corners facing
+  both ways, are dropped; and each loop of open edges left is filled, split where it passes a point
+  twice, where it is a crack: its fill's area at most its perimeter times the deviation. Where sides
+  are then still used more than once each way, as where solids touch along a line, each fan of
+  triangles round a point gets a point of its own, moved 1e-6 of the box diagonal into its solid.
+  Only these meshes are repaired, not the parts. A part with an edge its faces use an odd number of
+  times is not closed, and an invalid argument to any method. A part whose mesh leaves out a face
+  that could not be meshed, or is still open, is an error.
 - The mesh Booleans' `deviation` is the larger of the two meshes' deviations, or the chord for a
   mesh that has none, each at least 1e-6 of its mesh's box diagonal. `removed` and `added` cut the
   other mesh moved outward, each point along its angle-weighted normal by twice `deviation`, or
@@ -1160,8 +1185,8 @@ attribution. Repeated materialisations have distinct histories.
   and `sources()` gives each face with those faces of each part. If face matching fails, each source
   face keeps its own group and `face_matching_fallback` gives the reason.
 - `DiffMethod::Auto`, the default, takes the exact Booleans where they pass and otherwise the mesh
-  Booleans, with the reason in `fallback`. The chord defaults to a thousandth of the larger part's
-  box diagonal, from 0.001 to 0.25.
+  Booleans, with the original exact failure in `fallback`, unchanged by mesh refinement. The chord
+  defaults to a thousandth of the larger part's box diagonal, from 0.001 to 0.25.
 
 ## Files
 
@@ -1171,7 +1196,10 @@ attribution. Repeated materialisations have distinct histories.
 - `export_step` writes parts as the parts of one STEP file, named by their names or else `part<i>`,
   with their colours; `import_step` reads every placed instance back as a part where it is placed.
   `StepImport.group` preserves the product tree with the same placed parts and nested assembly
-  names. Text that is not a STEP file is an `Io` error.
+  names. Text that is not a STEP file is an `Io` error. A complete `StepImport` or `AssemblyImport`
+  means no source geometry was omitted; even with an empty `validate()` result, it does not
+  establish that every face meshes. Check `mesh().issues()`: a `FaceNotMeshed` issue names a face
+  that failed to mesh, including one whose boundary crosses itself.
 - `export_step`, `export_group` and `AssemblyModel::export_step` write each part's threads as notes
   on their faces (`ThreadOutput::Cosmetic`, the default), which `import_step` reads back with their
   spec, side, faces, axis and band. Their `_with` forms take `StepOptions`; `ThreadOutput::Modelled`

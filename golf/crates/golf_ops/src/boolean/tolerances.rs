@@ -5,7 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! stage asks the same question the same way.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use golf_core::geometry::TrimPrecision;
 use golf_core::part::EdgeKey;
 use golf_core::part::FaceKey;
 use golf_core::part::PartView;
@@ -144,6 +146,7 @@ pub(crate) struct Owns {
     faces: HashMap<(usize, FaceKey), Own>,
     /// Only measured departures of boundary curves from their face, never a nominal tolerance.
     gaps: HashMap<(usize, FaceKey), f64>,
+    trims: HashMap<(usize, FaceKey), Arc<TrimPrecision>>,
     /// Each face's tolerance from its edges' tolerances alone, not lowered by what was measured,
     /// for tracing a pair of faces again where the tighter tracing falls short.
     faces_without_measurements: HashMap<(usize, FaceKey), Own>,
@@ -156,6 +159,7 @@ impl Owns {
             edges: HashMap::new(),
             faces: HashMap::new(),
             gaps: HashMap::new(),
+            trims: HashMap::new(),
             faces_without_measurements: HashMap::new(),
         };
         for (o, part) in operands.into_iter().enumerate() {
@@ -196,6 +200,7 @@ impl Owns {
                 let own = Own::face(rec);
                 let precision = precisions.remove(&f);
                 let mut largest_gap = 0_f64;
+                let mut shares = HashMap::<_, f64>::new();
                 let (measured, without) = match &precision {
                     None => (own, own),
                     Some(precision) => rec
@@ -210,12 +215,56 @@ impl Owns {
                                 largest_gap = largest_gap.max(tolerance);
                                 Own { tolerance, ..edge }
                             });
+                            shares
+                                .entry(coedge.edge.key)
+                                .and_modify(|value| *value = value.max(share.bounded()))
+                                .or_insert(share.bounded());
                             (share, edge)
                         })
                         .fold((own, own), |(measured, without), (share, edge)| {
                             (measured.looser(share), without.looser(edge))
                         }),
                 };
+                let query = part.face(f)?;
+                if let Some(g) = query.ray_geometry_local() {
+                    let bound = query.bound_domain()?;
+                    let floor = golf_spaces::rounding::of(
+                        g.domain
+                            .parameter_box()
+                            .map_or(0., |(lo, hi)| golf_spaces::rounding::size_of([lo, hi])),
+                    );
+                    let coedges = g
+                        .domain
+                        .loops()
+                        .iter()
+                        .map(|l| {
+                            l.coedges
+                                .iter()
+                                .map(|c| {
+                                    let Some(id) = c.edge() else {
+                                        return Ok(floor);
+                                    };
+                                    let edge = bound.bindings.edges.get(&id).ok_or(
+                                        crate::OpError::Invalid(
+                                            "a trim edge without a domain binding",
+                                        ),
+                                    )?;
+                                    let share = match &precision {
+                                        None => own.tolerance,
+                                        Some(_) => *shares.get(&edge.key).ok_or(
+                                            crate::OpError::Invalid(
+                                                "a bound trim edge without a coedge share",
+                                            ),
+                                        )?,
+                                    };
+                                    Ok(share.max(own.tolerance).max(floor).min(limits[&f]))
+                                })
+                                .collect::<Result<Vec<_>, crate::OpError>>()
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    owns.trims
+                        .insert((o, f), Arc::new(TrimPrecision { coedges }));
+                }
                 if largest_gap > own.tolerance {
                     owns.gaps.insert((o, f), largest_gap);
                 }
@@ -260,6 +309,10 @@ impl Owns {
             .get(&(operand, face))
             .copied()
             .unwrap_or(Own::of(0.))
+    }
+
+    pub fn trim_precision(&self, operand: usize, face: FaceKey) -> Option<Arc<TrimPrecision>> {
+        self.trims.get(&(operand, face)).cloned()
     }
 
     /// The two fitted surfaces can miss their common boundary in opposite directions.
@@ -410,6 +463,133 @@ mod tests {
             .map(|(f, _)| f)
             .expect("the moved face is there");
         (moved, bottom)
+    }
+
+    #[test]
+    fn trim_precision_uses_pcurve_error_on_the_matching_coedge() {
+        let (part, bottom) = cube_with_a_loose_face(SHIFT);
+        let owns = Owns::new([part.view(), part.view()]).expect("the tolerances are found");
+        for (f, record) in part.faces() {
+            let query = part.face(f).expect("face exists");
+            let geometry = query.ray_geometry_local().expect("face has a domain");
+            let trim = owns.trim_precision(0, f).expect("local allowances exist");
+            for (l, values) in geometry.domain.loops().iter().zip(&trim.coedges) {
+                for (c, &value) in l.coedges.iter().zip(values) {
+                    let edge = golf_core::geometry::edge_key(c.edge().expect("cube has no limits"));
+                    let source = record
+                        .loops()
+                        .iter()
+                        .flatten()
+                        .find(|c| c.edge.key == edge)
+                        .expect("installed edge has a source");
+                    let expected = if f == bottom {
+                        SHIFT
+                    } else {
+                        record.tolerance()
+                    };
+                    assert!(
+                        (value - expected).abs() <= ROUNDING,
+                        "{f:?} {edge:?}: {value}"
+                    );
+                    assert!(value <= source.edge.tolerance().max(record.tolerance()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unequal_trim_allowances_follow_domain_bindings_after_a_rekey() {
+        use golf_core::geometry::BodyPlacement;
+        use golf_core::geometry::Location;
+        use golf_core::geometry::UVmm;
+        use golf_core::geometry::Umm;
+        use golf_spaces::Vector2;
+
+        let (mut part, bottom) = cube_with_a_loose_face(0.);
+        let edges = part.face_record(bottom).expect("bottom face").loops()[0]
+            .iter()
+            .map(|c| c.edge.key)
+            .collect::<Vec<_>>();
+        let allowances = [SHIFT, SHIFT / 2., SHIFT / 4., SHIFT / 8.];
+        part.edit(|op| -> Result<(), golf_core::part::OperationError> {
+            let mut batch = op.batch()?;
+            for (edge, allowance) in edges.iter().zip(allowances) {
+                let edge = batch.edge(*edge)?;
+                batch.raise_edge_tolerance(edge, allowance, Reason::Gap)?;
+            }
+            batch.materialize().map(|_| ())
+        })
+        .expect("unequal edge tolerances");
+        let bottom = part
+            .faces()
+            .find(|(_, f)| f.placement_local.translation().z == SHIFT)
+            .expect("shifted bottom")
+            .0;
+        let query = part.face(bottom).expect("bottom face");
+        let before = query.bound_domain().expect("installed domain");
+        let expected = before
+            .domain
+            .parametric()
+            .expect("plane domain")
+            .domain
+            .loops()
+            .iter()
+            .map(|l| {
+                l.coedges
+                    .iter()
+                    .map(|c| before.bindings.edges[&c.edge().expect("no limits")].tolerance())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected[0], allowances);
+        let (rekeyed, _) = part
+            .edit(|op| {
+                op.express_in_frame(
+                    BodyPlacement::translation_by(10., 20., 30.).expect("rigid frame"),
+                )
+            })
+            .expect("rekey in another construction frame");
+        let face = rekeyed
+            .changes()
+            .face(bottom)
+            .expect("face mapping")
+            .expect("bottom survives");
+        let query = part.face(face).expect("rekeyed face");
+        let after = query.bound_domain().expect("rebound domain");
+        assert!(Arc::ptr_eq(&before.domain, &after.domain));
+        assert!(
+            after
+                .bindings
+                .edges
+                .iter()
+                .any(|(id, edge)| golf_core::geometry::edge_key(*id) != edge.key)
+        );
+        let owns = Owns::new([part.view(), part.view()]).expect("bound allowances");
+        let trim = owns.trim_precision(0, face).expect("trim precision");
+        assert_eq!(trim.coedges, expected);
+        let mut geometry = query.ray_geometry_local().expect("plane geometry");
+        geometry.trim_precision = Some(trim);
+        for (l, values) in geometry.domain.loops().iter().zip(&expected) {
+            for (c, &allowance) in l.coedges.iter().zip(values) {
+                let (a, b) = c.ends();
+                let u = Umm((a.0 + b.0) / 2.);
+                let p = c.pcurve.point(u);
+                let tangent = c.pcurve.tangent(u).normalize();
+                let normal = Vector2::new(-tangent.y, tangent.x);
+                for sign in [-1., 1.] {
+                    for (factor, held) in [(0.5, true), (1.5, false)] {
+                        let uv = UVmm(p.0 + normal * (sign * factor * allowance));
+                        if geometry.domain.locate(uv, 0.) == Location::Outside {
+                            assert_eq!(
+                                geometry.contains_trim_uv(uv, 0.),
+                                held,
+                                "{uv:?} allowance {allowance}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

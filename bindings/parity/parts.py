@@ -131,6 +131,17 @@ def diff_totals_values():
     return values
 
 
+def refined_diff_values():
+    shell = g.Part.sphere(5)
+    shell.cut(g.Part.sphere(4.9, at=g.Location.translation(0.09, 0, 0)))
+    delta = shell.diff(g.Part.empty(), chord=0.05, angle=45, method="mesh")
+    assert delta.chord() == 0.0125
+    region = delta.removed()[0].part_with_sources()
+    sources = {face for row in region.sources() for face in row.sources(0)}
+    assert sources == set(shell.faces())
+    return [delta.chord(), delta.deviation(), delta.fallback(), len(sources), delta.totals().removed()]
+
+
 def feature_values(part):
     found = part.features()
     assert found.occlusion_status() == g.FeatureStatus.Complete, found.skipped()
@@ -1194,6 +1205,7 @@ VALUES = {
     "chamfer_offsets": offset_chamfer_values,
     "marks": marks_values,
     "diff_totals_values": diff_totals_values,
+    "refined_diff_values": refined_diff_values,
     "machined_values": machined_values,
     "featureless_values": featureless_values,
     "feature_coverage_values": feature_coverage_values,

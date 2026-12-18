@@ -51,8 +51,9 @@ impl Clone for FacetBody {
 /// Something that makes a mesh body a wrong Boolean operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FacetIssue {
-    /// The triangles, lower first, cross, touch or overlap in one plane, apart from at a point
-    /// they share. Triangles that share two points are not compared.
+    /// An edge passes strictly through the other triangle beyond coordinate rounding.
+    /// Touches are excluded, as are triangles sharing two point indices. The depth bound is
+    /// 64 times `f64::EPSILON` times the larger of 1 mm and the largest absolute body coordinate.
     Crossing {
         /// The two triangles' indices, the lower first.
         triangles: [usize; 2],
@@ -623,11 +624,22 @@ impl FacetBody {
         self.issues.get_or_init(|| self.find_issues())
     }
 
+    pub(crate) fn coordinate_rounding_depth(&self) -> f64 {
+        /// Rounding allowance for plane depths computed from body coordinates, in machine epsilons.
+        const COORDINATE_ROUNDING_ULPS: f64 = 64.;
+        let size = self
+            .points
+            .iter()
+            .map(|p| p.abs().max_element())
+            .fold(1., f64::max);
+        COORDINATE_ROUNDING_ULPS * f64::EPSILON * size
+    }
+
     fn find_issues(&self) -> Vec<FacetIssue> {
         let boxes = (0..self.triangles.len())
             .map(|t| Aabb::around(self.triangle(t).into_iter()))
             .collect::<Vec<_>>();
-        let near = GRAZING * self.size();
+        let near = self.coordinate_rounding_depth();
         let mut crossing = Vec::new();
         self.tree().pairs(&boxes, |t, u| {
             if t >= u {

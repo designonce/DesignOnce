@@ -676,6 +676,7 @@ impl<'a> FaceQuery<'a> {
         Ok(Some(crate::geometry::FaceGeometry {
             surface: self.record.surface_local(),
             domain: parameters.domain.clone().into(),
+            trim_precision: None,
             bounds,
             leaves: self.values.leaves.get().cloned(),
             parts: None,

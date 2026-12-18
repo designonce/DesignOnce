@@ -370,6 +370,7 @@ fn prepared_face_geometry_keeps_domains_and_leaves_after_the_record_is_dropped()
         }
     };
     let geometry = golf_core::geometry::FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: domain.into(),
         bounds: prepared.bounds,

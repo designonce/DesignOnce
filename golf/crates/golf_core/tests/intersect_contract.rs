@@ -133,6 +133,7 @@ where
     let (sb, db) = geometry(b, fb);
     by(
         FaceGeometry {
+            trim_precision: None,
             surface: sa,
             domain: (&da).into(),
             bounds: None,
@@ -140,6 +141,7 @@ where
             parts: None,
         },
         FaceGeometry {
+            trim_precision: None,
             surface: sb,
             domain: (&db).into(),
             bounds: None,
@@ -673,6 +675,7 @@ fn crossings(curve: &SpaceCurve, length: f64, part: &Part, f: FaceKey) -> Vec<f6
     let held = view.domain().expect("the face has a domain");
     let domain = &held.parametric().expect("the face is on a surface").domain;
     let face = FaceGeometry {
+        trim_precision: None,
         surface: view.surface().expect("the face has a frame"),
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -861,6 +864,7 @@ fn plane_faces_one_over_their_overlap_are_one_whatever_boxes_they_are_given() {
             max: Point3::new(0.5, 0.5, 0.) + Vector3::new(0.5, 0.5, 0.5) * by,
         };
         let [a, b] = [&flat, &turned].map(|surface| FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&square).into(),
             bounds: Some(boxed),
@@ -928,6 +932,7 @@ fn a_ray_past_a_nurbs_face_s_edge_misses_it_whatever_box_the_face_is_given() {
             max: centre + half * by + Vector3::splat(by - 1.),
         };
         let face = FaceGeometry {
+            trim_precision: None,
             surface: patch.borrowed(),
             domain: (&face_domain).into(),
             bounds: Some(bounds),
@@ -1017,6 +1022,7 @@ fn around() -> Aabb<Vector3> {
 
 fn face_of<'a>(surface: &'a Placed<Surface>, domain: &'a Domain) -> FaceGeometry<'a> {
     FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: domain.into(),
         bounds: None,
@@ -1413,6 +1419,7 @@ fn a_plane_through_the_pole_of_a_nurbs_dome_meets_it_in_two_marched_pieces_that_
         golf_spaces::Point2::new(3., 3.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -1469,6 +1476,7 @@ fn a_rod_sunk_into_a_patch_by_less_than_the_tolerance_touches_it_and_one_sunk_fu
             golf_spaces::Point2::new(TAU * RADIUS, 1.5),
         );
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: golf_core::geometry::DomainRef::Borrowed(domain),
             bounds: None,
@@ -1517,6 +1525,7 @@ fn identical_thin_bands_round_a_nurbs_dome_are_on_one_surface() {
     let band = Domain::new(vec![band]);
     let copy = dome.clone();
     let face = |surface| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: (&band).into(),
         bounds: None,
@@ -1557,6 +1566,7 @@ fn a_bowl_touching_a_small_square_at_one_point_is_not_one_surface_with_it() {
         golf_spaces::Point2::new(HALF, HALF),
     );
     let [a, b] = [(&bowl, &whole), (&flat, &square)].map(|(surface, domain)| FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -1598,6 +1608,7 @@ fn nurbs_faces_one_over_their_overlap_are_one_whatever_boxes_they_are_given() {
     let (centre, half) = ((tight.min + tight.max) / 2., (tight.max - tight.min) / 2.);
     for by in [1., 10., 1000.] {
         let face = |surface| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: (&band).into(),
             bounds: Some(Aabb {
@@ -1623,6 +1634,7 @@ fn nurbs_faces_one_over_their_overlap_are_one_whatever_boxes_they_are_given() {
 fn a_line_passing_beside_a_bounded_patch_does_not_cross_it() {
     let (surface, domain) = flat_patch();
     let face = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -1686,6 +1698,7 @@ fn a_plane_across_a_patch_between_two_holes_meets_it_either_side_of_and_between_
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -1986,6 +1999,7 @@ fn a_plane_just_above_the_middle_of_a_bumpy_patch_meets_its_face_round_every_bum
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2007,6 +2021,83 @@ fn a_plane_just_above_the_middle_of_a_bumpy_patch_meets_its_face_round_every_bum
 }
 
 #[test]
+fn a_precise_trim_stays_precise_beside_a_loose_edge() {
+    const LOOSE: f64 = 1e-3;
+    let (patch, _) = flat_patch();
+    let domain = rectangle(Point2::new(0., 0.5), Point2::new(1., 1.));
+    let plane = plane_through(
+        Point3::new(0.5, 0.5, 0.),
+        Vector3::new(0.001, 1., 0.).normalize(),
+    );
+    let square = rectangle(Point2::splat(-2.), Point2::splat(2.));
+    let starts = [Point3::new(0., 0.5005, 0.), Point3::new(0.5, 0.5, 0.)];
+    let precise = FaceGeometry {
+        trim_precision: Some(std::sync::Arc::new(golf_core::geometry::TrimPrecision {
+            coedges: vec![vec![TOLERANCE, TOLERANCE, LOOSE, TOLERANCE]],
+        })),
+        ..face_of(&patch, &domain)
+    };
+    let meeting = face_face_given(
+        precise,
+        face_of(&plane, &square),
+        || starts.to_vec(),
+        &[],
+        20. * LOOSE,
+        LOOSE,
+    )
+    .expect("the shallow crossing is traced");
+    let pieces = segments(meeting);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert!(pieces[0].complete);
+    for end in pieces[0].ends() {
+        assert!(
+            end.y >= 0.5 - TOLERANCE,
+            "end outside the precise trim: {end:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plane_inside_a_revolution_contact_keeps_the_complete_crossing() {
+    const DEPTH: f64 = 1e-3;
+    let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
+        .expect("clamped quadratic");
+    let profile = golf_core::nurbs::Spline::new(
+        knots,
+        vec![
+            Point2::new(5. - 1. / 24., -1.),
+            Point2::new(5. + 1. / 24., -0.5),
+            Point2::new(5. - 1. / 24., 0.),
+        ],
+        None,
+    )
+    .expect("quadratic profile");
+    let (curve, at) =
+        golf_core::geometry::NurbsCurve::standardised(profile).expect("profile has length");
+    let revolution = golf_core::geometry::Revolution::new(Curve::Nurbs(curve), at)
+        .expect("profile is off the axis");
+    let domain = rectangle(Point2::ZERO, Point2::new(1., revolution.profile().span()));
+    let round = Placed::new(
+        Surface::Revolution(Box::new(revolution)),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let plane = plane_through(Point3::new(5. - DEPTH, 0., -0.5), Vector3::X);
+    let square = rectangle(Point2::splat(-2.), Point2::splat(2.));
+    let dz = (6. * DEPTH).sqrt();
+    let starts = [-dz, dz].map(|z| Point3::new(5. - DEPTH, 0., -0.5 + z));
+    let faces = [face_of(&round, &domain), face_of(&plane, &square)];
+    for [a, b] in [faces.clone(), [faces[1].clone(), faces[0].clone()]] {
+        let pieces = segments(
+            face_face_given(a, b, || starts.to_vec(), &[], 10. * TOLERANCE, TOLERANCE)
+                .expect("the inward plane cuts the revolution"),
+        );
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(pieces[0].complete);
+        assert!(!pieces[0].touching);
+    }
+}
+
+#[test]
 fn faces_whose_normals_are_never_parallel_meet_only_between_the_points_given() {
     // The unit square z = 0, as a NURBS, and the plane x = 0.5 over a square of its own: they meet
     // in the line from (0.5, 0, 0) to (0.5, 1, 0), where the patch's sides y = 0 and 1 cross the
@@ -2024,6 +2115,7 @@ fn faces_whose_normals_are_never_parallel_meet_only_between_the_points_given() {
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2076,6 +2168,7 @@ fn faces_meeting_along_a_known_stretch_give_no_piece_along_it() {
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2138,6 +2231,7 @@ fn a_known_stretch_ending_a_little_short_of_where_a_surface_ends_gives_no_piece_
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2186,6 +2280,7 @@ fn a_branch_to_a_known_stretch_where_the_surfaces_touch_and_one_ends_ends_on_it(
         golf_spaces::Point2::new(2., 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2246,6 +2341,7 @@ fn a_branch_marched_along_a_face_s_edge_to_a_known_stretch_where_the_surfaces_to
         golf_spaces::Point2::new(1e-6, 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -2310,6 +2406,7 @@ fn saddle_to_a_known_side_ending_at_the_crossing(right: f64) -> Vec<Segment> {
         golf_spaces::Point2::new(right, 2.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -4182,6 +4279,7 @@ fn a_plane_face_on_a_patch_but_for_a_bump_is_one_with_it_round_the_bump() {
         golf_spaces::Point2::new(9., 9.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -4256,6 +4354,7 @@ fn a_small_part_where_a_patch_is_on_a_plane_is_bounded_wherever_it_falls_on_the_
         let plane = placed(Surface::Plane(Plane), Isometry3::IDENTITY);
         let square = rectangle(golf_spaces::Point2::ZERO, golf_spaces::Point2::ONE);
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: golf_core::geometry::DomainRef::Borrowed(domain),
             bounds: None,
@@ -4289,6 +4388,7 @@ fn two_copies_of_a_bumped_patch_are_coincident_through_face_face_given() {
     // so no curve bounds a part where they are one.
     let [(first, domain), (second, _)] = [bumped_patch(1.), bumped_patch(1.)];
     let face = |surface| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: (&domain).into(),
         bounds: None,
@@ -4356,6 +4456,7 @@ fn a_plane_face_on_a_patch_but_for_two_bumps_is_bounded_round_each() {
         golf_spaces::Point2::new(9., 9.),
     );
     let face = |surface, domain| FaceGeometry {
+        trim_precision: None,
         surface,
         domain: golf_core::geometry::DomainRef::Borrowed(domain),
         bounds: None,
@@ -4816,6 +4917,7 @@ fn cylinders_as_cones_of_no_angle_touching_along_a_line_meet_along_it() {
             golf_spaces::Point2::new(TAU, 3.),
         );
         let face = |surface| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: (&domain).into(),
             bounds: None,

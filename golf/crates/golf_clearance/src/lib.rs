@@ -1523,6 +1523,51 @@ fn measure(part: &Part) -> Result<(f64, f64)> {
 mod tests {
     use super::*;
 
+    fn triangle_mesh(points: [Point3; 3]) -> MeshedFaces<'static> {
+        let body = FacetBody::new(points.to_vec(), vec![[0, 1, 2]])
+            .expect("one triangle has finite corners");
+        let part =
+            golf_core::part::from_facets(&body, 0.).expect("the triangle makes an open mesh face");
+        MeshedFaces::of_part(Arc::new(part), None).expect("the mesh face is retained")
+    }
+
+    #[test]
+    fn a_rounding_sized_positive_gap_has_positive_distance() {
+        const GAP: f64 = f64::EPSILON;
+        let points = [Point3::ZERO, Point3::X, Point3::Y];
+        let a = triangle_mesh(points);
+        let b = triangle_mesh(points.map(|p| p + Vector3::Z * GAP));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                distance(a, b)
+                    .expect("parallel mesh faces can be measured")
+                    .distance,
+                GAP
+            );
+        }
+    }
+
+    #[test]
+    fn proper_triangle_crossings_supply_zero_distance_candidates() {
+        let a = triangle_mesh([Point3::ZERO, Point3::X * 2., Point3::Y * 2.]);
+        for depth in [0.25, 0.5] {
+            let b = triangle_mesh([
+                Point3::new(0.25, 0.25, -depth),
+                Point3::new(0.75, 0.25, depth),
+                Point3::new(0.75, 0.25, -depth),
+            ]);
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                let pairs = a
+                    .face_pairs(b, 0.)
+                    .expect("crossing faces are candidates at zero distance");
+                assert_eq!(pairs.len(), 1);
+                let (_, _, nears) = &pairs[0];
+                assert_eq!(nears.len(), 1);
+                assert_eq!(nears[0].distance, 0.);
+            }
+        }
+    }
+
     #[test]
     fn aggregate_face_bounds_populate_the_selected_owner() {
         let part = golf_ops::cuboid(2., 2., 2.).expect("the box constructs").0;

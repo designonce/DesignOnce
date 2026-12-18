@@ -860,6 +860,7 @@ mod tests {
             let surface = crate::geometry::Placed::new(surface, golf_spaces::Rigid::IDENTITY);
             let domain = patch_domain(Point2::ZERO, Point2::ONE);
             let face = FaceGeometry {
+                trim_precision: None,
                 surface: surface.borrowed(),
                 domain: (&domain).into(),
                 bounds: None,
@@ -1064,6 +1065,7 @@ mod tests {
         direction: Vector3,
     ) -> (Vec<LineMeeting>, Vec<crate::nurbs::QuadLeaf>) {
         let face = FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -1132,6 +1134,7 @@ mod tests {
         // tolerance either side of the top.
         let (surface, domain) = hump();
         let face = FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&domain).into(),
             bounds: None,

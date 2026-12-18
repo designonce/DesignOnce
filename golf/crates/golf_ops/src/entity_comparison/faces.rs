@@ -669,6 +669,7 @@ mod tests {
         let domain = Domain::new(Vec::new());
         let trim = super::Trim::new(
             FaceGeometry {
+                trim_precision: None,
                 surface: Placed::from_storage(&surface, frame),
                 domain: (&domain).into(),
                 bounds: None,

@@ -66,6 +66,20 @@
   precise record tolerance (0.000001 mm) stay as measured. Larger gaps must be at most 0.001 mm and
   at most 1% of the adjacent control segment of the trimmed piece. Interior trims and curves whose
   ends meet keep their projected endpoints.
+- A face of a closed body whose fitted trims cross once between neighbouring coedges at a shared
+  vertex may receive one explicit pcurve, with a `RepairedFaceTrims` warning naming its source face.
+  A face that meshes is left unchanged. Repair requires boundary mesh failure at three chords, no
+  remaining trim crossings, successful face meshes and closed body meshes at all three chords. The
+  pcurve keeps its endpoints and direction and joins its unchanged prefix continuously. Its sampled
+  distance from the edge is no greater than the smaller of the original edge tolerance and this
+  coedge's original stored `curve_to_surface`, frozen before the edit; it is also no greater than
+  the original pcurve's distance measured with the same sampler, and its changed part alone meets
+  the frozen bound. This bound describes the face's existing measured gap, not permission to move
+  file curves. No vertex, spatial curve, edge range, surface, topology or tolerance changes, and the
+  report's gap counters and STEP export are unchanged. Installing the explicit pcurve can change
+  stored `curve_to_surface` because it samples the unchanged spatial geometry differently from
+  fitting. The source-face map is updated before placing face notes and threads. An unaccepted
+  candidate leaves the face unchanged.
 - A NURBS recognised as a simpler curve or surface is within a tenth of the part's tolerance, and
   the report keeps the furthest found. The record's tolerance is raised by that distance, and a
   face's by how far snapping a side that nearly collapses to a point moved its surface. An edge
@@ -118,6 +132,9 @@
   tolerance is left out with a warning, and so is a loop all of whose edges are.
 - Anything that can't be read is left out with a warning, rather than failing the file: a
   `ReadWarning` naming the instance where there is one, and a `Problem` saying what happened.
+  Reading every face and getting an empty `validate()` result do not establish that every face
+  meshes. Check the mesh issues: a face that fails to mesh is named in a `FaceNotMeshed` issue,
+  including when its boundary crosses itself.
 - An item of a shape representation the reader looks in that is not a solid, a mapped item or a
   placement, such as a wire, a point or a mesh, is not read. One warning for each entity name counts
   such items and names the first. The curve sets golf writes at the ends of a thread's band are left

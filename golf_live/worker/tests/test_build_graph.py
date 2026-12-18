@@ -18,6 +18,19 @@ from golf_live_worker.build_store import cache, generation, manifest, payload, r
 from golf_live_worker.project import Project, dispatch, execute
 
 
+class PublishOnLoad:
+    def __init__(self, operation, folder):
+        self.operation = operation
+        self.folder = str(folder)
+
+    def __reduce__(self):
+        from golf_live_worker.report import Publication
+
+        if self.operation == "report":
+            return Publication, (self.folder, {"inputs": {}})
+        return save_model, (self.folder, {}, {})
+
+
 class BuildGraph(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -312,6 +325,185 @@ class EntryArguments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be used with --out"):
             execute(self.project, "scratch", "src/probe.py:inspect", ["build/bracket"], [], "build/other")
         self.assertFalse((self.root / "build/reports").exists())
+
+    def test_scratch_blocks_publication_during_import_call_and_unpickle(self):
+        from golf_live_worker import scratch
+
+        self.addCleanup(os.chdir, Path.cwd())
+        saved = self.root / "build/bracket"
+        for operation, action in (("report", "publish a report"), ("model", "save a model")):
+            for phase in ("import", "call", "unpickle", "caught"):
+                with self.subTest(operation=operation, phase=phase):
+                    escaped = self.root / f"escaped-{operation}-{phase}"
+                    source = self.root / f"guard_{operation}_{phase}.py"
+                    statement = (
+                        f"Publication({str(escaped)!r}, {{'inputs': {{}}}})"
+                        if operation == "report"
+                        else f"save_model({str(escaped)!r}, {{}}, {{}})"
+                    )
+                    imports = "from golf_live_worker.report import Publication\nfrom golf_live_worker.artifact import save_model\n"
+                    if phase == "import":
+                        body = statement + "\ndef check(model): return {}\n"
+                    elif phase == "caught":
+                        body = (
+                            "def check(model):\n    try:\n        "
+                            + statement
+                            + "\n    except ValueError:\n        return {'blocked': True}\n"
+                        )
+                    elif phase == "call":
+                        body = "def check(model):\n    " + statement + "\n    return {}\n"
+                    else:
+                        body = "def check(model): return {}\n"
+                    source.write_text(imports + body)
+                    value = PublishOnLoad(operation, escaped) if phase == "unpickle" else {}
+                    save_model(saved, value, {})
+                    with patch.dict(os.environ, {}, clear=False):
+                        os.environ.pop("GOLF_SCRATCH", None)
+                        if phase == "caught":
+                            self.assertEqual(
+                                execute(self.project, "scratch", f"{source.name}:check", [str(saved)], [], None)[
+                                    "summary"
+                                ],
+                                {"blocked": True},
+                            )
+                        else:
+                            with self.assertRaisesRegex(ValueError, f"A scratch analysis cannot {action}"):
+                                execute(self.project, "scratch", f"{source.name}:check", [str(saved)], [], None)
+                        self.assertNotIn("GOLF_SCRATCH", os.environ)
+                        scratch.check("publish a report")
+                    self.assertFalse(escaped.exists())
+                    save_model(saved, {}, {})
+                    with patch.object(self.project, "entry", return_value=lambda model: {"ordinary": True}):
+                        result = execute(
+                            self.project,
+                            "analyse",
+                            "ordinary:check",
+                            [str(saved)],
+                            [],
+                            f"build/ordinary-{operation}-{phase}",
+                        )
+                    self.assertEqual(result["result"], {"ordinary": True})
+
+    def test_scratch_freezes_inputs_but_builds_edit_their_own_copy(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        saved = self.root / "build/bracket"
+        save_model(saved, golf_py.Part.cuboid(1, 2, 3), {})
+
+        def edit(model):
+            model.set_name("edited")
+            return model
+
+        with patch.object(self.project, "entry", return_value=edit):
+            with self.assertRaisesRegex(Exception, "read.only|frozen"):
+                execute(self.project, "scratch", "edit:build", [str(saved)], [], None)
+            result = execute(self.project, "build", "edit:build", [str(saved)], [], "build/edit")
+        self.assertEqual(self.project.load_model(result["model"]).load().name(), "edited")
+        self.assertIsNone(self.project.load_model(saved).load().name())
+
+    def test_named_scratch_reads_saved_models_snapshots_and_toml_params(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        targets = self.project.targets
+        targets.specs["volume"].update(
+            inputs={"bracket": "bracket", "before": "snapshot:base"},
+            params={"scale": 2, "label": "saved"},
+        )
+        state = save_model(targets.outputs["bracket"], golf_py.Part.cuboid(1, 2, 3), {})
+        baseline = save_model(targets.snapshots / "base", golf_py.Part.cuboid(2, 2, 3), {})
+        args = SimpleNamespace(job=None, command="scratch", entry="volume", model=[], param=[], out=None)
+        with (
+            patch.object(
+                self.project,
+                "entry",
+                return_value=lambda bracket, before, scale, label: {
+                    "volume": scale * bracket.volume(),
+                    "before": before.volume(),
+                    "label": label,
+                },
+            ),
+            patch("golf_live_worker.build_graph.run_named", side_effect=AssertionError("builder ran")),
+            patch.object(Request, "resolve", side_effect=AssertionError("resolved a builder")),
+        ):
+            result = dispatch(self.project, args, lambda _: self.fail("builder ran"))
+        self.assertEqual(
+            result,
+            {
+                "summary": {"volume": 12.0, "before": 12.0, "label": "saved"},
+                "inputs": {"bracket": state["fingerprint"], "before": baseline["fingerprint"]},
+            },
+        )
+        self.assertFalse((self.root / "build/reports").exists())
+        self.assertFalse((self.root / ".golf/outputs").exists())
+
+    def test_named_scratch_zero_inputs_and_refusals(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        targets = self.project.targets
+        targets.specs["volume"]["inputs"] = {}
+        args = SimpleNamespace(job=None, command="scratch", entry="volume", model=[], param=[], out=None)
+        with patch.object(self.project, "entry", return_value=lambda: {"ok": True}):
+            self.assertEqual(dispatch(self.project, args, None), {"summary": {"ok": True}, "inputs": {}})
+        for name, message in [("missing", "Unknown analysis"), ("bracket", "is not an analysis")]:
+            args.entry = name
+            with self.assertRaisesRegex(ValueError, message):
+                dispatch(self.project, args, None)
+        args.entry = "volume"
+        for option in ("model", "param"):
+            setattr(args, option, ["x=1"])
+            with self.assertRaisesRegex(ValueError, "takes its inputs and parameters"):
+                dispatch(self.project, args, None)
+            setattr(args, option, [])
+        with patch.object(self.project, "entry", return_value=lambda: (_ for _ in ()).throw(ValueError("failed"))):
+            with self.assertRaisesRegex(ValueError, "failed"):
+                dispatch(self.project, args, None)
+        self.assertFalse((self.root / "build/reports").exists())
+
+    def test_named_scratch_retention_and_missing_input_remedies(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        targets = self.project.targets
+        args = SimpleNamespace(job=None, command="scratch", entry="volume", model=[], param=[], out=None)
+        with patch.object(self.project, "entry", return_value=lambda bracket: {"volume": bracket.volume()}):
+            with self.assertRaisesRegex(ValueError, "Build bracket first: golf build bracket"):
+                dispatch(self.project, args, None)
+            for policy, retained in ((True, True), (False, False), ("auto", False), ("volatile", False)):
+                with self.subTest(cache=policy):
+                    targets.specs["bracket"]["cache"] = policy
+
+                    def quick_build(job):
+                        state = save_model(
+                            Path(job["output"]), golf_py.Part.cuboid(1, 2, 3), {"command": job["command"], "inputs": {}}
+                        )
+                        return {
+                            "reply": {"fingerprint": state["fingerprint"]},
+                            "observed": {
+                                "build_seconds": 0.01,
+                                "write_seconds": 0.01,
+                                "load_seconds": {},
+                                "assets": {},
+                                "sources": {},
+                            },
+                        }
+
+                    scratch = self.root / ".golf/request"
+                    scratch.mkdir(parents=True, exist_ok=True)
+                    Request(self.project, scratch, quick_build, {"editable": [], "build": "test"}).resolve(
+                        "bracket", True
+                    )
+                    folder = targets.outputs["bracket"]
+                    state = manifest(folder)
+                    self.assertEqual(state["build_record"]["retained"], retained)
+                    self.assertEqual(payload(folder, state).exists(), retained)
+                    if retained:
+                        self.assertEqual(dispatch(self.project, args, None)["summary"], {"volume": 6.0})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Build bracket first: golf build bracket"):
+                            dispatch(self.project, args, None)
+            targets.specs["volume"]["inputs"] = {"bracket": "snapshot:absent"}
+            with self.assertRaisesRegex(ValueError, "golf snapshot TARGET --as absent"):
+                dispatch(self.project, args, None)
+            broken = targets.snapshots / "absent"
+            broken.mkdir(parents=True)
+            (broken / "manifest.json").write_text("not json")
+            with self.assertRaisesRegex(ValueError, "golf snapshot TARGET --as absent --replace"):
+                dispatch(self.project, args, None)
 
     def test_the_entry_of_one_target_builds_that_target(self):
         result, named, one_off = self.dispatch("build", "bracket:build")

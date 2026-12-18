@@ -117,6 +117,9 @@ mod slivers;
 mod structure;
 mod style;
 mod threads;
+mod trim_repair;
+#[cfg(test)]
+mod trim_repair_fixture;
 mod units;
 mod write;
 

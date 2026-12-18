@@ -692,7 +692,12 @@ parameter-space values and refreshes their boundary bindings.
   parts cut to its box of parameters where they are known, which must be those of that surface and
   domain; it needs no part. `leaf_parts` gives the parts given, or makes them for the call.
   `contains` and `holds` take a point already on the surface, and say whether it is in the face or
-  on its boundary within a tolerance in the parameters.
+  on its boundary within a tolerance in the parameters. With `trim_precision`, `locate_trim` returns
+  `On` within any installed coedge's own allowance, on either side, and otherwise classifies by
+  winding. It uses the same leaf distance as `locate`. Equal allowances give exactly the same
+  classification as `locate` with that tolerance. `contains_trim` accepts every classification
+  except `Outside`, including period-window copies; without local precision it uses the supplied
+  uniform tolerance.
 
 - `RayQuadric` is a cylinder, sphere or cone in its shape's frame. `meetings` gives where a line
   meets it, in order: a meeting at an angle whose sine is at most 1e-6 only touches, and two

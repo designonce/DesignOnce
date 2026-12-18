@@ -82,7 +82,116 @@ pub(super) struct Overlay {
     pub(super) file: PathBuf,
 }
 
-pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
+#[derive(Serialize)]
+pub(crate) struct InventoryEntry {
+    name: String,
+    status: String,
+    path: PathBuf,
+    configured: bool,
+    removable: bool,
+}
+
+pub(crate) fn inventory(root: &Path) -> anyhow::Result<Vec<InventoryEntry>> {
+    let root = root.canonicalize()?;
+    let Some(config) = super::configuration(&root)? else {
+        return Ok(Vec::new());
+    };
+    let base = super::canonical_output(
+        &root,
+        config
+            .reports
+            .as_deref()
+            .unwrap_or(Path::new("build/reports")),
+        0,
+    )?;
+    let registered_models = super::explicit_outputs(&root, "build")?;
+    let models = config
+        .models
+        .values()
+        .chain(registered_models.values())
+        .map(|path| super::canonical_output(&root, path, 0))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut folders = BTreeMap::new();
+    for (name, path) in &config.analyses {
+        folders.insert(
+            super::canonical_output(&root, path, 0)?,
+            (name.clone(), true),
+        );
+    }
+    for (name, path) in super::explicit_outputs(&root, "analyse")? {
+        let path = super::canonical_output(&root, &path, 0)?;
+        if !path.starts_with(&base) {
+            folders.entry(path).or_insert((name, false));
+        }
+    }
+    let mut pending = if base.is_dir() && base.starts_with(&root) && base != root {
+        vec![base.clone()]
+    } else {
+        Vec::new()
+    };
+    while let Some(folder) = pending.pop() {
+        if models.contains(&folder) {
+            continue;
+        }
+        if folder.join("manifest.json").is_file() {
+            let name = folder
+                .strip_prefix(&base)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            folders.entry(folder).or_insert((name, false));
+            continue;
+        }
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.')
+            {
+                pending.push(entry.path());
+            }
+        }
+    }
+    let mut reports = Vec::new();
+    for (path, (name, configured)) in folders {
+        if !path.join("manifest.json").is_file() {
+            continue;
+        }
+        let manifest = fs::read(path.join("manifest.json"))
+            .and_then(|bytes| Ok(serde_json::from_slice::<Manifest>(&bytes)?))
+            .ok()
+            .filter(|manifest| manifest.format == "golf-report" && manifest.schema == 1);
+        let status = manifest
+            .as_ref()
+            .map_or("unreadable", |manifest| manifest.attempt.status.as_str())
+            .to_owned();
+        let removable = path.starts_with(&root)
+            && path != root
+            && path.join(".lock").is_file()
+            && models
+                .iter()
+                .all(|model| !model.starts_with(&path) && !path.starts_with(model))
+            && manifest.as_ref().is_some_and(|manifest| {
+                manifest.attempt.status != "running" && removal_files(&path, manifest).is_ok()
+            });
+        reports.push(InventoryEntry {
+            name,
+            status,
+            path,
+            configured,
+            removable,
+        });
+    }
+    reports.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(reports)
+}
+
+pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<Option<String>> {
+    remove_with_cleanup(root, name, |path| fs::remove_file(path))
+}
+
+fn remove_with_cleanup(
+    root: &Path,
+    name: &str,
+    cleanup: impl Fn(&Path) -> io::Result<()>,
+) -> anyhow::Result<Option<String>> {
     let root = root.canonicalize()?;
     let config = super::configuration(&root)?.context("Not a Golf project")?;
     let base = config
@@ -152,6 +261,65 @@ pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
             }
         }
     }
+    let (owned, directories) = removal_files(&folder, &manifest)?;
+    // A plain path can match only this folder. Symlink paths may alias it, so
+    // resolve those while the folder still exists; broken aliases are unrelated.
+    let registrations = registered
+        .iter()
+        .filter(|(_, path)| {
+            let candidate = root.join(path);
+            candidate == folder
+                || candidate.ancestors().any(|part| {
+                    fs::symlink_metadata(part).is_ok_and(|metadata| metadata.is_symlink())
+                })
+        })
+        .filter_map(|(name, path)| {
+            root.join(path)
+                .canonicalize()
+                .ok()
+                .filter(|candidate| candidate == &folder)
+                .map(|_| name)
+        })
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        folder.canonicalize()? == folder,
+        "Report path changed before removal"
+    );
+    for path in owned {
+        if folder.join(&path).exists() {
+            fs::remove_file(folder.join(path))?;
+        }
+    }
+    for path in directories {
+        fs::remove_dir(folder.join(path))?;
+    }
+    drop(lock);
+    fs::remove_dir(&folder)?;
+    let mut warnings = Vec::new();
+    for registered_name in registrations {
+        let record = root
+            .join(".golf/outputs/analyse")
+            .join(format!("{}.json", sha256_hex(registered_name.as_bytes())));
+        if record.is_file()
+            && let Err(error) = cleanup(&record)
+        {
+            warnings.push(format!(
+                "Could not remove registration for {registered_name}: {error}"
+            ));
+        }
+    }
+    Ok((!warnings.is_empty()).then(|| {
+        format!(
+            "{}; remove the stale registration in .golf/outputs/analyse before reusing this name",
+            warnings.join("; ")
+        )
+    }))
+}
+
+fn removal_files(
+    folder: &Path,
+    manifest: &Manifest,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut owned = vec![PathBuf::from("manifest.json"), PathBuf::from(".lock")];
     if folder.join("report.json").exists() {
         owned.push(PathBuf::from("report.json"));
@@ -168,7 +336,7 @@ pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
         }
     }
     let mut directories = Vec::new();
-    if let Some(published) = manifest.published {
+    if let Some(published) = &manifest.published {
         anyhow::ensure!(
             published.id.len() == 32 && published.id.bytes().all(|b| b.is_ascii_hexdigit()),
             "Invalid report generation ID"
@@ -209,34 +377,58 @@ pub(crate) fn remove(root: &Path, name: &str) -> anyhow::Result<()> {
             }
         }
     }
-    anyhow::ensure!(
-        folder.canonicalize()? == folder,
-        "Report path changed before removal"
-    );
-    for path in owned {
-        if folder.join(&path).exists() {
-            fs::remove_file(folder.join(path))?;
-        }
-    }
-    for path in directories {
-        fs::remove_dir(folder.join(path))?;
-    }
-    drop(lock);
-    fs::remove_dir(&folder)?;
-    if registered.contains_key(name) {
-        let record = root
-            .join(".golf/outputs/analyse")
-            .join(format!("{}.json", sha256_hex(name.as_bytes())));
-        if record.is_file() {
-            fs::remove_file(record)?;
-        }
-    }
-    Ok(())
+    Ok((owned, directories))
 }
 
 #[cfg(test)]
 mod removal_tests {
     use super::*;
+
+    #[test]
+    fn inventory_lists_publications_without_catalog_or_removal_locks() {
+        let project = tempfile::tempdir().expect("project directory");
+        let root = project.path();
+        assert!(inventory(root).expect("no project inventory").is_empty());
+        fs::write(root.join("pyproject.toml"), "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n[tool.golf.analyses.named]\nentry='check:analyse'\n[tool.golf.analyses.unpublished]\nentry='check:analyse'\n").expect("configuration");
+        assert!(inventory(root).expect("no reports inventory").is_empty());
+        let mut locks = Vec::new();
+        for (path, status) in [
+            ("build/reports/named", "complete"),
+            ("build/reports/probe/check", "failed"),
+            ("custom/report", "complete"),
+            ("build/reports/stale", "complete"),
+        ] {
+            let folder = root.join(path);
+            fs::create_dir_all(&folder).expect("report folder");
+            let lock = fs::File::create(folder.join(".lock")).expect("report lock");
+            lock.lock().expect("hold exclusive lock while listing");
+            locks.push(lock);
+            fs::write(folder.join("manifest.json"), serde_json::json!({
+                "format": "golf-report", "schema": 1,
+                "attempt": {"status": status, "provenance": {
+                    "inputs": {"arm": "old"}, "input_paths": {"arm": "build/arm"}, "command": "analyse",
+                }}, "published": null,
+            }).to_string()).expect("manifest");
+        }
+        let registry = root.join(".golf/outputs/analyse");
+        fs::create_dir_all(&registry).expect("registry");
+        fs::write(registry.join("report.json"), "\"custom/report\"").expect("registration");
+        let corrupt = root.join("build/reports/corrupt");
+        fs::create_dir_all(&corrupt).expect("corrupt folder");
+        fs::write(corrupt.join("manifest.json"), "not json").expect("corrupt manifest");
+        let listed = serde_json::to_value(inventory(root).expect("inventory under held locks"))
+            .expect("JSON inventory");
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                {"name": "corrupt", "status": "unreadable", "path": corrupt, "configured": false, "removable": false},
+                {"name": "custom/report", "status": "complete", "path": root.join("custom/report"), "configured": false, "removable": true},
+                {"name": "named", "status": "complete", "path": root.join("build/reports/named"), "configured": true, "removable": true},
+                {"name": "probe/check", "status": "failed", "path": root.join("build/reports/probe/check"), "configured": false, "removable": true},
+                {"name": "stale", "status": "complete", "path": root.join("build/reports/stale"), "configured": false, "removable": true},
+            ])
+        );
+    }
 
     #[test]
     fn removes_named_and_discovered_reports_without_changing_the_declaration() {
@@ -417,8 +609,75 @@ mod removal_tests {
                 .contains("being published")
         );
         assert!(folder.join("manifest.json").is_file());
+        lease
+            .unlock()
+            .expect("release publication lease before child processes can retain it");
         drop(lease);
         remove(root, "probe").expect("remove after publisher stops");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_broken_registration_does_not_block_removal() {
+        let project = tempfile::tempdir().expect("project");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n",
+        )
+        .expect("config");
+        let folder = root.join("build/reports/retire");
+        fs::create_dir_all(&folder).expect("report");
+        fs::write(folder.join(".lock"), "").expect("lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("manifest");
+        let registry = root.join(".golf/outputs/analyse");
+        fs::create_dir_all(&registry).expect("registry");
+        fs::write(registry.join("broken.json"), r#""build/loop""#).expect("broken registration");
+        std::os::unix::fs::symlink("loop", root.join("build/loop")).expect("symlink loop");
+        remove(root, "retire").expect("unrelated registration must not block removal");
+        assert!(!folder.exists());
+        assert!(registry.join("broken.json").exists());
+    }
+
+    #[test]
+    fn failed_registration_cleanup_still_reports_success() {
+        let project = tempfile::tempdir().expect("project");
+        let root = project.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=2\ndefault='arm'\n[tool.golf.models.arm]\nentry='arm:build'\n",
+        )
+        .expect("config");
+        let folder = root.join("build/reports/retire");
+        fs::create_dir_all(&folder).expect("report");
+        fs::write(folder.join(".lock"), "").expect("lock");
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"format":"golf-report","schema":1,"attempt":{"status":"failed"},"published":null}"#,
+        )
+        .expect("manifest");
+        let registry = root.join(".golf/outputs/analyse");
+        fs::create_dir_all(&registry).expect("registry");
+        fs::write(
+            registry.join(format!("{}.json", sha256_hex(b"build/reports/retire"))),
+            r#""build/reports/retire""#,
+        )
+        .expect("registration");
+        let warning =
+            remove_with_cleanup(root, "retire", |_| Err(io::Error::other("cleanup blocked")))
+                .expect("report removal succeeded despite cleanup failure")
+                .expect("cleanup warning");
+        assert!(warning.contains("cleanup blocked"));
+        assert!(!folder.exists());
+        assert!(
+            registry
+                .join(format!("{}.json", sha256_hex(b"build/reports/retire")))
+                .exists()
+        );
     }
 
     #[test]

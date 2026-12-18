@@ -702,7 +702,9 @@ impl Builder<'_> {
         self.index_events();
         for &(a, b) in pairs {
             if self.prepare(a, b)? {
-                self.pair(a, b)?;
+                self.pair(a, b, |a, b, seeds, known, reach, tolerance| {
+                    golf_core::intersect::face_face_given(a, b, seeds, known, reach, tolerance)
+                })?;
             }
         }
         if !self.missing.is_empty() {
@@ -817,6 +819,12 @@ const ESTIMATED_MARGIN: f64 = 0.05;
 const LEAF_MARGIN: f64 = 0.01;
 
 impl<'b> Builder<'b> {
+    fn geometry(&self, face: FaceId) -> Option<FaceGeometry<'b>> {
+        let mut g = geometry(self.operands[face.0], face.1)?;
+        g.trim_precision = self.found.owns.trim_precision(face.0, face.1);
+        Some(g)
+    }
+
     /// A builder of the parts' sections, with none found yet.
     pub(super) fn new(
         operands: [PartView<'b>; 2],
@@ -1072,7 +1080,7 @@ impl<'b> Builder<'b> {
                             faces
                                 .into_iter()
                                 .find(|f| f.0 != e.0)
-                                .and_then(|f| geometry(self.operands[f.0], f.1))
+                                .and_then(|f| self.geometry(f))
                         })
                         .as_ref()
                         .is_some_and(|g| stays_within(&curve, g, (s, t), reach))
@@ -1531,7 +1539,7 @@ impl<'b> Builder<'b> {
         if (points[1] - points[0]).length() <= 2. * reach {
             return None;
         }
-        let g = geometry(self.operands[onto.0], onto.1)?;
+        let g = self.geometry(onto)?;
         let c = self.operands[edge.0]
             .edge_record(edge.1)
             .ok()?
@@ -1548,7 +1556,7 @@ impl<'b> Builder<'b> {
                             .dot(g.surface.normal(uv).normalize_or_zero())
                             .abs()
                             <= f64::EPSILON.sqrt()
-                        && g.contains(&p, reach)
+                        && g.contains_trim(&p, reach)
                 })
             })
             .then_some((a, b))
@@ -1677,10 +1685,7 @@ impl<'b> Builder<'b> {
         other: FaceId,
         tolerance: f64,
     ) -> Vec<CurveSurfaceMeeting> {
-        let (Ok(rec), Some(g)) = (
-            self.operands[e.0].edge_record(e.1),
-            geometry(self.operands[other.0], other.1),
-        ) else {
+        let (Ok(rec), Some(g)) = (self.operands[e.0].edge_record(e.1), self.geometry(other)) else {
             return Vec::new();
         };
         if self
@@ -1699,7 +1704,10 @@ impl<'b> Builder<'b> {
             ),
         }
         .into_iter()
-        .filter(|m| m.as_point().is_none_or(|m| g.contains(&m.point, tolerance)))
+        .filter(|m| {
+            m.as_point()
+                .is_none_or(|m| g.contains_trim(&m.point, tolerance))
+        })
         .collect()
     }
 
@@ -1759,11 +1767,20 @@ impl<'b> Builder<'b> {
         Ok(true)
     }
 
-    fn pair(&mut self, fa: FaceId, fb: FaceId) -> Result<(), OpError> {
-        let (Some(ga), Some(gb)) = (
-            geometry(self.operands[0], fa.1),
-            geometry(self.operands[1], fb.1),
-        ) else {
+    fn pair(
+        &mut self,
+        fa: FaceId,
+        fb: FaceId,
+        mut intersect: impl FnMut(
+            FaceGeometry<'_>,
+            FaceGeometry<'_>,
+            &mut dyn FnMut() -> Vec<Point3>,
+            &[golf_core::intersect::Known<'_>],
+            f64,
+            f64,
+        ) -> Result<Meeting, golf_core::intersect::IntersectError>,
+    ) -> Result<(), OpError> {
+        let (Some(ga), Some(gb)) = (self.geometry(fa), self.geometry(fb)) else {
             return Ok(());
         };
         let parts = [self.leaf_parts(fa, &ga), self.leaf_parts(fb, &gb)];
@@ -1803,10 +1820,10 @@ impl<'b> Builder<'b> {
             .fold(Own::of(self.tolerances.base()), Own::looser)
             .bounded();
         let mut trace = |tolerance: f64| {
-            golf_core::intersect::face_face_given(
+            intersect(
                 ga.clone(),
                 gb.clone(),
-                || self.boundary_points(fa, fb),
+                &mut || self.boundary_points(fa, fb),
                 &stretches,
                 reach,
                 tolerance,
@@ -1945,10 +1962,9 @@ impl<'b> Builder<'b> {
                     let on_other = known
                         .iter()
                         .filter(|&&(e, onto, _)| {
-                            let (Some(g), Ok(rec)) = (
-                                geometry(self.operands[onto.0], onto.1),
-                                self.operands[e.0].edge_record(e.1),
-                            ) else {
+                            let (Some(g), Ok(rec)) =
+                                (self.geometry(onto), self.operands[e.0].edge_record(e.1))
+                            else {
                                 return false;
                             };
                             let reach = self.tolerances.reach(self.found.owns.edge(e.0, e.1));
@@ -2042,7 +2058,7 @@ impl<'b> Builder<'b> {
                 // surface touches a straight edge, without the edge lying on that surface.
                 let near = || {
                     let rec = self.operands[e.0].edge_record(e.1).ok()?;
-                    let g = geometry(self.operands[other.0], other.1)?;
+                    let g = self.geometry(other)?;
                     let (from, to) = rec.range();
                     let curve = rec.curve_local();
                     // The edge's point nearest the segment, where the segment runs along it.
@@ -2236,7 +2252,7 @@ impl<'b> Builder<'b> {
                 segment.point(u + h) - segment.point(u - h),
             )
         });
-        let [Some(ga), Some(gb)] = faces.map(|f| geometry(self.operands[f.0], f.1)) else {
+        let [Some(ga), Some(gb)] = faces.map(|f| self.geometry(f)) else {
             return None;
         };
         let sines = quarters.map(|(x, _)| {
@@ -2304,8 +2320,8 @@ impl<'b> Builder<'b> {
     fn on_both(&self, faces: [FaceId; 2], p: &Point3) -> bool {
         faces.iter().all(|&f| {
             let own = self.found.owns.face(f.0, f.1).bounded();
-            geometry(self.operands[f.0], f.1)
-                .is_some_and(|g| g.contains(p, own.max(self.tolerances.base())))
+            self.geometry(f)
+                .is_some_and(|g| g.contains_trim(p, own.max(self.tolerances.base())))
         })
     }
 
@@ -2600,7 +2616,7 @@ impl<'b> Builder<'b> {
         within: Option<(f64, f64)>,
         carried: Option<Carried>,
     ) -> Result<(), OpError> {
-        let Some(g) = geometry(self.operands[onto.0], onto.1) else {
+        let Some(g) = self.geometry(onto) else {
             return Ok(());
         };
         let Ok(rec) = self.operands[edge.0].edge_record(edge.1) else {
@@ -2683,7 +2699,7 @@ impl<'b> Builder<'b> {
         breaks.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON * (t1 - t0).abs());
         let inside = |a: f64, b: f64| {
             let p = rec.curve_local().point(Umm((a + b) / 2.));
-            g.contains(&p, self.tolerances.base())
+            g.contains_trim(&p, self.tolerances.base())
                 && ALONG_SHARES.iter().all(|f| {
                     on_surface(
                         g.surface,
@@ -2795,7 +2811,14 @@ impl<'b> Builder<'b> {
         let mut parts: Vec<(f64, f64, bool)> = Vec::new();
         let within_face = breaks
             .windows(2)
-            .map(|w| inside(w[0], w[1]))
+            .map(|w| {
+                // A projected exit assigns its tail to the neighbouring face, even when the
+                // original face's trim allowance still contains it.
+                tails
+                    .iter()
+                    .all(|exit| w[1] <= exit.at.min(exit.end) || w[0] >= exit.at.max(exit.end))
+                    && inside(w[0], w[1])
+            })
             .collect::<Vec<_>>();
         // Each stretch off the face beside one on it, with the break between them.
         let past = (0..within_face.len())
@@ -3495,6 +3518,85 @@ fn traced_again<T, E>(
 #[cfg(test)]
 mod retry_tests {
     #[test]
+    fn pair_retries_the_intersection_with_the_same_trim_allowances() {
+        use super::*;
+        let (mut part, _) = crate::primitives::cuboid(1., 1., 1.).expect("cube");
+        let edge = part.edges().next().expect("cube edge").0;
+        part.edit(|op| -> Result<(), golf_core::part::OperationError> {
+            let mut batch = op.batch()?;
+            let edge = batch.edge(edge)?;
+            batch.raise_edge_tolerance(edge, 1e-3, golf_core::part::Reason::Gap)?;
+            batch.materialize().map(|_| ())
+        })
+        .expect("raise one edge");
+        let mut builder = Builder::new(
+            [part.view(), part.view()],
+            Tolerances::new(1e-7),
+            Mapping::default(),
+        )
+        .expect("section builder");
+        let faces = part
+            .faces()
+            .filter(|(f, _)| {
+                builder.owns().face_without_measurements(0, *f).bounded()
+                    > builder.owns().face(0, *f).bounded()
+            })
+            .map(|(f, _)| f)
+            .collect::<Vec<_>>();
+        let [f, other] = faces[..] else {
+            panic!("the loose edge bounds two precise faces");
+        };
+        let expected = [(0, f), (1, other)].map(|(o, f)| {
+            builder
+                .owns()
+                .trim_precision(o, f)
+                .expect("local trim allowances")
+                .coedges
+                .clone()
+        });
+        let measured = builder
+            .pair_tolerance(FaceId(0, f), FaceId(1, other))
+            .bounded();
+        let without = builder.owns().face_without_measurements(0, f).bounded();
+        assert!(without > measured);
+        let mut calls = Vec::new();
+        builder
+            .pair(
+                FaceId(0, f),
+                FaceId(1, other),
+                |a, b, seeds, known, reach, tolerance| {
+                    let allowances = [&a, &b].map(|g| {
+                        g.trim_precision
+                            .as_ref()
+                            .expect("intersection receives trim precision")
+                            .coedges
+                            .clone()
+                    });
+                    assert_eq!(allowances, expected);
+                    calls.push(tolerance);
+                    if calls.len() == 1 {
+                        // Force one failed solve; the retry calls the real intersector.
+                        return Err(golf_core::intersect::IntersectError::Unresolved(
+                            golf_core::intersect::UnresolvedSection::StoppedShort,
+                        ));
+                    }
+                    let meeting = golf_core::intersect::face_face_given(
+                        a, b, seeds, known, reach, tolerance,
+                    )?;
+                    let Meeting::Segments(segments) = &meeting else {
+                        panic!("perpendicular planes cross");
+                    };
+                    assert_eq!(segments.len(), 1);
+                    assert!(segments[0].complete);
+                    Ok(meeting)
+                },
+            )
+            .expect("the real retried intersection succeeds");
+        assert_eq!(calls, [measured, without]);
+        assert_eq!(builder.found.coincident, []);
+    }
+
+    #[test]
     fn a_trace_is_kept_where_no_retry_is_asked_for() {
         let traced = super::traced_again::<_, ()>(Ok("first"), false, || panic!("not retraced"));
         assert_eq!(traced, Ok("first"));
@@ -4033,7 +4135,10 @@ mod tests {
         let id = b.found.splits[&rim][0].1;
         assert_eq!(b.found.splits[&rim].len(), 1);
         assert_eq!(b.found.splits[&edge].len(), 1);
-        assert!(sections.iter().all(|s| s.ends.contains(&id)));
+        assert!(
+            sections.iter().all(|s| s.ends.contains(&id)),
+            "the sections must meet at the projected exit for x={x}"
+        );
     }
 
     #[test]

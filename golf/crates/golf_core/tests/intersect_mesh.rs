@@ -96,6 +96,7 @@ fn a_plane_cuts_a_faceted_cylinder_in_one_closed_polygon_on_both() {
     let slab = moved_box([10., 10., 1.], [-5., -5., 0.3]);
     let (surface, domain) = face_of(&slab, BOX_BOTTOM);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -131,6 +132,7 @@ fn a_section_is_cut_where_it_leaves_the_other_face() {
     let strip = moved_box([2., 1., 1.], [0., -0.5, 0.3]);
     let (surface, domain) = face_of(&strip, BOX_BOTTOM);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -182,6 +184,7 @@ fn a_sphere_cuts_a_flat_mesh_in_a_circle_refined_to_the_tolerance() {
     let ball = golf_ops::sphere(2.).expect("the sphere is valid").0;
     let (surface, domain) = face_of(&ball, 0);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -217,6 +220,7 @@ fn a_sphere_meets_one_large_triangle_in_a_circle_inside_it() {
     );
     let (surface, domain) = ball(1.);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -252,6 +256,7 @@ fn a_sphere_meets_a_square_of_two_triangles_in_one_circle_crossing_their_edge_tw
     );
     let (surface, domain) = ball(2.);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -298,6 +303,7 @@ fn a_section_through_a_mesh_corner_is_one_polyline() {
     let wall = moved_box([4., 4., 4.], [-2., 0., -2.]);
     let (surface, domain) = face_of(&wall, BOX_Y0);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -353,6 +359,7 @@ fn a_cylinder_crossing_one_mesh_edge_four_times_gives_two_sections() {
     };
     let (surface, domain) = face_of(&rod, CYLINDER_SIDE);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -399,6 +406,7 @@ fn a_mesh_face_on_the_other_faces_plane_is_coincident() {
     let slab = moved_box([10., 10., 1.], [-5., -5., 0.3]);
     let (surface, domain) = face_of(&slab, BOX_BOTTOM);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -484,6 +492,7 @@ fn a_cone_poking_through_a_faceted_cylinder_meets_it_in_one_closed_section() {
     };
     let (surface, domain) = face_on(&cone, |s| matches!(s, Surface::Cone(_)));
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -528,6 +537,7 @@ fn a_tilted_cone_meets_a_square_of_two_triangles_in_one_closed_section() {
     };
     let (surface, domain) = face_on(&cone, |s| matches!(s, Surface::Cone(_)));
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -565,6 +575,7 @@ fn a_section_leaving_the_other_face_past_a_corner_just_outside_it_ends_on_its_ed
     let strip = moved_box([2., 1., 1.], [0., -0.5, 0.3]);
     let (surface, domain) = face_of(&strip, BOX_BOTTOM);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -595,6 +606,7 @@ fn only_triangles_on_the_other_face_are_coincident() {
     let rod = golf_ops::cylinder(2., 1.).expect("the cylinder is valid").0;
     let (surface, domain) = face_of(&rod, CYLINDER_TOP);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -635,6 +647,7 @@ fn a_section_needing_too_many_points_for_the_tolerance_is_unresolved() {
     );
     let (surface, domain) = ball(1.);
     let other = FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,
@@ -658,6 +671,7 @@ fn a_tolerance_that_is_not_finite_and_above_zero_is_refused_and_the_default_is_t
     let slab = moved_box([10., 10., 1.], [-5., -5., 0.3]);
     let (surface, domain) = face_of(&slab, BOX_BOTTOM);
     let other = || FaceGeometry {
+        trim_precision: None,
         surface: surface.borrowed(),
         domain: (&domain).into(),
         bounds: None,

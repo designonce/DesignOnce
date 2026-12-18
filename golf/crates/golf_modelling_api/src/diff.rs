@@ -75,8 +75,8 @@ impl FromStr for DiffMethod {
 /// The options of [`Part::diff`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiffOptions {
-    /// How far the regions' triangles may be from the faces, in millimetres. `None` takes a
-    /// thousandth of the larger part's box diagonal, from 0.001 to 0.25.
+    /// Maximum meshing chord, in millimetres; mesh comparisons may use a finer chord.
+    /// `None` takes a thousandth of the larger part's box diagonal, from 0.001 to 0.25.
     pub chord: Option<f64>,
     /// How far, in degrees, the normals may turn across one triangle.
     pub angle: f64,
@@ -110,7 +110,7 @@ pub struct Diff {
     pub fallback: Option<String>,
     /// Why each source face was kept separate instead of grouping matched surfaces.
     pub face_matching_fallback: Option<String>,
-    /// The chord the regions were meshed at.
+    /// The chord actually used for the regions, in millimetres; at most the requested chord.
     pub chord: f64,
     /// For the mesh Booleans, how far either part's mesh may be from its faces.
     pub deviation: Option<f64>,
@@ -260,26 +260,25 @@ impl Part {
             DiffMethod::Mesh => caught("the mesh Booleans", || {
                 meshed(self, other, original, chord, angle, None)
             }),
-            DiffMethod::Auto => match exact(self, other, chord, angle) {
-                Ok(diff) => Ok(diff),
-                Err(e) => {
-                    let why = e.message.clone();
-                    caught("the mesh Booleans", || {
-                        meshed(self, other, original, chord, angle, Some(why))
-                    })
-                    .map_err(|m| {
-                        ModelError::new(
-                            ErrorKind::Failed,
-                            OPERATION,
-                            format!(
-                                "the exact Booleans failed ({}) and so did the mesh Booleans ({})",
-                                e.message, m.message
-                            ),
-                        )
-                    })
-                }
-            },
+            DiffMethod::Auto => auto(exact(self, other, chord, angle), |why| {
+                caught("the mesh Booleans", || {
+                    meshed(self, other, original, chord, angle, Some(why))
+                })
+            }),
         }
+    }
+}
+
+fn auto(exact: Result<Diff>, mesh: impl FnOnce(String) -> Result<Diff>) -> Result<Diff> {
+    match exact {
+        Ok(diff) => Ok(diff),
+        Err(error) => mesh(error.message.clone()).map_err(|mut mesh| {
+            mesh.message = format!(
+                "the exact Booleans failed ({}) and so did the mesh Booleans ({})",
+                error.message, mesh.message
+            );
+            mesh
+        }),
     }
 }
 
@@ -451,6 +450,53 @@ const OFFSET_DEVIATIONS: f64 = 2.;
 /// The greatest separation in millimetres for source faces grouped into one mesh-region face.
 const SAME_SURFACE: f64 = 1e-2;
 
+/// Maximum number of finer mesh attempts after the requested chord; a retry policy, not rounding.
+const MESH_RETRY_LIMIT: usize = 2;
+
+/// Chord multiplier for each retry; a retry policy, not a geometric tolerance.
+const MESH_RETRY_FACTOR: f64 = 0.5;
+
+#[derive(Debug, thiserror::Error)]
+enum MeshAttemptError {
+    #[error("{0}")]
+    Refine(Box<ModelError>),
+    #[error(transparent)]
+    Terminal(#[from] Box<ModelError>),
+}
+
+impl From<ModelError> for MeshAttemptError {
+    fn from(error: ModelError) -> Self {
+        Self::Terminal(Box::new(error))
+    }
+}
+
+fn retry_mesh<T>(
+    mut chord: f64,
+    mut attempt: impl FnMut(f64) -> std::result::Result<T, MeshAttemptError>,
+) -> Result<T> {
+    let mut tried = Vec::new();
+    loop {
+        tried.push(chord);
+        match attempt(chord) {
+            Ok(result) => return Ok(result),
+            Err(MeshAttemptError::Terminal(error)) => return Err(*error),
+            Err(MeshAttemptError::Refine(mut error)) => {
+                let next = chord * MESH_RETRY_FACTOR;
+                if tried.len() > MESH_RETRY_LIMIT
+                    || !(next.is_finite() && next > 0. && next < chord)
+                {
+                    error.message = format!(
+                        "mesh refinement exhausted at chords {tried:?}: {}",
+                        error.message
+                    );
+                    return Err(*error);
+                }
+                chord = next;
+            }
+        }
+    }
+}
+
 fn meshed(
     a: &Part,
     b: &Part,
@@ -459,6 +505,19 @@ fn meshed(
     angle: f64,
     fallback: Option<String>,
 ) -> Result<Diff> {
+    retry_mesh(chord, |used| {
+        mesh_attempt(a, b, original, used, angle, fallback.clone())
+    })
+}
+
+fn mesh_attempt(
+    a: &Part,
+    b: &Part,
+    original: [&Part; 2],
+    chord: f64,
+    angle: f64,
+    fallback: Option<String>,
+) -> std::result::Result<Diff, MeshAttemptError> {
     let (faces, face_matching_fallback) =
         DiffRegion::face_groups([a, b], a.match_faces(b, SAME_SURFACE));
     // By part, as the two parts' faces can have the same ids.
@@ -481,8 +540,8 @@ fn meshed(
             Ok(row)
         })
         .collect::<Result<_>>()?;
-    let (a, da) = closed_facets("the first part", a, chord, angle, &of_a)?;
-    let (b, db) = closed_facets("the second part", b, chord, angle, &of_b)?;
+    let (a, da) = closed_facets("the first part", 0, a, chord, angle, &of_a)?;
+    let (b, db) = closed_facets("the second part", 1, b, chord, angle, &of_b)?;
     let deviation = da.max(db);
     let distance = OFFSET_DEVIATIONS * deviation;
     let (a_out, b_out) = (Offset::new(&a, distance)?, Offset::new(&b, distance)?);
@@ -582,14 +641,23 @@ fn same_space(p: &DiffRegion, q: &DiffRegion, deviation: f64) -> bool {
     within(p, q) && within(q, p)
 }
 
-/// The part's mesh, [`closed`], each triangle's group that of its face in `group_of`.
+struct MeshSource {
+    face: ModellingFace,
+    operand: usize,
+    body: golf_core::geometry::BodyKey,
+    shell: golf_core::geometry::ShellKey,
+    group: u32,
+}
+
+/// The part's closed mesh, each triangle's group that of its face in `group_of`.
 fn closed_facets(
     whose: &str,
+    operand: usize,
     part: &Part,
     chord: f64,
     angle: f64,
     group_of: &HashMap<ModellingFace, u32>,
-) -> Result<(FacetBody, f64)> {
+) -> std::result::Result<(FacetBody, f64), MeshAttemptError> {
     let mesh = caught(whose, || part.mesh(chord, angle))?;
     // The hole a face without triangles leaves would be filled flat, which is not the part.
     if let Some(issue) = mesh
@@ -600,29 +668,382 @@ fn closed_facets(
         return Err(failed(format!(
             "the mesh of {whose} leaves out a face: {}",
             issue.message
-        )));
+        ))
+        .into());
     }
     let deviation = mesh.deviation.unwrap_or(chord);
-    let groups = mesh
-        .triangle_face_indices
+    let mut owner_of = HashMap::new();
+    for (shell, record) in part.part().shells() {
+        if let Some(body) = part.part().shell_body(shell).map_err(failed)? {
+            owner_of.extend(record.face_keys().map(|face| (face, (body, shell))));
+        }
+    }
+    let sources = mesh
+        .unique_faces
         .iter()
-        .map(|&index| {
-            let face = mesh.unique_faces[index as usize];
-            group_of
+        .map(|&face| {
+            let key = face.key_at(part, OPERATION)?;
+            let &(body, shell) = owner_of
+                .get(&key)
+                .ok_or_else(|| failed(format!("{whose} has a face without a source body")))?;
+            let &group = group_of
                 .get(&face)
-                .copied()
-                .ok_or_else(|| failed(format!("{whose} has a face match_faces did not list")))
+                .ok_or_else(|| failed(format!("{whose} has a face match_faces did not list")))?;
+            Ok(MeshSource {
+                face,
+                operand,
+                body,
+                shell,
+                group,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
+    let body_labels = mesh
+        .triangle_face_indices
+        .iter()
+        .map(|&face| sources[face as usize].body)
+        .collect::<Vec<_>>();
     let body = FacetBody::new(mesh.points, mesh.triangles)
-        .and_then(|b| b.with_groups(groups))
+        .and_then(|b| b.with_groups(mesh.triangle_face_indices))
         .map_err(failed)?;
-    closed(whose, body, deviation)
+    let mut meetings = HashMap::new();
+    check_mesh_crossings(whose, part, &body, &[], &sources, &mut meetings, false)?;
+    let (body, deviation, fills) = fuse_mesh_solids(whose, body, &body_labels, deviation)?;
+    check_mesh_crossings(whose, part, &body, &fills, &sources, &mut meetings, true)?;
+    let groups = body
+        .groups()
+        .ok_or_else(|| failed("the mesh lost its source faces"))?
+        .iter()
+        .map(|&index| sources[index as usize].group)
+        .collect();
+    Ok((body.with_groups(groups).map_err(failed)?, deviation))
+}
+
+fn check_mesh_crossings(
+    whose: &str,
+    part: &Part,
+    body: &FacetBody,
+    fills: &[bool],
+    sources: &[MeshSource],
+    meetings: &mut HashMap<[usize; 2], golf_core::intersect::Meeting>,
+    clipped: bool,
+) -> std::result::Result<(), MeshAttemptError> {
+    let groups = body
+        .groups()
+        .ok_or_else(|| failed("mesh validation needs source faces"))?;
+    for issue in body.issues() {
+        let golf_facets::FacetIssue::Crossing { triangles: [a, b] } = *issue else {
+            continue;
+        };
+        let [a, b] = if groups[a] <= groups[b] {
+            [a, b]
+        } else {
+            [b, a]
+        };
+        let pair = [groups[a] as usize, groups[b] as usize];
+        let [i, j] = pair;
+        let source = [&sources[i], &sources[j]];
+        let error = |reason: &str| {
+            let mut error = failed(format!(
+                "the mesh of {whose} has a proper crossing ({reason}) between source faces {:?} in shells {:?}",
+                source.map(|s| s.face.stable_id()), source.map(|s| s.shell)))
+                .selections(source.map(|s| crate::EntityHandle::Face(s.face)));
+            error.operand_indices = source.map(|s| Some(s.operand)).into();
+            error
+        };
+        if source[0].body != source[1].body {
+            if clipped {
+                return Err(error("unresolved crossing between material bodies").into());
+            }
+            continue;
+        }
+        if fills.get(a).copied().unwrap_or(false) || fills.get(b).copied().unwrap_or(false) {
+            continue;
+        }
+        let first = part
+            .part()
+            .face(source[0].face.key_at(part, OPERATION)?)
+            .map_err(failed)?;
+        let second = part
+            .part()
+            .face(source[1].face.key_at(part, OPERATION)?)
+            .map_err(failed)?;
+        let (Some(ga), Some(gb)) = (
+            first.parametric_geometry().map_err(failed)?,
+            second.parametric_geometry().map_err(failed)?,
+        ) else {
+            return Err(error("fixed mesh face").into());
+        };
+        if i == j {
+            return Err(MeshAttemptError::Refine(Box::new(error(
+                "same analytic face",
+            ))));
+        }
+        let tolerance = [first.record(), second.record()]
+            .into_iter()
+            .flat_map(|face| face.edges_uncached())
+            .try_fold(golf_core::geometry::BASE_TOLERANCE, |t, edge| {
+                part.part()
+                    .edge(edge)
+                    .map(|edge| t.max(edge.tolerance()))
+                    .map_err(failed)
+            })?;
+        let triangles = [a, b].map(|t| body.triangles()[t].map(|p| body.points()[p as usize]));
+        let classification = source_crossing(
+            [&ga, &gb],
+            triangles,
+            tolerance,
+            [first.record().tolerance(), second.record().tolerance()],
+            meetings,
+            pair,
+        )?;
+        match classification {
+            SourceCrossing::Contact => {}
+            SourceCrossing::Refine => {
+                return Err(MeshAttemptError::Refine(Box::new(error(
+                    "no complete source contact",
+                ))));
+            }
+            SourceCrossing::InteriorSection => {
+                let sides = [
+                    triangle_sides(&gb.surface, triangles[0], triangles[1][0]),
+                    triangle_sides(&ga.surface, triangles[1], triangles[0][0]),
+                ];
+                return Err(error(&format!(
+                    "{classification:?}, tolerance {tolerance}, sides {sides:?}"
+                ))
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceCrossing {
+    InteriorSection,
+    Contact,
+    Refine,
+}
+
+fn triangle_sides(
+    surface: &golf_core::geometry::PlacedOwnerRef<'_, golf_core::geometry::Surface>,
+    points: [Point3; 3],
+    hint_point: Point3,
+) -> Option<[f64; 3]> {
+    let hint = surface.project(&hint_point, None).ok()?;
+    let side = |point: Point3| {
+        let uv = surface.project(&point, Some(hint)).ok()?;
+        let normal = surface.outward_normal(uv, true)?;
+        let value = (point - surface.point(uv)).dot(normal);
+        value.is_finite().then_some(value)
+    };
+    Some([side(points[0])?, side(points[1])?, side(points[2])?])
+}
+
+/// Fractions of a complete source section checked for strict membership in both trimmed faces.
+const SECTION_PROBES: [f64; 3] = [0.5, 0.25, 0.75];
+
+fn source_crossing(
+    geometry: [&golf_core::geometry::FaceGeometry<'_>; 2],
+    triangles: [[Point3; 3]; 2],
+    tolerance: f64,
+    face_tolerances: [f64; 2],
+    meetings: &mut HashMap<[usize; 2], golf_core::intersect::Meeting>,
+    pair: [usize; 2],
+) -> Result<SourceCrossing> {
+    let [a, b] = geometry;
+    let (Some(left), Some(right)) = (
+        triangle_sides(&b.surface, triangles[0], triangles[1][0]),
+        triangle_sides(&a.surface, triangles[1], triangles[0][0]),
+    ) else {
+        return Ok(SourceCrossing::Refine);
+    };
+    let straddles = [left, right].iter().any(|values| {
+        values.iter().any(|&v| v > tolerance) && values.iter().any(|&v| v < -tolerance)
+    });
+    let meeting = match meetings.entry(pair) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+            golf_core::intersect::face_face(a.clone(), b.clone(), golf_spaces::Tolerance::Default)
+                .map_err(failed)?,
+        ),
+    };
+    Ok(match meeting {
+        golf_core::intersect::Meeting::Coincident => SourceCrossing::Contact,
+        golf_core::intersect::Meeting::Segments(segments) => {
+            for segment in segments.iter().filter(|s| s.complete && !s.touching) {
+                for fraction in SECTION_PROBES {
+                    let point = segment.point(fraction * segment.curve.span());
+                    let (Some(ua), Some(ub)) = (a.uv(&point), b.uv(&point)) else {
+                        return Ok(SourceCrossing::Refine);
+                    };
+                    if a.domain
+                        .locate(golf_core::geometry::UVmm(ua), face_tolerances[0])
+                        == golf_core::geometry::Location::Inside
+                        && b.domain
+                            .locate(golf_core::geometry::UVmm(ub), face_tolerances[1])
+                            == golf_core::geometry::Location::Inside
+                    {
+                        return Ok(SourceCrossing::InteriorSection);
+                    }
+                }
+            }
+            if !straddles && segments.iter().any(|s| s.complete) {
+                SourceCrossing::Contact
+            } else {
+                SourceCrossing::Refine
+            }
+        }
+    })
+}
+
+fn fuse_mesh_solids<K: Copy + Ord>(
+    whose: &str,
+    body: FacetBody,
+    owners: &[K],
+    deviation: f64,
+) -> Result<(FacetBody, f64, Vec<bool>)> {
+    if owners.len() != body.triangles().len() || body.groups().is_none() {
+        return Err(failed(
+            "mesh fusion needs a source body and face for every triangle",
+        ));
+    }
+    let labels = owners.iter().copied().collect::<BTreeSet<_>>();
+    if labels.len() <= 1 {
+        return closed(whose, body, deviation, Vec::new());
+    }
+    let materials = labels
+        .into_iter()
+        .map(|label| {
+            let triangles = owners
+                .iter()
+                .enumerate()
+                .filter_map(|(t, &owner)| (owner == label).then_some(t))
+                .collect::<Vec<_>>();
+            body.keep_triangles(&triangles).map_err(failed)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut fused = FacetBody::new(Vec::new(), Vec::new())
+        .and_then(|b| b.with_groups(Vec::new()))
+        .map_err(failed)?;
+    let mut deviation = deviation.max(MIN_DEVIATION * body.size());
+    let mut fused_fills = Vec::new();
+    for material in materials {
+        let (material, used, material_fills) = closed(whose, material, deviation, Vec::new())?;
+        deviation = deviation.max(used);
+        if fused.triangles().is_empty() {
+            fused = material;
+            fused_fills = material_fills;
+            continue;
+        }
+        let joined = joined_meshes(&fused, &material)?;
+        let mut joined_fills = fused_fills.clone();
+        joined_fills.extend_from_slice(&material_fills);
+        let boundary = fused.triangles().len();
+        let crosses = joined.issues().iter().any(|issue| match *issue {
+            golf_facets::FacetIssue::Crossing { triangles: [a, b] } => {
+                (a < boundary) != (b < boundary)
+            }
+            golf_facets::FacetIssue::Turned { .. } => false,
+        });
+        let contains_boundary = |outer: &FacetBody, inner: &FacetBody| {
+            let rounding = golf_spaces::rounding::of(golf_spaces::rounding::size_of(
+                outer.points().iter().chain(inner.points()).copied(),
+            ));
+            inner.triangles().iter().any(|tri| {
+                let [a, b, c] = tri.map(|i| inner.points()[i as usize]);
+                let p = a + ((b - a) + (c - a)) / 3.;
+                outer.contains(&p) && outer.closest(&p).is_some_and(|hit| hit.distance > rounding)
+            })
+        };
+        if !crosses
+            && !contains_boundary(&fused, &material)
+            && !contains_boundary(&material, &fused)
+        {
+            (fused, deviation, fused_fills) = closed(whose, joined, deviation, joined_fills)?;
+            continue;
+        }
+        let result = golf_facets::boolean(&fused, &material, FacetOp::Fuse).map_err(failed)?;
+        let triangles = (0..result.body.triangles().len()).collect::<Vec<_>>();
+        let groups = source_groups(&triangles, &result, [&fused, &material])
+            .ok_or_else(|| failed("mesh fusion lost a triangle's source face"))?;
+        let fills = result
+            .sources
+            .iter()
+            .map(|source| {
+                let source =
+                    source.ok_or_else(|| failed("mesh fusion lost a triangle's source"))?;
+                [fused_fills.as_slice(), material_fills.as_slice()]
+                    .get(source.operand)
+                    .and_then(|flags| flags.get(source.triangle))
+                    .copied()
+                    .ok_or_else(|| failed("mesh fusion lost a triangle's repair origin"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(issue) = result
+            .body
+            .issues()
+            .iter()
+            .find(|issue| matches!(issue, golf_facets::FacetIssue::Turned { .. }))
+        {
+            return Err(failed(format!("mesh fusion of {whose} produced {issue}")));
+        }
+        fused = result.body.with_groups(groups).map_err(failed)?;
+        fused_fills = fills;
+    }
+    Ok((fused, deviation, fused_fills))
+}
+
+fn joined_meshes(a: &FacetBody, b: &FacetBody) -> Result<FacetBody> {
+    let mut points = Vec::new();
+    let mut indices = HashMap::new();
+    let mut triangles = Vec::new();
+    let mut groups = Vec::new();
+    for body in [a, b] {
+        let remap = body
+            .points()
+            .iter()
+            .map(|&p| {
+                *indices
+                    .entry(p.to_array().map(f64::to_bits))
+                    .or_insert_with(|| {
+                        let index = points.len() as u32;
+                        points.push(p);
+                        index
+                    })
+            })
+            .collect::<Vec<_>>();
+        triangles.extend(
+            body.triangles()
+                .iter()
+                .map(|t| t.map(|i| remap[i as usize])),
+        );
+        groups.extend_from_slice(
+            body.groups()
+                .ok_or_else(|| failed("mesh fusion lost its source faces"))?,
+        );
+    }
+    FacetBody::new(points, triangles)
+        .and_then(|b| b.with_groups(groups))
+        .map_err(failed)
 }
 
 /// `body` repaired to a closed body, and how far it may be from the faces: `deviation`, at least
 /// [`MIN_DEVIATION`] of the body's size.
-fn closed(whose: &str, body: FacetBody, deviation: f64) -> Result<(FacetBody, f64)> {
+fn closed(
+    whose: &str,
+    body: FacetBody,
+    deviation: f64,
+    fills: Vec<bool>,
+) -> Result<(FacetBody, f64, Vec<bool>)> {
+    let fills = if fills.is_empty() {
+        vec![false; body.triangles().len()]
+    } else if fills.len() == body.triangles().len() {
+        fills
+    } else {
+        return Err(failed("mesh repair origins do not match its triangles"));
+    };
     let size = body.size();
     let deviation = deviation.max(MIN_DEVIATION * size);
     // Crossings within one closed shell do not identify walls of overlapping solids. Removing
@@ -633,16 +1054,16 @@ fn closed(whose: &str, body: FacetBody, deviation: f64) -> Result<(FacetBody, f6
     } else {
         inner_walls(&body, deviation)
     };
-    let body = match already_closed && inner.is_empty() {
-        true => body,
-        false => repaired(&body, &inner, deviation)?,
+    let (body, fills) = match already_closed && inner.is_empty() {
+        true => (body, fills),
+        false => repaired_tracked(&body, &inner, deviation, &fills)?,
     };
     let body = match body.is_closed() || !balanced(body.triangles()) {
         true => body,
         false => apart(&body, MIN_DEVIATION * size)?,
     };
     match body.open_edges().len() {
-        0 => Ok((body.outward().map_err(failed)?, deviation)),
+        0 => Ok((body.outward().map_err(failed)?, deviation, fills)),
         open => Err(failed(format!(
             "the mesh of {whose} has {open} open edges after repair"
         ))),
@@ -824,6 +1245,28 @@ fn inner_walls(body: &FacetBody, deviation: f64) -> HashSet<usize> {
         .flatten()
         .filter(|&t| inside_both_sides(t))
         .collect::<HashSet<_>>();
+    // Coplanar, opposite walls are contacts, not proper crossings. They still bound
+    // material on both sides when independently meshed bodies share a face.
+    for near in body.near(body, 0.) {
+        let [a, b] = near.triangles;
+        if a >= b {
+            continue;
+        }
+        let left = body.triangle(a);
+        let right = body.triangle(b);
+        let (normal, bound) = triangle_normal(left);
+        let (other, _) = triangle_normal(right);
+        if normal.length() <= bound || normal.dot(other) >= 0. {
+            continue;
+        }
+        let distance_bound = rounding::of(rounding::size_of(left.into_iter().chain(right)));
+        if right
+            .iter()
+            .all(|p| ((*p - left[0]).dot(normal)).abs() <= distance_bound * normal.length())
+        {
+            walls.extend([a, b].into_iter().filter(|&t| inside_both_sides(t)));
+        }
+    }
     if walls.is_empty() {
         return walls;
     }
@@ -871,17 +1314,22 @@ fn side_uses(triangles: &[[u32; 3]]) -> HashMap<(u32, u32), i64> {
 
 /// `body` without the triangles `dropped`, with the points of its open edges that are each
 /// other's nearest within `weld` joined, and its cracks [`filled`]. Each triangle keeps its group;
-/// a fill takes the group of a triangle beside it.
-fn repaired(body: &FacetBody, dropped: &HashSet<usize>, weld: f64) -> Result<FacetBody> {
+/// a fill takes the group of the triangle along its first side.
+fn repaired_tracked(
+    body: &FacetBody,
+    dropped: &HashSet<usize>,
+    weld: f64,
+    fills: &[bool],
+) -> Result<(FacetBody, Vec<bool>)> {
     let points = body.points();
     let group = |t: usize| body.groups().map_or(0, |g| g[t]);
-    let (kept, kept_groups) = body
+    let (kept, kept_groups, kept_fills) = body
         .triangles()
         .iter()
         .enumerate()
         .filter(|(t, _)| !dropped.contains(t))
-        .map(|(t, &tri)| (tri, group(t)))
-        .collect::<(Vec<_>, Vec<_>)>();
+        .map(|(t, &tri)| (tri, group(t), fills.get(t).copied().unwrap_or(false)))
+        .collect::<(Vec<_>, Vec<_>, Vec<_>)>();
     let sides = kept
         .iter()
         .flat_map(|&[p, q, r]| [(p, q), (q, r), (r, p)])
@@ -924,9 +1372,9 @@ fn repaired(body: &FacetBody, dropped: &HashSet<usize>, weld: f64) -> Result<Fac
         .collect::<HashMap<_, _>>();
     let welded = kept
         .iter()
-        .zip(kept_groups)
-        .map(|(t, g)| (t.map(|i| joined.get(&i).copied().unwrap_or(i)), g))
-        .filter(|([p, q, r], _)| p != q && q != r && r != p)
+        .zip(kept_groups.into_iter().zip(kept_fills))
+        .map(|(t, (g, fill))| (t.map(|i| joined.get(&i).copied().unwrap_or(i)), g, fill))
+        .filter(|([p, q, r], _, _)| p != q && q != r && r != p)
         .collect::<Vec<_>>();
     // Pairs over the same corners facing both ways enclose nothing; equal triangles count once.
     let key = |t: &[u32; 3]| {
@@ -937,21 +1385,21 @@ fn repaired(body: &FacetBody, dropped: &HashSet<usize>, weld: f64) -> Result<Fac
     let way = |t: &[u32; 3]| usize::from(rotated_to_least(t) != key(t));
     let ways = welded.iter().fold(
         HashMap::<[u32; 3], [usize; 2]>::new(),
-        |mut ways, (t, _)| {
+        |mut ways, (t, _, _)| {
             ways.entry(key(t)).or_default()[way(t)] += 1;
             ways
         },
     );
     let mut seen = HashSet::new();
-    let (mut triangles, mut groups) = welded
+    let (mut triangles, mut groups, mut fill_flags) = welded
         .into_iter()
-        .filter(|(t, _)| {
+        .filter(|(t, _, _)| {
             let k = key(t);
             let [forward, backward] = ways[&k];
             let more = usize::from(backward > forward);
             forward != backward && way(t) == more && seen.insert(k)
         })
-        .collect::<(Vec<_>, Vec<_>)>();
+        .collect::<(Vec<_>, Vec<_>, Vec<_>)>();
     // Each loop's fill takes the group of the triangle along its first side.
     let side_groups = triangles
         .iter()
@@ -959,8 +1407,9 @@ fn repaired(body: &FacetBody, dropped: &HashSet<usize>, weld: f64) -> Result<Fac
         .flat_map(|(&[p, q, r], &g)| [((p, q), g), ((q, r), g), ((r, p), g)])
         .collect::<HashMap<_, _>>();
     for (side, fill) in filled(points, &triangles, weld) {
-        let g = side_groups.get(&side).copied().unwrap_or_default();
-        groups.extend(std::iter::repeat_n(g, fill.len()));
+        let group = side_groups.get(&side).copied().unwrap_or_default();
+        groups.extend(std::iter::repeat_n(group, fill.len()));
+        fill_flags.extend(std::iter::repeat_n(true, fill.len()));
         triangles.extend(fill);
     }
     let used = FacetBody::new(points.to_vec(), triangles).map_err(failed)?;
@@ -969,7 +1418,7 @@ fn repaired(body: &FacetBody, dropped: &HashSet<usize>, weld: f64) -> Result<Fac
         None => used,
     };
     let all = (0..used.triangles().len()).collect::<Vec<_>>();
-    used.keep_triangles(&all).map_err(failed)
+    Ok((used.keep_triangles(&all).map_err(failed)?, fill_flags))
 }
 
 /// The triangle's corners turned round to start at the least.
@@ -1812,15 +2261,410 @@ mod tests {
             let body = FacetBody::new(mesh.points, mesh.triangles).expect("facets");
             assert!(body.is_closed());
             assert_eq!(body.shells().1, 1);
-            let (kept, _) = closed("the fused cylinders", body.clone(), chord)
+            let (kept, _, fills) = closed("the fused cylinders", body.clone(), chord, Vec::new())
                 .expect("the already closed shell stays closed");
+            assert_eq!(fills, vec![false; kept.triangles().len()]);
             assert_eq!(kept.points(), body.points());
             assert_eq!(kept.triangles(), body.triangles());
         }
     }
 
     #[test]
-    #[ignore = "three separate overlapping closed shells need triangles clipped at their intersections"]
+    fn a_closed_folded_mesh_is_refused_without_deleting_triangles() {
+        let mut points = (0..8)
+            .map(|i| Point3::new((i / 4) as f64, (i / 2 % 2) as f64, (i % 2) as f64))
+            .collect::<Vec<_>>();
+        points[7] = Point3::new(-0.5, 0.5, 0.5);
+        let body = FacetBody::new(points, unit_box(0, None)).expect("closed folded cube");
+        assert!(body.is_closed());
+        assert_eq!(body.shells().1, 1);
+        let part = Part::from_part(
+            golf_core::part::from_facets(&body, 30f64.to_radians())
+                .expect("mesh records retain the folded input"),
+        )
+        .expect("mesh part");
+        let before = part.mesh(0.1, 45.).expect("fixed input mesh");
+        let error = part
+            .diff(
+                &empty(),
+                &DiffOptions {
+                    chord: Some(0.1),
+                    angle: 45.,
+                    method: DiffMethod::Mesh,
+                },
+            )
+            .expect_err("a closed mesh face fold is terminal");
+        assert!(!error.message.contains("refinement exhausted"));
+        assert_eq!(error.entities.len(), 2);
+        assert!(error.entities.iter().all(Option::is_some));
+        assert_eq!(error.operand_indices.as_ref(), [Some(0), Some(0)]);
+        let after = part.mesh(0.1, 45.).expect("unchanged fixed mesh");
+        assert_eq!(before.points, after.points);
+        assert_eq!(before.triangles, after.triangles);
+        let groups = part.faces().into_iter().map(|face| (face, 0)).collect();
+        let MeshAttemptError::Terminal(grouped_error) =
+            closed_facets("folded mesh", 0, &part, 0.1, 45., &groups)
+                .expect_err("matching groups do not replace source identities during preparation")
+        else {
+            panic!("fixed geometry must not request refinement");
+        };
+        assert_eq!(grouped_error.entities, error.entities);
+        let auto_error = auto(Err(failed("injected exact failure")), |why| {
+            assert_eq!(why, "injected exact failure");
+            meshed(&part, &empty(), [&part, &empty()], 0.1, 45., Some(why))
+        })
+        .expect_err("Auto preserves the source refusal");
+        assert_eq!(auto_error.entities, error.entities);
+        assert_eq!(auto_error.debug_record_keys, error.debug_record_keys);
+        assert_eq!(auto_error.operand_indices, error.operand_indices);
+        assert!(auto_error.message.contains("injected exact failure"));
+    }
+
+    #[test]
+    fn a_tangent_cavity_contact_survives_remote_body_fusion() {
+        let outer = Part::sphere(5., None).expect("outer sphere");
+        // Half the source tolerance gives the point contact a finite touching section.
+        let inner = Part::sphere(
+            4.,
+            Some(
+                &Location::translation(1. + 0.5 * golf_core::geometry::BASE_TOLERANCE, 0., 0.)
+                    .expect("tangent cavity"),
+            ),
+        )
+        .expect("inner sphere");
+        let part = Part::difference(&outer, &[&inner]).expect("internally tangent cavity");
+        let mesh = part.mesh(0.05, 45.).expect("raw tangent mesh");
+        let facets = FacetBody::new(mesh.points, mesh.triangles).expect("raw triangles");
+        let mut meetings = HashMap::new();
+        let mut contacts = 0;
+        for issue in facets.issues() {
+            let golf_facets::FacetIssue::Crossing { triangles: [a, b] } = *issue else {
+                continue;
+            };
+            let pair = [a, b].map(|t| mesh.triangle_face_indices[t] as usize);
+            if pair[0] == pair[1] {
+                continue;
+            }
+            let geometry = pair.map(|i| {
+                part.part()
+                    .face(
+                        mesh.unique_faces[i]
+                            .key_at(&part, OPERATION)
+                            .expect("source key"),
+                    )
+                    .expect("source face")
+                    .parametric_geometry()
+                    .expect("source geometry")
+                    .expect("analytic sphere")
+            });
+            if !geometry.iter().all(|g| {
+                matches!(
+                    &**g.surface.geometry,
+                    golf_core::geometry::Surface::Sphere(_)
+                )
+            }) {
+                continue;
+            }
+            let triangles = [a, b].map(|t| facets.triangle(t));
+            assert_eq!(
+                source_crossing(
+                    [&geometry[0], &geometry[1]],
+                    triangles,
+                    golf_core::geometry::BASE_TOLERANCE,
+                    [golf_core::geometry::BASE_TOLERANCE; 2],
+                    &mut meetings,
+                    pair
+                )
+                .expect("source classification"),
+                SourceCrossing::Contact
+            );
+            contacts += 1;
+        }
+        assert!(
+            contacts > 0,
+            "the intended touching spheres must have raw proper crossings"
+        );
+        let groups = part
+            .faces()
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, i as u32))
+            .collect();
+        closed_facets("tangent cavity", 0, &part, 0.05, 45., &groups)
+            .expect("contact accepted without refinement");
+        let remote = Part::cuboid(
+            2.,
+            2.,
+            2.,
+            Some(&Location::translation(-4.5, 0., 0.).expect("remote overlap")),
+        )
+        .expect("overlapping material");
+        let combined =
+            Part::gathered_made(OPERATION, vec![part, remote]).expect("two material bodies");
+        let groups = combined
+            .faces()
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, i as u32))
+            .collect();
+        let (fused, _) = closed_facets("contact and overlap", 0, &combined, 0.05, 45., &groups)
+            .expect("fusion retains the accepted same-body contact");
+        assert!(fused.is_closed());
+        assert!(fused.contains(&Point3::new(-5.25, 0., 0.)));
+        assert!(!fused.contains(&Point3::new(1., 0., 0.)));
+    }
+
+    #[test]
+    fn supporting_plane_straddling_without_a_trimmed_section_requests_refinement() {
+        let plane = Part::cuboid(
+            0.2,
+            0.2,
+            0.2,
+            Some(&Location::translation(0.8, 0., 0.1).expect("plane location")),
+        )
+        .expect("plane patch");
+        let sphere = Part::sphere(1., None).expect("sphere");
+        let a = plane.part().faces().nth(4).expect("bottom face").0;
+        let b = sphere.part().faces().next().expect("sphere face").0;
+        let a = plane
+            .part()
+            .face(a)
+            .expect("plane query")
+            .parametric_geometry()
+            .expect("plane geometry")
+            .expect("analytic");
+        let b = sphere
+            .part()
+            .face(b)
+            .expect("sphere query")
+            .parametric_geometry()
+            .expect("sphere geometry")
+            .expect("analytic");
+        let triangles = [
+            [
+                Point3::new(0.7, -0.1, 0.),
+                Point3::new(0.9, -0.1, 0.),
+                Point3::new(0.8, 0.1, 0.),
+            ],
+            [
+                Point3::new(0.8, -0.6, 0.),
+                Point3::new(0.8, 0.36, 0.48),
+                Point3::new(0.8, 0.36, -0.48),
+            ],
+        ];
+        let facets = FacetBody::new(
+            triangles.into_iter().flatten().collect(),
+            vec![[0, 1, 2], [3, 4, 5]],
+        )
+        .expect("crossing triangles");
+        assert_eq!(
+            facets.issues(),
+            [golf_facets::FacetIssue::Crossing { triangles: [0, 1] }]
+        );
+        assert_eq!(
+            source_crossing(
+                [&a, &b],
+                triangles,
+                golf_core::geometry::BASE_TOLERANCE,
+                [golf_core::geometry::BASE_TOLERANCE; 2],
+                &mut HashMap::new(),
+                [0, 1]
+            )
+            .expect("classification"),
+            SourceCrossing::Refine
+        );
+    }
+
+    #[test]
+    fn a_spherical_body_with_a_planar_cavity_can_refine() {
+        let outer = Part::sphere(5., None).expect("outer sphere");
+        let cavity = Part::cuboid(
+            0.02,
+            0.8,
+            0.8,
+            Some(&Location::translation(4.94, 0., 0.).expect("cavity location")),
+        )
+        .expect("planar cavity");
+        let part = Part::difference(&outer, &[&cavity]).expect("closed cavity");
+        let groups = part
+            .faces()
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, i as u32))
+            .collect();
+        let mut chords = Vec::new();
+        let (mesh, _) = retry_mesh(0.05, |chord| {
+            chords.push(chord);
+            closed_facets("planar cavity", 0, &part, chord, 45., &groups)
+        })
+        .expect("trimmed faces do not intersect");
+        assert_eq!(chords, [0.05, 0.025]);
+        assert!(mesh.is_closed());
+        assert_eq!(mesh.shells().1, 2);
+        assert!(!mesh.contains(&Point3::new(4.94, 0., 0.)));
+    }
+
+    #[test]
+    fn a_thin_eccentric_spherical_shell_requests_refinement() {
+        let outer = Part::sphere(5., None).expect("outer sphere");
+        let at = Location::translation(0.09, 0., 0.).expect("eccentric cavity");
+        let inner = Part::sphere(4.9, Some(&at)).expect("inner sphere");
+        let shell = Part::difference(&outer, &[&inner]).expect("closed thin shell");
+        let groups = shell
+            .faces()
+            .into_iter()
+            .enumerate()
+            .map(|(i, face)| (face, i as u32))
+            .collect();
+        let mut chords = Vec::new();
+        let (mesh, used) = retry_mesh(0.05, |chord| {
+            chords.push(chord);
+            closed_facets("thin shell", 0, &shell, chord, 45., &groups)
+                .map(|(body, _)| (body, chord))
+        })
+        .expect("disjoint source surfaces permit finer approximation");
+        assert_eq!(chords, [0.05, 0.025, 0.0125]);
+        assert_eq!(used, 0.0125);
+        assert!(mesh.is_closed());
+        assert_eq!(mesh.shells().1, 2);
+        assert!(mesh.issues().is_empty());
+    }
+
+    #[test]
+    fn surface_side_values_distinguish_both_sides_and_the_tolerance_band() {
+        use golf_core::geometry::Placed;
+        use golf_core::geometry::Plane;
+        use golf_core::geometry::Sphere;
+        use golf_core::geometry::Surface;
+
+        for scale in [0.125, 1., 8.] {
+            for shift in [Vector3::ZERO, Vector3::splat(2_f64.powi(20) * scale)] {
+                let tolerance = golf_core::geometry::BASE_TOLERANCE * scale;
+                let pose =
+                    golf_spaces::Rigid::try_from(golf_spaces::Isometry3::from_translation(shift))
+                        .expect("rigid translation");
+                let plane = Placed::new(Surface::Plane(Plane), pose);
+                let sphere = Placed::new(
+                    Surface::Sphere(Sphere::new(2. * scale).expect("sphere")),
+                    pose,
+                );
+                let rounding = golf_spaces::rounding::of(shift.abs().max_element().max(2. * scale));
+                for offsets in [
+                    [-2. * tolerance, 0., 2. * tolerance],
+                    [-0.5 * tolerance, 0., 0.5 * tolerance],
+                ] {
+                    let planar = triangle_sides(
+                        &plane.borrowed(),
+                        offsets.map(|z| Point3::new(0., 0., z) + shift),
+                        shift,
+                    )
+                    .expect("plane projections");
+                    let spherical = triangle_sides(
+                        &sphere.borrowed(),
+                        offsets.map(|x| Point3::new(2. * scale + x, 0., 0.) + shift),
+                        Point3::new(2. * scale, 0., 0.) + shift,
+                    )
+                    .expect("sphere projections away from poles");
+                    for values in [planar, spherical] {
+                        for (value, expected) in values.into_iter().zip(offsets) {
+                            assert!(
+                                (value - expected).abs() <= rounding,
+                                "{value} != {expected}"
+                            );
+                            assert_eq!(value > tolerance, expected > tolerance);
+                            assert_eq!(value < -tolerance, expected < -tolerance);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_retry_is_bounded_and_only_handles_refinable_crossings() {
+        for reason in ["no source section", "same analytic face"] {
+            let mut chords = Vec::new();
+            let result = retry_mesh(0.05, |chord| {
+                chords.push(chord);
+                if chord == 0.0125 {
+                    Ok(chord)
+                } else {
+                    Err(MeshAttemptError::Refine(Box::new(failed(reason))))
+                }
+            })
+            .expect("two refinements succeed");
+            assert_eq!(chords, [0.05, 0.025, 0.0125]);
+            assert_eq!(result, 0.0125);
+        }
+        for reason in ["missing face", "fixed mesh fold", "Boolean backend failure"] {
+            let mut chords = Vec::new();
+            let result = retry_mesh::<()>(0.05, |chord| {
+                chords.push(chord);
+                Err(failed(reason).into())
+            })
+            .expect_err("terminal failures are not retried");
+            assert_eq!(chords, [0.05]);
+            assert_eq!(result.message, reason);
+        }
+    }
+
+    #[test]
+    fn mesh_retry_exhaustion_reports_attempts_and_source_faces() {
+        let part = cuboid(1., 1., 1.);
+        let face = part.faces().into_iter().next().expect("cube face");
+        let mut chords = Vec::new();
+        let error = retry_mesh::<()>(0.05, |chord| {
+            chords.push(chord);
+            Err(MeshAttemptError::Refine(Box::new(
+                failed("proper crossing").selection(face),
+            )))
+        })
+        .expect_err("the attempt limit is enforced");
+        assert_eq!(chords, [0.05, 0.025, 0.0125]);
+        assert_eq!(error.entities, [Some(crate::EntityHandle::Face(face))]);
+        assert_eq!(
+            error.message,
+            "mesh refinement exhausted at chords [0.05, 0.025, 0.0125]: proper crossing"
+        );
+        let mut count = 0;
+        let error = retry_mesh::<()>(f64::from_bits(1), |_| {
+            count += 1;
+            Err(MeshAttemptError::Refine(Box::new(failed(
+                "proper crossing",
+            ))))
+        })
+        .expect_err("a chord that underflows cannot be retried");
+        assert_eq!(count, 1);
+        assert!(error.message.contains("proper crossing"));
+    }
+
+    #[test]
+    fn auto_mesh_refinement_keeps_the_exact_fallback_reason() {
+        let outer = Part::sphere(5., None).expect("outer sphere");
+        let at = Location::translation(0.09, 0., 0.).expect("eccentric cavity");
+        let inner = Part::sphere(4.9, Some(&at)).expect("inner sphere");
+        let shell = Part::difference(&outer, &[&inner]).expect("closed thin shell");
+        let empty = empty();
+        let exact_error = failed("injected exact failure");
+        let diff = meshed(
+            &shell,
+            &empty,
+            [&shell, &empty],
+            0.05,
+            45.,
+            Some(exact_error.message.clone()),
+        )
+        .expect("mesh refinement succeeds");
+        assert_eq!(diff.chord, 0.0125);
+        assert_eq!(diff.fallback, Some(exact_error.message));
+        assert_eq!(diff.method, DiffMethod::Mesh);
+        assert_eq!(
+            (diff.removed.len(), diff.added.len(), diff.common.len()),
+            (1, 0, 0)
+        );
+    }
+
+    #[test]
     fn three_overlapping_cubes_have_a_closed_outer_mesh() {
         let shifts = [(0., 0., 0.), (0.4, 0.3, 0.2), (0.8, 0.6, 0.4)];
         let points: Vec<_> = shifts
@@ -1842,13 +2686,148 @@ mod tests {
                     .map(move |t| t.map(|v| v + i * 8))
             })
             .collect();
-        let body = FacetBody::new(points, triangles).expect("three individually closed cubes");
-        let (repaired, _) = closed("the cubes", body, 0.1).expect("closed union of cubes");
+        let body = FacetBody::new(points, triangles)
+            .expect("three individually closed cubes")
+            .with_groups((0..36).map(|t| t / 2).collect())
+            .expect("source faces");
+        let owners = (0..36).map(|t| t / 12).collect::<Vec<_>>();
+        let (repaired, _, fills) =
+            fuse_mesh_solids("the cubes", body, &owners, 0.1).expect("closed union of cubes");
+        assert_eq!(fills, vec![false; repaired.triangles().len()]);
         assert_eq!(repaired.open_edges().len(), 0);
+        assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
+        assert_eq!(
+            repaired
+                .groups()
+                .expect("source faces survive both clips")
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            (0..18).collect()
+        );
         // Three unit cubes minus two 0.6 * 0.7 * 0.8 pairwise overlaps; the first/third
         // overlap (0.2 * 0.4 * 0.6) equals the triple overlap and cancels.
         const UNION_VOLUME: f64 = 3. - 2. * (0.6 * 0.7 * 0.8);
         assert!((repaired.volume().expect("closed union") - UNION_VOLUME).abs() <= ROUNDING);
+    }
+
+    #[test]
+    fn mesh_fusion_preserves_disjoint_solids_and_inward_cavities() {
+        let cubes = [
+            (6., 0., false, 0),
+            (4., 1., true, 0),
+            (1., 2., false, 1),
+            (1., 10., false, 2),
+        ];
+        let points = cubes
+            .iter()
+            .flat_map(|&(size, at, _, _)| {
+                (0..8).map(move |i| {
+                    Point3::new((i / 4) as f64, (i / 2 % 2) as f64, (i % 2) as f64) * size
+                        + Vector3::splat(at)
+                })
+            })
+            .collect();
+        let triangles = cubes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(_, _, inward, _))| {
+                unit_box(0, None).into_iter().map(move |t| {
+                    let [a, b, c] = t.map(|v| v + i as u32 * 8);
+                    if inward { [a, c, b] } else { [a, b, c] }
+                })
+            })
+            .collect();
+        let owners = cubes
+            .iter()
+            .flat_map(|&(_, _, _, owner)| std::iter::repeat_n(owner, 12))
+            .collect::<Vec<_>>();
+        let body = FacetBody::new(points, triangles)
+            .expect("cavity, island and distant cube")
+            .with_groups((0..48).map(|t| t / 2).collect())
+            .expect("source faces");
+        let (fused, _, _) = fuse_mesh_solids("cavity and islands", body, &owners, 0.01)
+            .expect("independent materials fuse without filling the cavity");
+        assert!(fused.issues().is_empty(), "{:?}", fused.issues());
+        assert_eq!(fused.shells().1, 4);
+        assert_eq!(fused.solids().expect("solids").len(), 3);
+        const VOLUME: f64 = 216. - 64. + 1. + 1.;
+        assert!((fused.volume().expect("closed material") - VOLUME).abs() <= ROUNDING);
+        assert!(!fused.contains(&Point3::splat(4.)));
+        assert!(fused.contains(&Point3::splat(2.5)));
+        assert_eq!(
+            fused
+                .groups()
+                .expect("all source faces retained")
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            (0..24).collect()
+        );
+    }
+
+    #[test]
+    fn contained_material_does_not_become_a_cavity_during_fusion() {
+        for cavity in [false, true] {
+            let mut boxes = vec![
+                (Point3::ZERO, Vector3::splat(6.), false, 0),
+                (Point3::splat(1.), Vector3::ONE, false, 1),
+                (Point3::new(5., 2., 2.), Vector3::new(2., 2., 2.), false, 2),
+            ];
+            if cavity {
+                boxes.insert(1, (Point3::splat(3.), Vector3::ONE, true, 0));
+            }
+            let points = boxes
+                .iter()
+                .flat_map(|&(at, size, _, _)| {
+                    (0..8).map(move |i| {
+                        at + Vector3::new((i / 4) as f64, (i / 2 % 2) as f64, (i % 2) as f64) * size
+                    })
+                })
+                .collect();
+            let triangles = boxes
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &(_, _, inward, _))| {
+                    unit_box(0, None).into_iter().map(move |t| {
+                        let [a, b, c] = t.map(|v| v + i as u32 * 8);
+                        if inward { [a, c, b] } else { [a, b, c] }
+                    })
+                })
+                .collect::<Vec<_>>();
+            let groups = (0..triangles.len()).map(|i| i as u32 / 2).collect();
+            let body = FacetBody::new(points, triangles)
+                .expect("closed boxes")
+                .with_groups(groups)
+                .expect("source faces");
+            let owners = boxes
+                .iter()
+                .flat_map(|b| std::iter::repeat_n(b.3, 12))
+                .collect::<Vec<_>>();
+            let (fused, _, fills) =
+                fuse_mesh_solids("contained materials", body, &owners, 0.01).expect("union");
+            assert!(
+                (fused.volume().expect("closed union") - if cavity { 219. } else { 220. }).abs()
+                    <= ROUNDING
+            );
+            assert_eq!(fills, vec![false; fused.triangles().len()]);
+            assert!(fused.contains(&Point3::splat(1.5)));
+            assert_eq!(fused.contains(&Point3::splat(3.5)), !cavity);
+            assert!(fused.contains(&Point3::new(6.5, 3., 3.)));
+        }
+    }
+
+    #[test]
+    fn mesh_fusion_requires_source_labels() {
+        let mesh = cuboid(1., 1., 1.).mesh(0.1, 45.).expect("cube mesh");
+        let body = FacetBody::new(mesh.points, mesh.triangles).expect("facets");
+        let labels = vec![0; body.triangles().len()];
+        let error = fuse_mesh_solids("unlabelled", body, &labels, 0.1)
+            .expect_err("a missing face label cannot be guessed");
+        assert_eq!(
+            error.message,
+            "mesh fusion needs a source body and face for every triangle"
+        );
     }
 
     #[test]
@@ -1861,7 +2840,11 @@ mod tests {
         let body = FacetBody::new(points, triangles).expect("a body");
         let groups = (0..body.triangles().len() as u32).map(|t| t / 2).collect();
         let body = body.with_groups(groups).expect("a group for each triangle");
-        let (repaired, deviation) = closed("the body", body, 0.).expect("a closed body");
+        let owners = (0..body.triangles().len())
+            .map(|t| usize::from(t >= 12))
+            .collect::<Vec<_>>();
+        let (repaired, deviation, _) =
+            fuse_mesh_solids("the body", body, &owners, 0.).expect("a closed body");
         let groups = repaired
             .groups()
             .expect("the groups are kept")
@@ -1999,10 +2982,163 @@ mod tests {
             .collect::<Vec<_>>();
         let body = FacetBody::new(points, triangles).expect("a body");
         assert!(!body.is_closed());
-        let (repaired, _) = closed("the body", body, 0.01).expect("a closed body");
+        let (repaired, _, _) = closed("the body", body, 0.01, Vec::new()).expect("a closed body");
         assert_eq!(repaired.triangles().len(), 12);
         let volume = repaired.volume().expect("a closed body has a volume");
         assert!((volume - 1.).abs() <= ROUNDING, "{volume}");
+    }
+
+    #[test]
+    fn a_corner_crack_keeps_its_first_side_group_without_a_source_check() {
+        let points = vec![
+            Point3::new(0., 0., 0.),
+            Point3::new(0.001, 0., 0.),
+            Point3::new(0., 0.001, 0.),
+            Point3::new(0., 0., 0.001),
+        ];
+        // Three faces meet at the missing fourth face's corners.
+        let triangles = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [0, 2, 3]];
+        let part = Part::cuboid(1., 1., 1., None).expect("source faces");
+        let open = FacetBody::new(points, triangles[..3].to_vec())
+            .and_then(|body| body.with_groups(vec![0, 1, 2]))
+            .expect("three source groups");
+        let (repaired, _, fills) = fuse_mesh_solids("corner crack", open.clone(), &[0; 3], 0.01)
+            .expect("corner crack is filled through preparation");
+        assert!(repaired.is_closed());
+        assert_eq!(fills, [false, false, false, true]);
+        let first_side = filled(open.points(), open.triangles(), 0.01)[0].0;
+        let first_group = open
+            .triangles()
+            .iter()
+            .zip(open.groups().expect("source groups"))
+            .find_map(|(&[p, q, r], &g)| {
+                ([(p, q), (q, r), (r, p)].contains(&first_side)).then_some(g)
+            })
+            .expect("first side borders a source face");
+        assert_eq!(repaired.groups().expect("retained groups")[3], first_group);
+        let faces = part.faces();
+        let sources = (0..3)
+            .map(|group| MeshSource {
+                face: faces[group],
+                operand: 0,
+                body: part.part().bodies().next().expect("one source body").0,
+                shell: part.part().shells().next().expect("one source shell").0,
+                group: group as u32,
+            })
+            .collect::<Vec<_>>();
+        check_mesh_crossings(
+            "corner crack",
+            &part,
+            &repaired,
+            &fills,
+            &sources,
+            &mut HashMap::new(),
+            true,
+        )
+        .expect("repair fills do not need source geometry");
+        let crossing = FacetBody::new(
+            vec![
+                Point3::new(-1., -1., 0.),
+                Point3::new(1., -1., 0.),
+                Point3::new(0., 1., 0.),
+                Point3::new(0., -0.5, -1.),
+                Point3::new(0., 0.5, 1.),
+                Point3::new(0., 0.5, -1.),
+            ],
+            vec![[0, 1, 2], [3, 4, 5]],
+        )
+        .and_then(|body| body.with_groups(vec![0, 1]))
+        .expect("crossing triangles");
+        assert!(
+            crossing
+                .issues()
+                .iter()
+                .any(|issue| matches!(issue, golf_facets::FacetIssue::Crossing { .. }))
+        );
+        check_mesh_crossings(
+            "repair crossing",
+            &part,
+            &crossing,
+            &[true, false],
+            &sources,
+            &mut HashMap::new(),
+            true,
+        )
+        .expect("a fill crossing is not a source-face crossing");
+    }
+
+    #[test]
+    fn residual_crossings_between_material_bodies_are_refused_even_for_fills() {
+        let part = Part::gathered_made(OPERATION, vec![cuboid(2., 2., 2.), cuboid(1., 1., 1.)])
+            .expect("two bodies");
+        let sources = part
+            .part()
+            .bodies()
+            .enumerate()
+            .map(|(group, (body, record))| {
+                let shell = record.shells().next().expect("outer shell");
+                let face = part
+                    .part()
+                    .shell(shell)
+                    .expect("shell")
+                    .record()
+                    .face_keys()
+                    .next()
+                    .expect("source face");
+                MeshSource {
+                    body,
+                    shell,
+                    operand: 0,
+                    group: group as u32,
+                    face: ModellingFace::new(part.part(), face).expect("source handle"),
+                }
+            })
+            .collect::<Vec<_>>();
+        let mesh = FacetBody::new(
+            vec![
+                Point3::new(-1., -1., 0.),
+                Point3::new(1., -1., 0.),
+                Point3::new(0., 1., 0.),
+                Point3::new(0., -0.5, -1.),
+                Point3::new(0., 0.5, 1.),
+                Point3::new(0., 0.5, -1.),
+            ],
+            vec![[0, 1, 2], [3, 4, 5]],
+        )
+        .and_then(|mesh| mesh.with_groups(vec![0, 1]))
+        .expect("unresolved crossing");
+        check_mesh_crossings(
+            "before fusion",
+            &part,
+            &mesh,
+            &[],
+            &sources,
+            &mut HashMap::new(),
+            false,
+        )
+        .expect("different materials are sent to clipping");
+        for fills in [[false, false], [true, false]] {
+            let error = check_mesh_crossings(
+                "after fusion",
+                &part,
+                &mesh,
+                &fills,
+                &sources,
+                &mut HashMap::new(),
+                true,
+            )
+            .expect_err("unresolved inter-body crossing");
+            let MeshAttemptError::Terminal(error) = error else {
+                panic!("clipping failure is terminal")
+            };
+            assert_eq!(error.entities.len(), 2);
+            assert_eq!(error.operand_indices.as_ref(), [Some(0), Some(0)]);
+            assert!(
+                error
+                    .message
+                    .contains("unresolved crossing between material bodies")
+            );
+        }
     }
 
     #[test]
@@ -2052,9 +3188,14 @@ mod tests {
                     .map(|t| t.map(|i| shared(i + 8))),
             )
             .collect::<Vec<_>>();
-        let body = FacetBody::new(points, triangles).expect("a body");
+        let body = FacetBody::new(points, triangles)
+            .expect("a body")
+            .with_groups((0..24).map(|t| t / 2).collect())
+            .expect("source faces");
         assert_eq!(body.open_edges().len(), 1);
-        let (apart, _) = closed("the body", body, 0.01).expect("a closed body");
+        let owners = (0..24).map(|t| t / 12).collect::<Vec<_>>();
+        let (apart, _, _) =
+            fuse_mesh_solids("the body", body, &owners, 0.01).expect("a closed body");
         // The points on the edge move into each cube by a millionth of the box diagonal, 3.
         let moved = 12. * MIN_DEVIATION * 3.;
         let volume = apart.volume().expect("a closed body has a volume");

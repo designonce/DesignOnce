@@ -2015,6 +2015,94 @@ class SavedInputs(SavedProject):
 
 
 class SavedAnalyses(SavedProject):
+    _deliver_page = CommandLine._deliver_page
+    _written_records = CommandLine._written_records
+
+    def test_report_removal_page_reply_and_failed_send_recovery(self):
+        session = {"GOLF_PAGE_SESSION_ID": "remove-report"}
+        built = self.command("build", env=session)
+        (self.root / "retire.py").write_text("def check(model): return {'ok': True}\n")
+        output = "build/reports/retire"
+        self.command("analyse", "retire.py:check", "--model", built["model"], "--out", output, env=session)
+        config = self.root / "pyproject.toml"
+        with config.open("a") as stream:
+            stream.write('\n[tool.golf.analyses.retire]\nentry="retire.py:check"\ninputs={model="fixture"}\n')
+        declaration = config.read_bytes()
+        registration = self.root / ".golf/outputs/analyse" / (hashlib.sha256(output.encode()).hexdigest() + ".json")
+        self.assertTrue(registration.is_file())
+        recorded = self.command(
+            "page",
+            "record",
+            "--url",
+            "https://claude.ai/artifact/retire",
+            "--slug",
+            "00000000-0000-4000-8000-0000000000aa",
+            "--audience",
+            "private",
+            env=session,
+        )
+        records = self._written_records(self._deliver_page(recorded["page"], env=session))
+        checkpoint = next(record["data"] for record in records if record["type"] == "state_changed")
+        self.assertIn("retire", checkpoint["catalog"]["reports"])
+        removed = self.command("report", "remove", "retire", env=session)
+        records = self._written_records(self._deliver_page(removed["page"], env=session))
+        checkpoint = next(record["data"] for record in records if record["type"] == "state_changed")
+        self.assertNotIn("retire", checkpoint["catalog"]["reports"])
+        self.assertFalse((self.root / output / "manifest.json").exists())
+        self.assertFalse(registration.exists())
+        self.assertEqual(config.read_bytes(), declaration)
+
+        republished = self.command("analyse", "retire", env=session)
+        self._written_records(self._deliver_page(republished["page"], env=session))
+        # A directory at the lock-file path makes opening it fail immediately, without timers.
+        lock = self.root / ".golf/page/.page.lock"
+        lock.unlink()
+        lock.mkdir()
+        try:
+            removed = self.command("report", "remove", "retire", env=session)
+        finally:
+            lock.rmdir()
+        self.assertIn("page_warning", removed)
+        self.assertFalse((self.root / output / "manifest.json").exists())
+        self.assertEqual(config.read_bytes(), declaration)
+        repaired = self.command("page", "send", "--full", env=session)
+        records = self._written_records(self._deliver_page(repaired["page"], env=session))
+        checkpoint = next(record["data"] for record in records if record["type"] == "state_changed")
+        self.assertNotIn("retire", checkpoint["catalog"]["reports"])
+
+    def test_report_list_is_sorted_and_does_not_record_page_activity(self):
+        built = self.command("build")
+        (self.root / "inventory.py").write_text("def check(model): return {'ok': True}\n")
+        for name in ("z-last", "a-first"):
+            self.command("analyse", "inventory.py:check", "--model", built["model"], "--out", f"build/reports/{name}")
+        result = self.command("report", "list")
+        self.assertEqual([report["name"] for report in result["reports"]], ["a-first", "z-last"])
+        self.assertNotIn("page", result)
+        for report in result["reports"]:
+            self.assertEqual(report["status"], "complete")
+            self.assertTrue(report["removable"])
+            self.assertFalse(report["configured"])
+            self.assertEqual(report["path"], str(self.root / "build/reports" / report["name"]))
+
+    def test_named_scratch_uses_saved_inputs_without_page_activity(self):
+        built = self.command("build")
+        config = self.root / "pyproject.toml"
+        with config.open("a") as stream:
+            stream.write(
+                '\n[tool.golf.analyses.private-check]\nentry="probe.py:check"\n'
+                'inputs={model="fixture"}\nparams={label="private"}\n'
+            )
+        (self.root / "probe.py").write_text("def check(model, label):\n    return {'label': label}\n")
+        allocator = self.root / ".golf/part-builds.json"
+        before = allocator.read_bytes()
+        result = self.command("analyse", "--scratch", "private-check")
+        self.assertEqual(result["summary"], {"label": "private"})
+        self.assertEqual(result["inputs"], {"model": built["fingerprint"]})
+        self.assertNotIn("page", result)
+        self.assertEqual(allocator.read_bytes(), before)
+        self.assertFalse((self.root / "build/reports/private-check").exists())
+        self.assertFalse((self.root / ".golf/outputs/analyse").exists())
+
     def test_scratch_success_and_failure_leave_part_builds_unchanged(self):
         built = self.command("build")
         allocator = self.root / ".golf/part-builds.json"

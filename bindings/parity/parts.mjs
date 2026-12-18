@@ -256,6 +256,21 @@ function diffTotalsValues() {
   });
 }
 
+function refinedDiffValues() {
+  const shell = g.Part.sphere(5);
+  shell.cut(g.Part.sphere(4.9, g.Location.translation(0.09, 0, 0)));
+  const delta = shell.diff(g.Part.empty(), 0.05, 45, "mesh");
+  if (delta.chord() !== 0.0125) throw new Error("mesh did not report its refined chord");
+  const region = delta.removed()[0].part_with_sources();
+  const sources = new Set(region.sources().flatMap((row) =>
+    row.sources(0).to_array().map((face) => face.stable_id())));
+  const expected = shell.faces().to_array().map((face) => face.stable_id());
+  if (sources.size !== expected.length || !expected.every((face) => sources.has(face))) {
+    throw new Error("refinement lost a source face");
+  }
+  return [delta.chord(), delta.deviation(), delta.fallback(), sources.size, delta.totals().removed()];
+}
+
 function featureValues(part) {
   const found = part.features();
   if (found.occlusion_status() !== g.FeatureStatus.Complete) throw new Error(found.skipped().join("; "));
@@ -1375,6 +1390,7 @@ const values = {
   chamfer_offsets: offsetChamferValues,
   marks: marksValues,
   diff_totals_values: diffTotalsValues,
+  refined_diff_values: refinedDiffValues,
   machined_values: machinedValues,
   featureless_values: featurelessValues,
   feature_coverage_values: featureCoverageValues,

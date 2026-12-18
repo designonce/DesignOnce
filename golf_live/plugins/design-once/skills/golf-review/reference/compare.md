@@ -339,14 +339,16 @@ mapping with handles from the selected definitions.
 - For parts in an **independently established shared frame**, `diff(a, b)` shows material removed,
   added and common. Return the numeric volumes from `d.totals()` in the analysis summary. Call
   totals exact only when the method is exact; mesh-derived totals are estimates. Check the method,
-  fallback, deviation and ignored regions; a mesh can miss changes thinner than roughly twice the
-  deviation, and shallow regions can be ignored. A zero total is not proof of equal geometry.
-  [Differences](../../golf-cad/reference/api.md#differences) lists the fields. The slider shows
-  originals at its stops and estimated diff regions between stops for mesh comparisons; do not infer
-  exact geometry or equality from an empty estimated region. The slider shows no totals or method:
-  give the totals in your reply, and say when they are mesh estimates. Its Added, Removed and Shared
-  badges let the user turn off the surfaces of each kind of region; the source models' edges still
-  change between stops.
+  fallback, actual chord, deviation and ignored regions. A requested mesh chord is a maximum: golf
+  may halve it twice to resolve approximation crossings. The returned chord and deviation describe
+  the successful attempt; fallback remains the original exact failure. A mesh can miss changes
+  thinner than roughly twice the deviation, and shallow regions can be ignored. A zero total is not
+  proof of equal geometry. [Differences](../../golf-cad/reference/api.md#differences) lists the
+  fields. The slider shows originals at its stops and estimated diff regions between stops for mesh
+  comparisons; do not infer exact geometry or equality from an empty estimated region. The slider
+  shows no totals or method: give the totals in your reply, and say when they are mesh estimates.
+  Its Added, Removed and Shared badges let the user turn off the surfaces of each kind of region;
+  the source models' edges still change between stops.
 - `a.match_faces(b, tolerance)` compares faces **after** their frame is established; it does not
   align parts. It groups faces by surface and overlapping boxes. Use `compare_entities` for direct
   correspondence and the diff for material changes. Separate placement from shape: movement in an
@@ -459,9 +461,9 @@ assigning one placement leaves its other instances available. See
    without a reliable fit). Schema 1 reports are refused; rerun `golf analyse arm-change`. The
    default `method="auto"` tries an exact partition, then mesh on failure. Pass `method="exact"` to
    require exact results or `method="mesh", chord=0.02` to request a mesh directly with a 0.02 mm
-   chord. Report the actual deviation and any skipped or failed regions. A missing detail does not
-   imply zero change. A clean split can have zero volume change. If either model changes, rerun the
-   analysis before interpreting the display.
+   maximum chord. Report the returned chord, actual deviation and any skipped or failed regions. A
+   missing detail does not imply zero change. A clean split can have zero volume change. If either
+   model changes, rerun the analysis before interpreting the display.
 
 ### File-only comparison
 

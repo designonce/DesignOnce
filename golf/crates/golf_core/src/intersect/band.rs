@@ -191,6 +191,7 @@ fn band_in_order(
             return Ok(None);
         };
         let moved = FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&domain).into(),
             bounds: None,

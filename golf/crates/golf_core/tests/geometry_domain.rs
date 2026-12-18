@@ -2445,6 +2445,7 @@ fn a_placed_domain_uses_its_surface_s_frame() {
         const PARAMETER_TOLERANCE: f64 = 1e-9;
         const PROJECTION_ROUNDING: f64 = 1e-12;
         let face = golf_core::geometry::FaceGeometry {
+            trim_precision: None,
             surface: *surface,
             domain: domain.into(),
             bounds: None,

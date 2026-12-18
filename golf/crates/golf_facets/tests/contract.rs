@@ -670,10 +670,8 @@ fn triangles_that_cross_are_issues() {
     };
     let up = sheet([[0., 0., 0.], [4., 0., 0.], [2., 3., 0.]]);
     let down = sheet([[0., 2., 0.], [2., -1., 0.], [4., 2., 0.]]);
-    assert_eq!(
-        joined(&up, &down).issues(),
-        [[0, 2], [0, 3], [1, 2], [1, 3]].map(|triangles| FacetIssue::Crossing { triangles })
-    );
+    assert_eq!(joined(&up, &down).issues(), []);
+    assert_eq!(up.distance(&down), 0.);
 }
 
 #[test]

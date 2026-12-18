@@ -210,7 +210,7 @@ fn edge_meetings(
         .into_iter()
         .flatten()
         .map(|m| m.point)
-        .filter(|p| other.contains(p, reach))
+        .filter(|p| other.contains_trim(p, reach))
         .collect())
 }
 
@@ -1634,7 +1634,7 @@ pub(in crate::intersect) fn kept(
     let closed_form = !matches!(branch, Branch::Points { .. });
     let on_all = |p: &Point3| {
         faces.iter().zip(&lows).all(|(face, &low)| {
-            face.holds(p, low, tolerance)
+            face.holds_trim(p, low, tolerance)
                 && (!closed_form
                     || face.surface.geometry.comes_within(
                         &face.surface.isometry.inverse_transform_point(*p),
@@ -2137,7 +2137,12 @@ const CROSS_ENDS_SHARE: f64 = 0.5;
 /// steps in [`crosses_at`] reach past the band.
 const TANGENCY_BAND_CLEARANCE: f64 = 2.;
 
-fn tangency_band([a, b]: [crate::geometry::PlacedOwnerRef<'_, Surface>; 2], tolerance: f64) -> f64 {
+fn tangency_band(
+    [a, b]: [crate::geometry::PlacedOwnerRef<'_, Surface>; 2],
+    p: Point3,
+    tangent: Vector3,
+    tolerance: f64,
+) -> f64 {
     let widest = [a, b]
         .iter()
         .filter_map(|s| match s.as_geometry() {
@@ -2147,7 +2152,17 @@ fn tangency_band([a, b]: [crate::geometry::PlacedOwnerRef<'_, Surface>; 2], tole
             _ => None,
         })
         .fold(0f64, f64::max);
-    TANGENCY_BAND_CLEARANCE * (2. * widest * tolerance).sqrt()
+    let local = [a, b]
+        .iter()
+        .any(|s| {
+            !matches!(
+                s.as_geometry(),
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+            )
+        })
+        .then(|| march::tangency_radius([a, b], p, tangent, tolerance))
+        .flatten();
+    TANGENCY_BAND_CLEARANCE * (2. * widest.max(local.unwrap_or(0.)) * tolerance).sqrt()
 }
 
 /// Whether surface `a` passes from one side of `b` to the other across the curve, at any of
@@ -2162,9 +2177,7 @@ fn crosses(
     tolerance: f64,
 ) -> bool {
     let span = curve.span();
-    let furthest = span
-        .max(CROSS_FURTHEST * tolerance)
-        .max(tangency_band([a, b], tolerance));
+    let furthest = span.max(CROSS_FURTHEST * tolerance);
     (1..=CROSS_POINTS).any(|k| {
         let u = span * k as f64 / (CROSS_POINTS + 1) as f64;
         let p = isometry * curve.point(Umm(u));
@@ -2178,7 +2191,9 @@ fn crosses(
         let Some([_, d]) = curve.derivatives::<2>(Umm(u)) else {
             return true;
         };
-        crosses_at([a, b], p, isometry.rotation * d, hint, furthest, tolerance)
+        let d = isometry.rotation * d;
+        let furthest = furthest.max(tangency_band([a, b], p, d, tolerance));
+        crosses_at([a, b], p, d, hint, furthest, tolerance)
     })
 }
 
@@ -2196,7 +2211,12 @@ fn crosses_through(
     else {
         return true;
     };
-    let band = tangency_band([a, b], tolerance);
+    let band = tangency_band(
+        [a, b],
+        branch.point((s0 + s1) / 2.),
+        branch.point(s1) - branch.point(s0),
+        tolerance,
+    );
     let furthest = (s1 - s0).max(CROSS_FURTHEST * tolerance).max(band);
     let inside = (0..points.len().min(lengths.len()))
         .filter(|&i| s0 < lengths[i] && lengths[i] < s1 && i > 0 && i + 1 < points.len())
@@ -2923,6 +2943,67 @@ pub(in crate::intersect) mod tests {
     use crate::intersect::Stop;
 
     #[test]
+    fn a_two_point_spline_revolution_contact_is_not_a_crossing() {
+        const TOLERANCE: f64 = 1e-7;
+        const SEPARATION: f64 = 6e-8;
+        const LENGTH: f64 = 5e-4;
+        let knots = crate::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
+            .expect("clamped quadratic knots");
+        let profile = crate::nurbs::Spline::new(
+            knots,
+            vec![
+                Point2::new(5. - 1. / 24., -1.),
+                Point2::new(5. + 1. / 24., -0.5),
+                Point2::new(5. - 1. / 24., 0.),
+            ],
+            None,
+        )
+        .expect("quadratic profile with an interior maximum");
+        let (curve, placement) = NurbsCurve::standardised(profile).expect("nonzero profile");
+        let revolution = crate::geometry::Revolution::new(Curve::Nurbs(curve), placement)
+            .expect("profile stays off the axis");
+        let round = Placed::new(
+            Surface::Revolution(Box::new(revolution)),
+            golf_spaces::Rigid::IDENTITY,
+        );
+        for (offset, crossing) in [(SEPARATION, false), (-1e-5, true)] {
+            let plane = Placed::new(
+                Surface::Plane(Plane),
+                golf_spaces::Rigid::new(
+                    crate::geometry::isometry_from_axes(
+                        Point3::new(5. + offset, 0., -0.5),
+                        Vector3::X,
+                        Vector3::Y,
+                    )
+                    .expect("orthogonal axes"),
+                )
+                .expect("finite placement"),
+            );
+            let points = if crossing {
+                [-LENGTH / 2., LENGTH / 2.]
+                    .map(|z| {
+                        let r = 5. - z * z / 6.;
+                        let x = 5. + offset;
+                        Point3::new(x, ((r - x) * (r + x)).sqrt(), -0.5 + z)
+                    })
+                    .to_vec()
+            } else {
+                vec![Point3::new(5., 0., -0.5), Point3::new(5., LENGTH, -0.5)]
+            };
+            let branch = Branch::points(points, false, vec![Stop::Corrector]);
+            for surfaces in [
+                [round.borrowed(), plane.borrowed()],
+                [plane.borrowed(), round.borrowed()],
+            ] {
+                assert_eq!(
+                    crosses_through(&branch, (0., LENGTH), surfaces, TOLERANCE),
+                    crossing
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_known_stretch_of_a_circle_holds_points_across_its_start() {
         // The unit circle about the origin in z = 0, its parameter the angle from +x: a stretch
         // round from 3/4 of a turn to 5/4, across the circle's start at +x, and one from its start.
@@ -2965,6 +3046,7 @@ pub(in crate::intersect) mod tests {
         let domain = Domain::default();
         for size in [1., 1e9] {
             let face = |lo: f64, hi: f64| FaceGeometry {
+                trim_precision: None,
                 surface: plane.borrowed(),
                 domain: (&domain).into(),
                 bounds: Some(Aabb {
@@ -3054,6 +3136,7 @@ pub(in crate::intersect) mod tests {
             4,
         )]);
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain,
             bounds: None,
@@ -3125,6 +3208,7 @@ pub(in crate::intersect) mod tests {
         )]);
         let cylinder_domain = square();
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: crate::geometry::DomainRef::Borrowed(domain),
             bounds: None,
@@ -3150,6 +3234,7 @@ pub(in crate::intersect) mod tests {
         let domain = square();
         let empty = Domain::default();
         let face = |surface, domain| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: crate::geometry::DomainRef::Borrowed(domain),
             bounds: None,
@@ -3176,6 +3261,7 @@ pub(in crate::intersect) mod tests {
         let plane = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
         let domain = holed((0.3, 0.3), (0.7, 0.7));
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3208,6 +3294,7 @@ pub(in crate::intersect) mod tests {
         let plane = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
         let domain = holed((0.2, 0.5), (0.8, 0.8));
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3247,6 +3334,7 @@ pub(in crate::intersect) mod tests {
         );
         let domain = square();
         let face = |surface| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: (&domain).into(),
             bounds: None,
@@ -3289,6 +3377,108 @@ pub(in crate::intersect) mod tests {
     }
 
     #[test]
+    fn shallow_clipping_refines_the_trim_not_its_allowance() {
+        const ALLOWANCE: f64 = 0.001;
+        const SLOPE: f64 = 0.02;
+        for (scale, shift) in [(1., 0.), (10., 1e6)] {
+            let placement = golf_spaces::Rigid::new(Isometry3::translation(shift, shift, shift))
+                .expect("finite translation");
+            let plane = Placed::new(Surface::Plane(Plane), placement);
+            let corners = [Point2::ZERO, Point2::X, Point2::ONE, Point2::Y].map(|p| p * scale);
+            let domain = Domain::new(vec![DomainLoop {
+                kind: LoopKind::Outer,
+                coedges: (0..4)
+                    .map(|i| {
+                        let (line, at) =
+                            Line::between(&corners[i], &corners[(i + 1) % 4]).expect("square side");
+                        DomainCoedge {
+                            kind: CoedgeKind::Edge {
+                                edge: EdgeId(i as u64),
+                                reversed: false,
+                                range: None,
+                            },
+                            pcurve: Pcurve::new(
+                                Curve::Line(line),
+                                golf_spaces::Rigid::new(at).expect("rigid side"),
+                            ),
+                            start: DomainCovertex {
+                                uv: corners[i],
+                                vertex: None,
+                            },
+                        }
+                    })
+                    .collect(),
+            }]);
+            // Cross the bottom at x=0.5*scale, then the right side at x=scale.
+            let face = FaceGeometry {
+                trim_precision: Some(std::sync::Arc::new(crate::geometry::TrimPrecision {
+                    coedges: domain
+                        .loops()
+                        .iter()
+                        .map(|l| vec![ALLOWANCE * scale; l.coedges.len()])
+                        .collect(),
+                })),
+                surface: plane.borrowed(),
+                domain: (&domain).into(),
+                bounds: None,
+                leaves: None,
+                parts: None,
+            };
+            let at = |x| placement * Point3::new(x, SLOPE * (x - 0.5 * scale), 0.);
+            let branch = Branch::points(
+                (0..=14)
+                    .map(|i| at((-0.2 + i as f64 * 0.1) * scale))
+                    .collect(),
+                false,
+                vec![Stop::Corrector; 2],
+            );
+            let bounds = Aabb {
+                min: placement * Point3::splat(-2. * scale),
+                max: placement * Point3::splat(2. * scale),
+            };
+            let standing = Placed::new(
+                Surface::Plane(Plane),
+                golf_spaces::Rigid::new(
+                    isometry_from_axes(
+                        at(0.25 * scale) - Vector3::Z * (0.5 * scale),
+                        Vector3::new(SLOPE, -1., 0.),
+                        Vector3::new(1., SLOPE, 0.),
+                    )
+                    .expect("orthogonal plane axes"),
+                )
+                .expect("rigid plane"),
+            );
+            let other = FaceGeometry {
+                surface: standing.borrowed(),
+                ..face.clone()
+            };
+            let found = clipped(
+                face,
+                other,
+                &[branch],
+                &bounds,
+                ALLOWANCE * scale,
+                None,
+                &[],
+            )
+            .expect("the straight section clips");
+            assert_eq!(found.len(), 1);
+            assert!(found[0].complete);
+            let rounding = golf_spaces::rounding::of(shift.abs().max(scale));
+            for (actual, expected) in found[0]
+                .ends()
+                .into_iter()
+                .zip([at(0.5 * scale), at(scale)])
+            {
+                assert!(
+                    actual.distance(expected) <= rounding,
+                    "{actual:?} != {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_piece_stopped_short_along_a_complete_one_is_left_out() {
         // As above: the piece stopped inside both faces lies along the one cut at their sides.
         let flat = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
@@ -3302,6 +3492,7 @@ pub(in crate::intersect) mod tests {
         );
         let domain = square();
         let face = |surface| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: (&domain).into(),
             bounds: None,
@@ -3352,6 +3543,7 @@ pub(in crate::intersect) mod tests {
         );
         let domain = square();
         let face = |surface| FaceGeometry {
+            trim_precision: None,
             surface,
             domain: (&domain).into(),
             bounds: None,
@@ -3450,6 +3642,7 @@ pub(in crate::intersect) mod tests {
         let plane = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
         let domain = square();
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3492,6 +3685,7 @@ pub(in crate::intersect) mod tests {
         );
         let domain = Domain::new(vec![]);
         let a = FaceGeometry {
+            trim_precision: None,
             surface: sphere.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3499,6 +3693,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let b = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3571,6 +3766,7 @@ pub(in crate::intersect) mod tests {
         }]);
         let domain_b = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: plane_a.borrowed(),
             domain: (&domain_a).into(),
             bounds: None,
@@ -3578,6 +3774,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: plane_b.borrowed(),
             domain: (&domain_b).into(),
             bounds: None,
@@ -3599,6 +3796,7 @@ pub(in crate::intersect) mod tests {
         let plane = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
         let domain = square();
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3627,6 +3825,7 @@ pub(in crate::intersect) mod tests {
         let plane = Placed::new(Surface::Plane(Plane), golf_spaces::Rigid::IDENTITY);
         let domain = square();
         let face = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -3962,6 +4161,7 @@ pub(in crate::intersect) mod tests {
         );
         let domain = square();
         let [flat, ramp] = [&flat, &ramp].map(|surface| FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -4019,6 +4219,7 @@ pub(in crate::intersect) mod tests {
         };
         let (left, right, domain) = (patch(0.), patch(1.), square());
         let [left, right] = [&left, &right].map(|surface| FaceGeometry {
+            trim_precision: None,
             surface: surface.borrowed(),
             domain: (&domain).into(),
             bounds: None,
@@ -4204,6 +4405,7 @@ pub(in crate::intersect) mod tests {
         let domain_a = square_with_hole();
         let domain_b = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: dome.borrowed(),
             domain: (&domain_a).into(),
             bounds: None,
@@ -4211,6 +4413,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&domain_b).into(),
             bounds: None,
@@ -4230,6 +4433,7 @@ pub(in crate::intersect) mod tests {
         let dome_b = nurbs_dome(0.2, 10.8);
         let dom = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: dome_a.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4237,6 +4441,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: dome_b.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4264,6 +4469,7 @@ pub(in crate::intersect) mod tests {
             .expect("rigid"),
         );
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: plane_a.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4271,6 +4477,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: plane_b.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4299,6 +4506,7 @@ pub(in crate::intersect) mod tests {
         );
         let cyl_dom = rect_domain(Point2::new(-0.2, 0.), Point2::new(0.2, 1.));
         let fc = FaceGeometry {
+            trim_precision: None,
             surface: cyl.borrowed(),
             domain: (&cyl_dom).into(),
             bounds: None,
@@ -4306,6 +4514,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fa2 = FaceGeometry {
+            trim_precision: None,
             surface: plane_at_cyl.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4341,6 +4550,7 @@ pub(in crate::intersect) mod tests {
             .expect("rigid"),
         );
         let fp_far = FaceGeometry {
+            trim_precision: None,
             surface: plane_pruned.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4348,6 +4558,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fc_far = FaceGeometry {
+            trim_precision: None,
             surface: cyl_far.borrowed(),
             domain: (&cyl_dom).into(),
             bounds: None,
@@ -4384,6 +4595,7 @@ pub(in crate::intersect) mod tests {
             Point2::new(u_period + 0.5, 2.1),
         );
         let face_seam = FaceGeometry {
+            trim_precision: None,
             surface: surf.borrowed(),
             domain: (&dom_seam).into(),
             bounds: None,
@@ -4399,6 +4611,7 @@ pub(in crate::intersect) mod tests {
         // Shifted full-lap periodic u in [period, 2 * period] must not collapse to a line.
         let dom_shifted = rect_domain(Point2::new(u_period, 0.), Point2::new(2. * u_period, 2.));
         let face_shifted = FaceGeometry {
+            trim_precision: None,
             surface: surf.borrowed(),
             domain: (&dom_shifted).into(),
             bounds: None,
@@ -4419,6 +4632,7 @@ pub(in crate::intersect) mod tests {
         let dom_a = square();
         let dom_b = rect_domain(Point2::new(0.05, 0.05), Point2::new(0.25, 0.25));
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: dome_a.borrowed(),
             domain: (&dom_a).into(),
             bounds: None,
@@ -4426,6 +4640,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: dome_b.borrowed(),
             domain: (&dom_b).into(),
             bounds: None,
@@ -4446,6 +4661,7 @@ pub(in crate::intersect) mod tests {
         let flat_patch = nurbs_dome(0.05, 0.);
         let dom = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: dome.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4453,6 +4669,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: flat_patch.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4490,6 +4707,7 @@ pub(in crate::intersect) mod tests {
             max: Point3::new(2., 2., 2.),
         };
         let fp = FaceGeometry {
+            trim_precision: None,
             surface: plane.borrowed(),
             domain: (&dom_plane).into(),
             bounds: None,
@@ -4497,6 +4715,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fc_full = FaceGeometry {
+            trim_precision: None,
             surface: cyl.borrowed(),
             domain: (&dom_full).into(),
             bounds: None,
@@ -4508,6 +4727,7 @@ pub(in crate::intersect) mod tests {
         assert!(search_full.discs);
 
         let fc_part = FaceGeometry {
+            trim_precision: None,
             surface: cyl.borrowed(),
             domain: (&dom_part).into(),
             bounds: None,
@@ -4542,6 +4762,7 @@ pub(in crate::intersect) mod tests {
         );
         let dom = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: ext_a.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4549,6 +4770,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: ext_b.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4599,6 +4821,7 @@ pub(in crate::intersect) mod tests {
             .expect("rigid"),
         );
         let fl = FaceGeometry {
+            trim_precision: None,
             surface: loft_surf.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4606,6 +4829,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fp = FaceGeometry {
+            trim_precision: None,
             surface: ortho_plane.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4634,6 +4858,7 @@ pub(in crate::intersect) mod tests {
         );
         let dom = square();
         let fa = FaceGeometry {
+            trim_precision: None,
             surface: patch_a.borrowed(),
             domain: (&dom).into(),
             bounds: None,
@@ -4641,6 +4866,7 @@ pub(in crate::intersect) mod tests {
             parts: None,
         };
         let fb = FaceGeometry {
+            trim_precision: None,
             surface: patch_b.borrowed(),
             domain: (&dom).into(),
             bounds: None,

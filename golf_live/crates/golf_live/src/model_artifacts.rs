@@ -26,6 +26,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use golf::modelling_api as api;
+pub(crate) use reports::inventory as report_inventory;
 pub(crate) use reports::remove as remove_report;
 use serde::Deserialize;
 use serde::Serialize;
@@ -855,6 +856,9 @@ pub(crate) struct PageFiles {
     pub(crate) fingerprint: String,
     pub(crate) index: PageFileBlob,
     pub(crate) parts: Vec<PageFileBlob>,
+    /// The bytes a page joins and decodes for this model: the index plus the part file of each
+    /// part row in the index, so a part file that several rows share counts once for each row.
+    pub(crate) joined_bytes: u64,
 }
 
 impl PageFiles {
@@ -937,6 +941,32 @@ fn read_page_files_entry(root: &Path, fingerprint: &str) -> io::Result<Option<Pa
 struct GeneratedPageFiles {
     index: Vec<u8>,
     parts: Vec<(String, Vec<u8>)>,
+    joined_bytes: u64,
+}
+
+impl GeneratedPageFiles {
+    /// Reads the placed part sizes from the encoded index.
+    fn from_split(split: api::SplitTransfer) -> io::Result<Self> {
+        let golf::transfer::File::Index { index } = golf::transfer::File::from_bytes(&split.index)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Split model geometry has no index file",
+            ));
+        };
+        let joined_bytes = index
+            .parts
+            .iter()
+            .fold(split.index.len() as u64, |sum, part| {
+                sum.saturating_add(part.size)
+            });
+        Ok(Self {
+            index: split.index,
+            parts: split.parts,
+            joined_bytes,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1001,6 +1031,7 @@ impl PageFileStore {
                 bytes: generated.index.len() as u64,
             },
             parts,
+            joined_bytes: generated.joined_bytes,
         };
         let entry_path = page_files_entry_path(root, fingerprint);
         let mut tmp = tempfile::NamedTempFile::new_in(&models_dir)?;
@@ -1073,10 +1104,7 @@ impl Model {
                 let split = group
                     .split_view_transfer(TRANSFER_CHORD, TRANSFER_ANGLE)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                Ok(GeneratedPageFiles {
-                    index: split.index,
-                    parts: split.parts,
-                })
+                GeneratedPageFiles::from_split(split)
             })?;
         if from_cache {
             let _ = self
@@ -1644,6 +1672,9 @@ pub(crate) mod fixture {
                 sha256: index_sha,
                 bytes: index_bytes.len() as u64,
             },
+            joined_bytes: parts.iter().fold(index_bytes.len() as u64, |sum, part| {
+                sum + part.len() as u64
+            }),
             parts: part_blobs,
         };
         let entry_path = page_files_entry_path(&root, fingerprint);
@@ -2095,6 +2126,7 @@ output='output/future'"
             let part = label.to_vec();
             let part_sha = crate::live::site_push::sha256_hex(&part);
             Ok(GeneratedPageFiles {
+                joined_bytes: (label.len() + part.len()) as u64,
                 index: label.to_vec(),
                 parts: vec![(part_sha, part)],
             })
@@ -2372,6 +2404,26 @@ output='output/future'"
     }
 
     #[test]
+    fn joined_bytes_count_each_part_row_that_shares_a_part_file() {
+        let root = tempfile::tempdir().expect("project");
+        fixture::configure(root.path());
+        let mut group = fixture::box_group("twice");
+        group.parts.push(group.parts[0].clone());
+        let mut second = group.layout.assemblies[0].children[0].clone();
+        second.occurrence_id = golf::transfer::OccurrenceId::new();
+        second.target = golf::transfer::Definition::Part(1);
+        second.location.translation = [10.0, 0.0, 0.0];
+        group.layout.assemblies[0].children.push(second);
+        fixture::save(&root.path().join("build/stand"), &group, b"twice");
+        let files = page_files(root.path(), Some(Path::new("stand"))).expect("page files");
+        assert_eq!(files.parts.len(), 1, "both rows share one part file");
+        assert_eq!(
+            files.joined_bytes,
+            files.index.bytes + 2 * files.parts[0].bytes
+        );
+    }
+
+    #[test]
     fn prune_keeps_aged_shared_part_reused_before_new_entry() {
         let root = tempfile::tempdir().expect("project");
         fixture::configure(root.path());
@@ -2409,12 +2461,7 @@ output='output/future'"
                 root.path(),
                 &second_fp,
                 u64::MAX,
-                || {
-                    Ok(GeneratedPageFiles {
-                        index: split.index.clone(),
-                        parts: split.parts.clone(),
-                    })
-                },
+                || GeneratedPageFiles::from_split(split.clone()),
                 || {
                     pruned_mid_write = Some(prune_page_files(root.path())?);
                     Ok(())

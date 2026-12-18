@@ -150,6 +150,7 @@ pub use face::FacetDomain;
 pub use face::ParametricDomain;
 pub use face::PlaneFrame;
 pub use face::PreparedGeometry;
+pub use face::TrimPrecision;
 pub use face::enclosure_rounding;
 pub use face_note::FaceNote;
 pub use face_note::FaceNoteKind;
