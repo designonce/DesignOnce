@@ -31,9 +31,9 @@ rerun the analysis, retire unneeded reports with `golf report remove NAME`, or s
 These limits reduce the risk of a stalled load but do not guarantee a successful load. Split
 documents named by write-size errors; do not combine the returned calls. When a send is refused with
 `` republish the stage (`golf page prepare`, then publish to the same URL) `` (after a golf update
-that changes the page format), run `golf page prepare`, republish to the same URL, and run a full
-send (`golf page send --full`). Do not start with an offline review/spin template unless a static
-handoff is requested.
+that changes the page format, currently format 24), run `golf page prepare`, republish to the same
+URL, and run a full send (`golf page send --full`). Do not start with an offline review/spin
+template unless a static handoff is requested.
 
 Use `golf report list` to find published reports. After `golf report remove NAME`, retirement on the
 page is complete only after its returned page step and matching runtime acknowledgement. A
@@ -65,8 +65,18 @@ renderer failures. Do not treat `renderer_message` as agent repair steps or run 
 Post checked findings as JSON and file data using
 [posts and file posts](../reference/feed-and-components.md). Render post text as text, never HTML,
 and exclude secrets. Hosted questions and answers belong in chat, not on the artifact. The stage and
-any page that loads its viewer with `loadViewer` share the user's format 5 face/reference groups,
+any page that loads its viewer with `loadViewer` share the user's format 6 face/reference groups,
 the named `sections` list and assembly tree targets automatically; follow the
 [host-specific selection transport](../../golf-cad/sessions/claude-artifact.md#selection-sharing-and-resets)
 and [selection rules](../reference/feed-and-components.md#selection-sharing); an ordinary page
 comment is not an agent message.
+
+## Exploration batches
+
+Finish each browser exploration batch with `await window.golf.flush()`. This confirms local
+recording. Then run `golf page send` once, even for several picks in one script. Follow `page.next`
+through `upload_asset` and `golf page deliver` as needed. Pass each `page.write` input in order to
+`db_write_files`. After a failed or partial write, use `golf page retry` before another send to get
+the same inputs and idempotency keys. A CLI `golf pick` already returns its page step. Do not send
+it twice. Distinguish a prepared write from a successful tool write. A geometry acknowledgement does
+not confirm pick display. Report display as unconfirmed unless observed in the viewer.

@@ -9,6 +9,11 @@ and say “Open it.” This checks the server, not the user's browser. If they c
 find out why and offer another page route rather than images. If the stage fails, run
 `golf live status`, repair or restart it, and follow the failure output. The URL contains no token.
 
+`browser_reachable` is `null` where golf finds no route to this Codex thread: it cannot tell the
+user's computer from a remote workspace. On the user's computer, give the URL and ask whether it
+opens. In ChatGPT Work, do not give the URL: run `golf setup --check live=remote` and follow its
+next step. `golf live open` and `golf live status` then point to the Site instead of the local page.
+
 Other commands may run in the sandbox. They reach the page through the file queue
 (`route_used: "queue"` with a `route_note`): the socket errors in `route_failures` need no repair,
 and the page still shows each run, its parts and queries. From the sandbox `browser_reachable` is
@@ -31,6 +36,6 @@ other sites.
 
 The local page starts a turn in this Codex thread only for its test event, which confirms the wake
 (`agent.confirmed: true` in `golf live status`). The user answers questions in chat. When the user
-refers to the page or its geometry, run `golf live selection` to read its format 5 selection record,
+refers to the page or its geometry, run `golf live selection` to read its format 6 selection record,
 including its named `sections` list. Wake uses Codex's internal protocol and may break with a Codex
 update.

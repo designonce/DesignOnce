@@ -13,7 +13,7 @@ status, questions and recovery.
 After the page server starts, `golf live open` installs or checks the Stop and `UserPromptSubmit`
 hooks in the Claude Code start folder's `.claude/settings.local.json`, scoped to this golf project.
 Read `hook_setup` for the result, tell the user in one line if installed, and remove it on request
-with `golf live hook --remove`. The `UserPromptSubmit` hook adds a changed format 5 selection,
+with `golf live hook --remove`. The `UserPromptSubmit` hook adds a changed format 6 selection,
 including section lines to the next prompt. `golf live check` or `golf live status` reports hook
 health. The Stop hook may wait after a turn for the page's test event, which confirms the wake; the
 user answers questions in chat. In Claude Code print or SDK mode, read `golf live status` or chat

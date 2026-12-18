@@ -8,8 +8,8 @@ not in an Overview / Details / Off panel. It does not list analysis reports or s
 history or phone sheet by default. For different assembly poses, use `matches.report` with the
 original models; the slider aligns matched parts between stops. Never upload repositioned model
 copies for a comparison: they remain as duplicates when comparison is off. Add `data-run-card` to
-`#stage` in `pages/index.html` only when the user asks for a run history, not for a comparison or
-review. Report other findings in chat. For a composed page, read
+`#stage` in `pages/index.html` when the user requests run or exploration history. This enables
+replay of browser picks. Report other findings in chat. For a composed page, read
 [golf-pages](../../golf-pages/SKILL.md).
 
 ## First frame
@@ -139,21 +139,34 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
   bytes and a 16 KiB margin. A document cannot exceed 256 KiB. Split a document named by a size
   refusal rather than dropping it or manually combining calls.
 
-- Every command that records activity (`golf build`, `golf analyse`, `golf inspect`,
-  `golf features`, `golf validate`, `golf contacts`, `golf render`, `golf export`, `golf live post`,
-  `golf report remove`) attaches `page` to its JSON reply automatically, including on failure when
-  activity was recorded. Do not run `golf page send` after them unless repairing a failed write.
-  Inspect the reply and act on `page.next` before the next command. An absent `page` means nothing
-  to send only when there is no `page_warning`; if `page_warning` is present, report the warning,
-  fix its cause (for example overlay limits), and act on the repair command's `page` (or
-  `golf page send`).
+Finish each browser exploration batch with `await window.golf.flush()`. This confirms local
+recording. Then run `golf page send` once, even for several picks in one script. Follow `page.next`
+through `upload_asset` and `golf page deliver` as needed. Pass each `page.write` input in order to
+`db_write_files`. After a failed or partial write, use `golf page retry` before another send to get
+the same inputs and idempotency keys. A CLI `golf pick` already returns its page step unless you
+used `--no-record`. A zero pending count does not confirm the database write. Do not send it twice.
+Distinguish a prepared write from a successful tool write. A geometry acknowledgement does not
+confirm pick display. Report display as unconfirmed unless observed in the viewer.
 
-- A send after a build compares its changed parts first, for up to 45 s; wait for the command to
-  return before starting the next build.
+- Every command that records activity (`golf build`, `golf analyse`, `golf inspect`,
+  `golf features`, `golf validate`, `golf contacts`, `golf render`, `golf pick`, `golf export`,
+  `golf live post`, `golf report remove`) attaches `page` to its JSON reply automatically, including
+  on failure when activity was recorded. Do not run `golf page send` after them unless repairing a
+  failed write. Inspect the reply and act on `page.next` before the next command. An absent `page`
+  means nothing to send only when there is no `page_warning`; if `page_warning` is present, report
+  the warning, fix its cause (for example overlay limits), and act on the repair command's `page`
+  (or `golf page send`).
+
+- When an artifact page is recorded, each build (or analysis that rebuilds an input model) compares
+  its changed parts before returning, waiting up to 30 s after the build ends (45 s when a live
+  server also runs) and reporting `comparisons_cut_off` if the limit stopped some; `golf page send`
+  does not compare. Wait for the command to return before starting the next build.
 
 - A model's page geometry is a small `.golf-index` file plus one file per part, shared by every
-  model that uses the part. An unchanged part is not uploaded again, though a moved (`move_by`) or
-  recoloured part is a new part file; sends are not faster, but uploads are smaller.
+  model that uses the part. An unchanged part is not uploaded again, a shared part's change is
+  compared and uploaded once across part and assembly targets, and a new part has no change file; a
+  moved (`move_by`) or recoloured part is a new part file. Sends are not faster, but uploads are
+  smaller.
 
 - Always pass the `upload_asset` (or `list_assets`) reply JSON to `golf page deliver` unchanged (no
   summary or reformatting). To type less, you may pass only
@@ -193,10 +206,10 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
 
 - **Failed uploads, lost replies and golf updates:**
 
-  - After a golf update that changes the page format, sends fail with
-    `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old page shows
-    `"Project geometry asset is not available"` or
-    `"transfer: version 22; this viewer reads version 21"`. When a send is refused with that
+  - After a golf update that changes the page format (currently format 24), sends to an older page
+    fail with `` republish the stage (`golf page prepare`, then publish to the same URL) ``; an old
+    page shows no part changes, `"Project geometry asset is not available"`, or
+    `"transfer: version 23; this viewer reads version 22"`. When a send is refused with that
     message, run `golf page prepare`, publish every returned file to the same URL (checking audience
     first), then run a full send (`golf page send --full`).
   - If an `upload_asset` call fails or is refused, report the tool error unchanged and call the same
@@ -216,18 +229,18 @@ WebGL 2 for other renderer failures. Do not treat `renderer_message` as repair s
 
 - Use a selection only for a message about the page or geometry. Read it with
   `mcp__claude-artifacts__db_get {slug, path:"golf_context/selection"}`. The document holds
-  `{ golf_selection: <format 5 record> }`. Read `golf_selection` for its required `sections` list
+  `{ golf_selection: <format 6 record> }`. Read `golf_selection` for its required `sections` list
   (including the remembered, possibly off `user` plane and active agent planes), and face/reference
   groups (`faces` entries identify the model, occurrence and part; their `ids` list selected faces)
   and the independently selected or explicitly hidden tree targets. Match each artifact or report
   overlay and fingerprint against the catalog; ask for a fresh selection after geometry changes. If
   the message includes a selection, use that instead. A refused read looks like a missing document.
   Check generation, artifact and fingerprint against the catalog. State occurrence path and entity
-  IDs before editing; for stale, omitted or unsupported picks ask for a fresh selection. Page IDs
-  expire with the scene. For a verified record on this exact placement and revision use
-  `golf inspect --model build/stand base --debug-record-key 'Face(3v1)'`. Reuse its full selection.
-  If sharing fails, ask for a new pick or a description in chat. A page without selection support
-  needs one structural republish with all capabilities, not a republish for every selection.
+  IDs before editing; for stale, omitted or unsupported picks ask for a fresh selection. Read each
+  saved `groups[].entities[].ids[].selection` as a complete `golf.selection.v1` value. Pass the JSON
+  to `golf inspect <part> --id`. Keep local entries in the page. If sharing fails, ask for a new
+  pick or a description in chat. A page without selection support needs one structural republish
+  with all capabilities, not a republish for every selection.
 - Everyone with access to a shared page sees the whole run and posts. Signed-out visitors see saved
   state from the last publish, not a model, live DB changes or playable recordings. Show the
   snapshot time if available; refresh it by publishing only on request.

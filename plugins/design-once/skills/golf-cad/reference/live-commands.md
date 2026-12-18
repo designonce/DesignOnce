@@ -26,7 +26,7 @@ subscribe to the same feed; `golf live post` sends it data and files. Ask questi
   `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
   failure is delivered once by the prompt hook, separately from selection; follow its failure output
   to repair the stage. `null` models means the user has not opened a page yet.
-- `golf live selection` prints the latest format 5 selection as `{ "golf_selection": ... }`. Run it
+- `golf live selection` prints the latest format 6 selection as `{ "golf_selection": ... }`. Run it
   when the user refers to the live page or its geometry. It reads a connected Site through
   `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
   (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
@@ -43,13 +43,14 @@ subscribe to the same feed; `golf live post` sends it data and files. Ask questi
   `by: "agent"` and are on. These are the current presenter's agent planes, not page-made or feature
   cuts. The record includes `sections: []` when none exist. Sections count toward the shared
   4096-entry/1 MiB limit. Extra fields and older formats, including format 4, are refused; reload
-  the page rather than convert a record. Copy selection includes readable section lines with name,
-  owner, on/off and plane followed by the full format 5 JSON record; an artifact can attach it to
-  chat instead. Offline bundles have the Section toolbar but do not share or copy a selection. It
-  prints null when there is no selection or section state. A stale generation prints null with
-  `stale: true`.
+  the page rather than convert a record. For one saved pick with no other state, Copy selection
+  gives the placement name and the exact `golf.selection.v1` JSON to pass to
+  `golf inspect <placement> --id`. For other selections it includes readable group and section lines
+  and the full format 6 record; an artifact can attach it to chat instead. Offline bundles have the
+  Section toolbar but do not share or copy a selection. It prints null when there is no selection or
+  section state. A stale generation prints null with `stale: true`.
 - `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
-  from standard input. It adds a changed format-5 record and readable section lines (name, on/off
+  from standard input. It adds a changed format-6 record and readable section lines (name, on/off
   state and plane) to the prompt context. Do not run it in normal agent work.
   `golf live hook --install` and `--remove` manage both this hook and Stop.
 - `golf live open` starts command routes, then the page. Its reply includes `url`,
@@ -58,11 +59,13 @@ subscribe to the same feed; `golf live post` sends it data and files. Ask questi
   Old token URLs still work. Where a forwarder gives the user another address, pass it with
   `golf live open --public-url URL` (again on a running process to change it): the page then also
   accepts that host and origin, `url` is that address, `local_url` the loopback one, and
-  `browser_reachable` is `null` because golf cannot check it. The address lasts until the process
-  stops. The browser reloads the page when its HTML, JS or CSS changes (checks once a second); the
-  server and model worker remain running, but temporary viewer state resets. Follow the session file
-  for background execution and host-specific wake. If the process stops between turns, start it
-  again.
+  `browser_reachable` is `null` because golf cannot check it. `browser_reachable` is also `null`
+  where this command has another network than the live process, or where golf cannot tell whether a
+  Codex session runs on the user's computer. `null` means not known, never broken: follow `next`,
+  and do not stop CAD work for it. The address lasts until the process stops. The browser reloads
+  the page when its HTML, JS or CSS changes (checks once a second); the server and model worker
+  remain running, but temporary viewer state resets. Follow the session file for background
+  execution and host-specific wake. If the process stops between turns, start it again.
 - If the browser cannot reach the page (including in a container or private network), tell the user,
   offer another page route and use `golf live status` to see whether commands still reach the
   process. Do not send screenshots in place of the viewer. If the stage fails, repair or restart it
@@ -110,7 +113,7 @@ commands you run.
 - A STEP comparison reports `worker: "held"` when the page worker runs it. It reports
   `worker: "local"` when a separate worker runs it.
 - To point the user at a view, a section, or faint or hidden parts, run `golf render` with that
-  view: it moves the user's camera to the render's view (see below).
+  view. If history is enabled, tell the user which render to click.
 - The user can change the page theme with the control beside the view cube.
 - `golf render` returns image paths. Run it to look at the model yourself, or for a PDF or other
   static file the user asked for; never to show geometry to the user in place of the viewer. It
@@ -122,9 +125,15 @@ commands you run.
 - Only where no browser can run, `golf render` fails and says why and how to fix it; that error
   offers `--cpu-fallback` (golf_render on the CPU, whose images differ). Use it only after that
   error. `golf live open --no-browser` or `GOLF_RENDER_BROWSER=none` turns golf's headless browser
-  off; `GOLF_RENDER_BROWSER` can also name the browser to use.
+  off. For an explicit CPU check use
+  `GOLF_RENDER_BROWSER=none golf render --renderer cpu --cpu-fallback --model plate --view top`.
 
 ## Pick from a render
+
+For searches, use `--no-record` to get the same hits and preview files without adding Live history
+or preparing a page send. Pass up to 256 points per call. Record the chosen pick normally. A
+fingerprint identifies a saved build. A fresh build can invalidate a selection even if it produces
+the same shape. Pick again against the new revision.
 
 ```sh
 golf render --model plate --view iso --size 1200x900
@@ -134,6 +143,7 @@ golf pick "$png" --at 642,318 --kind edge --tolerance 6
 golf pick "$png" --at 642,318 --radius 8
 golf pick "$png" --box 600,300,670,345
 golf pick "$png" --at 642,318 --all
+golf pick "$png" --at 642,318 --no-record
 ```
 
 - Use zero-based pixels from the top left. If a preview scaled the image, multiply each coordinate
@@ -217,22 +227,24 @@ parts mid-slide.
   sheet with the tabs Run, History and Tree (the assembly tree).
 - When a page was open as a build began, each part the build places in an assembly appears as it is
   made, up to 256 per build. A local or Site page opened during that build shows the parts made so
-  far. Without a page open as the build began, pages show the saved model when the build ends. golf
-  then compares each changed part with the part before the build, in a separate process: the
-  material a part added shows solid green, the material it removed see-through red and the material
-  it kept mostly transparent, until the next run of that model or until the user turns the changes
-  off. Once the build ends, the revision slider shows the changed parts between Before and After,
-  and the parts the build did not change are hidden in the assembly tree until the changes go off. A
-  part that only moved shows a dashed outline where it was. A part whose comparison failed or took
-  more than 15 s gets an outline. Clicks on a changed part select the saved part, which keeps its
-  own colours under the change. Artifact sends attached to builds (or `golf page send`) make the
-  same comparisons for an artifact page.
-- `golf render` moves the visible camera to the render's view and plays a scan line labelled "Agent
-  Viewing Geometry".
-- `golf inspect`, `features`, `contacts`, `validate`, and the geometry queries a build or analysis
-  script makes when a page was open as it began (`part.faces().highest()`, `part.volume()`), frame
-  the part and scan the faces they name in blue, labelled "Agent Inspecting Geometry", or the whole
-  part (or model) when they name no faces.
+  far. Without a page open as the build began, pages show the saved model when the build ends. When
+  a live server runs or an artifact page is recorded, a build (or an analysis that rebuilds an input
+  model) compares each changed part with the part it replaces in a separate process;
+  `golf page send` does not compare. On a live page, a change appears when its target is saved (up
+  to 30 s after the build ends), not while parts stream. On an artifact page, the build waits up to
+  30 s for comparisons (45 s when a live server also runs) and reports `comparisons_cut_off` when
+  the limit stops some. Added material shows solid green, removed material see-through red and kept
+  material mostly transparent, drawn at every placement of the part, until the next run of that
+  model or until the user turns changes off; a part shared by a part target and its assemblies is
+  compared and uploaded once, and a new part has no change file. Once the build ends, the revision
+  slider shows changed parts between Before and After; unchanged parts are hidden in the assembly
+  tree only after the target's comparison ends, until changes go off. A moved part shows a dashed
+  outline where it was. A failed or timed-out comparison (over 15 s) outlines the part, or the whole
+  target when it failed before pairing. Clicks on a changed part select the saved part, which keeps
+  its own colours under the change.
+- Renders add a history entry. Inspections can colour queried faces. Neither moves the user's camera
+  or plays a scan. Clicking a history entry can replay its view. **Back to model** or Escape
+  restores the previous view.
 - `golf live open` watches the files each saved model's build read (its Python sources, declared
   files and CAD assets). While you edit one, the models built from it pulse and the view says "Agent
   Editing Geometry". When the edit stops, they are drawn faint and grey and marked "Out of date", in
@@ -240,10 +252,8 @@ parts mid-slide.
   whose input target is out of date, or whose last build failed or was not valid, is out of date
   too. A volatile build is marked "May be out of date" and keeps its look. Rebuild what you changed
   before you ask the user to look at it.
-- The page follows you until the user turns off its **Follow agent** toggle. Moving the view or
-  selecting does not turn it off, and a camera move waits while the user holds a pointer down on the
-  view. With the toggle off, a render only adds its row to the history and a query only colours its
-  faces.
+- Moving the view or selecting leaves **Follow agent** on. Turning it off clears the exploration
+  overlays. Turning it back on shows the latest view indicator at the user's current zoom.
 
 A page open as a build begins can be a local page or a page of the Site connected with
 `golf live site-connect`. A Site gets the rest as it happens. The local page shows each target's
@@ -273,9 +283,9 @@ def build(plate):
 golf build ask_hole.py:build --model build/plate --out build/ask-hole
 ```
 
-To point at the hole, follow with a `golf render` of a section through it (see
-[the section view example](workflow.md#show-the-inside-with-a-section-view)). When the user answers,
-change the model and tell them in chat what changed.
+To point at the hole, follow with a `golf render` of a section through it and point the user to its
+history entry (see [the section view example](workflow.md#show-the-inside-with-a-section-view)).
+When the user answers, change the model and tell them in chat what changed.
 
 ## Rules
 
@@ -284,3 +294,58 @@ change the model and tell them in chat what changed.
 - If `golf live open` says the page's files are missing, tell the user the URL, folder and missing
   files it names. Work in chat until the page loads; run `golf live status`, repair or restart the
   stage, and follow the failure output. Send images only if the user asks for them.
+
+## Interactive inspection
+
+For interactive inspection of a saved model, run `golf explore plate` with the model alias. Open its
+private URL in an agent browser on the same machine. Keep the URL out of shared pages, screenshots
+and chat. If loopback or WebGL2 is unavailable, use `golf render` and `golf pick`.
+
+Read the JSON directly from the command's captured stdout. Never print it or log the URL. Each link
+opens one tab and the page removes the credential from the address bar. Keep that tab alive between
+calls. After reload, expiry or closing it, run `golf explore plate` again for a fresh link. Leave
+Live running. With Playwright you can reconnect to the same tab over CDP. The browser needs WebGL2.
+For software rendering, try Chromium with
+`--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` in an isolated agent browser.
+In Playwright, keep live objects in the page and return plain data to the tool.
+
+```js
+await page.goto(reply.url);
+const image = await page.evaluate(async () => {
+  const {viewer} = await window.golf.ready;
+  window.frame = await viewer.captureFrame();
+  await window.golf.flush();
+  return Array.from(new Uint8Array(await frame.image.arrayBuffer()));
+});
+// Inspect the PNG and choose a pixel in the original image.
+const result = await page.evaluate(async ([x, y]) => {
+  const {viewer, model} = await window.golf.ready;
+  const hits = frame.pick(x, y);
+  if (hits.length) {
+    const saved = model.resolveSelection(hits[0].selection);
+    viewer.select(saved);
+    await viewer.inspect(hits[0]);
+  }
+  await window.golf.flush();
+  return hits.map(hit => hit.selection);
+}, [642, 318]);
+```
+
+For pixel searches, use `frame.pick(x, y, {record: false})` or pass the same option to `pickBox`.
+Record the chosen pick normally. A synchronous burst records the first eight picks and the last.
+`await window.golf.flush()` returns `skippedPicks` when it dropped intermediate picks. Capture again
+after `viewer.select()`. Use the placement name (for example `spacer_2`) for `golf inspect` even if
+both instances have the same part name (`spacer`).
+
+The page stays on the loaded build. Flush before rebuilding. Old views cannot be recorded once the
+saved build changes. When `window.golf.newerFingerprint` appears, use
+`const model = await (await window.golf.ready).model.refresh()` and capture again. A failed refresh
+leaves the previous model open. A new load invalidates old hits. Keep the full `golf.selection.v1`
+object for CLI inspection or Python resolution. See the
+[frame options](../../golf-pages/reference/cinema-api.md#saved-selections-and-image-pixels).
+
+Follow agent draws the exploration camera, cast and picked geometry. Turning it off clears those
+overlays. The user can replay picks in either mode. Exploration leaves the user's camera and
+selection groups alone. On artifacts and Sites, add `data-run-card` to `#stage` when the user
+requests exploration history. On Claude, after each browser batch, follow the
+[artifact send steps](../sessions/claude-artifact.md#post-and-send-changes).

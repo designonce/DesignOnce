@@ -73,9 +73,9 @@ Run builders with `golf build NAME` and analyses or checks with `golf analyse NA
    use `--model build/thick`. Inspect IDs again after a rebuild. For repeated parts, combine the
    placement's `selection_context` with one stable ID as in [keeping a selection](reference/ids.md).
    The page shows only the model and the commands you run: an inspect query highlights its faces on
-   the user's stage, and `golf render --part plate --highlight '<face ID>'` moves the user's camera
-   to that view. To ask about geometry, run a script that shows only the subject, with the question
-   as its docstring ending with `?`, and ask the same in chat (see
+   the user's stage, and `golf render --part plate --highlight '<face ID>'` adds a view the user can
+   replay from history. To ask about geometry, run a script that shows only the subject, with the
+   question as its docstring ending with `?`, and ask the same in chat (see
    [live commands](reference/live-commands.md)). For assemblies, use `golf contacts --within 0.5`.
    See [the modelling API](reference/api.md).
 
@@ -83,6 +83,11 @@ Run builders with `golf build NAME` and analyses or checks with `golf analyse NA
    `golf export step --model plate --part plate` for this part.
 
 ## Pick geometry from an image
+
+For interactive inspection of a saved model, run `golf explore plate` with the model alias. Open its
+private URL in an agent browser on the same machine. Keep the URL out of shared pages, screenshots
+and chat. If loopback or WebGL2 is unavailable, use `golf render` and `golf pick`. See
+[interactive inspection](reference/live-commands.md#interactive-inspection).
 
 Use the original PNG from `golf render`. Run `golf pick <png> --at 642,318` in the same project.
 Check the highlighted `preview`. Reuse the hit's whole `selection` for a placed part. See

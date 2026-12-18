@@ -37,6 +37,8 @@ def wheel_name(version):
     host = sys.platform, platform.machine().lower()
     if host in {("win32", "amd64"), ("win32", "x86_64")}:
         tag = "win_amd64"
+    elif host == ("darwin", "arm64"):
+        tag = "macosx_11_0_arm64"
     elif host == ("linux", "x86_64"):
         libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
         parsed = re.fullmatch(r"glibc (\d+)\.(\d+)", libc)
@@ -117,7 +119,11 @@ def _cached(index, filename, allowed_hashes):
 
 def split_names(version):
     tag = wheel_name(version).split("-")[-1].removesuffix(".whl")
-    package = "design_once_win32_x64_msvc" if tag == "win_amd64" else "design_once_linux_x86_64_gnu"
+    package = {
+        "macosx_11_0_arm64": "design_once_darwin_arm64",
+        "manylinux_2_34_x86_64": "design_once_linux_x86_64_gnu",
+        "win_amd64": "design_once_win32_x64_msvc",
+    }[tag]
     return f"design_once-{version}-py3-none-any.whl", f"{package}-{version}-py3-none-{tag}.whl"
 
 

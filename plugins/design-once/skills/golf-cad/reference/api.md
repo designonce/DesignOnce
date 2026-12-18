@@ -496,7 +496,9 @@ walls = reflected.tool_faces()
     (`ThreadEnd.Through`, `RunOut` or `Chamfer`; `Chamfer` cuts its chamfer now), `through` (a point
     the middle of a ridge passes through). When cut, the groove runs through an open end, also
     through a chamfer or fillet, and runs out over its last pitch against a shoulder, a hole's floor
-    or part-way; `ThreadEnd.Through` stops it square there instead.
+    or part-way; `ThreadEnd.Through` stops it square there instead. At a pointed end (a cone past
+    the end closing to a point on the axis, as on a wood screw) a one-start groove runs on over the
+    point, its depth falling to nothing there; its root stops half a pitch from the axis.
 
   - `part.cut_thread(faces, spec)` cuts a custom groove (`ThreadSpec.custom`) at once, with the
     options of `thread`, and gives one group. `thread` refuses a custom groove.
@@ -578,10 +580,17 @@ walls = reflected.tool_faces()
     takes `left_handed` and `starts`. `.with_starts(2)` sets the starts of any thread.
     `ThreadSpec.custom(part, chain, pitch)` makes a groove of your own for `cut_thread`: a `Chain`
     from x = 0 to x = 0, x the depth into the material and y along the axis. `.with_taper(angle)`
-    puts a custom groove on a cone `angle` degrees from the axis.
+    puts a custom groove on a cone `angle` degrees from the axis, narrowing from the start end
+    (widening for a negative angle); `cut_thread` cuts it into such a cone.
 
-  - Taper threads (`R`, `Rc`, NPT) raise `UnsupportedError`. A groove that cuts through a wall is
-    refused when it is cut, and the part is unchanged.
+  - Taper threads (`R`, `Rc`, NPT) go on a cone of 1 in 16 on the diameter:
+    `Part.threaded_rod("R1/2", 16)` makes one, small end at the bottom, or
+    `part.thread(cone_faces, "Rc1/2")` records one on a conical hole. At the gauge plane (the gauge
+    length from an external thread's small end, at an internal thread's wide end) the cone's
+    diameter must be the crest's within a turn of the taper; the message says what it needs. The
+    thread's `axis()` points to the cone's wide end. `tapped_hole` refuses taper threads: cut the
+    conical hole first. A cut with a taper-threaded tool records no mating thread. A groove that
+    cuts through a wall is refused when it is cut, and the part is unchanged.
 
 - `part.move_by(location)` and `part.align(x, y, z)` edit the part. Use `Align.Min`, `Align.Centre`
   or `Align.Max` for alignment. `placed_at(locations)` gives a new part at each location.
