@@ -100,6 +100,13 @@ commands you run.
 - Run `golf build` to update the saved model. Run `golf analyse <name>` to update a named report.
   Local Live reads published model fingerprints and report inputs from the project catalog. Tell the
   user in chat what changed. The saved outputs remain available after the viewer closes.
+- `golf analyse --scratch NAME` inspects a configured analysis's saved inputs without rebuilding or
+  page activity; TOML supplies its inputs and parameters. An explicit Python entry instead needs
+  `--model`. Scratch blocks golf publication functions but is not a sandbox.
+- `golf report list` lists published reports; `golf report remove NAME` retires one while keeping
+  its declaration. On an artifact page, complete its returned page step and matching runtime
+  acknowledgement before claiming retirement. See [saved models](saved-models.md) for size limits
+  and remedies.
 - A STEP comparison reports `worker: "held"` when the page worker runs it. It reports
   `worker: "local"` when a separate worker runs it.
 - To point the user at a view, a section, or faint or hidden parts, run `golf render` with that

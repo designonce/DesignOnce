@@ -22,13 +22,26 @@ commands) attach `page` to their JSON replies automatically. Act on each returne
 the [first-frame tool calls](../../golf-cad/sessions/claude-artifact.md#first-frame) (`upload_asset`
 followed by `golf page deliver`, or `db_write_files`). A model's page geometry is a `.golf-index`
 plus shared per-part files (unchanged parts are not uploaded again; a moved `move_by` or recoloured
-part is a new part file; uploads are smaller, not faster). Reports with overlays above 32 MiB each
-or 64 MiB combined cannot be sent; reuse one Part at multiple placements instead of creating copies.
-When a send is refused with
+part is a new part file; uploads are smaller, not faster). Each model's index and part files cannot
+exceed 48 MiB together; a part file counts again for each separate part that uses it, but not for
+placements of one part. The distinct index and part files of all models plus overlays cannot exceed
+64 MiB, even when already uploaded. Overlays also have limits of 32 MiB each and 64 MiB together.
+For a refusal, reuse one `Part` at multiple placements instead of moved copies, reduce overlays and
+rerun the analysis, retire unneeded reports with `golf report remove NAME`, or split the assembly.
+These limits reduce the risk of a stalled load but do not guarantee a successful load. Split
+documents named by write-size errors; do not combine the returned calls. When a send is refused with
 `` republish the stage (`golf page prepare`, then publish to the same URL) `` (after a golf update
 that changes the page format), run `golf page prepare`, republish to the same URL, and run a full
 send (`golf page send --full`). Do not start with an offline review/spin template unless a static
 handoff is requested.
+
+Use `golf report list` to find published reports. After `golf report remove NAME`, retirement on the
+page is complete only after its returned page step and matching runtime acknowledgement. A
+`cleanup_warning` leaves local removal done with a stale registration: remove that registration and
+follow the returned page step. A `page_warning` leaves local removal done; repair it with
+`golf page send --full` and complete that page step. The warning can be the republish refusal above;
+republish first. Use `golf analyse --scratch NAME` for private inspection of saved inputs without
+rebuilding or page activity. Scratch blocks golf publication functions but is not a sandbox.
 
 For the first publication, record and acknowledgement, follow
 [the artifact first-frame order](../../golf-cad/sessions/claude-artifact.md#first-frame): prepare,

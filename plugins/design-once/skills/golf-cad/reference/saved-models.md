@@ -72,13 +72,18 @@ same entry and different `params`.
 - One-off size variant: `golf build bracket --param thickness=8 --out build/bracket-8mm`.
 - One-off builder: `golf build src/rib.py:build --model build/bracket --out build/rib-trial`.
 - One-off analysis: `golf analyse src/analysis/clearance.py:analyse --model build/machine`.
-- Private inspection:
+- Private inspection: `golf analyse --scratch NAME` runs a declared analysis with its TOML inputs
+  and parameters, without rebuilding. It accepts analyses with no inputs. Named scratch refuses
+  `--model` and `--param`; build a missing or discarded model with `golf build TARGET` first, or
+  capture a missing snapshot with `golf snapshot TARGET --as N`.
+- One-off inspection:
   `golf analyse --scratch src/probe.py:analyse --model build/machine --param limit=2`. A
-  `module:function` entry works too. Scratch returns a JSON-serialisable `Report.summary` or plain
-  dict and input fingerprints to the command only; it writes no report, manifest, output
-  registration or page activity. It requires an already built input and refuses `--out`, overlays
-  and private report values. Scratch is not a sandbox: the function can cause side effects. Do not
-  call publication APIs from it. Use an explicit entry, not a named target, for scratch inspections.
+  `module:function` entry works too and requires an already built `--model` input.
+- Scratch returns a JSON-serialisable `Report.summary` or plain dict and input fingerprints only to
+  the command; no report, manifest, registration or page activity. It refuses `--out`, overlays and
+  private report values. Loaded geometry is read-only. Scratch blocks golf's report publication and
+  model-saving functions, including during imports and unpickling, but is not a sandbox: other side
+  effects remain possible.
 
 A one-off entry runs on every call against the saved inputs, not their current source. If its
 destination overlaps a named output or a snapshot, choose a separate `--out`. A parameter override
@@ -88,14 +93,26 @@ An entry that exactly one target declares, with no `--model` or `--out`, selects
 `golf build bracket:round_corners` builds `bracket-round`. If several targets declare the entry,
 such as `bracket:build` for `bracket` and `bracket-thick`, Golf asks for a target name.
 
-Use `golf report remove NAME` to retire a published named or one-off analysis from the catalog and
-page without removing its TOML declaration. It refuses unknown names and reports outside the
-project's report outputs. Run `golf analyse NAME` again to publish the configured report anew.
+Use `golf report list` for published reports, sorted by name, with manifest status, resolved path,
+`configured` and advisory `removable` flags. Unpublished declarations remain in `golf targets`. Use
+`golf report remove NAME` to retire a report without removing its TOML declaration. Removal rechecks
+safety and refuses unrelated files. On an artifact page, retirement is complete only after following
+its returned `page.next` through upload/deliver/write and checking the matching runtime
+acknowledgement. A `cleanup_warning` means removal succeeded but a stale registration remains:
+remove that registration and follow the returned page step. A `page_warning` does not undo local
+removal: fix its cause, run `golf page send --full`, and complete that page step. A warning that
+asks to republish the stage needs `golf page prepare` and a publish to the same URL first. Run
+`golf analyse NAME` to publish it again.
 
-If a report overlay exceeds 32 MiB, or all report overlays exceed 64 MiB, reduce or remove its
-geometry and rerun the analysis. Alternatively, run `golf report remove NAME` to retire the report.
-Then send the changed page again. A smaller `golf page send` alone does not change an oversized
-report overlay.
+Artifact sends allow at most 48 MiB for one model's index and part files, where a part file counts
+again for each separate part that uses it but not for placements of one part. The distinct index and
+part files of all models plus report overlays cannot exceed 64 MiB; a part file shared by several
+models counts once, including files already uploaded. Each report overlay also has a 32 MiB limit;
+all overlays have a 64 MiB limit. For a size refusal, place one shared `Part` at several locations
+instead of moved copies, reduce overlays and rerun the analysis, retire unneeded reports with
+`golf report remove NAME`, or split the assembly. Then follow the repair command's page step or send
+again. These limits lower the risk of a stalled load, not guarantee a successful load. Sending again
+alone cannot shrink oversized geometry.
 
 Use `golf snapshot list` to see baselines and `golf snapshot remove <name>` to delete one. Add
 `--replace` to a capture command to update an existing baseline.
