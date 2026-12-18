@@ -334,7 +334,7 @@ fn entity_names(part: &Part, map: &golf_transfer::IdMap) -> Result<Vec<crate::Tr
     for (id, keys) in &map.faces {
         names.extend(keys.iter().map(|&key| (id.text("Face"), key.into())));
     }
-    names.sort_unstable();
+    names.sort();
     names
         .into_iter()
         .map(|(file_id, id)| {

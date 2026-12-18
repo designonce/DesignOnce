@@ -136,7 +136,8 @@ impl ThreadSpec {
     }
 
     /// The same custom groove on a cone `angle` degrees from the axis, narrowing from the end the
-    /// thread starts at where `angle` is positive. Taper threads are not cut yet.
+    /// thread starts at where `angle` is positive, as `Part.cut_thread` cuts it: its outline
+    /// turned by the angle, so that it closes along the cone.
     fn with_taper(&self, angle: f64) -> api::Result<api::ThreadSpec> {
         self.clone().with_taper(angle)
     }
@@ -217,7 +218,8 @@ impl ThreadSpec {
 }
 
 /// How a thread ends: `Through` at full depth to the end, on through a chamfer or a fillet into
-/// the air at an open end and square elsewhere; `RunOut` rising out of the face over its last
+/// the air at an open end, on over a pointed end's cone with its depth falling to nothing at the
+/// point, and square elsewhere; `RunOut` rising out of the face over its last
 /// pitch; `Chamfer` as `Through`, with the open end chamfered when the thread is recorded, or
 /// keeping its own chamfer.
 #[enumeration(wraps = api::ThreadEnd)]
@@ -252,7 +254,8 @@ pub enum ThreadSeries {
     Trapezoidal,
 }
 
-/// A thread a part records on a plain cylinder and does not model, as `Part.thread`,
+/// A thread a part records on a plain cylinder, or a taper thread on a plain cone, and does not
+/// model, as `Part.thread`,
 /// `Part.tapped_hole` and `Part.threaded_rod` make it. The part's mass, meshes and images leave
 /// out its groove; `Part.model_threads` cuts it. An edit keeps the thread while it keeps some of
 /// its faces on its cylinder. Two threads are equal when they are the same entity of the same

@@ -40,6 +40,25 @@ try {
   let treeChanges = 0;
   viewer.on('treechange', () => treeChanges++);
   const rootRow = tree.querySelector('[role=treeitem][data-model]');
+  const frame = await viewer.captureFrame();
+  const point = viewer.screenPosition(model.children[0].centre());
+  const viewport = document.querySelector('#a canvas').getBoundingClientRect();
+  const x = Math.floor((point.x * frame.width) / viewport.width);
+  const y = Math.floor((point.y * frame.height) / viewport.height);
+  const frameHits = frame.pick(x, y, { all: true });
+  check(
+    frameHits.length > 0 && frame.pick(x, y)[0].id === frameHits[0].id,
+    'the nearest crossing is the visible face',
+  );
+  const preview = await frame.preview(frameHits);
+  check(
+    preview.image.size > 0 && preview.legend.length === frameHits.length,
+    'each hit has a preview colour',
+  );
+  check(
+    frame.pickBox(x, y, x + 1, y + 1)[0].id === frameHits[0].id,
+    'one pixel box matches the original frame',
+  );
   const captureBeforeTarget = new Uint8Array(await (await viewer.capture()).arrayBuffer());
   rootRow.querySelector('.golf-assembly-name').click();
   const captureAfterTarget = new Uint8Array(await (await viewer.capture()).arrayBuffer());
@@ -48,6 +67,13 @@ try {
     'tree outline is excluded from captures',
   );
   viewer.setDisplayLayer('capture-check', [{ target: model, style: { color: '#ff0000' } }]);
+  let stale = false;
+  try {
+    frame.pick(x, y);
+  } catch (error) {
+    stale = /Capture a new frame/.test(error.message);
+  }
+  check(stale, 'a changed display layer invalidates the frame');
   const captureWithLayer = new Uint8Array(await (await viewer.capture()).arrayBuffer());
   check(
     JSON.stringify([...captureWithLayer]) !== JSON.stringify([...captureAfterTarget]),

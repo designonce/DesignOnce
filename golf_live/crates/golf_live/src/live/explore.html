@@ -1,0 +1,184 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Golf exploration</title>
+<style>body{margin:0;font:15px system-ui}main{height:100vh}output{position:absolute;bottom:12px;left:12px;background:white;color:#263241}</style>
+<main></main><output></output>
+<script type="module">
+const credential = location.hash.slice(1);
+history.replaceState(null, '', location.pathname + location.search);
+const alias = new URLSearchParams(location.search).get('model');
+const status = document.querySelector('output');
+const api = window.golf = {};
+const read = async (url, signal) => {
+  const response = await fetch(url, { signal, cache: 'no-store' });
+  if (!response.ok) throw new Error('Cannot load Golf geometry (' + response.status + ')');
+  return response;
+};
+const catalog = async () => {
+  const project = await (await read('./golf/project.json')).json();
+  if (!project?.models || !Object.hasOwn(project.models, alias)) throw new Error('Saved model unavailable');
+  return project.models[alias];
+};
+api.ready = (async () => {
+  const reopen = 'This link is for one tab. Run golf explore again and open the new private URL. Leave Live running.';
+  if (!credential || !alias) throw new Error(reopen);
+  if (!document.createElement('canvas').getContext('webgl2')) throw new Error('WebGL2 unavailable. Use golf render and golf pick.');
+  const { createViewer } = await import('./cinema.js');
+  const viewer = createViewer(document.querySelector('main'));
+  const capture = viewer.captureFrame.bind(viewer);
+  let current, fingerprint, sequence = 0, pending = Promise.resolve(), dirty = false;
+  let batchError, staleError;
+  // Bound a synchronous scan while preserving deliberate picks and the last result.
+  let burst = 0, lastPick, skipped = 0;
+  function finishBurst() {
+    burst = 0;
+    if (lastPick) queue('pick', ...lastPick);
+    lastPick = undefined;
+  }
+  function recordPick(...args) {
+    if (!burst++) queueMicrotask(finishBurst);
+    if (burst <= 8) queue('pick', ...args);
+    else {
+      if (lastPick) skipped++;
+      lastPick = args;
+    }
+  }
+  const queue = (kind, frame, query = null, hits = [], radius = null, centre = null) => {
+    const event = { kind, fingerprint, radius, centre, size:[frame.width,frame.height],
+      camera:frame.camera, query, hits:[], omitted:hits.length };
+    const colours = hits.length ? frame.colours(hits) : [];
+    for (const [i,hit] of hits.entries()) {
+      if (!hit.selection) continue;
+      const colour = [1,3,5].map(start => parseInt(colours[i].slice(start,start+2),16));
+      event.hits.push({selection:hit.selection, point:hit.point.toArray(), colour,
+        occluded:kind==='pick' && query?.[2]===query?.[0]+1 && query?.[3]===query?.[1]+1 && i>0});
+      if (new TextEncoder().encode(JSON.stringify(event)).length > 15360) { event.hits.pop(); break; }
+      event.omitted--;
+    }
+    if(kind!=="sample") dirty = false;
+    // A rejected event leaves its sequence available for the next request.
+    pending = pending.catch(() => {}).then(async () => {
+      event.sequence = sequence + 1;
+      const result = await fetch('./exploration', {method:'POST', headers:{
+        'Authorization':'Bearer '+credential,'Content-Type':'application/json'},body:JSON.stringify(event)});
+      if (!result.ok) {
+        const {error} = await result.json().catch(() => ({}));
+        if (error === 'invalid exploration session or sequence') throw new Error(reopen);
+        if (error === 'the model changed, refresh the explorer')
+          throw new Error('Build changed. Old view was not recorded. Call model.refresh().', {cause:'stale'});
+        throw new Error('Could not record exploration (' + result.status + '). Try again.');
+      }
+      sequence = event.sequence;
+      return result.json();
+    });
+    pending.catch(error => {
+      if (kind !== 'start' && kind !== 'refresh') {
+        if (error.cause === 'stale') staleError ??= error;
+        else batchError ??= error;
+      }
+      status.textContent = error.message;
+    });
+    return pending;
+  };
+  const result = { viewer, get model(){return current;} };
+  async function load() {
+    const entry = await catalog();
+    const bytes = new Uint8Array(await (await read(entry.geometry)).arrayBuffer());
+    const view = current && viewer.getView();
+    const next = await viewer.load(bytes, {
+      saved:{ model:alias, fingerprint:entry.fingerprint },
+      parts: async (sha,{signal})=>new Uint8Array(await (await read('./files/'+sha,signal)).arrayBuffer()),
+    });
+    const old = current;
+    const previous = fingerprint;
+    try {
+      if (old) { old.hidden=true; viewer.camera.setState(view); }
+      else viewer.camera.fit();
+      await new Promise(requestAnimationFrame);
+      const frame = await capture();
+      fingerprint=entry.fingerprint;
+      await queue(old?'refresh':'start',frame);
+    } catch (error) {
+      fingerprint=previous;
+      await next.remove();
+      if(old){ old.hidden=false; viewer.camera.setState(view); }
+      throw error;
+    }
+    // The refresh receipt follows every request for the previous geometry.
+    staleError = undefined;
+    changed = dirty = false;
+    if(old) await old.remove();
+    current=next;
+    next.refresh=refresh;
+    api.newerFingerprint=null;
+    status.textContent='';
+    return next;
+  }
+  let refreshing;
+  function refresh(){
+    return refreshing ??= load().finally(()=>{refreshing=null;});
+  }
+  viewer.captureFrame = async () => {
+    const frame = await capture();
+    queue('capture',frame);
+    const pick=frame.pick, box=frame.pickBox;
+    frame.pick=(x,y,options)=>{
+      const hits=pick(x,y,options);
+      const r=Math.floor(options?.radius??0);
+      if (options?.record !== false) recordPick(frame,[Math.max(0,x-r),Math.max(0,y-r),Math.min(frame.width,x+r+1),Math.min(frame.height,y+r+1)],hits,options?.radius,[x,y]);
+      return hits;
+    };
+    frame.pickBox=(x,y,r,b,options)=>{
+      const hits=box(x,y,r,b,options);
+      if (options?.record !== false) recordPick(frame,[x,y,r,b],hits);
+      return hits;
+    };
+    return frame;
+  };
+  let scheduled=false, changed=false;
+  function sample() {
+    if(!changed || !current || refreshing){scheduled=false;return;}
+    changed=false;
+    queue('sample',viewer.currentPose()).then(()=>setTimeout(sample,50),()=>{scheduled=false;});
+  }
+  api.flush = async () => {
+    finishBurst();
+    const skippedPicks = skipped;
+    skipped = 0;
+    changed=false;
+    if(dirty) queue('pose',viewer.currentPose());
+    const last = pending;
+    try {
+      const reply = await last;
+      if (batchError) throw batchError;
+      if (staleError) throw staleError;
+      return skippedPicks ? {...reply, skippedPicks} : reply;
+    } finally {
+      batchError = staleError = undefined;
+      if (pending === last) pending = last.catch(() => {});
+    }
+  };
+  viewer.on('camerachange',()=>{
+    if (!current || refreshing) return;
+    dirty=changed=true;
+    if(!scheduled){scheduled=true; requestAnimationFrame(sample);}
+  });
+  await refresh();
+  setInterval(async ()=>{
+    try {
+      const entry=await catalog();
+      if(entry.fingerprint!==fingerprint) {
+        api.newerFingerprint=entry.fingerprint;
+        status.textContent='A newer build is available. Call model.refresh() to load it.';
+      }
+    } catch(error) {status.textContent=error.message;}
+  },3000);
+  return result;
+})();
+api.ready.catch(error=>{status.textContent=error.message;});
+</script>
+</html>

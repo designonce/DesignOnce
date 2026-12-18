@@ -810,6 +810,27 @@ try {
       })
       .find((hit) => hit.kind === 'face');
     check(side, 'the curved face is pickable');
+    // Both sides of a cylinder belong to one face and project with opposite winding.
+    const frame = await curvedViewer.captureFrame();
+    const x = Math.floor(frame.width / 2),
+      y = Math.floor(frame.height / 2);
+    const walls = frame.pick(x, y, { all: true });
+    const preview = await frame.preview(walls);
+    check(
+      walls.length === 2 && preview.legend[0].colour === preview.legend[1].colour,
+      'near and far crossings identify the same wall',
+    );
+    const wallPixel = async (image) => {
+      const bitmap = await createImageBitmap(image);
+      const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+      ctx.drawImage(bitmap, x, y + 32, 1, 1, 0, 0, 1, 1);
+      bitmap.close();
+      return ctx.getImageData(0, 0, 1, 1).data.join(',');
+    };
+    check(
+      (await wallPixel(frame.image)) !== (await wallPixel(preview.image)),
+      'the wall is tinted away from the pick rings',
+    );
     curvedViewer.shown.instance(side.instance).faces(side.id).style({ borderCurves: false });
     const contourStyles = [];
     const setCurvedStyles = curvedViewer.port.setStyles;

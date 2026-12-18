@@ -9,6 +9,11 @@
   optional `slots` row matching `Model::script_slots`. A part file's encoded bytes depend only on
   the part and the mesh options, for one writer version. No field inside `Part` holds a `PartKey`,
   `OccurrenceId` or build id.
+- Views may append one identity row per definition to the model or index. Each row contains the
+  original part revision and seven arrays of 16-digit lowercase hexadecimal tracking numbers in
+  body, vertex, edge, face, mark, thread and face note order. Each array follows its record table,
+  flattening marks in face-group order. Each number occurs once per kind and definition. A shared
+  part file carries no identity row. Placement references come from the assembly tree.
 - `split` turns a `Model` into an `Index` and its distinct encoded `File::Part` files in first-seen
   row order. `join` rebuilds a `Model` from an `Index` and part file bytes by SHA-256, copying a
   shared part per row, setting `ownership.part = PartRevision::file_local(row + 1)`, rebuilding
@@ -61,6 +66,11 @@
   rebuilt keys. A curve or surface has its own depth; a curve on a surface keeps the depth the file
   gives it. `to_part` returns an owned part. Leaves rebuilt by `read_assembly` share each part that
   the file lists once. Two records with one id are an error.
+- A part change can append the target definition and seven tracking tables in ascending record key
+  order (index, then version). A saved view matches the source revision before the unedited origin.
+  It reorders the target numbers to match the resulting records and retains file-local ownership. A
+  missing or incompatible target table requires refresh. Native changes can omit the table for
+  snapshots that have yet to commit tracking.
 - `PartChange::between(before, after)` gives the records of `before` that `after`, a later edit of
   the same part, does not have, and the records `after` adds. A replacement geometry record has a
   new key, so it is removed under its old id and added under its new one. References from added
@@ -129,13 +139,13 @@
   its root and the ordered placement identities along its path. Multiple owner leaves of one placed
   part share that occurrence. An authored layout and its expanded tree agree on placement
   identities. Native and authored changes keep the same root identity.
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 22, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 23, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 22 only. Versions 2 to 21 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 23 only. Versions 2 to 22 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose

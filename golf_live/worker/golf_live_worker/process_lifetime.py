@@ -11,7 +11,7 @@ def bind_to_parent():
     parent = os.environ.pop("GOLF_PROJECT_PARENT_PID", None)
     if not parent:
         return
-    if sys.platform == "linux":
+    if sys.platform in ("darwin", "linux"):
         from .__main__ import stop_with_parent
 
         stop_with_parent()

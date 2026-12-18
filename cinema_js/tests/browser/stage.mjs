@@ -616,7 +616,7 @@ export async function run(page) {
     window.__stageRequests.some(
       (event) =>
         event.action === 'selection' &&
-        event.value?.format === 5 &&
+        event.value?.format === 6 &&
         event.value.groups.length === 0 &&
         event.value.sections[0]?.on === true,
     ),
@@ -981,7 +981,7 @@ export async function run(page) {
     'failed partial load records only the displayed stand',
   );
   const selectedFaces = () =>
-    page.evaluate(() => window.projectSelection?.groups?.flatMap((group) => group.faces) ?? []);
+    page.evaluate(() => window.projectSelection?.groups?.flatMap((group) => group.entities) ?? []);
   const canvas = await page.locator('#stage canvas').boundingBox();
   // The fitted stand covers the centre of the canvas. Wait for its shared selection
   // before using this coordinate for reference placement.
@@ -989,14 +989,16 @@ export async function run(page) {
   await page.mouse.click(...selectedAt);
   await page.waitForFunction(() =>
     window.projectSelection?.groups?.some((group) =>
-      group.faces.some((face) => face.artifact === 'stand' && face.fingerprint === 'stand-before'),
+      group.entities.some(
+        (face) => face.artifact === 'stand' && face.fingerprint === 'stand-before',
+      ),
     ),
   );
   check(
     await page.evaluate(() => {
-      const pick = window.projectSelection?.groups?.[0]?.faces[0];
+      const pick = window.projectSelection?.groups?.[0]?.entities[0];
       return (
-        window.projectSelection?.format === 5 &&
+        window.projectSelection?.format === 6 &&
         pick?.artifact === 'stand' &&
         pick.ids[0].id.startsWith('Face') &&
         pick.fingerprint === 'stand-before' &&
@@ -1027,7 +1029,7 @@ export async function run(page) {
         const hasSelection = (value) =>
           value?.groups?.some(
             (group) =>
-              group.faces.length &&
+              group.entities.length &&
               ['point', 'axis'].every((kind) =>
                 group.references.some((reference) => reference.kind === kind),
               ),
@@ -1058,11 +1060,11 @@ export async function run(page) {
   check(
     await page.evaluate(() => {
       const valid = (value) => {
-        const group = value?.groups?.find((item) => item.faces.length);
+        const group = value?.groups?.find((item) => item.entities.length);
         const point = group?.references.find((item) => item.kind === 'point');
         const axis = group?.references.find((item) => item.kind === 'axis');
         return (
-          group.faces.some(
+          group.entities.some(
             (face) => face.artifact === 'stand' && face.fingerprint === 'stand-before',
           ) &&
           Array.isArray(point?.at) &&
@@ -1087,12 +1089,14 @@ export async function run(page) {
   await page.mouse.move(canvas.x + canvas.width - 2, canvas.y + canvas.height - 2, { steps: 5 });
   await page.mouse.up();
   await page.waitForFunction(() =>
-    window.projectSelection?.groups?.some((group) => group.faces.some((set) => set.ids.length > 1)),
+    window.projectSelection?.groups?.some((group) =>
+      group.entities.some((set) => set.ids.length > 1),
+    ),
   );
   check(
     await page.evaluate(() =>
       window.projectSelection.groups
-        .flatMap((group) => group.faces)
+        .flatMap((group) => group.entities)
         .every(
           (set) => set.artifact === 'stand' && set.ids.every((pick) => pick.id.startsWith('Face')),
         ),
@@ -1134,7 +1138,7 @@ export async function run(page) {
   );
   check(
     await page.evaluate(
-      () => window.projectSelection?.groups?.[0]?.faces[0]?.fingerprint === 'stand-before',
+      () => window.projectSelection?.groups?.[0]?.entities[0]?.fingerprint === 'stand-before',
     ),
     'a pick survives rebuilding the other model',
   );
@@ -1164,7 +1168,7 @@ export async function run(page) {
   await page.waitForFunction(
     () =>
       window.catalogAck?.models?.stand === 'stand-edited' &&
-      !window.projectSelection?.groups?.some((group) => group.faces.length),
+      !window.projectSelection?.groups?.some((group) => group.entities.length),
   );
   const beforeStorageError = await page.evaluate(() => JSON.stringify(window.catalogAck.renderer));
   await page.evaluate(() =>
@@ -3554,6 +3558,30 @@ body { background: #f2f4f6; }
   check(
     (await page.locator('textarea, input[type="text"]').count()) === 0,
     'the page has no answer box',
+  );
+  // Exploration alone should make History available, even without any CLI activities.
+  await page.route('**/state.json', (route) =>
+    route.fulfill({
+      json: {
+        generation: 'saved',
+        progress_id: 5,
+        activities: [],
+        exploration: [
+          { id: 4, model: 'stand', kind: 'pick', groups: [{ hits: [] }] },
+          { id: 5, model: 'stand', kind: 'pick', session: 'test', hits: [{}] },
+        ],
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto(signedOut.href);
+  await page.locator('.golf-run-card-history').click({ timeout: 5000 });
+  const picks = page.locator('#history .golf-history-exploration button');
+  check(
+    (await picks.first().isVisible()) &&
+      (await picks.allTextContents()).join('|') ===
+        'stand · Browser pick · 1 picked|stand · CLI pick · miss',
+    'artifact history shows browser and CLI picks newest first',
   );
   // Both a rejected asset and a fetch that never settles must fail the current catalog, without
   // a draw event from another model writing a false ready acknowledgement.

@@ -129,7 +129,23 @@ _FILE_FLAGS = {
     # The exported symbols of a cdylib on ELF, as a cc driver and as ld.
     "-Wl,--version-script=": "version-script",
     "--version-script=": "version-script",
+    # On Windows, as link.exe.
+    "/DEF:": "exports.def",
+    # On Mach-O, once `join_exported_symbols_list` has made it one argument.
+    "-Wl,-exported_symbols_list,": "exported-symbols-list",
 }
+
+
+def join_exported_symbols_list(args: list[str]) -> list[str]:
+    """Write `-Wl,-exported_symbols_list -Wl,<path>`, as rustc passes it to a
+    cc driver on Mach-O, as one argument."""
+    joined = []
+    rest = iter(args)
+    for arg in rest:
+        if arg == "-Wl,-exported_symbols_list":
+            arg += "," + next(rest).removeprefix("-Wl,")
+        joined.append(arg)
+    return joined
 
 
 def process_link_args(
@@ -156,8 +172,7 @@ def process_link_args(
     `--export` args, carries what rustc knows about the crate graph's exported
     symbols. A rustc-synthesized file we don't recognize is an error, not
     something to pass through: it would be a dangling path by the time the
-    link action runs. The `.def` file of a Windows cdylib and the exported
-    symbols list of a Mach-O one are such files.
+    link action runs.
     """
     retained_args = []
     objects = []
@@ -309,7 +324,7 @@ def main() -> int:
     archiving = archiver_argsfile is not None and out_archive is not None
 
     retained_args, objects, flag_files = process_link_args(
-        expand_response_files(args.linker[1:]),
+        join_exported_symbols_list(expand_response_files(args.linker[1:])),
         out_artifacts=args.out_artifacts,
     )
     args.out_argsfile.write("\n".join(retained_args))

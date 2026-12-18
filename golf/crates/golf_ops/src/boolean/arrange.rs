@@ -889,17 +889,22 @@ fn pick_window_split(
         .min_by(|a, b| (a.0 - end).abs().total_cmp(&(b.0 - end).abs()))
 }
 
+pub(super) enum LooseParts<'a> {
+    Imprint(&'a mut Vec<LoosePart>),
+    Boolean(&'a mut Vec<LoosePart>),
+}
+
 /// The regions of `face`: the whole face where no section cuts it. Ends of curves within `epsilon`
 /// of each other in the face's parameters are one node. Adds to `loose` the parts of sections that
 /// bound no region of it because an end of each is reached by nothing else, and to `narrow` the
 /// regions between two of its edges within their reach of each other, which are left out.
-pub(crate) fn regions(
+pub(super) fn regions(
     operands: [&Part; 2],
     face: FaceId,
     found: &Found,
     epsilon: f64,
     tolerances: Tolerances,
-    loose: &mut Vec<LoosePart>,
+    loose: LooseParts<'_>,
     narrow: &mut Vec<Narrow>,
 ) -> Result<Vec<Region>, OpError> {
     let operand = operands[face.0];
@@ -1116,7 +1121,13 @@ pub(crate) fn regions(
             }
         }
     }
-    split_limits(&mut graph);
+    // Every imprint section can end in a mark. In a Boolean only existing marks can do so:
+    // intersections of the operands must still split the window before loose ends are snapped.
+    let (loose, first_mark) = match loose {
+        LooseParts::Imprint(parts) => (parts, 0),
+        LooseParts::Boolean(parts) => (parts, found.first_mark),
+    };
+    split_limits(&mut graph, periods, first_mark);
     for (index, section, pcurve, d, period) in on_sides {
         let reach = section_reach(section);
         // Cut where it crosses the sides of the other parameter's period, each piece is moved onto
@@ -1965,15 +1976,95 @@ fn on_side(
     replaced
 }
 
-/// Cuts the window's sides where pieces of sections end on them.
-fn split_limits(graph: &mut Graph) {
+/// Cuts the window's sides where pieces of sections end on them, other than at the free ends of
+/// [`free_ends`]: a curve that stops there does not cross the side.
+fn split_limits(graph: &mut Graph, periods: [Option<f64>; 2], first_mark: usize) {
+    let free = free_ends(graph, periods, first_mark);
     let ends = graph
         .items
         .iter()
         .filter(|i| i.both)
         .flat_map(|i| i.nodes)
+        .filter(|node| !free.contains(node))
         .collect::<Vec<_>>();
     split_limits_at(graph, &ends);
+}
+
+/// The ends of pieces of sections that join nothing: each an end of only one item, on no side the
+/// surface collapses along, where every node at its place moved a period along either parameter,
+/// as where a piece leaves the window and the next comes back in, is an end of only pieces with
+/// such an end. A curve that ends inside the face is free from end to end, however many times it
+/// crosses the window's sides.
+fn free_ends(graph: &Graph, periods: [Option<f64>; 2], first_mark: usize) -> HashSet<usize> {
+    if first_mark == usize::MAX {
+        return HashSet::new();
+    }
+    let mut touching = vec![Vec::new(); graph.nodes.len()];
+    for (i, item) in graph.items.iter().enumerate() {
+        for &node in &item.nodes {
+            touching[node].push(i);
+        }
+    }
+    // On a side the surface collapses along, as at a pole, where ends at any place along it are
+    // at one point.
+    let collapsed = |node: usize| {
+        let uv = graph.nodes[node].uv;
+        (0..2).any(|axis| {
+            graph.singular[axis]
+                .into_iter()
+                .flatten()
+                .any(|at| (uv[axis] - at).abs() <= graph.epsilon)
+        })
+    };
+    let alone = |node: usize| match touching[node].as_slice() {
+        &[i] => {
+            matches!(graph.items[i].kind, ItemKind::Section(s, _) if s >= first_mark)
+                && !collapsed(node)
+        }
+        _ => false,
+    };
+    // For each node an end of one piece only, the nodes at its place across the window.
+    let across = (0..graph.nodes.len())
+        .filter(|&node| alone(node))
+        .map(|node| {
+            let uv = graph.nodes[node].uv;
+            let others = (0..2)
+                .filter_map(|d| periods[d].map(|p| (d, p)))
+                .flat_map(|(d, p)| {
+                    [p, -p].map(|step| {
+                        let mut moved = uv;
+                        moved[d] += step;
+                        moved
+                    })
+                })
+                .flat_map(|at| {
+                    (0..graph.nodes.len())
+                        .filter(move |&m| (graph.nodes[m].uv - at).length() <= graph.epsilon)
+                })
+                .collect::<Vec<_>>();
+            (node, others)
+        })
+        .collect::<Vec<_>>();
+    let mut free = HashSet::new();
+    let mut loose = HashSet::new();
+    loop {
+        let before = free.len();
+        for (node, others) in &across {
+            if free.contains(node) {
+                continue;
+            }
+            if others
+                .iter()
+                .all(|&m| touching[m].iter().all(|i| loose.contains(i)))
+            {
+                free.insert(*node);
+                loose.extend(touching[*node].iter().copied());
+            }
+        }
+        if free.len() == before {
+            return free;
+        }
+    }
 }
 
 /// Cuts the window's sides at `ends`, nodes on them.
@@ -2304,7 +2395,7 @@ fn walk(graph: &Graph, by_chord: bool) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
         loose.iter().for_each(|&i| kept[i] = false);
         dropped.extend(loose);
     }
-    dropped.sort_unstable();
+    dropped.sort();
     for (i, item) in graph.items.iter().enumerate().filter(|&(i, _)| kept[i]) {
         out[item.nodes[0]].push((i, true, heading(i, true)));
         if item.both {
@@ -3223,7 +3314,7 @@ mod tests {
             .iter()
             .map(|c| {
                 let mut items = c.iter().map(|&(i, _)| i).collect::<Vec<_>>();
-                items.sort_unstable();
+                items.sort();
                 items
             })
             .collect::<Vec<_>>();

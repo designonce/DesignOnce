@@ -289,7 +289,7 @@ pub(crate) fn joined(curves: &[Pcurve], tolerance: f64) -> Result<Vec<Wire>, Ske
             halves.iter_mut().for_each(|h| *h ^= 1);
             halves.rotate_right(1);
         }
-        let closed = wire(&halves, true);
+        let closed = halved(wire(&halves, true))?;
         if closed.inside(tolerance).is_none() {
             return Err(SketchError::NoWidth(EntityId(halves[0] / 2)));
         }
@@ -297,6 +297,54 @@ pub(crate) fn joined(curves: &[Pcurve], tolerance: f64) -> Result<Vec<Wire>, Ske
     }
     out.sort_by_key(|(first, _)| first.map(|h| h / 2));
     Ok(out.into_iter().map(|(_, w)| w).collect())
+}
+
+/// `wire`, or where it is one closed curve whose parameter does not run round once, such as a
+/// spline that ends where it starts, that curve cut in two: at the spline's knot nearest the
+/// middle of its parameter, or at that middle. Sweeps bound the face a lone curve sweeps by that
+/// curve alone, which holds only for a curve that runs round once.
+fn halved(wire: Wire) -> Result<Wire, SketchError> {
+    let [c] = wire.curves.as_slice() else {
+        return Ok(wire);
+    };
+    let span = c.pcurve.span();
+    if c.pcurve.curve().period() == Some(span) {
+        return Ok(wire);
+    }
+    // Cutting at a knot adds none, where a cut just beside one would add a span of almost no
+    // width.
+    let middle = match c.pcurve.curve() {
+        Curve::Nurbs(n) => n
+            .spline()
+            .knots()
+            .knots()
+            .iter()
+            .copied()
+            .filter(|&k| 0. < k && k < span)
+            .min_by(|a, b| (a - span / 2.).abs().total_cmp(&(b - span / 2.).abs())),
+        _ => None,
+    }
+    .unwrap_or(span / 2.);
+    let curves = [(0., middle), (middle, span)]
+        .into_iter()
+        .map(|(from, to)| {
+            Ok(WireCurve {
+                pcurve: c.pcurve.trimmed(from, to)?,
+                reversed: c.reversed,
+            })
+        })
+        .collect::<Result<Vec<_>, golf_core::geometry::GeometryError>>()?;
+    let wire = Wire {
+        curves,
+        closed: true,
+    };
+    Ok(match c.reversed {
+        false => wire,
+        true => Wire {
+            curves: wire.curves.into_iter().rev().collect(),
+            closed: true,
+        },
+    })
 }
 
 #[cfg(test)]

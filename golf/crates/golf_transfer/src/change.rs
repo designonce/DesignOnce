@@ -159,6 +159,12 @@ impl PartChange {
                 (*old_colours.get(&face.id)? != face.colour).then_some((face.id, face.colour))
             })
             .collect();
+        // An intermediate operation snapshot can have records awaiting tracking at commit.
+        // Native replay still works. A saved view requires the committed target.
+        let mut identity = crate::DefinitionIds::from_part(after, &new).ok();
+        if let Some(row) = &mut identity {
+            row.sort_by_record(&new);
+        }
         let rename = (old.name != new.name).then_some(crate::Rename {
             old: old.name,
             new: new.name,
@@ -206,6 +212,7 @@ impl PartChange {
                 face_colours,
                 rename,
                 versions,
+                identity,
                 added: added.to_indices()?,
             },
             warnings,
@@ -341,6 +348,9 @@ impl Model {
         &mut self,
         change: &crate::Change,
     ) -> Result<Vec<(crate::LeafId, Vec<crate::LeafId>)>, Error> {
+        if self.identities.is_some() && !change.parts.is_empty() {
+            return self.apply_view(change);
+        }
         let old_mesh_warnings: HashSet<_> = if self.warnings.is_empty() {
             HashSet::new()
         } else {
@@ -368,6 +378,10 @@ impl Model {
                     .map(|[_, target]| target.uses.clone()),
                 ..Self::default()
             };
+            if self.identities.is_some() && edits.source_parts != edits.target_parts {
+                return Err(Error::Change(ChangeError::RefreshRequired));
+            }
+            staged.identities.clone_from(&self.identities);
             staged.validate_layout()?;
             if keep_slots {
                 staged.script_slots = self.script_slots.take();

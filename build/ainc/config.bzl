@@ -84,4 +84,13 @@ rust_config = struct(
         "DEFAULT": [],
     }) + wasm_debuginfo_ours,
     incremental_enabled = _incremental_enabled,
+    # Overrides -Copt-level=3 for cold / glue crates on wasm32 release builds without affecting
+    # native builds or hot geometry crates.
+    wasm_opt_z_args = select({
+        "config//cpu:wasm32": select({
+            "oss//build/ainc/mode:release": ["-Copt-level=z"],
+            "DEFAULT": [],
+        }),
+        "DEFAULT": [],
+    }),
 )

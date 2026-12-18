@@ -490,6 +490,12 @@ impl Drop for RequestGuard<'_> {
 #[derive(Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Explore {
+        model: String,
+    },
+    Exploration {
+        data: Value,
+    },
     Attach {
         agent: Option<Agent>,
     },
@@ -696,6 +702,8 @@ impl Live {
                     None => Ok(json!({"golf_selection": local, "local_at": local_at})),
                 }
             }
+            Request::Explore { model } => self.explorer(model),
+            Request::Exploration { data } => self.record_exploration(data),
             Request::Post { data } => self.post(data),
             Request::Reply { session, id, text } => self.reply(session.as_ref(), &id, &text),
             Request::Stop { session, force } => {
@@ -867,6 +875,7 @@ impl Live {
             "generation": self.generation,
             "command_routes": published.as_ref().map(|s| &s.routes),
             "page_access": published.as_ref().map(|s| s.page_access.as_str()).unwrap_or("unavailable"),
+            "network_namespace": super::harness::network(),
             "page_error": published.as_ref().and_then(|s| s.page_error.as_deref()),
             "worker": self.held.get().is_some(),
             "wake": snapshot["agent"]["route"],
@@ -1383,7 +1392,7 @@ mod tests {
     #[test]
     fn selection_action_stores_the_latest_value_for_each_session() {
         let page = Page::new("selection", false);
-        let first = json!({"format":5,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0});
+        let first = json!({"format":6,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": first}))
             .expect("store selection");
@@ -1401,7 +1410,7 @@ mod tests {
             page.request(request("b", true)).expect("other session"),
             json!({"golf_selection": first, "changed": true})
         );
-        let next = json!({"format":5,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"cut","plane":[1,0,0,3],"by":"agent","on":true}],"omitted":0,"unsupported":0});
+        let next = json!({"format":6,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"cut","plane":[1,0,0,3],"by":"agent","on":true}],"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": next}))
             .expect("replace selection");
@@ -1437,13 +1446,13 @@ mod tests {
         let page = Page::new("prompt-selection", true);
         let no_env = |_: &str| None;
         let input = |id| format!(r#"{{"hook_event_name":"UserPromptSubmit","session_id":"{id}"}}"#);
-        let selection = json!({"format":5,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0});
+        let selection = json!({"format":6,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": selection}))
             .expect("post selection");
         let expected = json!({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
-            "additionalContext": format!("The user's selection on the golf page (format 5):\n{selection}\nSection \"user\" (user, off): [0,0,1,2]")
+            "additionalContext": format!("The user's selection on the golf page (format 6):\n{selection}\nSection \"user\" (user, off): [0,0,1,2]")
         }});
         assert_eq!(
             claude::prompt_hook(&page.folder, &input("a"), &no_env),
@@ -1494,7 +1503,7 @@ mod tests {
         let page = Page::new("prompt-renderer", true);
         let no_env = |_: &str| None;
         let input = r#"{"hook_event_name":"UserPromptSubmit","session_id":"a"}"#;
-        let selection = json!({"format":5,"generation":page.live.generation,"version":null,"at":0,
+        let selection = json!({"format":6,"generation":page.live.generation,"version":null,"at":0,
             "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0});
         let report = |status: &str, error: Option<&str>| {
             json!({
@@ -1552,7 +1561,7 @@ mod tests {
         let future = 9_007_199_254_740_991_u64;
         page.live
             .browser(json!({"action":"selection","value":{
-                "format":5,"generation":page.live.generation,"version":null,"at":future,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0
+                "format":6,"generation":page.live.generation,"version":null,"at":future,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0
             }}))
             .expect("store future browser timestamp");
         assert_ne!(page.live.state().selection_at, future);
@@ -1565,7 +1574,7 @@ mod tests {
     #[test]
     fn stale_generation_is_not_stored_or_marked_delivered() {
         let page = Page::new("selection-stale", false);
-        let stale = json!({"format":5,"generation":"old","version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0});
+        let stale = json!({"format":6,"generation":"old","version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0});
         assert_eq!(
             page.live
                 .browser(json!({"action":"selection","value":stale}))
@@ -1573,7 +1582,7 @@ mod tests {
                 .to_string(),
             "selection generation does not match the current page"
         );
-        let current = json!({"format":5,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0});
+        let current = json!({"format":6,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[],"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action":"selection","value":current}))
             .expect("current selection");
@@ -1594,7 +1603,7 @@ mod tests {
     #[test]
     fn invalid_sections_are_not_stored_or_delivered() {
         let page = Page::new("selection-sections", false);
-        let record = json!({"format":5,"generation":page.live.generation,"version":null,"at":1,
+        let record = json!({"format":6,"generation":page.live.generation,"version":null,"at":1,
             "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
             "sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],
             "omitted":0,"unsupported":0});
@@ -1608,7 +1617,7 @@ mod tests {
                 .browser(json!({"action":"selection","value":broken}))
                 .expect_err("invalid plane refused")
                 .to_string(),
-            "selection requires a valid format 5 record or null"
+            "selection requires a valid format 6 record or null"
         );
         assert_eq!(page.live.state().selection, Some(record));
         page.live.state().selection = Some(broken);
@@ -1627,20 +1636,20 @@ mod tests {
                 .browser(json!({"action": "selection", "value": {"format": 1}}))
                 .expect_err("format 1 selection is refused")
                 .to_string(),
-            "golf selection requires format 5; reload the page to replace an older selection"
+            "golf selection requires format 6; reload the page to replace an older selection"
         );
-        for format in [2, 3, 4, 6] {
+        for format in [2, 3, 4, 5, 7] {
             assert_eq!(
                 page.live
                     .browser(json!({"action":"selection","value":{"format":format}}))
                     .expect_err("old or unknown format refused")
                     .to_string(),
-                "golf selection requires format 5; reload the page to replace an older selection"
+                "golf selection requires format 6; reload the page to replace an older selection"
             );
         }
         assert_eq!(
             page.live
-                .browser(json!({"action": "selection", "value": {"format":5,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[{"artifact":"x".repeat(1_048_576),"fingerprint":"f","model":"m"}]},"revisions":null,"sections":[],"omitted":0,"unsupported":0}}))
+                .browser(json!({"action": "selection", "value": {"format":6,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[{"artifact":"x".repeat(1_048_576),"fingerprint":"f","model":"m"}]},"revisions":null,"sections":[],"omitted":0,"unsupported":0}}))
                 .expect_err("oversized selection is refused")
                 .to_string(),
             "selection exceeds 1 MiB"

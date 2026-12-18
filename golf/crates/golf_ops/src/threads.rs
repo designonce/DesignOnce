@@ -246,8 +246,11 @@ fn settle_threads(operation: &mut Operation, sources: &[&Part]) -> Result<(), Op
 /// The thread on the other side that mates with `thread`, on its axis and band, at its phase, on
 /// no faces yet: at the mating spec's [blank diameter](golf_threads::Spec::blank_diameter), with
 /// its ends left to the default. `None` where that cylinder is not on the far side of the thread's
-/// own, as for no standard thread.
+/// own, as for no standard thread, and for a taper thread, whose mating cone a cut does not make.
 pub(crate) fn mating(thread: &ThreadNote) -> Option<ThreadNote> {
+    if thread.spec.taper().is_some() {
+        return None;
+    }
     let spec = thread.spec.mating();
     let side = thread.side.other();
     let radius = spec.blank_diameter(side) / 2.;
@@ -282,9 +285,9 @@ fn on_cylinder_of(
     Ok(kept.into_iter().collect())
 }
 
-/// Whether `face` of `part` lies on the cylinder of `thread`, with its material on the thread's
-/// side: its radius within the face's tolerance of the thread's, and its axis within that of the
-/// thread's axis at both ends of the thread's band.
+/// Whether `face` of `part` lies on the cylinder of `thread`, or on the cone of a taper thread,
+/// with its material on the thread's side: its radius within the face's tolerance of the thread's,
+/// and its axis within that of the thread's axis, at both ends of the thread's band.
 pub(crate) fn on_cylinder(
     part: &Part,
     face: FaceKey,
@@ -292,10 +295,14 @@ pub(crate) fn on_cylinder(
 ) -> Result<bool, OpError> {
     let record = part.face_record(face)?;
     let surface = record.surface_local();
-    let Surface::Cylinder(cylinder) = &**surface.geometry else {
-        return Ok(false);
+    // The face's radius at the plane through its surface's origin, and how much it grows along
+    // its surface's z.
+    let (radius, slope) = match (&**surface.geometry, thread.slope()) {
+        (Surface::Cylinder(cylinder), 0.) => (cylinder.radius(), 0.),
+        (Surface::Cone(cone), slope) if slope != 0. => (cone.radius(), cone.slope()),
+        _ => return Ok(false),
     };
-    // A cylinder's own normal points away from its axis.
+    // A cylinder's or a narrow cone's own normal points away from its axis.
     let side = match record.same_sense {
         true => golf_threads::Side::External,
         false => golf_threads::Side::Internal,
@@ -304,15 +311,15 @@ pub(crate) fn on_cylinder(
         return Ok(false);
     }
     let reach = golf_core::part::BASE_TOLERANCE.max(record.tolerance());
-    if (cylinder.radius() - thread.radius).abs() > reach {
-        return Ok(false);
-    }
     let placement = part.body_placement(Entity::Face(face))?.rigid();
     let origin: Point3 = placement * surface.isometry.translation();
     let axis = placement.transform_vector(surface.isometry.transform_vector(Vector3::Z));
     Ok(thread.band.iter().all(|bound| {
-        let on_thread = thread.frame * Point3::new(0., 0., bound.at());
+        let z = bound.at();
+        let on_thread = thread.frame * Point3::new(0., 0., z);
         let off = on_thread - origin;
-        (off - axis * off.dot(axis)).length() <= reach
+        let height = off.dot(axis);
+        (off - axis * height).length() <= reach
+            && (radius + slope * height - thread.radius_at(z)).abs() <= reach
     }))
 }

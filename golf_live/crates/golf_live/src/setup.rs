@@ -424,6 +424,10 @@ const KEY_BYTES: usize = 8;
 /// How long setup waits for the project's page server to say whether the wake is confirmed.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Said after a check of the run alone.
+const FULL_CHECK: &str = "This checked only that golf runs. If the user wants to see the model in \
+    3D, run golf setup --check, which finds the page this session can show.";
+
 /// Said with the step that follows a failed live check in Codex.
 const ASK_REMOTE: &str = "If you are Codex in ChatGPT (Cowork, also called Work Mode), where your \
     commands run on a remote workspace and not on the user's computer, run golf setup --check \
@@ -596,7 +600,10 @@ pub(crate) struct Setup<'a> {
 }
 
 fn supported(platform: (&str, &str)) -> bool {
-    matches!(platform, ("linux", "x86_64") | ("windows", "x86_64"))
+    matches!(
+        platform,
+        ("linux", "x86_64") | ("macos", "aarch64") | ("windows", "x86_64")
+    )
 }
 
 fn refused(error: impl Into<String>) -> Value {
@@ -1117,7 +1124,8 @@ impl SitePlace {
             _ => "",
         };
         let scaffold = format!(
-            "From this golf project folder, run `golf site init <checkout_path> {init_flag}`. It \
+            "From this golf project folder, run `golf site init <checkout_path> {init_flag}`, \
+             with `.` as the path where this folder is the Site's checkout. It \
              installs golf's live viewer at the Site root (`public/index.html` and \
              `public/viewer/`), configures the D1 (`DB`) and R2 (`BUCKET`) API routes for live \
              updates, preserves every existing sub-page and `public/pages.json`, and copies \
@@ -1480,8 +1488,8 @@ pub(crate) fn run(setup: &mut Setup, args: &Args) -> Value {
     if !supported(setup.platform) {
         return json!({"complete": false, "stop": true,
             "tell_user": format!(
-                "golf runs on Linux x86_64 with glibc 2.34 or later, and on Windows x64. It does \
-                 not run on {os} {arch} in this release.")});
+                "golf runs on Linux x86_64 with glibc 2.34 or later, on macOS arm64, and on \
+                 Windows x64. It does not run on {os} {arch} in this release.")});
     }
     if let Some(url) = &args.page {
         return match page::record_guarded_env(
@@ -1535,7 +1543,7 @@ pub(crate) fn run(setup: &mut Setup, args: &Args) -> Value {
         let scratch = project_folder(&setup.cache, setup.root).join("run-check");
         return match probe_run_with_fallback(setup, &scratch) {
             Ok(_) => {
-                json!({"complete": true, "summary": "Run check passed.", "diagnostic": {"run": "passed"}, "page": false})
+                json!({"complete": true, "summary": "Run check passed.", "diagnostic": {"run": "passed"}, "page": false, "next": FULL_CHECK})
             }
             Err(e) => {
                 json!({"complete": false, "summary": "Run check failed.", "error": e.to_string(), "diagnostic": {"run": "failed"}, "page": false})
@@ -1738,7 +1746,7 @@ fn checks(setup: &mut Setup, asked: &Asked, kind: Kind, mut state: State) -> Val
                     "tell_user": format!(
                         "golf cannot run a script in this environment, so I cannot use it here: \
                          {reason}. golf needs a shell with Python 3.11 or later on Linux x86_64 \
-                         (glibc 2.34 or later) or Windows x64.")});
+                         (glibc 2.34 or later), macOS arm64 or Windows x64.")});
             }
         }
     }
@@ -2356,6 +2364,16 @@ pub(crate) fn hosted_codex_setup(
                 || state.check("artifact") == Some(Outcome::Waiting))
         },
     )
+}
+
+/// Whether setup recorded, for the environment of this Codex session, that its commands run on a
+/// remote workspace. Setup need not be complete: it may wait for the user to approve a Site.
+pub(crate) fn reported_remote(root: &Path, env: Env) -> bool {
+    Kind::detected(env) == Some(Kind::Codex)
+        && saved_state(root, cache_folder(env).as_deref(), Kind::Codex)
+            .filter(|state| state.env == probed_env(env))
+            .and_then(|mut state| state.checks.remove("live"))
+            .is_some_and(|live| live.reported && live.found.contains_key(harness::REMOTE))
 }
 
 /// Where the environment differs from what setup recorded for this harness in `root`; `None`

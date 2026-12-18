@@ -120,7 +120,7 @@ fn split_in_frame(
             return Ok((Vec::new(), false));
         }
         for list in found.splits.values_mut() {
-            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+            list.sort_by(super::cmp_f64_first);
             list.dedup_by(|x, y| x.1 == y.1);
         }
         let marks = super::marks::add_marks(&mut found, operands, 0, tolerances)?;
@@ -178,7 +178,7 @@ pub(super) fn cut_all(
             found,
             epsilon,
             tolerances,
-            &mut loose,
+            arrange::LooseParts::Imprint(&mut loose),
             &mut narrow,
         )?);
         super::marks::check_loose(found, operands, f, &loose, marks, epsilon, tolerances)?;
@@ -532,7 +532,7 @@ fn pieces(
 ) -> Vec<CutPart> {
     let (from, to) = cut.range;
     let near = Tolerances::same_parameter(to - from);
-    stops.sort_by(|x, y| x.0.total_cmp(&y.0));
+    stops.sort_by(super::cmp_f64_first);
     let mut merged = Vec::<(f64, usize)>::new();
     for (t, id) in stops {
         match merged.last() {

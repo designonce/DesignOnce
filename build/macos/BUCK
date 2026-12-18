@@ -3,18 +3,16 @@
 
 load(":cross_test.bzl", "macos_cross_test")
 load(":darling_test.bzl", "darling_test")
+load(":license.bzl", "needs_apple_sdk_license")
 
-# The macOS targets need Apple's macOS SDK, which the Nix dev shell downloads only after the user
-# accepts Apple's SDK licence (ACCEPT_APPLE_SDK_LICENSE=1, see README.md). Without it they require a
-# constraint no platform has, so `//...` skips them instead of failing in analysis.
+# See license.bzl.
 constraint_setting(name = "apple_sdk_license")
 
 constraint_value(
     name = "apple_sdk_license_accepted",
     constraint_setting = ":apple_sdk_license",
+    visibility = ["PUBLIC"],
 )
-
-NEEDS_APPLE_SDK = [] if read_root_config("kmart_apple_sdk", "sdk_root", "") else [":apple_sdk_license_accepted"]
 
 rust_binary(
     name = "hello-x86_64",
@@ -22,7 +20,7 @@ rust_binary(
     crate_root = "hello.rs",
     edition = "2024",
     modifiers = ["prelude//os:macos", "prelude//cpu:x86_64"],
-    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+    target_compatible_with = ["config//os/constraints:macos"] + needs_apple_sdk_license(),
 )
 
 cxx_binary(
@@ -31,7 +29,7 @@ cxx_binary(
     compiler_flags = ["-std=c++17", "-fobjc-arc", "-Werror=unguarded-availability-new"],
     linker_flags = ["-lobjc", "-framework", "Foundation", "-framework", "Metal"],
     modifiers = ["prelude//os:macos", "prelude//cpu:x86_64"],
-    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+    target_compatible_with = ["config//os/constraints:macos"] + needs_apple_sdk_license(),
 )
 
 rust_binary(
@@ -40,7 +38,7 @@ rust_binary(
     crate_root = "hello.rs",
     edition = "2024",
     modifiers = ["prelude//os:macos", "prelude//cpu:arm64"],
-    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+    target_compatible_with = ["config//os/constraints:macos"] + needs_apple_sdk_license(),
 )
 
 cxx_binary(
@@ -49,7 +47,7 @@ cxx_binary(
     compiler_flags = ["-std=c++17", "-fobjc-arc", "-Werror=unguarded-availability-new"],
     linker_flags = ["-lobjc", "-framework", "Foundation", "-framework", "Metal"],
     modifiers = ["prelude//os:macos", "prelude//cpu:arm64"],
-    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+    target_compatible_with = ["config//os/constraints:macos"] + needs_apple_sdk_license(),
 )
 
 rust_test(
@@ -57,7 +55,7 @@ rust_test(
     srcs = ["hello.rs"],
     crate_root = "hello.rs",
     edition = "2024",
-    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+    target_compatible_with = ["config//os/constraints:macos"] + needs_apple_sdk_license(),
 )
 
 python_bootstrap_binary(
@@ -73,7 +71,7 @@ macos_cross_test(
     headers_arm64 = ":sdk-headers-arm64",
     hello_arm64_newer = ":hello-arm64",
     headers_arm64_newer = ":sdk-headers-arm64",
-    target_compatible_with = NEEDS_APPLE_SDK,
+    target_compatible_with = needs_apple_sdk_license(),
 )
 
 python_bootstrap_binary(
@@ -90,11 +88,11 @@ python_test(
 darling_test(
     name = "hello-darling",
     test = ":hello-x86_64",
-    target_compatible_with = NEEDS_APPLE_SDK,
+    target_compatible_with = needs_apple_sdk_license(),
 )
 
 darling_test(
     name = "hello-unittest-darling",
     test = ":hello-unittest",
-    target_compatible_with = NEEDS_APPLE_SDK,
+    target_compatible_with = needs_apple_sdk_license(),
 )

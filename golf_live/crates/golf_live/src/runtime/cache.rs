@@ -18,10 +18,21 @@ use super::NPM_FILES;
 use super::Runtime;
 use super::RuntimeError;
 
+const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmjs.org";
+
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
     sha256: BTreeMap<String, String>,
+}
+
+fn npm_registry() -> String {
+    std::env::var("NPM_CONFIG_REGISTRY")
+        .or_else(|_| std::env::var("npm_config_registry"))
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_NPM_REGISTRY.to_owned())
 }
 
 pub(crate) fn local_assets() -> Result<PathBuf, RuntimeError> {
@@ -72,7 +83,10 @@ pub(crate) fn local_assets() -> Result<PathBuf, RuntimeError> {
         io::Error::other("Cannot find the user runtime cache directory; set GOLF_LIVE_ASSETS")
     })?;
     let cache = base.join("design-once/runtime").join(version);
-    manifest.populate(&assets, &cache, download)?;
+    let registry = npm_registry();
+    manifest.populate(&assets, &cache, &registry, |package, url, out| {
+        fetch_archive(package, &manifest.version, url, out)
+    })?;
     Ok(cache)
 }
 
@@ -81,7 +95,8 @@ impl Manifest {
         &self,
         assets: &Path,
         cache: &Path,
-        fetch: impl Fn(&str, &Path) -> io::Result<()>,
+        registry: &str,
+        mut fetch: impl FnMut(&str, &str, &Path) -> io::Result<()>,
     ) -> Result<(), RuntimeError> {
         let parent = cache.parent().expect("version under runtime cache");
         fs::create_dir_all(parent)?;
@@ -110,11 +125,11 @@ impl Manifest {
         let stage = tempfile::tempdir_in(parent)?;
         for package in ["cinema-js", "golf-js"] {
             let url = format!(
-                "https://registry.npmjs.org/@design-once/{package}/-/{package}-{}.tgz",
+                "{registry}/@design-once/{package}/-/{package}-{}.tgz",
                 self.version
             );
             let archive = tempfile::NamedTempFile::new_in(parent)?;
-            fetch(&url, archive.path()).map_err(|error| RuntimeError::Download {
+            fetch(package, &url, archive.path()).map_err(|error| RuntimeError::Download {
                 url: url.clone(),
                 cache: cache.to_owned(),
                 detail: error.to_string(),
@@ -226,6 +241,73 @@ const MAX_REDIRECTS: &str = "3";
 const CONNECT_TIMEOUT_SECONDS: &str = "10";
 const TRANSFER_TIMEOUT_SECONDS: &str = "120";
 const MAX_RUNTIME_BYTES: u64 = 128 * 1024 * 1024;
+
+fn fetch_archive(package: &str, version: &str, url: &str, out: &Path) -> io::Result<()> {
+    fetch_with_fallback(
+        || download(url, out),
+        || download_with_npm_pack(package, version, out),
+    )
+}
+
+fn fetch_with_fallback(
+    primary: impl FnOnce() -> io::Result<()>,
+    fallback: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let primary_error = match primary() {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    match fallback() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(primary_error),
+        Err(fallback_error) => Err(io::Error::other(format!(
+            "{primary_error}; npm pack fallback failed: {fallback_error}"
+        ))),
+    }
+}
+
+fn download_with_npm_pack(package: &str, version: &str, out: &Path) -> io::Result<()> {
+    let parent = out.parent().unwrap_or_else(|| Path::new("."));
+    let staging = tempfile::tempdir_in(parent)?;
+    let spec = format!("@design-once/{package}@{version}");
+    let output = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .current_dir(staging.path())
+        .args(["pack", "--ignore-scripts", &spec])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    let archives = fs::read_dir(staging.path())?
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && entry.path().extension().is_some_and(|ext| ext == "tgz")
+        })
+        .collect::<Vec<_>>();
+    let packed = match archives.as_slice() {
+        [entry] => entry.path(),
+        _ => {
+            return Err(io::Error::other(format!(
+                "npm pack produced {} archives for {spec}",
+                archives.len()
+            )));
+        }
+    };
+    let copied = copy_download(
+        fs::File::open(packed)?,
+        fs::File::create(out)?,
+        MAX_RUNTIME_BYTES,
+    )?;
+    if copied > MAX_RUNTIME_BYTES {
+        return Err(io::Error::other("runtime download exceeds 128 MiB"));
+    }
+    Ok(())
+}
 
 fn download(url: &str, out: &Path) -> io::Result<()> {
     download_with_limit(url, out, MAX_RUNTIME_BYTES)
@@ -358,7 +440,7 @@ mod tests {
         Ok(())
     }
 
-    fn fetch(url: &str, out: &Path) -> io::Result<()> {
+    fn fetch(_package: &str, url: &str, out: &Path) -> io::Result<()> {
         let files: &[&str] = match url.strip_prefix("https://registry.npmjs.org/@design-once/") {
             Some("cinema-js/-/cinema-js-1.2.3.tgz") => {
                 &["cinema.js", "worker.js", "LICENSE-three.txt", "cinema.d.ts"]
@@ -399,10 +481,15 @@ mod tests {
             for _ in 0..2 {
                 s.spawn(|| {
                     manifest()
-                        .populate(&assets, &cache, |url, out| {
-                            calls.fetch_add(1, order);
-                            fetch(url, out)
-                        })
+                        .populate(
+                            &assets,
+                            &cache,
+                            DEFAULT_NPM_REGISTRY,
+                            |package, url, out| {
+                                calls.fetch_add(1, order);
+                                fetch(package, url, out)
+                            },
+                        )
                         .expect("reader");
                     assert_eq!(fs::read(cache.join("stage.js")).expect("page"), b"stage.js");
                 });
@@ -410,13 +497,17 @@ mod tests {
         });
         assert_eq!(calls.load(order), 2);
         manifest()
-            .populate(&assets, &cache, |_, _| panic!("offline"))
+            .populate(&assets, &cache, DEFAULT_NPM_REGISTRY, |_, _, _| {
+                panic!("offline")
+            })
             .expect("warm");
         assert!(!cache.join("package.json").exists());
         assert!(!cache.join("cinema.d.ts").exists());
         fs::write(cache.join("cinema.js"), "corrupt").expect("corrupt");
         assert!(matches!(
-            manifest().populate(&assets, &cache, |_, _| panic!("offline")),
+            manifest().populate(&assets, &cache, DEFAULT_NPM_REGISTRY, |_, _, _| {
+                panic!("offline")
+            }),
             Err(RuntimeError::Hash { .. })
         ));
     }
@@ -434,7 +525,9 @@ mod tests {
         ] {
             assert!(
                 manifest()
-                    .populate(&source, &cache, |_, out| archive(out, &files))
+                    .populate(&source, &cache, DEFAULT_NPM_REGISTRY, |_, _, out| {
+                        archive(out, &files)
+                    })
                     .is_err()
             );
             assert!(!cache.exists());
@@ -442,15 +535,66 @@ mod tests {
         let mut bad = manifest();
         bad.sha256.insert("golf_js.js".into(), "0".repeat(64));
         assert!(matches!(
-            bad.populate(&source, &cache, fetch),
+            bad.populate(&source, &cache, DEFAULT_NPM_REGISTRY, fetch),
             Err(RuntimeError::Hash { .. })
         ));
         assert!(!cache.exists());
         let failure = manifest()
-            .populate(&source, &cache, |_, _| Err(io::Error::other("offline")))
+            .populate(&source, &cache, DEFAULT_NPM_REGISTRY, |_, _, _| {
+                Err(io::Error::other("offline"))
+            })
             .expect_err("network");
         assert!(failure.to_string().contains("registry.npmjs.org"));
         assert!(!cache.exists());
-        manifest().populate(&source, &cache, fetch).expect("retry");
+        manifest()
+            .populate(&source, &cache, DEFAULT_NPM_REGISTRY, fetch)
+            .expect("retry");
+    }
+
+    #[test]
+    fn custom_registry_and_npm_pack_fallback_work() {
+        let dir = tempfile::tempdir().expect("cache fixture");
+        let source = dir.path().join("source");
+        crate::runtime::test_assets(&source);
+        let cache = dir.path().join("1.2.3");
+        let mut seen_urls = Vec::new();
+        manifest()
+            .populate(
+                &source,
+                &cache,
+                "https://mirror.example.test/npm",
+                |package, url, out| {
+                    seen_urls.push(url.to_owned());
+                    let default_url =
+                        url.replace("https://mirror.example.test/npm", DEFAULT_NPM_REGISTRY);
+                    fetch(package, &default_url, out)
+                },
+            )
+            .expect("custom registry populates cache");
+        assert_eq!(
+            seen_urls,
+            vec![
+                "https://mirror.example.test/npm/@design-once/cinema-js/-/cinema-js-1.2.3.tgz",
+                "https://mirror.example.test/npm/@design-once/golf-js/-/golf-js-1.2.3.tgz",
+            ]
+        );
+
+        fetch_with_fallback(|| Err(io::Error::other("curl blocked")), || Ok(()))
+            .expect("fallback succeeds");
+        let missing_npm = fetch_with_fallback(
+            || Err(io::Error::other("curl blocked")),
+            || Err(io::Error::new(io::ErrorKind::NotFound, "npm not found")),
+        )
+        .expect_err("primary error preserved when npm missing");
+        assert_eq!(missing_npm.to_string(), "curl blocked");
+        let both_failed = fetch_with_fallback(
+            || Err(io::Error::other("curl blocked")),
+            || Err(io::Error::other("E403")),
+        )
+        .expect_err("both errors reported");
+        assert_eq!(
+            both_failed.to_string(),
+            "curl blocked; npm pack fallback failed: E403"
+        );
     }
 }

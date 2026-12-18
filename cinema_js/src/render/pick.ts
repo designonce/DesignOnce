@@ -23,6 +23,8 @@ export type Hit = {
   kind: 'face' | 'edge' | 'mark' | 'vertex';
   id: string;
   point: Vec;
+  authoredPoint?: Vec;
+  authoredNormal?: Vec;
   depth: number;
   normal?: Vec;
   /** On a face: whether the ray meets it from inside its body, its back side. */
@@ -56,6 +58,7 @@ export type PickBody = {
   instances: Array<{
     path: string;
     matrix: number[];
+    authored?: number[];
     pickable: boolean;
     drawn: boolean;
     shown: boolean;
@@ -139,6 +142,7 @@ export class PickScene {
     if (entry)
       entry.instances = instances.map((i) => ({
         path: i.path,
+        authored: i.offset ? [...moved(i.matrix, [0, 0, 0], [0, 0, 0], i.bodyToPart)] : undefined,
         matrix:
           i.offset || i.bodyToPart
             ? [
@@ -177,6 +181,23 @@ export class PickScene {
         for (const instance of body.instances)
           if (instance.path === path) instance.pickable = pickable;
   }
+  authored(hit: Hit): Hit {
+    const use = this.instance(hit.model, hit.instance)?.body.instances.find(
+      (i) => i.path === hit.instance,
+    );
+    const inverse = use?.authored && invert(use.matrix);
+    if (!inverse || !use?.authored)
+      return { ...hit, authoredPoint: hit.point, authoredNormal: hit.normal };
+    const original = use.authored;
+    const move = (p: Vec) => transform(transform(p, inverse), original);
+    const point = move(hit.point);
+    return {
+      ...hit,
+      authoredPoint: point,
+      authoredNormal: hit.normal && unit(sub(move(hit.normal), move([0, 0, 0]))),
+    };
+  }
+
   instance(model: string, path: string): { body: PickBody; matrix: number[] } | undefined {
     for (const body of this.bodies.values()) {
       if (body.model !== model) continue;
@@ -406,6 +427,57 @@ export function faceHighlights(
   return shapes;
 }
 
+/** Project the placed entity over the image, including its hidden portions for through picks. */
+export function previewPath(
+  scene: PickScene,
+  hit: Hit,
+  camera: CameraState,
+  rect: Rect,
+  keep: (point: Vec) => boolean,
+) {
+  const path = new Path2D();
+  const instance = scene.instance(hit.model, hit.instance);
+  if (!instance) return path;
+  const project = projector(camera, rect);
+  const front = (point: Vec) => camera.projection !== 'perspective' || project(point).depth > 1e-6;
+  const placed = (p: Float32Array, i: number) =>
+    transform([p[i], p[i + 1], p[i + 2]], instance.matrix);
+  if (hit.kind === 'face') {
+    const face = instance.body.faces.get(hit.id);
+    if (!face) return path;
+    for (let i = 0; i < face.triangles.length; i += 3) {
+      const triangle = [0, 1, 2].map((j) => placed(face.positions, face.triangles[i + j] * 3));
+      let points = triangle.every(keep) ? triangle : clipTriangle(triangle, keep);
+      if (!points.every(front)) points = clipTriangle(points, front);
+      if (points.length < 3) continue;
+      const [a, ...rest] = points.map(project);
+      // The far side of a cylinder projects with the opposite winding. Make every
+      // polygon add to the nonzero fill instead of cutting a hole in the near side.
+      const [b, c] = rest;
+      if ((b.x - a.x) * (c.y - a.y) < (b.y - a.y) * (c.x - a.x)) rest.reverse();
+      path.moveTo(a.x, a.y);
+      for (const p of rest) path.lineTo(p.x, p.y);
+      path.closePath();
+    }
+  } else if (hit.kind === 'edge') {
+    const edge = instance.body.edges.get(hit.id);
+    if (!edge) return path;
+    for (let i = 0; i + 5 < edge.points.length; i += 3) {
+      const a = placed(edge.points, i),
+        b = placed(edge.points, i + 3);
+      if (!keep(a) || !keep(b) || !front(a) || !front(b)) continue;
+      const start = project(a),
+        end = project(b);
+      path.moveTo(start.x, start.y);
+      path.lineTo(end.x, end.y);
+    }
+  } else {
+    const p = project(hit.point);
+    path.arc(p.x, p.y, 5, 0, 2 * Math.PI);
+  }
+  return path;
+}
+
 /** Boundary edges of faces, each drawn once per instance in front of the model. */
 export function faceEdgeLines(scene: PickScene, faces: readonly BoxFace[], color: string): Shape[] {
   const shapes: Shape[] = [];
@@ -443,9 +515,10 @@ export function pickAt(
   clientX: number,
   clientY: number,
   rect: Rect,
+  tolerance = PICK_RADIUS,
 ): Hit[] {
   if (camera.projection === 'perspective' || camera.viewOffset) {
-    return pickProjected(scene, camera, clientX - rect.left, clientY - rect.top, rect);
+    return pickProjected(scene, camera, clientX - rect.left, clientY - rect.top, rect, tolerance);
   }
   const dir = unit([...camera.direction]),
     up = unit([...camera.up]),
@@ -461,6 +534,7 @@ export function pickAt(
     ...h,
     depth: h.depth - reach,
   }));
+  if (tolerance < 0) return hits;
   const screen = (p: Vec): [number, number] => [
     dot(sub(p, through), right) / mmPerPx,
     dot(sub(p, through), up) / mmPerPx,
@@ -468,7 +542,7 @@ export function pickAt(
   // The segments that can be within the pick radius: their boxes, grown by it, meet the line
   // through the cursor. The view is orthographic, so a distance across the screen is one across
   // the line.
-  const radius = PICK_RADIUS * mmPerPx * 1.01;
+  const radius = tolerance * mmPerPx * 1.01;
   for (const body of scene.bodies.values()) {
     // A body none of whose instances can be picked does not need its tree built.
     if (!body.instances.some((i) => i.pickable && i.drawn)) continue;
@@ -502,7 +576,7 @@ export function pickAt(
             length = lx * lx + ly * ly;
           const t = length > 0 ? Math.min(1, Math.max(0, -(ax * lx + ay * ly) / length)) : 0;
           const distance = Math.hypot(ax + lx * t, ay + ly * t);
-          if (distance <= PICK_RADIUS && (!best || distance < best.distance))
+          if (distance <= tolerance && (!best || distance < best.distance))
             best = { distance, point: add(a, mul(sub(b, a), t)) };
         }
         if (best)
@@ -529,7 +603,7 @@ export function pickAt(
               h.instance === instance.path &&
               h.model === body.model,
           );
-          if (!seen && Math.hypot(x, y) <= PICK_RADIUS)
+          if (!seen && Math.hypot(x, y) <= tolerance)
             hits.push({
               model: body.model,
               instance: instance.path,

@@ -29,6 +29,10 @@ use crate::geometry::meet::Meet;
 use crate::geometry::meet::halves;
 use crate::geometry::meet::leaf_distance;
 
+fn cmp_f64_i32(a: &(f64, i32), b: &(f64, i32)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0)
+}
+
 /// Where loops cross.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoopCrossing {
@@ -383,7 +387,7 @@ impl Boundary {
                 },
             );
         });
-        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.sort_by(cmp_f64_i32);
         // Inside between two crossings where those to its right sum to other than nothing, as in
         // `locate`.
         let mut right = found.iter().map(|&(_, sign)| sign).sum::<i32>();

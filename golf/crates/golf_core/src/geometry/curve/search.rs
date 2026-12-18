@@ -212,11 +212,15 @@ fn others<V: Coords>(
             }
         },
     );
-    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    candidates.sort_by(cmp_f64_triple);
     candidates
         .into_iter()
         .map(|(nearest_possible, _, at)| (at, nearest_possible))
         .collect()
+}
+
+fn cmp_f64_triple(a: &(f64, f64, f64), b: &(f64, f64, f64)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
 }
 
 /// Whether a leaf of `hierarchy` not holding `at` could hold a point of the curve nearer `p` than

@@ -647,7 +647,7 @@ fn chained(pieces: Vec<Piece>, near: f64) -> Vec<(Vec<Point3>, bool)> {
                     j != i && partner[j][l].is_none() && (end(j, l) - p).length() <= near
                 })
                 .collect::<Vec<_>>();
-            candidates.sort_unstable();
+            candidates.sort();
             if let Some(&(j, l)) = candidates.first() {
                 partner[i][k] = Some((j, l));
                 partner[j][l] = Some((i, k));

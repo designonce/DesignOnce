@@ -11,6 +11,11 @@ rust_binary(
     crate_root = "src/main.rs",
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    # Buck drops the crates' `#[link]` attributes, so the binary links the frameworks sysinfo uses.
+    linker_flags = select({
+        "config//os:macos": ["-framework", "CoreFoundation", "-framework", "IOKit"],
+        "DEFAULT": [],
+    }),
     # Optimized modes only: see oss//golf_live/PACKAGE.
     target_compatible_with = select({
         "oss//build/ainc/mode:test": [],

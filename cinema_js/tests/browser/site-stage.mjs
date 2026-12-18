@@ -11,6 +11,19 @@ export async function init(page) {
   // The page copies a selection to the clipboard; the scenario reads what it wrote.
   await page.addInitScript(() => {
     window.__copied = [];
+    // A context can be lost during GPU startup. Keep its recovery extension
+    // from creation, since getExtension returns null while the context is lost.
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (...args) {
+      const context = getContext.apply(this, args);
+      if (args[0] === 'webgl2' && this.closest('#stage') && !window.__loss) {
+        window.__loss = context.getExtension('WEBGL_lose_context');
+        this.addEventListener('webglcontextlost', () => {
+          if (!window.__testingLoss) setTimeout(() => window.__loss.restoreContext(), 100);
+        });
+      }
+      return context;
+    };
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: async (text) => window.__copied.push(text) },
@@ -100,6 +113,9 @@ export async function run(page) {
   check(page.__siteFixture.requested.includes('/viewer/cinema.js'), 'viewer runtime loads');
   // Hold the real model fetch: the canvas before presentation must differ from the rendered model.
   await page.waitForTimeout(100);
+  await page.waitForFunction(
+    () => !document.querySelector('#stage canvas').getContext('webgl2').isContextLost(),
+  );
   const before = await page.locator('#stage canvas').screenshot();
   check(
     page.__siteFixture.requested.includes('/golf/geometry/stand.golf-transfer'),
@@ -116,13 +132,18 @@ export async function run(page) {
     }
   }
   check(presented, 'real snapshot model is drawn on the Site stage');
+  await page.waitForFunction(
+    () => document.querySelector('#stage').dataset.renderer === 'ready',
+    null,
+    { timeout: 10000 },
+  );
   // A face the user selects on a Site is copied as a line to paste into the chat.
   const picked = await page.evaluate(() => {
     let part;
     window.__viewer.models[0].traverse((node) => {
       if (!part && node.faceIds?.some((id) => id.startsWith('Face('))) part = node;
     });
-    const face = part.faceIds.find((id) => id.startsWith('Face('));
+    const face = part.faceIds[0];
     window.__viewer.select(part.faces([face]));
     return { name: part.name, face };
   });
@@ -136,11 +157,10 @@ export async function run(page) {
     copied.includes(picked.face),
     `the copied line names the picked face: ${copied} (${JSON.stringify(picked)})`,
   );
-  await page.evaluate(() =>
-    document
-      .querySelector('#stage canvas')
-      .dispatchEvent(new Event('webglcontextlost', { cancelable: true })),
-  );
+  await page.evaluate(() => {
+    window.__testingLoss = true;
+    window.__loss.loseContext();
+  });
   await page.waitForFunction(() => document.querySelector('#stage').dataset.renderer === 'failed');
   check(
     (await page.evaluate(() =>
@@ -148,9 +168,7 @@ export async function run(page) {
     )) && (await page.locator('.golf-renderer-failure, .golf-stills').count()) === 0,
     'Site records context loss without adding an alert or still images',
   );
-  await page.evaluate(() =>
-    document.querySelector('#stage canvas').dispatchEvent(new Event('webglcontextrestored')),
-  );
+  await page.evaluate(() => window.__loss.restoreContext());
   await page.waitForFunction(() => document.querySelector('#stage').dataset.renderer === 'ready');
   check(
     (await page.evaluate(

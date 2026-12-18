@@ -52,6 +52,7 @@ import { DEFAULT_PART_COLOR } from '../render/scene.ts';
 import { faceSuccessors, replayOwned } from '../transfer/ownership.ts';
 import {
   faceIdentity,
+  fileLocalPartRevision,
   idText,
   instanceColours,
   isTransfer,
@@ -63,6 +64,7 @@ import {
   threadLines,
   transferOwnerKey,
 } from '../transfer/read.ts';
+import { type SavedModel, type SavedSelection, TransferSelections } from '../transfer/selection.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
 import { RevisionControl } from '../ui/revisions.ts';
 import { Annotation, type AnnotationOptions } from './annotation.ts';
@@ -90,6 +92,7 @@ import {
   type ViewerEventMap,
   type ViewerEventName,
 } from './events.ts';
+import { capturedFrame } from './frame.ts';
 import { pageGolf, usePageGolfBase } from './golf.ts';
 import {
   GROUP_COLOURS,
@@ -152,7 +155,13 @@ import { Tour, type TourOptions, type TourStep } from './tour.ts';
 const SHOWN = 'shown';
 
 /** A hit as the API gives it. */
-export type ViewerHit = Omit<Hit, 'point'> & { point: Vec3; occurrenceRef?: OccurrenceRef };
+export type ViewerHit = Omit<Hit, 'point' | 'authoredPoint' | 'id'> & {
+  id?: string;
+  point: Vec3;
+  authoredPoint?: Vec3;
+  occurrenceRef?: OccurrenceRef;
+  selection?: SavedSelection;
+};
 
 /** Options passed to `PartSource` when `Viewer.load` fetches a split transfer's parts. */
 export type LoadPartOptions = {
@@ -167,6 +176,8 @@ export type PartSource = (sha256: string, options: LoadPartOptions) => Promise<U
 
 /** Options for `Viewer.load`. */
 export type LoadOptions = {
+  /** Logical model name and fingerprint from the catalog supplying this transfer. */
+  saved?: SavedModel;
   /** Fetches each distinct part file referenced by a split transfer index (`.golf-index`). */
   parts?: PartSource;
   /** Cancels the load and any in-flight part fetches. */
@@ -542,7 +553,12 @@ export class Viewer implements ModelHost, SectionHost {
             ) ?? null);
         this.showHover(
           hit
-            ? { model: hit.model, path: hit.instance, entity: hit.id, group: this.selectionGroup }
+            ? {
+                model: hit.model,
+                path: hit.instance,
+                entity: this.hitOwners.get(hit)?.id ?? hit.id,
+                group: this.selectionGroup,
+              }
             : null,
           false,
           cap,
@@ -622,7 +638,17 @@ export class Viewer implements ModelHost, SectionHost {
       (owner, path, id) => {
         const name = [...this.showing].find((key) => this.session.models.get(key)?.owner === owner);
         const file = name && this.session.transfers.get(name)?.file;
-        if (file) return faceIdentity(file, path, id);
+        if (file) {
+          const ids = this.transferSelections(name);
+          let record: string;
+          try {
+            record = ids?.record(path, id) ?? id;
+          } catch {
+            return null;
+          }
+          const identity = faceIdentity(file, path, record);
+          return identity && { ...identity, face: id };
+        }
         const node = name
           ? this.session.models.get(name)?.nodes.find((n) => n.path === path)
           : undefined;
@@ -750,6 +776,8 @@ export class Viewer implements ModelHost, SectionHost {
       camera: this.camera,
       port: this.port,
       references: this.referenceStore,
+      faceId: (model, path, record) =>
+        this.transferSelections(model)?.stable(path, record) ?? record,
       addReference: (options) => this.addReference(options) as AnyReference,
       addChain: (options, previous) =>
         this.referenceStore.addChain(this.resolveOwner(options.model), options, previous),
@@ -1323,7 +1351,11 @@ export class Viewer implements ModelHost, SectionHost {
     if (signal?.aborted) {
       throw signal.reason ?? new Error('Load cancelled');
     }
-    const { name, bytes } = await readSource(source, signal);
+    const { name, bytes: original } = await readSource(source, signal);
+    const imported = !isTransfer(original) && !isObj(name, original);
+    const bytes = imported
+      ? await this.request<Uint8Array>('importView', { name, bytes: original })
+      : original;
     this.check();
     if (signal?.aborted) {
       throw signal.reason ?? new Error('Load cancelled');
@@ -1413,6 +1445,13 @@ export class Viewer implements ModelHost, SectionHost {
         ...(partBytes ? { parts: partBytes } : {}),
         changes: [],
         file: transferModel,
+        selections: new TransferSelections(
+          transferModel,
+          instances,
+          !imported && options?.saved
+            ? { model: options.saved.model, fingerprint: options.saved.fingerprint }
+            : undefined,
+        ),
         display: transferModel.display,
         instances,
         colours: instanceColours(transferModel, instances),
@@ -1432,6 +1471,17 @@ export class Viewer implements ModelHost, SectionHost {
               message: `${model}: the kernel could not read the file: ${error.message}`,
             });
         });
+      if (imported) {
+        for (const message of transferModel.warnings ?? [])
+          this.events.emit('warning', { message: `${model}: ${message}` });
+        if (typeof source === 'string' || source instanceof URL) {
+          const sidecars = await fetchSidecars(String(source));
+          this.featureLists.set(model, sidecars.features);
+          for (const message of sidecars.warnings) {
+            this.events.emit('warning', { message: `${model}: ${message}` });
+          }
+        }
+      }
       return new Model(this, model, transferModel.display ?? null);
     }
     const model = allocateName();
@@ -1445,25 +1495,15 @@ export class Viewer implements ModelHost, SectionHost {
       const { nodes, bodies } = objReader(model, bytes);
       this.showing.add(model);
       this.session.accept({ v: 1, kind: 'tree', payload: { model, nodes } });
+      const state = this.session.models.get(model);
+      if (state) state.displayOnly = true;
       for (const body of bodies) {
         this.session.accept({ v: 1, kind: 'changes', payload: body });
       }
       this.fitWhileUntouched();
       return new Model(this, model);
     }
-    this.showing.add(model);
-    const result = await this.request<LoadResult>('load', { model, name, bytes });
-    for (const message of result.warnings) {
-      this.events.emit('warning', { message: `${model}: ${message}` });
-    }
-    if (typeof source === 'string' || source instanceof URL) {
-      const sidecars = await fetchSidecars(String(source));
-      this.featureLists.set(model, sidecars.features);
-      for (const message of sidecars.warnings) {
-        this.events.emit('warning', { message: `${model}: ${message}` });
-      }
-    }
-    return new Model(this, model);
+    throw invalid('load', 'unsupported file');
   }
 
   /** Runs a script (a URL, module text or a function) in the kernel. */
@@ -1553,15 +1593,38 @@ export class Viewer implements ModelHost, SectionHost {
       .map((hit) => this.viewerHit(hit));
   }
 
+  /** @internal */
+  transferSelections(model: string) {
+    return this.session.transfers.get(model)?.selections;
+  }
+
+  /** @internal */
+  displayOnly(model: string) {
+    if (this.session.models.get(model)?.displayOnly) return true;
+    const source = this.session.transfers.get(model)?.file.source;
+    return (
+      !!source &&
+      !source.identities &&
+      source.parts.some((part, i) => part.ownership.part === fileLocalPartRevision(i + 1))
+    );
+  }
+
   private viewerHit(hit: Hit): ViewerHit {
+    const ids = this.transferSelections(hit.model);
+    const selection = ids?.selection(hit.instance, hit.id);
     const current = this.session.models.get(hit.model);
     const result: ViewerHit = {
       ...hit,
+      id: ids?.stable(hit.instance, hit.id) ?? hit.id,
+      ...(selection ? { selection } : {}),
       occurrenceRef: this.nodes(hit.model).find((node) => node.path === hit.instance)
         ?.occurrenceRef,
       point: new Vec3(...hit.point),
+      authoredPoint: new Vec3(...(hit.authoredPoint ?? hit.point)),
+      authoredNormal: hit.authoredNormal && [...hit.authoredNormal],
       normal: hit.normal && [...hit.normal],
     };
+    if (this.displayOnly(hit.model)) delete result.id;
     if (current)
       this.hitOwners.set(result, {
         owner: current.owner,
@@ -1577,6 +1640,8 @@ export class Viewer implements ModelHost, SectionHost {
     const result: ViewerHit = {
       ...hit,
       point: new Vec3(...hit.point),
+      authoredPoint: new Vec3(...(hit.authoredPoint ?? hit.point)),
+      authoredNormal: hit.authoredNormal && [...hit.authoredNormal],
       normal: hit.normal && [...hit.normal],
     };
     const owner = this.hitOwners.get(hit);
@@ -1620,10 +1685,12 @@ export class Viewer implements ModelHost, SectionHost {
 
   /** golf's measurements of one selection or instance, or between two. */
   inspect(
-    a: Instance | Selection,
-    b?: Instance | Selection,
+    a: Instance | Selection | ViewerHit,
+    b?: Instance | Selection | ViewerHit,
   ): Promise<{ values: Record<string, number>; report: InspectReport }> {
     this.check();
+    if (!(a instanceof Instance || a instanceof Selection)) a = this.selectionFromHit(a);
+    if (b && !(b instanceof Instance || b instanceof Selection)) b = this.selectionFromHit(b);
     const owners = [this.checkedInstance(a), ...(b ? [this.checkedInstance(b)] : [])];
     return this.request('inspect', { a: refOf(a), b: b && refOf(b) }, owners);
   }
@@ -1635,6 +1702,27 @@ export class Viewer implements ModelHost, SectionHost {
     const model = value instanceof Selection ? value.instance.model : value.model;
     this.assertCurrentOwner(model.name, model.tokenValue);
     return { model: model.name, owner: model.tokenValue };
+  }
+
+  /** Draws inspection guides independently of selection groups and the camera. */
+  setExploration(
+    views: import('./port.ts').ExplorationView[],
+    hits: { selection: Selection; color: string; point: [number, number, number] }[],
+  ) {
+    this.check();
+    this.port.setExploration?.(
+      views,
+      hits.flatMap(({ selection, color, point }) => {
+        const { model } = this.checkedInstance(selection);
+        return selection.drawRecords.map((record) => ({
+          model,
+          path: selection.instance.path,
+          record,
+          color,
+          point,
+        }));
+      }),
+    );
   }
 
   /** Replaces a named overlay with shapes in model millimetres; null removes it. */
@@ -1909,6 +1997,40 @@ export class Viewer implements ModelHost, SectionHost {
     for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
   }
 
+  private drawItems(item: Selectable) {
+    if (
+      this.hitOwners.has(item as ViewerHit) ||
+      (item && typeof item === 'object' && 'point' in item && 'depth' in item)
+    )
+      return selectionItems(this.selectionFromHit(item as ViewerHit));
+    if (
+      item &&
+      typeof item === 'object' &&
+      'instance' in item &&
+      'id' in item &&
+      item.id !== undefined &&
+      this.transferSelections(item.model)?.tracked
+    ) {
+      const instance = new Model(this, item.model).instance(item.instance);
+      const record = this.transferSelections(item.model)?.record(item.instance, item.id);
+      if (!record?.toLowerCase().startsWith(`${item.kind}(`))
+        throw invalid('select', 'expected a matching entity kind and ID');
+      return selectionItems(new Selection(instance, [record], this.geometryRevision(item.model)));
+    }
+    if (
+      item &&
+      typeof item === 'object' &&
+      'instance' in item &&
+      'id' in item &&
+      this.displayOnly(item.model)
+    )
+      throw new ViewerError(
+        'CapabilityMissing',
+        'Select the original hit on a display-only model.',
+      );
+    return selectionItems(item);
+  }
+
   private checkSelectable(item: Selectable): void {
     if (item instanceof SectionCap && !this.sectionList.includes(item.section))
       throw invalid('section cap', 'needs an active section of this viewer');
@@ -1921,7 +2043,7 @@ export class Viewer implements ModelHost, SectionHost {
   /** The most recent group containing the item, preferring the current group. */
   selectionGroupOf(item: Selectable): GroupColour | undefined {
     this.checkSelectable(item);
-    const items = selectionItems(item);
+    const items = this.drawItems(item);
     const groups = items.map((target) => this.groupFor(target));
     return groups.includes(this.selectionGroup)
       ? this.selectionGroup
@@ -1954,14 +2076,7 @@ export class Viewer implements ModelHost, SectionHost {
         const section = this.sectionOfCap(item.entity);
         return section ? [new SectionCap(section, node)] : [];
       }
-      const kind = item.entity.startsWith('Face')
-        ? 'faces'
-        : item.entity.startsWith('Edge')
-          ? 'edges'
-          : item.entity.startsWith('Mark')
-            ? 'marks'
-            : 'vertices';
-      return [node[kind](item.entity)];
+      return [new Selection(node, [item.entity])];
     } catch {
       return [];
     }
@@ -1987,7 +2102,7 @@ export class Viewer implements ModelHost, SectionHost {
   ): void {
     if (!GROUP_COLOURS.includes(group))
       throw invalid('select.group', 'must be orange, green or blue');
-    const items = targets.flatMap((target) => selectionItems(target));
+    const items = targets.flatMap((target) => this.drawItems(target));
     const selected = this.selected.filter((item) => item.group === group);
     const alreadySelected = items.some((item) =>
       selected.some((current) => sameItem(current, item)),
@@ -2234,6 +2349,16 @@ export class Viewer implements ModelHost, SectionHost {
     const caps: Array<{ model: string; path: string; section: number; color: string }> = [];
     const seen = new Set<string>();
     for (const item of this.selected) {
+      if (item.entity?.startsWith('Body(')) {
+        for (const faceId of new Model(this, item.model).instance(item.path).faceRecords())
+          faces.push({
+            model: item.model,
+            path: item.path,
+            faceId,
+            color: this.selectedColorOf(this.groupFor(item) ?? item.group, this.options),
+          });
+        continue;
+      }
       if (!item.entity || (!item.entity.startsWith('Face') && !item.entity.startsWith(CAP)))
         continue;
       const key = JSON.stringify([item.model, item.path, item.entity]);
@@ -2275,6 +2400,65 @@ export class Viewer implements ModelHost, SectionHost {
       throw invalid('capture.columns', 'needs a whole number above 0');
     }
     return this.captureWith(options, format, false).then(({ image }) => image);
+  }
+
+  /** The current drawing camera, without making an image. */
+  currentPose() {
+    this.check();
+    const { width, height } = this.port.rect();
+    return {
+      camera: this.port.currentPose?.(),
+      width: Math.round(width),
+      height: Math.round(height),
+    };
+  }
+
+  /** Captures the current viewport for repeatable queries in original PNG pixels. */
+  async captureFrame() {
+    this.check();
+    this.sendStyles();
+    const frame = this.port.frameState?.();
+    if (!frame || !this.port.framePicker)
+      throw invalid('captureFrame', 'requires the browser renderer');
+    const rect = this.port.rect();
+    const state = cameraState(this.camera);
+    const models = [...this.showing].map((name) => {
+      const model = this.session.models.get(name);
+      return { name, owner: model?.owner, revision: model?.revision };
+    });
+    const check = () => {
+      this.check();
+      this.sendStyles();
+      const current = this.port.frameState?.();
+      const now = this.port.rect();
+      if (
+        current?.epoch !== frame.epoch ||
+        current.dpr !== frame.dpr ||
+        rect.width !== now.width ||
+        rect.height !== now.height ||
+        JSON.stringify(state) !== JSON.stringify(cameraState(this.camera))
+      ) {
+        const changed =
+          models.length !== this.showing.size ||
+          models.some(({ name, owner, revision }) => {
+            const model = this.session.models.get(name);
+            return (
+              !this.showing.has(name) || model?.owner !== owner || model?.revision !== revision
+            );
+          });
+        throw invalid(
+          'frame',
+          changed
+            ? 'the model changed. Capture a new frame'
+            : 'the view, selection or style changed. Capture a new frame',
+        );
+      }
+    };
+    const { image, tiles } = await this.captureTiles({ dpr: frame.dpr });
+    check();
+    const [, , width, height] = tiles[0].rect;
+    const picker = this.port.framePicker(state, width, height);
+    return capturedFrame(image, tiles[0], state, picker, check, (hit) => this.viewerHit(hit));
   }
 
   /**
@@ -2580,7 +2764,7 @@ export class Viewer implements ModelHost, SectionHost {
   private scanItems(targets: readonly Selectable[]): ScanItem[] {
     const items = new Map<string, ScanItem>();
     for (const target of targets) {
-      for (const item of selectionItems(target)) {
+      for (const item of this.drawItems(target)) {
         const index = this.instanceIndex(item.model);
         for (const node of index.paths.get(item.path) ?? []) {
           if (node.part === undefined) continue;
@@ -3473,6 +3657,7 @@ export class Viewer implements ModelHost, SectionHost {
       });
     }
     entry.file = next;
+    entry.selections = new TransferSelections(next, update.instances);
     entry.instances = update.instances;
     entry.colours = instanceColours(next, update.instances);
     entry.changes.push(bytes);
@@ -3701,7 +3886,7 @@ export class Viewer implements ModelHost, SectionHost {
       sections: this.sectionList.length + (this.viewerPlane ? 1 : 0),
       selected: this.selection.map((s) =>
         s instanceof Selection
-          ? `${s.ids.length} of ${s.instance.name}`
+          ? `${s.drawRecords.length} of ${s.instance.name}`
           : s instanceof SectionCap
             ? `the cap of ${s.instance.name}`
             : s.name,
@@ -4141,7 +4326,14 @@ export class Viewer implements ModelHost, SectionHost {
             action.payload.modes,
           );
           this.selectInGroup(
-            faces.map((face) => ({ ...face, kind: 'face' as const })),
+            faces.map(
+              ({ model, instance, id }) =>
+                new Selection(
+                  new Model(this, model).instance(instance),
+                  [id],
+                  this.geometryRevision(model),
+                ),
+            ),
             action.payload.group,
             action.payload.mode,
           );
@@ -4627,6 +4819,7 @@ export type Selectable =
   | Instance
   | Selection
   | SectionCap
+  | ViewerHit
   | { model: string; instance: string; kind: 'face' | 'edge' | 'vertex' | 'mark'; id: string };
 
 /** The entity of a selected section cap starts with this, before the section's id. */
@@ -4640,7 +4833,7 @@ const sameItem = (
 /** The items of a selectable thing. */
 function selectionItems(t: Selectable): Array<Omit<SelectionItem, 'group'>> {
   if (t instanceof Selection) {
-    return t.ids.map((entity) => ({
+    return t.drawRecords.map((entity) => ({
       model: t.instance.model.name,
       path: t.instance.path,
       entity,
@@ -4653,7 +4846,7 @@ function selectionItems(t: Selectable): Array<Omit<SelectionItem, 'group'>> {
   }
   if (t instanceof Model) return [{ model: t.name, path: '' }];
   if (t instanceof Node) return [{ model: t.model.name, path: t.path }];
-  if (t && typeof t === 'object' && 'instance' in t && 'id' in t) {
+  if (t && typeof t === 'object' && 'instance' in t && 'id' in t && t.id) {
     return [{ model: t.model, path: t.instance, entity: t.id }];
   }
   throw invalid('select', 'takes models, nodes, instances, selections, section caps or hits');
@@ -4662,7 +4855,7 @@ function selectionItems(t: Selectable): Array<Omit<SelectionItem, 'group'>> {
 /** The kernel's reference to an instance or a selection. */
 function refOf(x: Instance | Selection): { model: string; path: string; ids: string[] } {
   if (x instanceof Selection) {
-    return { model: x.instance.model.name, path: x.instance.path, ids: x.ids };
+    return { model: x.instance.model.name, path: x.instance.path, ids: x.drawRecords };
   }
   if (x instanceof Instance) {
     return { model: x.model.name, path: x.path, ids: [] };

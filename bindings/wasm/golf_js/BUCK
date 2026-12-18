@@ -13,7 +13,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     edition = "2024",
-    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args + rust_config.wasm_opt_z_args,
     deps = [
         "oss//bindings/golf_bind:golf_bind_js",
         "third_party//rust:wasm-bindgen",

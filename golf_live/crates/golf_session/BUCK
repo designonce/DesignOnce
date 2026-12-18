@@ -9,6 +9,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    wasm_opt_level = "z",
     deps = [
         "oss//golf:golf",
         "oss//golf_live/crates/golf_live_protocol:golf_live_protocol",

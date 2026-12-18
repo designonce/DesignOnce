@@ -151,7 +151,7 @@ fn corners(pieces: &[Pieces], joints: &[usize]) -> Vec<usize> {
     let mut sharpest = joints.to_vec();
     sharpest.sort_by(|&a, &b| turn(a).total_cmp(&turn(b)).then(a.cmp(&b)));
     let mut corners = sharpest[..4].to_vec();
-    corners.sort_unstable();
+    corners.sort();
     corners
 }
 

@@ -95,7 +95,7 @@ class BundleTest(unittest.TestCase):
         self.model.write_bytes(base64.b64encode(self.transfer))
         self.descriptor = {
             "schema": 2,
-            "transfer_version": 22,
+            "transfer_version": 23,
             "model": {
                 "path": path,
                 "fingerprint": FINGERPRINT,
@@ -327,7 +327,7 @@ class PreparationTest(unittest.TestCase):
             json.dumps(
                 {
                     "schema": 2,
-                    "transfer_version": 22,
+                    "transfer_version": 23,
                     "wasm": getattr(self, "wasm", "both"),
                     "runtime": getattr(self, "runtime", {"mode": "bundled"}),
                     "model": {

@@ -1334,11 +1334,15 @@ impl Part {
     /// step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
     /// must be the thread's. `length` is how far it goes, by default to the other end;
     /// `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
-    /// into the air at an open end, and `ThreadEnd.RunOut` elsewhere, with `ThreadEnd.Chamfer`
+    /// into the air at an open end, onto the point at a pointed end, and `ThreadEnd.RunOut`
+    /// elsewhere, with `ThreadEnd.Chamfer`
     /// cutting its chamfer now; `through` a point the middle of a ridge passes through; `start` an
     /// edge round the end of the cylinder the thread starts from, by default its lowest end along
-    /// its axis. A taper thread raises `UnsupportedError`; a custom groove raises
-    /// `InvalidArgumentError`: cut it with `cut_thread`.
+    /// its axis. A custom groove raises `InvalidArgumentError`: cut it with `cut_thread`. A taper
+    /// thread (`R`, `Rc`, NPT) goes on a cone of its taper, 1 in 16 on the diameter, whose
+    /// diameter at the gauge plane (the gauge length from an external thread's small end, at an
+    /// internal thread's wide end) is the thread's crest diameter within a turn of the taper;
+    /// its record's axis points to the cone's wide end.
     #[bind(edit)]
     #[allow(clippy::too_many_arguments)]
     fn thread(
@@ -1361,7 +1365,8 @@ impl Part {
     }
 
     /// Cuts the groove of `spec`, a custom groove from `ThreadSpec.custom`, into the cylinder the
-    /// faces make, with the options `thread` takes. A standard thread raises
+    /// faces make, or with `ThreadSpec.with_taper` into a cone of its angle, with the options
+    /// `thread` takes. A standard thread raises
     /// `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
     /// that cuts through a wall is refused and the part is unchanged.
     /// The returned `ThreadEdit` has one group for the groove and its chamfer faces.
@@ -1391,7 +1396,8 @@ impl Part {
     /// it; returns one group per location in input order. `entry` is how the thread ends at the
     /// location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
     /// crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
-    /// ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`.
+    /// ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`. A taper thread
+    /// raises `UnsupportedError`: cut a conical hole and record the thread with `thread`.
     #[bind(edit)]
     fn tapped_hole(
         &mut self,
@@ -1414,7 +1420,8 @@ impl Part {
     /// A rod of the thread's major diameter with the thread recorded all along: along z, its
     /// middle at the origin as `cylinder` places it, the middle of a ridge crossing the xy plane
     /// along +x. `ends` is how the thread ends at both ends: `ThreadEnd.Chamfer` chamfers them
-    /// now. `threads()` gives the recorded thread.
+    /// now. `threads()` gives the recorded thread. A taper thread's rod is a cone of its taper, its
+    /// small end at the bottom and its gauge plane the gauge length up.
     fn threaded_rod(
         spec: ThreadSpec,
         length: f64,

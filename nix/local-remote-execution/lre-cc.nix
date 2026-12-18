@@ -102,10 +102,17 @@
       # The wasm32 linker. lld takes its flavour from the name it runs as, so the prelude can link
       # with it as with a C++ linker, and it still accepts the `-flavor wasm` that rustc passes first.
       wasm_ld = "${llvmPackages.lld}/bin/wasm-ld";
-      gnu_libstdcxx = "${pkgs.stdenv.cc.cc.lib}/lib/libstdc++.so.6";
+      # Linux only: on macOS the Linux C++ toolchain is never used, and these do not exist.
+      gnu_libstdcxx =
+        if pkgs.stdenv.isLinux
+        then "${pkgs.stdenv.cc.cc.lib}/lib/libstdc++.so.6"
+        else "";
       # The folder of the glibc whose dynamic linker binaries name (llvmStdenv.nix). Doctests put it
       # first in their RUNPATH (toolchains.bzl).
-      glibc_lib = "${pkgs.lib.getLib pkgs.glibc}/lib";
+      glibc_lib =
+        if pkgs.stdenv.isLinux
+        then "${pkgs.lib.getLib pkgs.glibc}/lib"
+        else "";
     };
     kmart_rust = {
       sysroot = "${rust-toolchain}";

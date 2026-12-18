@@ -377,6 +377,32 @@ fn polylines_and_splines_have_their_true_areas() {
 }
 
 #[test]
+fn a_loop_of_one_curve_that_does_not_run_round_once_is_its_two_halves() {
+    let mut entities = sketch();
+    entities.add(Entity::Spline(
+        golf_core::nurbs::Spline::bezier(vec![p(0., 0.), p(3., 3.), p(-3., 3.), p(0., 0.)])
+            .expect("the points are valid"),
+    ));
+    let found = wires(&entities, TOLERANCE).expect("the curve is valid");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].closed);
+    let ends = found[0].curves.iter().map(|c| c.ends()).collect::<Vec<_>>();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0][0], p(0., 0.));
+    assert_eq!(ends[0][1], ends[1][0]);
+    assert_eq!(ends[1][1], p(0., 0.));
+    let found = regions(&found);
+    assert_eq!(found.len(), 1);
+    let area = 27. / 10.;
+    assert!((found[0].area() - area).abs() <= AREA_ROUNDING * area);
+    // A whole circle runs round once, and stays one curve.
+    let mut entities = sketch();
+    entities.circle(p(0., 0.), 1.);
+    let found = wires(&entities, TOLERANCE).expect("the circle is valid");
+    assert_eq!(found[0].curves.len(), 1);
+}
+
+#[test]
 fn an_arc_of_a_whole_turn_is_the_whole_circle_and_one_of_more_is_refused() {
     let mut s = sketch();
     for angle in [TAU, -TAU] {

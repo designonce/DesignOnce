@@ -6,6 +6,9 @@ use crate::VERSION;
 /// Why writing, reading or applying a transfer file failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The tracking numbers do not match the definition rows.
+    #[error("invalid transfer definition identities")]
+    Identity,
     /// A placement in the file or the assembly is not a rigid placement
     /// ([`PlacementError`](golf_spaces::PlacementError)).
     #[error(transparent)]

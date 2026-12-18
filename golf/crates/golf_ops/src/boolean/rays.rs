@@ -60,7 +60,7 @@ mod tests {
         );
         let sorted = |keys: Option<Vec<FaceKey>>| {
             keys.map(|mut keys| {
-                keys.sort_unstable();
+                keys.sort();
                 keys
             })
         };

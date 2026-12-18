@@ -948,7 +948,7 @@ fn transfer_file(
         );
     }
     if matches!(identity, TransferIdentity::View) {
-        use_file_local_part_ids(&mut model).map_err(transfer_export_error)?;
+        bind_view_ids(assembly, &mut model)?;
     }
     model.display = display.map(Box::new);
     Ok(golf_transfer::File::Model {
@@ -1794,6 +1794,62 @@ impl crate::AssemblyModel {
     }
 }
 
+fn bind_view_ids(assembly: &Assembly, model: &mut golf_transfer::Model) -> Result<()> {
+    model.identities = Some(
+        assembly
+            .parts()
+            .zip(&model.parts)
+            .map(|((_, part), row)| golf_transfer::DefinitionIds::from_part(part, row))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(transfer_export_error)?,
+    );
+    use_file_local_part_ids(model).map_err(transfer_export_error)?;
+    Ok(())
+}
+
+/// Reads a browser import directly into a view, retaining shared STEP definitions before placement.
+///
+/// # Errors
+///
+/// Returns a model error when import or transfer encoding fails.
+pub fn import_view(
+    bytes: &[u8],
+    stl_name: Option<&str>,
+    chord: f64,
+    angle: f64,
+) -> Result<Vec<u8>> {
+    if let Some(name) = stl_name {
+        let mut part = import_stl(bytes, 10.)?;
+        part.set_name(name)?;
+        return group_transfer(
+            &Group {
+                name: name.into(),
+                members: vec![Member::Part(Arc::new(part))],
+            },
+            chord,
+            angle,
+            None,
+            TransferIdentity::View,
+        );
+    }
+    let read = golf_step_io::read(bytes, &golf_step_io::ReadOptions::default())
+        .map_err(|e| ModelError::new(ErrorKind::Io, "import_step", e.to_string()))?;
+    let options = golf_transfer::Options {
+        meshes: Some(golf_core::mesh::Tolerance::new(chord, angle.to_radians())),
+    };
+    let mut model = golf_transfer::Model::from_assembly(&read.assembly, &options)
+        .map_err(transfer_export_error)?;
+    bind_view_ids(&read.assembly, &mut model)?;
+    model
+        .warnings
+        .extend(read.warnings.iter().map(ToString::to_string));
+    golf_transfer::File::Model {
+        model: Box::new(model),
+    }
+    .to_bytes()
+    .map_err(transfer_export_error)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1868,6 +1924,9 @@ mod tests {
         };
         assert_eq!(index.parts.len(), 3);
         assert_eq!(index.parts[1].sha256, index.parts[2].sha256);
+        let ids = index.identities.as_ref().expect("saved definitions");
+        assert_ne!(ids[1].revision, ids[2].revision);
+        assert_eq!(ids[1].numbers[3].len(), 3);
 
         let by_sha: HashMap<String, Vec<u8>> = split.parts.iter().cloned().collect();
         let joined = golf_transfer::join(&index, |sha| by_sha.get(sha)).expect("join");

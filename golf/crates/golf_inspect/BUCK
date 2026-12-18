@@ -15,6 +15,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    wasm_opt_level = "z",
     deps = [
         "oss//golf/crates/golf_core:golf_core",
         "oss//golf/crates/golf_spaces:golf_spaces",

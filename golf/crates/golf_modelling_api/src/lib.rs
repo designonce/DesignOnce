@@ -236,6 +236,7 @@ pub use io::import_read;
 pub use io::import_step;
 pub use io::import_stl;
 pub use io::import_transfer;
+pub use io::import_view;
 pub use io::transfer_change;
 pub use issues::Issue;
 pub use issues::IssueKind;

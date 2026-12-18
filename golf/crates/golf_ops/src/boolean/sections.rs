@@ -718,7 +718,7 @@ impl Builder<'_> {
         self.split_beside();
         self.propagate()?;
         for list in self.found.splits.values_mut() {
-            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+            list.sort_by(super::cmp_f64_first);
             list.dedup_by(|x, y| x.1 == y.1);
         }
         self.reconcile();
@@ -1170,7 +1170,7 @@ impl<'b> Builder<'b> {
                 self.found.sections.push(section);
                 continue;
             }
-            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cuts.sort_by(super::cmp_f64_first);
             cuts.dedup_by(|a, b| a.1 == b.1);
             self.found.sections.extend(section.parts(cuts));
         }

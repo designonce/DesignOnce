@@ -18,6 +18,10 @@ import type { Feature } from './sources.ts';
 
 /** What the model objects need from their viewer. */
 export interface ModelHost {
+  displayOnly?(model: string): boolean;
+  transferSelections?(
+    model: string,
+  ): import('../transfer/selection.ts').TransferSelections | undefined;
   readonly styles: StyleTable;
   ownerToken(model: string): ModelOwnerToken;
   assertCurrentOwner(model: string, token: ModelOwnerToken): void;
@@ -322,6 +326,14 @@ export class Selection extends Styled {
   private readonly entityIds: string[];
   get ids(): string[] {
     this.assertCurrent();
+    if (this.owner.displayOnly?.(this.modelName)) return [];
+    const ids = this.owner.transferSelections?.(this.modelName);
+    return this.entityIds.map((record) => ids?.stable(this.instance.path, record) ?? record);
+  }
+
+  /** @internal */
+  get drawRecords(): string[] {
+    this.assertCurrent();
     return [...this.entityIds];
   }
   protected readonly owner: ModelHost;
@@ -355,7 +367,10 @@ export class Selection extends Styled {
 
   protected targets() {
     this.assertCurrent();
-    return this.ids.map((entity) => ({ path: this.instance.path, entity }));
+    const records = this.drawRecords.flatMap((id) =>
+      id.startsWith('Body(') ? this.instance.faceRecords() : [id],
+    );
+    return records.map((entity) => ({ path: this.instance.path, entity }));
   }
 
   /**
@@ -370,7 +385,7 @@ export class Selection extends Styled {
   /** golf's values for these entities. */
   async info(): Promise<Record<string, number | string>> {
     this.assertCurrent();
-    return this.owner.info(this.modelName, this.instance.path, this.ids);
+    return this.owner.info(this.modelName, this.instance.path, this.drawRecords);
   }
 }
 styleProperties(Selection);
@@ -509,19 +524,51 @@ export class Instance extends Node {
     return part;
   }
 
-  faces(idOrIds: string | string[]): Selection {
+  /** @internal Presentation and rendering records are scoped to the source file. */
+  faceRecords() {
+    return [...this.drawn().keys()];
+  }
+
+  /** @internal */
+  presentationId(record: string) {
+    return this.owner.transferSelections?.(this.modelName)?.stable(this.path, record) ?? record;
+  }
+
+  private requireIdentity() {
+    if (this.owner.displayOnly?.(this.modelName))
+      throw new ViewerError(
+        'CapabilityMissing',
+        'This model has no entity IDs. Select the original hit.',
+      );
+  }
+
+  private entities(ids: string | string[], kinds: string[]): Selection {
     this.assertCurrent();
-    return new Selection(this, [idOrIds].flat());
+    const lookup = this.owner.transferSelections?.(this.modelName);
+    this.requireIdentity();
+    const records = [ids].flat().map((id) => {
+      const record = lookup?.record(this.path, id);
+      if (record && !kinds.some((kind) => record.startsWith(`${kind}(`)))
+        throw new ViewerError('NotFound', 'wrong entity kind');
+      return record ?? id;
+    });
+    return new Selection(
+      this,
+      records,
+      lookup?.tracked ? this.owner.geometryRevision(this.modelName) : undefined,
+    );
+  }
+
+  faces(idOrIds: string | string[]): Selection {
+    return this.entities(idOrIds, ['Face']);
   }
 
   edges(idOrIds: string | string[]): Selection {
-    this.assertCurrent();
-    return new Selection(this, [idOrIds].flat());
+    return this.entities(idOrIds, ['Edge']);
   }
 
   vertices(idOrIds: string | string[]): Selection {
-    this.assertCurrent();
-    return new Selection(this, [idOrIds].flat());
+    return this.entities(idOrIds, ['Vertex']);
   }
 
   /**
@@ -529,8 +576,7 @@ export class Instance extends Node {
    * a part records, by the thread's id, such as `Thread(4v1)`.
    */
   marks(idOrIds: string | string[]): Selection {
-    this.assertCurrent();
-    return new Selection(this, [idOrIds].flat());
+    return this.entities(idOrIds, ['Mark', 'Thread']);
   }
 
   /** The entities `features.json` gives a name, for this instance's part. */
@@ -542,7 +588,11 @@ export class Instance extends Node {
     if (!found) {
       throw new ViewerError('NotFound', `no feature ${name} for ${part}`);
     }
-    return new Selection(this, found.ids);
+    const lookup = this.owner.transferSelections?.(this.modelName);
+    return new Selection(
+      this,
+      found.ids.map((id) => lookup?.record(this.path, id) ?? id),
+    );
   }
 
   async info(): Promise<Record<string, number | string>> {
@@ -578,13 +628,19 @@ export class Instance extends Node {
 
   /** The ids of the faces drawn, in key order. */
   get faceIds(): string[] {
-    return [...this.drawn().keys()];
+    if (this.owner.displayOnly?.(this.modelName)) return [];
+    return [...this.drawn().keys()].map(
+      (id) => this.owner.transferSelections?.(this.modelName)?.stable(this.path, id) ?? id,
+    );
   }
 
   /** The ids of the edges drawn, in key order. */
   get edgeIds(): string[] {
+    if (this.owner.displayOnly?.(this.modelName)) return [];
     this.assertCurrent();
-    return this.owner.drawnEdgeIds(this.modelName, this.data().part ?? this.name);
+    return this.owner
+      .drawnEdgeIds(this.modelName, this.data().part ?? this.name)
+      .map((id) => this.owner.transferSelections?.(this.modelName)?.stable(this.path, id) ?? id);
   }
 
   /**
@@ -592,9 +648,14 @@ export class Instance extends Node {
    * this instance is. `undefined` when nothing of it is drawn.
    */
   centre(id?: string): [number, number, number] | undefined {
+    if (id !== undefined) this.requireIdentity();
     const faces = this.drawn();
     const lists =
-      id === undefined ? [...faces.values()] : [faces.get(id)].filter((f) => f !== undefined);
+      id === undefined
+        ? [...faces.values()]
+        : [
+            faces.get(this.owner.transferSelections?.(this.modelName)?.record(this.path, id) ?? id),
+          ].filter((f) => f !== undefined);
     const sum = [0, 0, 0];
     let count = 0;
     for (const points of lists) {
@@ -675,6 +736,15 @@ export class Model extends Styled {
   readonly owner: ModelHost;
   protected readonly modelName: string;
   protected readonly token: ModelOwnerToken;
+  /** Resolves one saved entity without changing the view. */
+  resolveSelection(value: import('../transfer/selection.ts').SavedSelection): Selection {
+    this.assertCurrent();
+    const lookup = this.owner.transferSelections?.(this.name);
+    if (!lookup) throw new ViewerError('NotFound', 'no saved selection data');
+    const { path, record } = lookup.resolve(value);
+    return new Selection(this.instance(path), [record], this.owner.geometryRevision(this.name));
+  }
+
   /** Finds all rendered owners of a saved part placement in this model. */
   resolveOccurrence(reference: OccurrenceRef): Instance[] {
     this.assertCurrent();

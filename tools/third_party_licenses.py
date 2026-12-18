@@ -47,7 +47,8 @@ ARTIFACTS = [
     Artifact(
         path="golf_live/THIRD_PARTY_LICENSES.txt",
         title="the design-once wheels: golf-live, golf_py and the live page's golf_js",
-        targets=["oss//golf_live:wheels"],
+        # The macOS wheel needs Apple's SDK; without it Buck skips that target and its crates.
+        targets=["oss//golf_live:wheels", "oss//golf_live:macos-wheels"],
         buck_args=["-m", "release"],
         note="The live/ folder holds Cinema JS, with its own THIRD_PARTY_LICENSES.txt and three.js's licence.",
     ),

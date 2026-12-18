@@ -651,30 +651,81 @@ pub(crate) fn route_note(route: &str, failures: &[String]) -> Option<&'static st
     )
 }
 
-/// What the agent does next, from the page server's status.
-fn next(status: &Value) -> &'static str {
-    next_for(
-        status,
-        env("SSH_CONNECTION").is_some() || env("CLAUDE_CODE_REMOTE").is_some(),
-        Path::new("/.dockerenv").exists(),
-        harness::sandboxed(&env) == Some(true),
-    )
+/// Where golf runs, as it bears on whether the user's browser can open a page on 127.0.0.1 here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    /// A Codex session whose commands run on a remote workspace, and whether the project records a
+    /// ChatGPT Site.
+    RemoteCodex { reason: String, site: bool },
+    /// Another place whose loopback page the user's browser may not reach, and what golf saw.
+    Apart(&'static str),
+    /// A Codex session with no route to its thread. It can be on the user's computer or on a remote
+    /// workspace.
+    UnsureCodex,
+    /// Nothing golf sees separates this computer from the user's browser.
+    Here,
 }
 
-fn next_for(status: &Value, remote: bool, container: bool, separate_network: bool) -> &'static str {
+impl Place {
+    fn find(root: &Path, status: &Value) -> Self {
+        if let Some(reason) = harness::remote_codex(root, &env) {
+            let site = crate::site::recorded(root).is_some();
+            Self::RemoteCodex { reason, site }
+        } else if let Some(reason) = harness::access_reason(&env) {
+            Self::Apart(reason)
+        } else if cfg!(target_os = "linux")
+            && Harness::detect(&env) == Harness::Codex
+            && status["agent"]["route"].is_null()
+        {
+            Self::UnsureCodex
+        } else {
+            Self::Here
+        }
+    }
+}
+
+const START: &str = "Start golf live open where commands run, as a background command.";
+
+/// What the agent does next, from the page server's status.
+fn next_for(status: &Value, place: &Place) -> String {
     let agent = &status["agent"];
-    if status["url"].is_null() {
+    let running = status["running"] != false;
+    let no_page = status["url"].is_null();
+    if !no_page && status["public_url"].is_string() && status["browser_reachable"] != false {
+        return "Give the user url, the public URL given with --public-url, and ask whether it opens: golf cannot check it. Never give them local_url. Show progress as you work and ask geometry questions in the main chat.".to_owned();
+    }
+    match place {
+        Place::RemoteCodex { site: true, .. } => {
+            let start = if running {
+                String::new()
+            } else {
+                format!(" {START}")
+            };
+            return format!(
+                "Show the model on this project's ChatGPT Site, not on a loopback page.{start} Connect the live process with golf live site-connect, then check site_push in golf live status and the model on the Site."
+            );
+        }
+        Place::RemoteCodex { site: false, .. } => {
+            return "The user's browser cannot open a loopback page here, and no repair of the local page changes that. Ask the user whether to create a private ChatGPT Site to show the model, unless they already answered. If they approve, run golf setup --check and follow its next step. Until then, or if they decline, continue the CAD work and say that there is no interactive view.".to_owned();
+        }
+        Place::UnsureCodex if !running => {
+            return format!(
+                "In ChatGPT Work, where commands run on a remote workspace, run golf setup --check live=remote and follow its next step. Otherwise: {START}"
+            );
+        }
+        _ if !running => return START.to_owned(),
+        _ => {}
+    }
+    if no_page {
         "The live command route is running, but the page is unavailable. Do what page_error says; where it names no cause, run golf setup diagnose and repair the page."
-    } else if status["public_url"].is_string() && status["browser_reachable"] != false {
-        "Give the user url, the public URL given with --public-url, and ask whether it opens: golf cannot check it. Never give them local_url. Show progress as you work and ask geometry questions in the main chat."
-    } else if separate_network {
-        "golf detected a separate network namespace: do not share this loopback page; use a renderer stage reachable by the user's browser."
-    } else if container {
-        "golf runs in a container: do not share this loopback page unless the user confirms access; use a renderer stage reachable by the user's browser, or forward its port and pass the forwarding URL with golf live open --public-url."
-    } else if remote {
-        "golf runs over SSH or remotely: do not share this loopback page; use a renderer stage reachable by the user's browser, or forward its port and pass the forwarding URL with golf live open --public-url."
+    } else if let Place::Apart(reason) = place {
+        return format!(
+            "{reason}: do not share this loopback page unless the user confirms access. Use a renderer stage reachable by the user's browser, or forward its port and pass the forwarding URL with golf live open --public-url."
+        );
     } else if status["browser_reachable"] == false {
         "The browser cannot be confirmed to reach this page. Check golf live status and repair the stage route."
+    } else if *place == Place::UnsureCodex {
+        "golf cannot tell whether this Codex session runs on the user's computer. In ChatGPT Work, where commands run on a remote workspace, do not share the URL: run golf setup --check live=remote and follow its next step. Otherwise give the user the URL and ask whether it opens. Show progress as you work and ask geometry questions in the main chat."
     } else if agent["attached"] != true {
         "No agent session uses this page: golf runs outside Claude Code and Codex here. The page \
          shows the model and its versions."
@@ -685,37 +736,59 @@ fn next_for(status: &Value, remote: bool, container: bool, separate_network: boo
     } else {
         "Share the URL and show progress as you work. Ask geometry questions in the main chat. When the local page sends its test event, acknowledge it with golf live reply."
     }
+    .to_owned()
 }
 
-/// Adds the profile and the local browser check to an open or status reply.
-fn page_route(reply: &mut Value) {
-    let reason = harness::access_reason(&env)
-        .map(str::to_owned)
-        .or_else(|| harness::codex_elsewhere(&env).map(|home| harness::remote_workspace(&home)));
-    page_route_with_reason(reply, reason.as_deref());
+/// Adds the profile, the local browser check and the next step to an open or status reply.
+fn page_route(root: &Path, reply: &mut Value) {
+    let place = Place::find(root, reply);
+    // The agent can use a local explorer while the user sees an artifact.
+    reply["profile"] = json!(
+        crate::setup::current_profile(root, &env)
+            .map(|profile| profile.name())
+            .unwrap_or_else(|| match Harness::detect(&env) {
+                Harness::Codex => "codex-live",
+                Harness::ClaudeRemote => "claude-artifact",
+                _ => "claude-live",
+            })
+    );
+    page_route_from(reply, &place);
 }
 
-fn page_route_with_reason(reply: &mut Value, reason: Option<&str>) {
-    let url = reply["local_url"]
-        .as_str()
-        .or(reply["url"].as_str())
-        .map(str::to_owned);
-    let public = reply["public_url"].as_str().map(str::to_owned);
-    // With a public URL the reason a loopback page is out of the user's reach does not apply.
-    let probe = match (reason.filter(|_| public.is_none()), url.as_deref()) {
-        (None, Some(url)) => loopback_page(url),
-        _ => Ok(false),
-    };
-    reply["profile"] = json!(match Harness::detect(&env) {
-        Harness::Codex => "codex-live",
-        _ => "claude-live",
-    });
-    let (reachable, reachability) = match &public {
-        Some(public) => public_reachability(probe, public),
-        None => reachability(probe, reason),
+fn page_route_from(reply: &mut Value, place: &Place) {
+    let (reachable, reachability) = if reply["running"] == false {
+        (
+            json!(false),
+            "No live process runs for this project, so there is no local page.".to_owned(),
+        )
+    } else if let Some(public) = reply["public_url"].as_str() {
+        // With a public URL it does not matter whether the user can reach a loopback page.
+        public_reachability(local_page(reply), public)
+    } else {
+        reachability(|| local_page(reply), place)
     };
     reply["browser_reachable"] = reachable;
     reply["browser_reachability"] = json!(reachability);
+    reply["next"] = json!(next_for(reply, place));
+}
+
+/// Whether the page of the live process with this status answers on 127.0.0.1 here. The error says
+/// why this command cannot tell: `PermissionDenied` where it may not connect, as in a sandbox, and
+/// `NetworkUnreachable` where the live process has another network, and so another 127.0.0.1.
+fn local_page(status: &Value) -> io::Result<bool> {
+    let theirs = status["network_namespace"].as_str();
+    if let (Some(theirs), Some(mine)) = (theirs, harness::network())
+        && theirs != mine
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NetworkUnreachable,
+            "the live process runs in another network namespace",
+        ));
+    }
+    match status["local_url"].as_str().or(status["url"].as_str()) {
+        Some(url) => loopback_page(url),
+        None => Ok(false),
+    }
 }
 
 /// `browser_reachable` and `browser_reachability` for a page the user opens at `public`, which a
@@ -745,28 +818,51 @@ fn public_reachability(probe: io::Result<bool>, public: &str) -> (Value, String)
     }
 }
 
-/// `browser_reachable` and `browser_reachability`, from what `loopback_page` found and the reason
-/// the user's browser may not reach a loopback page, where there is one.
-fn reachability(probe: io::Result<bool>, reason: Option<&str>) -> (Value, String) {
-    match (probe, reason) {
-        (Ok(true), _) => (
-            json!(true),
-            "Loopback page responded here; the user's browser still needs to open it.".to_owned(),
-        ),
-        (_, Some(reason)) => (
+/// `browser_reachable` and `browser_reachability`, from where golf runs and, where that does not
+/// decide it, what `probe` finds of the page.
+fn reachability(probe: impl FnOnce() -> io::Result<bool>, place: &Place) -> (Value, String) {
+    let reason = match place {
+        Place::RemoteCodex { reason, .. } => Some(reason.as_str()),
+        Place::Apart(reason) => Some(*reason),
+        Place::UnsureCodex | Place::Here => None,
+    };
+    if let Some(reason) = reason {
+        return (
             json!(false),
             format!(
                 "{reason}: the user's browser cannot be confirmed to reach this loopback page. Use a renderer stage reachable by the user's browser."
             ),
-        ),
-        // A sandbox that refuses this command's sockets says nothing of the page: the live
-        // process serves it outside the sandbox.
-        (Err(error), None) if error.kind() == io::ErrorKind::PermissionDenied => (
+        );
+    }
+    let unsure = *place == Place::UnsureCodex;
+    match probe() {
+        Ok(true) if unsure => (
             Value::Null,
-            format!(
-                "This command may not connect to 127.0.0.1 ({error}), as in a sandbox, so golf could not check the page from here. The live process serves the page outside this command's sandbox, and commands still reach it (see route_used). Give the user the URL and ask whether it opens."
-            ),
+            "The page responded to this command, but golf cannot tell whether the user's browser is on this computer: it found no route to this Codex thread.".to_owned(),
         ),
+        Ok(true) => (
+            json!(true),
+            "Loopback page responded here; the user's browser still needs to open it.".to_owned(),
+        ),
+        // This command's own limits say nothing of the page.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NetworkUnreachable
+            ) =>
+        {
+            let ask = if unsure {
+                "golf cannot tell whether the user's browser is on the computer that serves it."
+            } else {
+                "Give the user the URL and ask whether it opens."
+            };
+            (
+                Value::Null,
+                format!(
+                    "This command cannot connect to the page's 127.0.0.1 ({error}), so golf could not check the page from here. Commands still reach the live process (see route_used), and the page needs no repair. {ask}"
+                ),
+            )
+        }
         _ => (
             json!(false),
             "The local page could not be reached here. Check golf live status and repair the stage route."
@@ -816,6 +912,10 @@ fn with_setup(reply: &mut Value, root: &Path) {
 
 /// Checks and repairs Claude Code's Stop and prompt hooks after the page server has started.
 fn wake_setup(root: &Path, exe: &Path) -> Option<String> {
+    // Only an explicit live open can report changes to the caller’s Claude settings.
+    if env("GOLF_EXPLORER_START").as_deref() == Some("1") {
+        return None;
+    }
     if Harness::detect(&env) != Harness::ClaudeCode {
         return None;
     }
@@ -957,11 +1057,10 @@ fn attach_running(root: &Path, exe: &Path, public_url: Option<&PublicUrl>) -> Op
                     status["route_note"] = json!(note);
                 }
                 status["already_running"] = json!(true);
-                page_route(&mut status);
+                page_route(root, &mut status);
                 if let Some(hook) = hook {
                     status["hook_setup"] = json!(hook);
                 }
-                status["next"] = json!(next(&status));
                 renderer_message(&mut status);
                 with_setup(&mut status, root);
                 println!("{status:#}");
@@ -1067,11 +1166,10 @@ fn open(
         return failed(e);
     }
     let mut status = live.status(session().as_ref());
-    page_route(&mut status);
+    page_route(&project.root, &mut status);
     if let Some(hook) = hook {
         status["hook_setup"] = json!(hook);
     }
-    status["next"] = json!(next(&status));
     renderer_message(&mut status);
     with_setup(&mut status, &project.root);
     println!("{status:#}");
@@ -1249,13 +1347,11 @@ pub(crate) fn run(
                     value
                 }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({"running": false,
-                "command_routes": null, "page_access": "unavailable", "wake": null,
-                "next": "Start golf live open where commands run, as a background command"})),
+                "command_routes": null, "page_access": "unavailable", "wake": null})),
             Err(e) => Err(e),
         })
         .map(|mut value| {
-            page_route(&mut value);
-            value["next"] = json!(next(&value));
+            page_route(&root, &mut value);
             status_with_hook_error(&root, value)
         }),
         LiveCommand::Selection => {
@@ -1961,7 +2057,7 @@ mod tests {
     use super::*;
 
     fn selection(generation: &str, at: u64) -> Value {
-        json!({"format":5,"generation":generation,"version":null,"at":at,"groups":[],
+        json!({"format":6,"generation":generation,"version":null,"at":at,"groups":[],
             "tree":{"selected":null,"hidden":[]},"revisions":null,
             "sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],
             "omitted":0,"unsupported":0})
@@ -2002,15 +2098,15 @@ mod tests {
             chosen_selection(&json!({"golf_selection":value}), "current")
                 .expect_err("format four refused")
                 .to_string(),
-            "golf selection requires format 5; reload the page to replace an older selection"
+            "golf selection requires format 6; reload the page to replace an older selection"
         );
-        value["format"] = json!(5);
+        value["format"] = json!(6);
         value["sections"][0]["plane"] = json!([0, 0, 2, 0]);
         assert_eq!(
             chosen_selection(&json!({"site_selection":value,"site_at":2}), "current")
                 .expect_err("non-unit plane refused")
                 .to_string(),
-            "selection requires a valid format 5 record or null"
+            "selection requires a valid format 6 record or null"
         );
     }
 
@@ -2101,7 +2197,7 @@ mod tests {
     fn one_page_url_and_remote_browser_is_not_claimed_reachable() {
         let live = "http://127.0.0.1:43127/";
         let mut reply = json!({"url": live});
-        page_route_with_reason(&mut reply, Some("golf runs over SSH"));
+        page_route_from(&mut reply, &Place::Apart("golf runs over SSH"));
         assert_eq!(reply["url"], live);
         assert!(reply.get("stage_url").is_none() && reply.get("full_page_url").is_none());
         assert_eq!(reply["browser_reachable"], false);
@@ -2120,7 +2216,7 @@ mod tests {
         let port = closed.local_addr().expect("address").port();
         drop(closed);
         let mut reply = json!({"url": format!("http://127.0.0.1:{port}/")});
-        page_route_with_reason(&mut reply, None);
+        page_route_from(&mut reply, &Place::Here);
         assert_eq!(reply["browser_reachable"], false);
         assert!(
             reply["browser_reachability"]
@@ -2131,16 +2227,19 @@ mod tests {
         // A sandbox's refusal leaves the page unknown and the URL to give, on Linux (EPERM) and
         // Windows (WSAEACCES, 10013) alike.
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
-        let (reachable, why) = reachability(Err(denied), None);
+        let (reachable, why) = reachability(|| Err(denied), &Place::Here);
         assert_eq!(reachable, Value::Null);
         assert!(why.contains("Give the user the URL"), "{why}");
-        let (reachable, _) = reachability(Err(io::ErrorKind::PermissionDenied.into()), Some("SSH"));
+        let (reachable, _) = reachability(
+            || Err(io::ErrorKind::PermissionDenied.into()),
+            &Place::Apart("SSH"),
+        );
         assert_eq!(reachable, false);
         let mut status = json!({"url": "http://127.0.0.1:1/", "browser_reachable": false,
             "agent": {"attached": true, "route": null}});
-        assert!(next_for(&status, false, false, false).contains("repair"));
+        assert!(next_for(&status, &Place::Here).contains("repair"));
         status["browser_reachable"] = Value::Null;
-        assert!(next_for(&status, false, false, false).starts_with("The page cannot wake"));
+        assert!(next_for(&status, &Place::Here).starts_with("The page cannot wake"));
     }
 
     #[test]
@@ -2151,14 +2250,117 @@ mod tests {
         assert!(route_note("tcp", &failed).is_none());
     }
 
+    fn remote_codex(site: bool) -> Place {
+        Place::RemoteCodex {
+            reason: "the agent reported it".to_owned(),
+            site,
+        }
+    }
+
     #[test]
     fn separate_network_does_not_claim_a_sandbox() {
         let status = json!({"url": "http://127.0.0.1/", "agent": {"attached": true}});
-        let advice = next_for(&status, false, false, true);
+        let advice = next_for(
+            &status,
+            &Place::Apart("golf detected a separate network namespace for this command"),
+        );
         assert!(advice.contains("separate network namespace"));
         assert!(advice.contains("renderer stage reachable"));
         assert!(!advice.contains("golf render"));
         assert!(!advice.contains("sandbox"));
+    }
+
+    #[test]
+    fn a_stopped_process_is_started_and_never_called_running() {
+        let stopped = json!({"running": false, "command_routes": null});
+        for (place, steps) in [
+            (Place::Here, vec!["golf live open"]),
+            (
+                Place::Apart("golf runs in a container"),
+                vec!["golf live open"],
+            ),
+            (
+                Place::UnsureCodex,
+                vec!["golf setup --check live=remote", "golf live open"],
+            ),
+            (remote_codex(false), vec!["private ChatGPT Site"]),
+            (
+                remote_codex(true),
+                vec!["golf live open", "golf live site-connect"],
+            ),
+        ] {
+            let mut reply = stopped.clone();
+            page_route_from(&mut reply, &place);
+            let next = reply["next"].as_str().expect("next");
+            for step in steps {
+                assert!(next.contains(step), "{place:?}: {next}");
+            }
+            for wrong in ["is running", "page_error", "repair the"] {
+                assert!(!next.contains(wrong), "{place:?}: {next}");
+            }
+            assert_eq!(reply["browser_reachable"], false);
+            let why = reply["browser_reachability"].as_str().expect("why");
+            assert!(why.starts_with("No live process runs"), "{why}");
+        }
+    }
+
+    #[test]
+    fn codex_with_no_route_is_not_told_that_the_browser_reaches_the_page() {
+        let (reachable, why) = reachability(|| Ok(true), &Place::UnsureCodex);
+        assert_eq!(reachable, Value::Null);
+        assert!(why.contains("cannot tell"), "{why}");
+        let mut status = json!({"url": "http://127.0.0.1/", "browser_reachable": null,
+            "agent": {"attached": true, "route": null}});
+        let next = next_for(&status, &Place::UnsureCodex);
+        assert!(next.contains("golf setup --check live=remote"), "{next}");
+        assert!(next.contains("ask whether it opens"), "{next}");
+        status["browser_reachable"] = json!(false);
+        assert!(next_for(&status, &Place::UnsureCodex).contains("repair the stage route"));
+    }
+
+    #[test]
+    fn a_remote_codex_is_sent_to_a_site_and_not_to_local_repair() {
+        let (reachable, why) = reachability(|| Ok(true), &remote_codex(false));
+        assert_eq!(reachable, false);
+        assert!(why.starts_with("the agent reported it"), "{why}");
+        // With no page, a Site still shows the model.
+        for url in [json!("http://127.0.0.1/"), Value::Null] {
+            let status = json!({"running": true, "url": url, "browser_reachable": false,
+                "agent": {"attached": true, "route": null}});
+            let asked = next_for(&status, &remote_codex(false));
+            assert!(asked.contains("Ask the user whether to create"), "{asked}");
+            assert!(asked.contains("continue the CAD work"), "{asked}");
+            let approved = next_for(&status, &remote_codex(true));
+            assert!(approved.contains("golf live site-connect"), "{approved}");
+            assert!(!approved.contains("golf live open"), "{approved}");
+            for next in [asked, approved] {
+                assert!(!next.contains("repair the"), "{next}");
+                assert!(!next.contains("Share the URL"), "{next}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_in_another_network_is_not_called_broken() {
+        // The port answers nobody here, as from a command with another 127.0.0.1.
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = closed.local_addr().expect("address").port();
+        drop(closed);
+        let reply = |network: &str| {
+            let mut reply = json!({"url": format!("http://127.0.0.1:{port}/"), "running": true,
+                "network_namespace": network, "agent": {"attached": true, "route": null}});
+            page_route_from(&mut reply, &Place::Here);
+            reply
+        };
+        let other = reply("net:[1]");
+        assert_eq!(other["browser_reachable"], Value::Null, "{other:#}");
+        let why = other["browser_reachability"].as_str().expect("why");
+        assert!(why.contains("another network namespace"), "{why}");
+        assert!(!other["next"].as_str().expect("next").contains("repair"));
+        let same = reply(&harness::network().expect("Linux has network namespaces"));
+        assert_eq!(same["browser_reachable"], false, "{same:#}");
+        assert!(same["next"].as_str().expect("next").contains("repair"));
     }
 
     #[test]
@@ -2171,7 +2373,7 @@ mod tests {
             "public_url": "https://xyz.preview.example/",
             "agent": {"attached": true, "route": null}});
         // A container or remote session does not stop a forwarded page from reaching the user.
-        page_route_with_reason(&mut reply, Some("golf runs in a container"));
+        page_route_from(&mut reply, &Place::Apart("golf runs in a container"));
         assert_eq!(reply["browser_reachable"], Value::Null, "{reply:#}");
         assert!(
             reply["browser_reachability"]
@@ -2179,22 +2381,14 @@ mod tests {
                 .is_some_and(|text| text.contains("cannot check the public URL")),
             "{reply:#}"
         );
-        assert!(next_for(&reply, true, true, true).starts_with("Give the user url"));
+        assert!(next_for(&reply, &remote_codex(false)).starts_with("Give the user url"));
         let (reachable, _) = public_reachability(Ok(true), "https://xyz.preview.example/");
         assert_eq!(reachable, Value::Null);
         let (reachable, why) = public_reachability(Ok(false), "https://xyz.preview.example/");
         assert_eq!(reachable, json!(false));
         assert!(why.contains("127.0.0.1 could not be reached"));
         reply["browser_reachable"] = json!(false);
-        assert!(next_for(&reply, false, false, false).contains("repair"));
-    }
-
-    #[test]
-    fn a_separate_network_is_named_before_ssh_and_containers() {
-        let status = json!({"url": "http://127.0.0.1/", "agent": {"attached": true}});
-        assert!(next_for(&status, true, true, true).contains("separate network namespace"));
-        assert!(next_for(&status, true, true, false).contains("container"));
-        assert!(next_for(&status, true, false, false).contains("SSH"));
+        assert!(next_for(&reply, &Place::Here).contains("repair"));
     }
 
     #[test]

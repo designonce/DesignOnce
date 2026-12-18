@@ -34,6 +34,36 @@ if (!plate) throw new Error('Expected a placed body named bodyB');
 Model files supply part, body and face colours. Page styles override them; `style(null)` restores
 file colours. Use `createViewer(element, { modelColours: false })` to draw files in grey instead.
 
+## Saved selections and image pixels
+
+Use `const frame = await viewer.captureFrame()` after moving the camera. Read `frame.image` as a PNG
+Blob. Use integer pixels in that original image, from zero at the top left. For a cropped preview,
+undo the preview scale and add the crop origin before rounding down. Cinema samples pixel centres.
+Capture again after changing the camera, model, selection, styles, sections or viewport.
+
+`frame.pick(x, y)` returns the front face or an empty array. Pass `{all: true}` for all crossings in
+depth order, `{kind: 'edge'}` or `{kind: 'vertex'}` to snap within six pixels, or `{radius: 8}` to
+collect visible hits in a disc. `frame.pickBox(left, top, right, bottom)` excludes the right and
+bottom edges. `await frame.preview(hits)` tints the projected entities, including hidden portions.
+The legend gives kind, instance, ID, colour and depth. A through pick includes a separate detail for
+each of the first twelve crossings. Use `viewer.pickAt(event)` for pointer events.
+
+In `golf explore`, pass `{record: false}` to either pick method to probe without posting to history.
+Call `await window.golf.flush()` after recording the chosen picks. The stage uses
+`viewer.setExploration(views, hits)` to draw camera and query overlays with resolved selections.
+Pass two empty arrays to clear them. These overlays leave the user's camera and selection alone.
+
+Use `viewer.select(hit)` and `await viewer.inspect(hit, otherHit)` on current hits. Omit the second
+argument for one entity. `hit.point` and `hit.normal` follow display moves. `hit.authoredPoint` and
+`hit.authoredNormal` retain the original placement used for measurement. A normal may be absent. Use
+`instance.faces(hit.id)` when a face has an ID. OBJ files and file-local views without tracking
+metadata expose no IDs. Select their original hits directly. With a saved catalog entry, pass
+`saved: {model: alias, fingerprint}` to `viewer.load`. Pass the entire `hit.selection` to
+`model.resolveSelection` to validate a saved pick without moving the view. After a change, load the
+new saved revision before exporting selections again. A standalone file or direct import has no
+saved context. Keep local IDs with that model and load. Never infer a saved ID from an instance name
+or row number.
+
 ## Parts and faces
 
 For a pointer hit, use the actual hit object from the viewer. A copied object loses the viewer's
@@ -159,7 +189,7 @@ from every viewer that shows it. Removed handles keep their options but cannot c
 `modelvisibilitychange` carries `{ model, paths, revision }` when a stored model or node `hidden` or
 `shown` value changes, or an attached occurrence changes effective visibility through styles. The
 revision increases for each event; `paths` contains changed node paths (`''` for the model). Sharing
-rechecks that occurrence and the handle's owner. The format 5 record contains only plain option data
+rechecks that occurrence and the handle's owner. The format 6 record contains only plain option data
 and current artifact identity, not wrappers or owner tokens. Hidden, stale or mismatched attachments
 are counted as unsupported.
 
@@ -310,7 +340,7 @@ offline bundle pages without selection sharing or copying. A feed-backed page sh
 `sections` list: `{name, plane: [nx, ny, nz, d], by: 'user' | 'agent', on: boolean}`. It includes
 the remembered `user` plane even when off and active `presenter.sections` owned by the agent, but
 not page-made or feature cuts. Final section changes publish a record even without selected faces.
-Copy selection includes readable section lines (name, owner, on/off and plane) and the full format 5
+Copy selection includes readable section lines (name, owner, on/off and plane) and the full format 6
 record. See [selection sharing](feed-and-components.md#selection-sharing) for limits and delivery.
 
 - `report.items` and `report.pairs` in the inspect result carry measurements with `field`, `value`,

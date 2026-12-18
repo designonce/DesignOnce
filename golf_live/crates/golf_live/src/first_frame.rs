@@ -82,7 +82,7 @@ fn wording(profile: Option<Profile>) -> &'static str {
             "Show the supplied models before analysis: run `golf page prepare`, publish the renderer stage, record the URL with `golf page record`, act on its `page` reply, and read the matching `model_shown` acknowledgement."
         }
         Some(Profile::ClaudeLive | Profile::CodexLive) => {
-            "Show the supplied models before analysis: run `golf live open` as a background command, give the user its `stage_url`, and check `golf live status` for the current models and a ready renderer."
+            "Show the supplied models before analysis: run `golf live open` as a background command, give the user its `url`, and check `golf live status` for the current models and a ready renderer."
         }
         Some(Profile::CodexArtifact) => {
             "Show the supplied models before analysis on the approved ChatGPT Site: run `golf site init .`, deploy the Site, start `golf live open`, connect with `golf live site-connect`, and check `site_push` and the model on the deployed page. For a static Site, run `golf site snapshot .`, deploy, and check the page."

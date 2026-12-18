@@ -35,8 +35,12 @@ pub enum ThreadEnd {
     Chamfer,
 }
 
-/// A thread that a part records on a cylinder and does not model: the cylinder's faces stay plain,
-/// as a drawing's thread note leaves them.
+/// A thread that a part records on a cylinder, or for a taper thread on a cone, and does not
+/// model: the faces stay plain, as a drawing's thread note leaves them.
+///
+/// A taper thread's cone widens along the frame's z by its standard's
+/// [`RATE`](golf_threads::Taper::RATE) of diameter per unit of length, so the frame's z points to
+/// the cone's wide end whichever end the thread was placed from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadNote {
     /// The faces of the thread's cylinder, each a face of the part. Empty only where an edit
@@ -46,11 +50,11 @@ pub struct ThreadNote {
     pub spec: golf_threads::Spec,
     /// On a shaft or in a hole.
     pub side: golf_threads::Side,
-    /// In the part's frame: the origin on the axis, z the way the thread runs along it, and x
-    /// where the middle of a ridge (external) or of a groove (internal) crosses the xy plane at
-    /// [`phase`](Self::phase).
+    /// In the part's frame: the origin on the axis, z the way the thread runs along it (for a
+    /// taper thread, towards the cone's wide end), and x where the middle of a ridge (external)
+    /// or of a groove (internal) crosses the xy plane at [`phase`](Self::phase).
     pub frame: golf_spaces::Rigid<Isometry<3>>,
-    /// The radius of the cylinder, in millimetres.
+    /// The radius of the cylinder, or of the cone in the frame's xy plane, in millimetres.
     pub radius: f64,
     /// Where the thread starts and stops along the frame's z.
     pub band: [ThreadBound; 2],
@@ -63,6 +67,21 @@ pub struct ThreadNote {
 }
 
 impl ThreadNote {
+    /// How much the radius of the thread's faces grows for each millimetre along the frame's z:
+    /// half its standard's [`RATE`](golf_threads::Taper::RATE) for a taper thread, 0 for a
+    /// parallel one.
+    pub fn slope(&self) -> f64 {
+        match self.spec.taper() {
+            Some(_) => golf_threads::Taper::RATE / 2.,
+            None => 0.,
+        }
+    }
+
+    /// The radius of the thread's faces `z` millimetres along the frame's z.
+    pub fn radius_at(&self, z: f64) -> f64 {
+        self.radius + self.slope() * z
+    }
+
     /// The note with its frame moved by `motion`.
     ///
     /// # Errors

@@ -159,7 +159,8 @@ impl Folder {
                     SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
                 }),
                 own: stat.st_uid == rustix::process::getuid().as_raw(),
-                identity: (stat.st_dev, stat.st_ino),
+                // `dev_t` differs between systems; std's `MetadataExt::dev` gives it as `u64` too.
+                identity: (stat.st_dev as _, stat.st_ino),
             })
         }
         #[cfg(not(unix))]

@@ -47,25 +47,24 @@ The generated stage also follows the agent: parts as a build makes them (pulsing
 everything while they are being built: a part an unchanged input gave does not pulse, and a part
 stops once golf finds what it changed or the build ends), the material each changed part added and
 removed (added green, removed red, unchanged faint; a part whose change golf could not compute gets
-an outline), and camera moves and labelled scans for renders and queries, which stop while the user
-has turned its **Follow agent** toggle off. On golf-live's local page, a run card at the top left,
-right of the assembly tree, names the latest run with its state and shows its docstring, once it
-ends its results (a Changes toggle that shows the changes with the revision slider at the top
-centre, query buttons, or its error), and last its targets in build order, folded to one line. Its
-history, which the run card's history button opens under it, lists each command the agent ran,
-newest first; each finished row but the newest is one line, the run's title such as `build drill`,
-until the user opens it. On a phone the model fills the screen, the run card shows as one line at
-the top, and a sheet from the bottom holds the run card, the history and the assembly tree under
-tabs. Only when the user asks for a run history, add `data-run-card` to `#stage` in
-`pages/index.html` on an artifact or Site to show the run card, history and phone sheet. Do not add
-these for a comparison or review by default. Without that attribute, the stage does not create them.
-Only when the user asks for a run history on a custom page, import `createFollow` from
-`./follow.js`, pass `follow: createFollow({ feed, element: stage })` to `openProjectViewer`, and
-call its `dispose()` on teardown. For the history, import `createHistory` and `createRunCards` from
-`./history.js`, call `createHistory({ feed, element, follow })` with an element inside the stage,
-where it floats under the run card, then
-`createRunCards({ feed, element: stage, history, follow })`, and for the phone layout
-`createPhoneSheet({ element: stage, cards, history })` with those cards; pass
+an outline), and the agent's camera and picks as overlays while **Follow agent** is on. Renders and
+queries leave the user's camera alone. On golf-live's local page, a run card at the top left, right
+of the assembly tree, names the latest run with its state and shows its docstring, once it ends its
+results (a Changes toggle that shows the changes with the revision slider at the top centre, query
+buttons, or its error), and last its targets in build order, folded to one line. Its history, which
+the run card's history button opens under it, lists each command the agent ran, newest first; each
+finished row but the newest is one line, the run's title such as `build drill`, until the user opens
+it. On a phone the model fills the screen, the run card shows as one line at the top, and a sheet
+from the bottom holds the run card, the history and the assembly tree under tabs. Only when the user
+asks for a run history, add `data-run-card` to `#stage` in `pages/index.html` on an artifact or Site
+to show the run card, history and phone sheet. Do not add these for a comparison or review by
+default. Without that attribute, the stage does not create them. Only when the user asks for a run
+history on a custom page, import `createFollow` from `./follow.js`, pass
+`follow: createFollow({ feed, element: stage })` to `openProjectViewer`, and call its `dispose()` on
+teardown. For the history, import `createHistory` and `createRunCards` from `./history.js`, call
+`createHistory({ feed, element, follow })` with an element inside the stage, where it floats under
+the run card, then `createRunCards({ feed, element: stage, history, follow })`, and for the phone
+layout `createPhoneSheet({ element: stage, cards, history })` with those cards; pass
 `presented: () => history.presented()` to `openProjectViewer` so render pictures draw once their
 model shows, and call `dispose()` on each on teardown. `runEntries(rows)` groups the history's rows
 into runs (a script, or a series of other commands) as the run card shows them. To mark the saved
@@ -253,30 +252,32 @@ and then updates the selection, including clearing that group on a miss. The hin
 actions.
 
 The project stage writes
-`{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
+`{ "golf_selection": { "format": 6, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 `sections` is required, even when empty. It reports the toolbar's remembered `user` plane first
 (including when off), then active presenter-owned agent planes, not cuts made by page code or
 feature views. Each name is unique, 1–64 UTF-8 bytes and not prefixed with `__`; planes have finite
 unit normals. Only `user` can be off. Section changes publish only when `sectionchange.final` is
 true. Sections count toward the shared entry and byte limits before faces, references and tree
-entries. Each group has `colour`, `faces` and `references`. Each `faces` entry has `part` and
-`ids: [{ id, instance? }]`. Project entries also have `artifact`, `fingerprint` and `occurrence`
-once per model, occurrence and part. References have model-space coordinates, a kind and a name.
-Sharing copies each checked handle's options to plain data, not the token or wrapper. It checks the
-current owner and attachment before adding an artifact identity. A hidden, missing or mismatched
-attachment counts as unsupported. The component listens for `modelvisibilitychange` to refresh
-without a new selection or reference write. The `on` field identifies a verified face and its
-instance. When there is a selection, reference or section, the highlighted Copy selection hint shows
-Ctrl+C (Cmd+C on macOS). In an artifact open beside a conversation, the shortcut adds the selection
-to the chat box as one attachment: its readable lines, and the JSON record when it fits in 4 KiB.
-Elsewhere it copies readable group and section lines (name, owner, on/off and plane) followed by the
-complete format 5 JSON record. The page claims copy through
-`viewer.onAction('copySelection', handler)`, returning `true` only when it has a record. Canvas keys
-go through the input router; outside a focused canvas one page listener chooses the active share.
-Editable controls and selected text keep the browser's copy action. Disposal removes the claim and,
-after the last share, the page listener. Older formats, including format 4, are refused with a
-reload message. Tree-only and revision-only changes also write records. On slider release, node or
-label click or keyboard commit, `revisions` becomes
+entries. Each group has `colour`, `entities` and `references`. Each entity set has `part` and
+`ids: [{ id, instance?, selection?, scope? }]`. A saved pick carries the full `golf.selection.v1` in
+`selection`. Only use entries with that field for saved inspection. Project entries also have
+`artifact`, `fingerprint` and `occurrence` once per model, occurrence and part. References have
+model-space coordinates, a kind and a name. Sharing copies each checked handle's options to plain
+data, not the token or wrapper. It checks the current owner and attachment before adding an artifact
+identity. A hidden, missing or mismatched attachment counts as unsupported. The component listens
+for `modelvisibilitychange` to refresh without a new selection or reference write. The `on` field
+identifies a verified face and its instance. When there is a selection, reference or section, the
+highlighted Copy selection hint shows Ctrl+C (Cmd+C on macOS). In an artifact open beside a
+conversation, the shortcut adds the selection to the chat box as one attachment: its readable lines,
+and the JSON record when it fits in 4 KiB. For a single saved pick without other state, the
+clipboard holds the placement name and the reusable `golf.selection.v1` JSON. Other copies include
+readable group and section lines (name, owner, on/off and plane) followed by the complete format 6
+JSON record. The page claims copy through `viewer.onAction('copySelection', handler)`, returning
+`true` only when it has a record. Canvas keys go through the input router; outside a focused canvas
+one page listener chooses the active share. Editable controls and selected text keep the browser's
+copy action. Disposal removes the claim and, after the last share, the page listener. Older formats,
+including format 4, are refused with a reload message. Tree-only and revision-only changes also
+write records. On slider release, node or label click or keyboard commit, `revisions` becomes
 `{ "report": "bracket-history", "from": "accepted", "to": "working", "fraction": 0.4 }`. At an exact
 stop, `from` and `to` are the same input key and `fraction` is zero. A face or tree edit while
 dragging retains the last committed revision, not the live position. A fallback stop with no source

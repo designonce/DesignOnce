@@ -19,6 +19,7 @@ function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>)
       name: { value: name },
       path: { value: name },
       faceIds: { value: ['top'] },
+      presentationId: { value: (record: string) => record },
       faces: {
         value: (id: string | string[]) => ({
           style: (value: unknown) => calls.push(['face', name, id, value]),

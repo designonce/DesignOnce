@@ -75,7 +75,8 @@ of a working golf. ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Wo
    3.11 or newer: it checks the SHA-256 digest from PyPI for beta or from the golf-live Pages index
    for a branch, retains the original wheel for project environments and installs it. Verify
    `golf --version` against the recorded platform build ID. Linux x86_64 requires glibc 2.34 or
-   newer. Windows x64 is also supported.
+   newer. Windows x64 and macOS 11 or newer on Apple silicon are also supported; branch releases
+   have no macOS wheel.
 
    If DNS, a connection failure or a host block prevents access to the golf-live Pages index, the
    branch installer tries the branch channel's exact GitHub release. It verifies both the launcher

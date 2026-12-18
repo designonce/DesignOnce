@@ -16,17 +16,35 @@ Skills are in `.agents/skills/`; `.claude/skills/` has relative symlinks to them
 changing the modelling API, bindings, assembly ownership, or model serialization. Never hide
 references to parts.
 
-## The skills golf gives its users
+## Golf guidance and starter projects
 
-The skills for agents using golf live in `golf_live/plugins/design-once/skills/`. They are not this
-repository's `.agents/skills/`. The installed plugin supplies them before the first Golf command.
-Keep every agent entry route consistent with `golf init`. For an approved ChatGPT Site, obtain the
-Site checkout first and initialize the Golf project there.
+For every change to `golf_live/` or `cinema_js/`, and for changes anywhere that affect how agents
+use Golf, check the sources below. Include new capabilities, changed defaults, limitations and
+recovery steps even when the old instructions still work. **Update every affected source in the same
+PR** without waiting for a separate request.
 
-- Before changing the CLI, page or anything those agents rely on, read the plugin skills and
-  references it touches, and change them with the code.
-- Edit plugin guidance directly; page assets and starters stay in
-  `golf_live/crates/golf_guidance/templates/`.
+| Check                                                                            | Source                                                                                 |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Installed plugin entry skills, references, examples and session instructions     | `golf_live/plugins/design-once/skills/`                                                |
+| Installed full and beta plugin capabilities, commands, setup, examples and links | [Agent guide](docs/agent-guide/index.html)                                             |
+| Project instructions, page components, review and spin starters                  | `golf_live/crates/golf_guidance/templates/` including `AGENTS.md`                      |
+| Default and STEP projects, builders, analyses, tests and configuration           | `golf_live/worker/golf_live_worker/scaffold.py`                                        |
+| Project homepage                                                                 | `cinema_js/examples/stage.html`                                                        |
+| Site setup and diagnostic example                                                | `golf_live/crates/golf_live/src/site.rs` and `golf_live/crates/golf_live/src/setup.rs` |
+
+- Before editing, read the relevant shipped instructions and follow the workflow from a new project.
+  Check what an agent should do differently. Searching for old names alone misses new features.
+- Edit the sources above. Changes to repository skills in `.agents/skills/` alone never reach plugin
+  users. Verify changed examples and generated projects with the relevant named tests.
+- Before finishing, report which skills, guide sections and templates changed or why each unaffected
+  category needs no edit. Skip edits when usage and documented behaviour stay the same.
+
+## Using Golf in this repository
+
+The installed plugin supplies its skills before the first Golf command. Keep every agent entry route
+consistent with `golf init`. For an approved ChatGPT Site, obtain the Site checkout first and
+initialize the Golf project there.
+
 - In this repository, run `tools/golf-live` in place of `golf`.
 - The `golf` plugin skill is the entry point: show a supplied model on the renderer stage first.
   `design-once` manages installs and channel changes. CAD commands need no prior `golf setup`; use
@@ -34,16 +52,6 @@ Site checkout first and initialize the Golf project there.
   Claude (app or Code) an artifact stage, and remote Codex a Site only after user approval. The full
   live UI and review/spin page starters are optional. Read plugin skills directly; `golf docs` is a
   lookup, not the required way to read guidance.
-
-## Agent guide
-
-- For every change to `golf_live/` or `cinema_js/`, review
-  [the agent guide](docs/agent-guide/index.html). Update affected capabilities, commands, examples,
-  setup steps, session support, limitations and reference links in the same change.
-- Apply the same rule to changes elsewhere that affect the guide's documented behaviour. Keep the
-  guide focused on what agents can do with the installed full or beta plugin and how they use it.
-- Before finishing, state which guide sections changed, or why the change needs no guide update.
-  Internal refactors and tests alone do not require edits when documented behaviour stays the same.
 
 ## Hard Rules
 

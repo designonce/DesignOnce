@@ -13,6 +13,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    wasm_opt_level = "z",
     doctests = True,
     doc_link_style = "static",
     deps = [

@@ -1092,15 +1092,7 @@ export async function run(page) {
     inspectedFace,
     { timeout: 10000 },
   );
-  // The page follows: the inspect scan plays on the saved block, then ends.
-  await page.waitForFunction(
-    () => document.querySelector('.golf-scan-label')?.textContent === 'Agent Inspecting Geometry',
-    null,
-    { timeout: 10000 },
-  );
-  await page.waitForFunction(() => !document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
+  check(!(await page.locator('.golf-scan-line').count()), 'inspection leaves the view clear');
   // A presentation colours a face of the saved block while the change draws it: the next run of
   // the stand, later, takes the changes away and leaves the colour.
   const presentedAfter = await page.evaluate(() => {
@@ -1109,7 +1101,7 @@ export async function run(page) {
     return block.faceIds[2];
   });
 
-  // A render while the page follows: the camera moves to the render's view and the scan plays.
+  // Render activity leaves the user’s view alone.
   const start = await view();
   await send('activity_started', {
     activity: {
@@ -1123,34 +1115,9 @@ export async function run(page) {
       result: null,
     },
   });
-  await page.waitForFunction(() => document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
-  check(
-    (await page.locator('.golf-scan-label').textContent()) === 'Agent Viewing Geometry',
-    'the capture scan says the agent views the geometry',
-  );
-  await page.waitForFunction(() => !document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
-  const rendered = await view();
-  check(turned(start, rendered) > 0.1, 'the camera moved to the render’s view');
-  check(
-    await page.evaluate(
-      (id) =>
-        window.__viewer.models
-          .find((model) => model.find('pin'))
-          .find('block')
-          .faces([id])
-          .style()?.color !== '#2f74e0',
-      inspectedFace,
-    ),
-    'the render shows as its capture drew it, without the query’s colour',
-  );
-  check(
-    Math.abs(Math.abs(rendered.direction[2]) - 1) < 1e-3,
-    `the camera looks down for a top view: ${rendered.direction}`,
-  );
+  await page.waitForTimeout(500);
+  check(JSON.stringify(start) === JSON.stringify(await view()), 'render preserves the camera');
+  check(!(await page.locator('.golf-scan-line').count()), 'render does not scan the model');
   await send('activity_finished', {
     activity: {
       id: 1,
@@ -1165,8 +1132,7 @@ export async function run(page) {
     },
   });
 
-  // A section render while the page follows: the view shows what its capture drew, with the same
-  // camera, section, hidden and faint parts and hidden edges, and the other models put away.
+  // Explicit replay shows a render with its camera, section and styles.
   const middle = await page.evaluate(() => {
     let block;
     window.__viewer.models
@@ -1197,12 +1163,26 @@ export async function run(page) {
       result: null,
     },
   });
-  await page.waitForFunction(() => document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
+  await send('activity_finished', {
+    activity: {
+      id: 20,
+      tool: 'render',
+      started: now() - 1,
+      finished: now(),
+      arguments: sectionRequest,
+      presentation: {},
+      error: false,
+      awaits_capture: false,
+      result: { artifact: 'stand', model_fingerprint: 'b'.repeat(64) },
+    },
   });
-  await page.waitForFunction(() => !document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
+  const replayRender = async (key) => {
+    await openHistory();
+    await page.locator(`.golf-history-row[data-key="${key}"] button.golf-history-main`).click();
+    await page.locator('.golf-history-close').click();
+    await page.waitForTimeout(1000);
+  };
+  await replayRender(20);
   /** What the view shows against what `request`'s capture draws. */
   const shownAgainst = (request) =>
     page.evaluate(async (request) => {
@@ -1256,22 +1236,9 @@ export async function run(page) {
     (await page.locator('.golf-follow-replay').textContent()).includes('Showing render'),
     'the view says it shows a render',
   );
-  await send('activity_finished', {
-    activity: {
-      id: 20,
-      tool: 'render',
-      started: now() - 1,
-      finished: now(),
-      arguments: sectionRequest,
-      presentation: {},
-      error: false,
-      awaits_capture: false,
-      result: { artifact: 'stand', model_fingerprint: 'b'.repeat(64) },
-    },
-  });
-
-  // A script that is running queries faces of the block: the camera frames the block and the
-  // inspect scan plays.
+  await page.locator('.golf-follow-replay button', { hasText: 'Back to model' }).click();
+  await page.waitForTimeout(1000);
+  // A running script queries the faces without moving the camera.
   const analysis = {
     id: 3,
     tool: 'analyse',
@@ -1303,19 +1270,12 @@ export async function run(page) {
     });
   const unqueried = await view();
   await query();
-  await page.waitForFunction(
-    () => document.querySelector('.golf-scan-label')?.textContent === 'Agent Inspecting Geometry',
-    null,
-    { timeout: 10000 },
-  );
-  await page.waitForFunction(() => !document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
+  await page.waitForTimeout(500);
   check(
-    JSON.stringify(unqueried) !== JSON.stringify(await view()),
-    'the camera framed the queried part',
+    JSON.stringify(unqueried) === JSON.stringify(await view()),
+    'streamed query preserves the camera',
   );
-  // The query took the place of the section render: the view shows the model as it was.
+  check(!(await page.locator('.golf-scan-line').count()), 'streamed query does not scan');
   const left = await page.evaluate(() => {
     const viewer = window.__viewer;
     const saved = viewer.models.find((model) => model.find('pin'));
@@ -1333,11 +1293,10 @@ export async function run(page) {
       left.pin !== false &&
       left.bracket === 1 &&
       !left.bar,
-    `the next query leaves the render: ${JSON.stringify(left)}`,
+    `leaving replay restores the model: ${JSON.stringify(left)}`,
   );
 
-  // The user presses on the view: the page still follows. A render that starts while the pointer
-  // is down waits for it to come up before it moves the camera.
+  // A render while the pointer is held must not queue a move.
   const followButton = page.locator('.golf-follow-actions button', { hasText: 'Follow agent' });
   check((await followButton.getAttribute('aria-pressed')) === 'true', 'Follow agent shows as on');
   const box = await page.locator('#stage canvas').first().boundingBox();
@@ -1362,13 +1321,8 @@ export async function run(page) {
     (await page.evaluate(() => document.querySelector('#stage').dataset.attention)) === 'following',
     'pressing on the view does not stop following',
   );
-  await page.waitForFunction(() => document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
-  check(turned(pressed, await view()) > 0.1, 'the camera moves once the pointer is up');
-  await page.waitForFunction(() => !document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
+  await page.waitForTimeout(500);
+  check(turned(pressed, await view()) < 1e-6, 'no delayed move on pointer release');
   await send('activity_finished', {
     activity: {
       ...front,
@@ -1816,6 +1770,7 @@ export async function run(page) {
     await page.evaluate(() => window.__viewer.models.find((m) => m.find('pin')).find('pin').hidden),
     'the tree hides the pin',
   );
+  const zoomed = await view();
   await followButton.click();
   await page.waitForFunction(
     () => document.querySelector('#stage').dataset.attention === 'following',
@@ -1832,6 +1787,22 @@ export async function run(page) {
       result: null,
     },
   });
+  await send('activity_finished', {
+    activity: {
+      id: 25,
+      tool: 'render',
+      started: now() - 1,
+      finished: now(),
+      arguments: { artifact: 'stand', views: ['right'] },
+      presentation: {},
+      error: false,
+      awaits_capture: false,
+      result: { artifact: 'stand', model_fingerprint: 'b'.repeat(64) },
+    },
+  });
+  await page.waitForTimeout(500);
+  check(JSON.stringify(zoomed) === JSON.stringify(await view()), 'following again preserves zoom');
+  await replayRender(25);
   await page.waitForFunction(() => document.querySelector('#stage').dataset.replay === '25', null, {
     timeout: 10000,
   });
@@ -2268,7 +2239,7 @@ export async function run(page) {
   await page.setViewportSize(desktop);
   await page.waitForFunction(() => document.querySelector('#stage').dataset.phone === undefined);
   // A build of the stand that places parts as its input targets gave them. Each record plays as it
-  // comes, also while a query's scan plays: a part does not wait behind a scan. A part of an input
+  // comes, even during an inspection. A part of an input
   // whose saved model the stand's was built from (`input`) shows as the saved part: nothing loads
   // and nothing pulses. A part of an input that changed, and one the script made, pulse until golf
   // live finds what they changed: `same` stops the pulse and the saved part shows.
@@ -2288,7 +2259,7 @@ export async function run(page) {
     { timeout: 10000 },
   );
   const savedCount = await page.evaluate(() => window.__viewer.models.length);
-  // A query finished: the page frames its part and scans it.
+  // A query finishes just before the parts arrive.
   const scannedInspect = {
     id: 81,
     tool: 'inspect',
@@ -2301,9 +2272,6 @@ export async function run(page) {
   };
   await send('activity_started', { activity: scannedInspect });
   await send('activity_finished', { activity: { ...scannedInspect, finished: now(), result: {} } });
-  await page.waitForFunction(() => document.querySelector('.golf-scan-line'), null, {
-    timeout: 10000,
-  });
   /**
    * Sends a record and gives how long, in ms, the page took to load a model for it, and whether a
    * scan was playing then; -1 when it loaded none in `most` ms.
@@ -2360,8 +2328,9 @@ export async function run(page) {
       rebuiltPart.ms < 1000 &&
       ownPart.ms >= 0 &&
       ownPart.ms < 1000 &&
-      (rebuiltPart.scanning || ownPart.scanning),
-    `each part shows as its record comes, while the scan plays, but a reused input's part loads nothing: ${JSON.stringify({ reused, rebuiltPart, ownPart })}`,
+      !rebuiltPart.scanning &&
+      !ownPart.scanning,
+    `each part shows as its record comes, without a scan, but a reused input's part loads nothing: ${JSON.stringify({ reused, rebuiltPart, ownPart })}`,
   );
   // The streamed parts pulse over everything; the saved pin, of the reused input, does not.
   const looks = () =>

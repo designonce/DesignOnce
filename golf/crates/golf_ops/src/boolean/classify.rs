@@ -850,7 +850,7 @@ mod tests {
                     found,
                     epsilon,
                     tolerances,
-                    &mut loose,
+                    arrange::LooseParts::Boolean(&mut loose),
                     &mut narrow,
                 )
                 .expect("the face is cut into regions")

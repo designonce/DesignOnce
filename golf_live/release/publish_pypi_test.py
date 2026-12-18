@@ -18,6 +18,7 @@ HOTEL = "b" * 40
 HEAD = (PUBLIC, f"Newest\n\nGitOrigin-RevId: {HOTEL}\n")
 LINUX = "design_once-0.3.3-cp311-abi3-manylinux_2_34_x86_64.whl"
 WINDOWS = "design_once-0.3.3-cp311-abi3-win_amd64.whl"
+MACOS = "design_once-0.3.3-cp311-abi3-macosx_11_0_arm64.whl"
 
 
 class FinalReleaseTest(unittest.TestCase):
@@ -35,12 +36,16 @@ class FinalReleaseTest(unittest.TestCase):
     def test_unused_names_the_files_of_a_partial_release(self):
         f.unused("0.3.3", [])
         with self.assertRaisesRegex(ValueError, "on PyPI already"):
-            f.unused("0.3.3", [WINDOWS, LINUX])
-        for existing, missing in ((LINUX, WINDOWS), (WINDOWS, LINUX)):
+            f.unused("0.3.3", [MACOS, WINDOWS, LINUX])
+        for existing, missing in (
+            (LINUX, f"{WINDOWS}, {MACOS}"),
+            (WINDOWS, f"{LINUX}, {MACOS}"),
+            (MACOS, f"{LINUX}, {WINDOWS}"),
+        ):
             with self.subTest(existing=existing), self.assertRaises(ValueError) as raised:
                 f.unused("0.3.3", [existing])
             self.assertIn(f"partial release on PyPI; existing: {existing}; missing: {missing}", str(raised.exception))
-        with self.assertRaisesRegex(ValueError, f"existing: {LINUX}, unknown.whl; missing: {WINDOWS}"):
+        with self.assertRaisesRegex(ValueError, f"existing: {LINUX}, unknown.whl; missing: {WINDOWS}, {MACOS}"):
             f.unused("0.3.3", [LINUX, "unknown.whl"])
 
     def test_check_reads_both_pypi_answers(self):

@@ -325,6 +325,46 @@ fn public_transfer_excludes_detached_definitions() -> Result {
 }
 
 #[test]
+fn replacing_a_definition_at_the_same_view_row_requires_a_refresh() -> Result {
+    let view = |width| -> std::result::Result<Model, Box<dyn std::error::Error>> {
+        let graph = api::AssemblyModel {
+            parts: vec![Arc::new(api::Part::cuboid(width, 2., 3., None)?)],
+            layout: golf_transfer::AssemblyLayout {
+                name: "model".into(),
+                roots: vec![golf_transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
+                    target: golf_transfer::Definition::Part(0),
+                    location: Default::default(),
+                    name: None,
+                    colour: None,
+                    bodies: None,
+                }],
+                ..Default::default()
+            },
+        };
+        let mut bytes = Vec::new();
+        graph.write_view_transfer(&mut bytes, 0.1, 15.)?;
+        let File::Model { model } = File::from_bytes(&bytes)? else {
+            panic!("assembly view");
+        };
+        Ok(*model)
+    };
+    let source = view(1.)?;
+    let target = view(4.)?;
+    assert_eq!(
+        source.parts[0].ownership.part,
+        target.parts[0].ownership.part
+    );
+    assert!(matches!(
+        Change::between_authored_models(&source, &target),
+        Err(golf_transfer::Error::Change(
+            golf_transfer::ChangeError::RefreshRequired
+        ))
+    ));
+    Ok(())
+}
+
+#[test]
 fn an_occurrence_change_that_adds_or_reorders_parts_clears_the_slot_table() -> Result {
     use golf_transfer::AssemblyLayout;
     use golf_transfer::Definition;
@@ -999,11 +1039,13 @@ fn retained_materialized_versions_have_their_own_successor_intervals() -> Result
     }
     let end = op.commit()?.0;
     let delta = |a: &Part, b: &Part| PartChange::between(a, b, &Options::default());
-    assert_eq!(delta(&before, &snapshots[1])?, delta(&before, &end)?);
-    assert_eq!(
-        delta(&snapshots[0], &snapshots[1])?,
-        delta(&snapshots[0], &end)?
-    );
+    let native = |a: &Part| -> std::result::Result<_, golf_transfer::Error> {
+        let (mut change, warnings) = delta(a, &end)?;
+        assert!(change.identity.take().is_some());
+        Ok((change, warnings))
+    };
+    assert_eq!(delta(&before, &snapshots[1])?, native(&before)?);
+    assert_eq!(delta(&snapshots[0], &snapshots[1])?, native(&snapshots[0])?);
     assert!(delta(&before, &snapshots[0]).is_ok());
     Ok(())
 }
@@ -1106,6 +1148,50 @@ fn a_change_from_a_version_the_model_lacks_or_moving_a_placed_product_needs_the_
     assert_eq!(
         kind(api::apply_transfer_change(&bytes, &local)),
         Err(api::ErrorKind::WrongBase)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_view_replays_only_the_matching_definition_atomically() -> Result {
+    let (before, after, _) = recoloured()?;
+    let other = before.fork()?.0;
+    let mut source = model(&before)?;
+    source
+        .parts
+        .push(golf_transfer::Part::from_part(&other, &Options::default())?.0);
+    source.identities = Some(vec![
+        golf_transfer::DefinitionIds::from_part(&before, &source.parts[0])?,
+        golf_transfer::DefinitionIds::from_part(&other, &source.parts[1])?,
+    ]);
+    for (i, part) in source.parts.iter_mut().enumerate() {
+        part.ownership.part = golf_transfer::PartRevision::file_local(u64::try_from(i + 1)?);
+    }
+    let original = source.clone();
+    let mut change = Change {
+        parts: vec![PartChange::between(&before, &after, &Options::default())?.0],
+        ..Default::default()
+    };
+    let identity = change.parts[0].identity.take();
+    assert!(matches!(
+        source.apply(&change),
+        Err(golf_transfer::Error::Change(
+            golf_transfer::ChangeError::RefreshRequired
+        ))
+    ));
+    assert_eq!(source, original);
+    change.parts[0].identity = identity;
+    source.apply(&change)?;
+    let updated = source.identities.as_ref().expect("view identities");
+    assert_eq!(
+        updated[0],
+        golf_transfer::DefinitionIds::from_part(&after, &model(&after)?.parts[0])?
+    );
+    assert_eq!(updated[1], original.identities.expect("original")[1]);
+    assert_eq!(source.parts[1], original.parts[1]);
+    assert_eq!(
+        source.parts[0].ownership.part,
+        original.parts[0].ownership.part
     );
     Ok(())
 }

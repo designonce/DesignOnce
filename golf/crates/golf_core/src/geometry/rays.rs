@@ -222,7 +222,7 @@ impl<'b> Walls<'b> {
         for (tree, first) in &self.trees {
             tree.visit_within(p, reach, |i| near.push(first + i));
         }
-        near.sort_unstable();
+        near.sort();
         near.retain(|&i| {
             let Some(face) = &self.faces[i] else {
                 return false;

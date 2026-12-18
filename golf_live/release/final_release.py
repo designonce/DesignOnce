@@ -11,7 +11,7 @@ import urllib.request
 
 PROJECT = "design-once"
 FINAL = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-TAGS = ("manylinux_2_34_x86_64", "win_amd64")
+TAGS = ("manylinux_2_34_x86_64", "win_amd64", "macosx_11_0_arm64")
 
 
 def final_version(requested: str, releases: dict) -> str:

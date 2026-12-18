@@ -69,6 +69,11 @@ cached prerequisites out of page assets.
    send less geometry. Neither page shows errors or still images. A static HTTP server alone does
    not supply a live feed.
 
+If a full or beta local stage cannot download its runtime, check the registry in
+`NPM_CONFIG_REGISTRY` or `npm_config_registry` and whether npm is available. Golf tries
+`npm pack --ignore-scripts` automatically after a failed direct download. A verified cache works
+offline. Report a hash mismatch and stop. Published page imports still use jsDelivr.
+
 Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. For an
 artifact client that cannot load jsDelivr, use the bundled preparation instructions in the
 [artifact session](../golf-cad/sessions/claude-artifact.md). Run `golf page prepare` after an edit.

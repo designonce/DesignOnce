@@ -285,9 +285,9 @@ impl<'p> FaceCurves<'p> {
         }
         let mut params = params.to_vec();
         params.push(t);
-        match first <= last {
-            true => params.sort_by(f64::total_cmp),
-            false => params.sort_by(|a, b| b.total_cmp(a)),
+        params.sort_by(f64::total_cmp);
+        if first > last {
+            params.reverse();
         }
         self.refined.insert(edge, params);
         true

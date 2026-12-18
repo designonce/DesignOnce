@@ -18,7 +18,7 @@ unavailable, offer an [optional offline page](../reference/offline-review-spin.m
 a purported live link.
 
 Ask and answer in chat. The page wakes this session only for its test event; a message in a custom
-page does not start a turn. For geometry selections, the page posts format 5 records with a required
+page does not start a turn. For geometry selections, the page posts format 6 records with a required
 `sections` list. The installed `UserPromptSubmit` hook adds each changed record to the next Claude
 Code prompt. If the hook is unavailable, run `golf live selection` when the user refers to the page
 or its geometry. Check the current version and IDs before editing. For optional static review/spin

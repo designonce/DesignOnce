@@ -17,7 +17,7 @@ export async function realSiteSelection(page, { url, writeKey }) {
       )
         return false;
       const value = response.request().postDataJSON();
-      return value?.format === 5 && matches(value.sections[0]);
+      return value?.format === 6 && matches(value.sections[0]);
     });
   const readPosted = async (response) => {
     check(response.ok(), `Site refused section: HTTP ${response.status()}`);

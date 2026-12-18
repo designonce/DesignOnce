@@ -96,8 +96,7 @@ after you accept their licences:
   `--impure` when the variable is set). See [`build/macos/README.md`](build/macos/README.md).
 
 Without these, the other builds and tests work as before. `buck2 test //...` skips the targets that
-need an SDK: the Windows and macOS tests, and golf-live's wheels and the tests that use them, as the
-wheels include Windows ones.
+need an SDK: the Windows and macOS tests, and golf-live's wheels and the tests that use them.
 
 ## Before you send a change
 

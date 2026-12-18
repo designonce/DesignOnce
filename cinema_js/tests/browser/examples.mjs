@@ -2435,8 +2435,8 @@ try {
   review.viewer.select(reviewPin.faces([reviewPin.faceIds[0]]));
   await until(
     () =>
-      presence.some((item) => item.golf_selection?.groups.some((group) => group.faces.length)) &&
-      savedSelection.get('golf_context/selection')?.golf_selection?.groups[0]?.faces[0]
+      presence.some((item) => item.golf_selection?.groups.some((group) => group.entities.length)) &&
+      savedSelection.get('golf_context/selection')?.golf_selection?.groups[0]?.entities[0]
         ?.fingerprint === 'pin-built',
     'the posted review selection',
   );
@@ -2451,14 +2451,14 @@ try {
     postedRoot
       .querySelector('.selection-controls [role=status]')
       .textContent.includes('included with your next chat message') &&
-      savedSelection.get('golf_context/selection').golf_selection.format === 5 &&
-      savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].fingerprint ===
-        'pin-built' &&
-      savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].ids[0].id ===
-        reviewPin.faceIds[0] &&
+      savedSelection.get('golf_context/selection').golf_selection.format === 6 &&
+      savedSelection.get('golf_context/selection').golf_selection.groups[0].entities[0]
+        .fingerprint === 'pin-built' &&
+      savedSelection.get('golf_context/selection').golf_selection.groups[0].entities[0].ids[0]
+        .id === reviewPin.faceIds[0] &&
       postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
-    `the review shares a selected face through presence and the owner document, not answers or threads: ${JSON.stringify({ status: postedRoot.querySelector('.selection-controls [role=status]')?.textContent, selection: savedSelection.get('golf_context/selection')?.golf_selection?.groups?.[0]?.faces?.[0], expected: reviewPin.faceIds[0], hint: postedRoot.querySelector('.golf-controls-hint')?.textContent, paths })}`,
+    `the review shares a selected face through presence and the owner document, not answers or threads: ${JSON.stringify({ status: postedRoot.querySelector('.selection-controls [role=status]')?.textContent, selection: savedSelection.get('golf_context/selection')?.golf_selection?.groups?.[0]?.entities?.[0], expected: reviewPin.faceIds[0], hint: postedRoot.querySelector('.golf-controls-hint')?.textContent, paths })}`,
   );
   review.dispose();
   await until(

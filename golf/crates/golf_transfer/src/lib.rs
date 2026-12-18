@@ -80,10 +80,12 @@ mod error;
 mod face_notes;
 /// The records of curves and surfaces in a transfer file, each matching a kernel geometry type.
 pub mod geometry;
+mod identity;
 mod ownership;
 mod packed;
 mod read;
 mod schema;
+pub use identity::DefinitionIds;
 mod snapshot;
 mod split;
 mod threads;

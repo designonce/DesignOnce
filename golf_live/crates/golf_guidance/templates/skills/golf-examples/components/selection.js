@@ -50,6 +50,16 @@ function validRevision(value) {
     (value.from === value.to ? value.fraction === 0 : value.fraction > 0 && value.fraction < 1) &&
     (!('faceSharing' in value) || value.faceSharing === 'unsupported');
 }
+function validEntity(face, pick) {
+  if (pick.selection === undefined) return pick.scope === 'local' || (pick.scope === undefined && !pick.id.includes('#'));
+  const s = pick.selection;
+  const ref = r => r == null || (object(r) && text(r.root) && Array.isArray(r.path) && r.path.every(text));
+  return pick.scope === undefined && object(s) && s.schema === 'golf.selection.v1' && text(face.artifact) &&
+    s.model === face.artifact && s.fingerprint === face.fingerprint && s.id === pick.id &&
+    text(s.definition) && ref(s.occurrence) && ref(s.assembly_occurrence) &&
+    Object.keys(s).every(key => ['schema','model','fingerprint','definition','id','occurrence','assembly_occurrence'].includes(key));
+}
+
 function validRecord(value) {
   if (!object(value) || Object.keys(value).sort().join(',') !==
       'at,format,generation,groups,omitted,revisions,sections,tree,unsupported,version' ||
@@ -67,16 +77,17 @@ function validRecord(value) {
     value.tree.hidden.length + Number(value.revisions !== null);
   for (const group of value.groups) {
     if (!object(group) || !['orange', 'green', 'blue'].includes(group.colour) || colours.has(group.colour) ||
-        !Array.isArray(group.faces) || !Array.isArray(group.references) || !group.references.every(validReference)) return false;
+        !Array.isArray(group.entities) || !Array.isArray(group.references) || !group.references.every(validReference)) return false;
     colours.add(group.colour);
     count += group.references.length;
-    for (const face of group.faces) {
+    for (const face of group.entities) {
       if (!object(face) || Object.keys(face).some((key) =>
           !['artifact', 'fingerprint', 'occurrence', 'part', 'ids'].includes(key)) || !text(face.part) ||
           ['fingerprint', 'occurrence'].some((key) => (key in face) !== ('artifact' in face)) ||
           ('artifact' in face && !['artifact', 'fingerprint', 'occurrence'].every((key) => text(face[key]))) ||
           !Array.isArray(face.ids) || !face.ids.length || !face.ids.every((pick) => object(pick) &&
-            Object.keys(pick).every((key) => ['id', 'instance'].includes(key)) && text(pick.id) &&
+            Object.keys(pick).every((key) => ['id', 'instance','selection','scope'].includes(key)) && text(pick.id) &&
+            validEntity(face,pick) &&
             (!('instance' in pick) || text(pick.instance)))) return false;
       count += face.ids.length;
     }
@@ -85,9 +96,9 @@ function validRecord(value) {
 }
 
 export function readSelection(value) {
-  if (value?.format !== 5)
-    throw new Error('golf selection requires format 5; reload the page to replace an older selection');
-  if (!validRecord(value)) throw new Error('selection requires a valid format 5 record or null');
+  if (value?.format !== 6)
+    throw new Error('golf selection requires format 6; reload the page to replace an older selection');
+  if (!validRecord(value)) throw new Error('selection requires a valid format 6 record or null');
   return value;
 }
 
@@ -107,7 +118,23 @@ function entries(picks, presenter) {
       unsupported++;
       return;
     }
-    found.push({ ...(identity && { ...identity, occurrence: instance.path }), part, ...(instance.name !== part ? { instance: instance.name } : {}),
+    const ids = instance.model.owner?.transferSelections?.(instance.model.name);
+    const selection = id?.includes('#') && ids?.selection(instance.path,ids.record(instance.path,id));
+    // The outer path and instance label are Cinema display metadata. Only the
+    // loaded model can compare them to the saved occurrence's persistent IDs.
+    if (selection) {
+      try {
+        if (identity?.artifact !== selection.model || identity?.fingerprint !== selection.fingerprint ||
+            instance.model.resolveSelection(selection).instance.path !== instance.path) {
+          unsupported++;
+          return;
+        }
+      } catch {
+        unsupported++;
+        return;
+      }
+    }
+    found.push({ ...(selection ? {selection} : id?.includes('#') ? {scope:'local'} : {}), ...(identity && { ...identity, occurrence: instance.path }), part, ...(instance.name !== part ? { instance: instance.name } : {}),
       ...(id === undefined ? {} : { id }) });
   };
   for (const pick of picks) {
@@ -115,7 +142,7 @@ function entries(picks, presenter) {
     if (!presenter.identify && (!presenter.model || source?.name !== presenter.model.name)) { unsupported++; continue; }
     if (Array.isArray(pick.ids) && pick.instance) {
       for (const id of pick.ids) {
-        if (id.startsWith('Face')) add(pick.instance, id);
+        if (id.startsWith('Face') || /^(Edge|Vertex|Mark|Thread|Body)#/.test(id)) add(pick.instance, id);
         else unsupported++;
       }
     } else {
@@ -142,7 +169,7 @@ function referenceEntry(ref, presenter, models, references) {
   const on = data.on;
   const instance = on && models.find((item) => item.model?.tokenValue === model.tokenValue &&
     item.path === on.path);
-  if (on && (!instance || !/^Face\(\d+v\d+\)$/.test(on.id) ||
+  if (on && (!instance || !/^Face(?:\(\d+v\d+\)|#\d+@[0-9a-f]{48}\.[0-9a-f]{16})$/.test(on.id) ||
       !instance.faceIds?.includes(on.id) || instance.visible === false || instance.hidden)) return null;
   const part = instance?.part;
   const fields = { point: ['at', 'snap'], line: ['from', 'to'],
@@ -185,7 +212,7 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   let omitted = 0;
   const tree = { selected: null, hidden: [] };
   const sections = [];
-  const base = { format: 5, generation: feed.state.generation ?? null, version: presenter.version ?? null,
+  const base = { format: 6, generation: feed.state.generation ?? null, version: presenter.version ?? null,
     at: Date.now(), groups: output, tree,
     revisions: /** @type {{ report: string, from: string, to: string, fraction: number } | null} */ (null),
     sections, omitted: 0, unsupported: 0 };
@@ -215,7 +242,7 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
       if (face.artifact && presenter.current && presenter.current(face.artifact) !== face.fingerprint) continue;
       if (stale.has(JSON.stringify([colour, face.artifact, face.occurrence, face.part, face.instance, face.id]))) continue;
       const key = JSON.stringify(face);
-      if (!seen.has(key)) { candidates.push({ colour, kind: 'faces', entry: face }); seen.add(key); }
+      if (!seen.has(key)) { candidates.push({ colour, kind: 'entities', entry: face }); seen.add(key); }
     }
     for (const ref of references.filter((item) => item.options.group === colour)) {
       const entry = referenceEntry(ref, presenter, models, references);
@@ -271,18 +298,18 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   for (const { colour, kind, entry } of candidates) {
     let group = output.find((item) => item.colour === colour);
     const newGroup = !group;
-    if (!group) group = { colour, faces: [], references: [] };
-    if (kind === 'faces') {
-      const { id, instance, ...identity } = entry;
+    if (!group) group = { colour, entities: [], references: [] };
+    if (kind === 'entities') {
+      const { id, instance, selection, scope, ...identity } = entry;
       const same = (face) => JSON.stringify(Object.fromEntries(Object.entries(face).filter(([key]) => key !== 'ids'))) === JSON.stringify(identity);
-      const index = group.faces.findIndex(same);
-      const pick = { id, ...(instance !== undefined && { instance }) };
-      const faces = index < 0 ? [...group.faces, { ...identity, ids: [pick] }] :
-        group.faces.map((face, i) => i === index ? { ...face, ids: [...face.ids, pick] } : face);
-      const next = newGroup ? [...output, { ...group, faces }] :
-        output.map((item) => item === group ? { ...group, faces } : item);
+      const index = group.entities.findIndex(same);
+      const pick = { id, ...(selection && {selection}), ...(scope && {scope}), ...(instance !== undefined && { instance }) };
+      const faces = index < 0 ? [...group.entities, { ...identity, ids: [pick] }] :
+        group.entities.map((face, i) => i === index ? { ...face, ids: [...face.ids, pick] } : face);
+      const next = newGroup ? [...output, { ...group, entities: faces }] :
+        output.map((item) => item === group ? { ...group, entities: faces } : item);
       if (!fits({ groups: next })) omitted++;
-      else { if (newGroup) output.push(group); group.faces = faces; accepted++; }
+      else { if (newGroup) output.push(group); group.entities = faces; accepted++; }
     } else {
       const next = newGroup ? [...output, { ...group, references: [entry] }] :
         output.map((item) => item === group ? { ...group, references: [...group.references, entry] } : item);
@@ -297,7 +324,7 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
 export function copyLine(value) {
   readSelection(value);
   const lines = value.groups.map((group) => {
-    const faces = group.faces.flatMap((set) => set.ids.map((item) => `${item.instance ?? set.part} ${item.id}`)).join(', ');
+    const faces = group.entities.flatMap((set) => set.ids.map((item) => `${item.instance ?? set.part} ${item.id}`)).join(', ');
     const kinds = ['point', 'line', 'axis', 'plane'].map((kind) => {
       const refs = group.references.filter((item) => item.kind === kind);
       return refs.length ? `${kind}${refs.length === 1 ? '' : 's'} ${refs.map((item) =>
@@ -322,6 +349,16 @@ export function copyLine(value) {
     lines.push(`Section ${JSON.stringify(section.name)} (${section.by}, ${section.on ? 'on' : 'off'}): [${section.plane.join(',')}]`);
   const summary = `${lines.join('\n')}${value.omitted ? `; ${value.omitted} omitted` : ''}${
     value.unsupported ? `; ${value.unsupported} unsupported` : ''}`;
+  // A single saved pick already has everything inspect --id needs. Keep the envelope
+  // when it carries additional context (sections, references, hidden parts or other picks).
+  const [group] = value.groups;
+  const set = group?.entities[0];
+  const pick = set?.ids[0];
+  if (pick?.selection && value.groups.length === 1 && group.entities.length === 1 &&
+      set.ids.length === 1 && !group.references.length && !value.sections.length &&
+      !value.tree.selected && !value.tree.hidden.length && !value.revisions &&
+      !value.omitted && !value.unsupported)
+    return `${group.colour}: ${pick.instance ?? set.part}\n${JSON.stringify(pick.selection)}`;
   return `${summary}\n${JSON.stringify({ golf_selection: value })}`;
 }
 
@@ -449,6 +486,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   let unsupported = 0;
   let omitted = 0;
   let postPending;
+  let sentSiteSelection = false;
   let postTimer;
   let posting = false;
   let lastPost = 0;
@@ -458,13 +496,14 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   const postClaim = claim(postURL && `post:${postURL}`);
   async function drainPost() {
     if (posting || postPending === undefined || (disposed && postPending !== null)) return;
-    if (feed.host === 'site' && feed.status?.kind !== 'live') { postPending = undefined; return; }
+    if (feed.host === 'site' && feed.status?.kind !== 'live') return;
     const delay = disposed ? 0 : Math.max(0, 250 - (Date.now() - lastPost));
     if (delay) { postTimer = setTimeout(() => void drainPost(), delay); return; }
     posting = true;
     const next = postPending;
     postPending = undefined;
     lastPost = Date.now();
+    if (feed.host === 'site') sentSiteSelection = next !== null;
     try {
       await writeIfOwner(postClaim, () => fetch(postURL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(feed.host === 'local' ? { action: 'selection', value: next } : next) }));
@@ -473,13 +512,14 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     if (postPending !== undefined) void drainPost();
   }
   function post(next) {
-    if (!postURL || (feed.host === 'site' && feed.status?.kind !== 'live')) return;
-    postPending = next;
+    if (!postURL) return;
+    // The latest local edit waits for Live. Never clear a selection this tab did not send.
+    postPending = feed.host === 'site' && next === null && !sentSiteSelection ? undefined : next;
     void drainPost();
   }
 
   const label = () => {
-    const list = value?.groups.flatMap((group) => group.faces.flatMap((set) => set.ids.map((pick) => ({ ...pick, part: set.part })))) ?? [];
+    const list = value?.groups.flatMap((group) => group.entities.flatMap((set) => set.ids.map((pick) => ({ ...pick, part: pick.instance ?? set.part })))) ?? [];
     const faces = list.filter((item) => item.id?.startsWith('Face')).length;
     if (!list.length) {
       const count = value?.groups.reduce((total, group) => total + group.references.length, 0) ?? 0;
@@ -574,7 +614,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     pending = undefined;
     unsupported = 0;
     omitted = 0;
-    publish(null, true);
+    if (feed.host !== 'site' || value !== null) publish(null, true);
   }
   let sectionMoving = false;
   function refresh(immediate = false) {
@@ -594,7 +634,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   }
   function dropStale(all = false) {
     for (const group of value?.groups ?? []) {
-      for (const set of group.faces) {
+      for (const set of group.entities) {
         if (all || (set.artifact && presenter.current && presenter.current(set.artifact) !== set.fingerprint))
           for (const pick of set.ids) stale.add(faceKey(group.colour, { ...set, ...pick }));
       }
@@ -623,7 +663,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     } else if (awaitingModel && presenter.catalogGeneration !== undefined && presenter.catalogGeneration === generation) {
       awaitingModel = false;
       refresh(true);
-    } else if (presenter.current && value?.groups.some((group) => group.faces.some((set) => set.artifact &&
+    } else if (presenter.current && value?.groups.some((group) => group.entities.some((set) => set.artifact &&
         presenter.current(set.artifact) !== set.fingerprint))) {
       dropStale();
       refresh(true);
@@ -634,7 +674,8 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     check();
     if (change?.type === 'error') clear();
     if (change?.type === 'status' && feed.host === 'site' && feed.status?.kind === 'live')
-      post(value);
+      // An idle tab must not overwrite a selection made in another tab on connect.
+      void drainPost();
   });
   const stopSelection = viewer.on('selectionchange', () => { check(); refresh(); });
   // A page may hide many parts in one task: the tree is read again once, after them.
@@ -659,7 +700,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   const stopPick = viewer.on('pick', ({ hits }) => {
     check();
     for (const hit of hits) {
-      if (!hit.id?.startsWith('Face')) continue;
+      if (!hit.id) continue;
       const source = (viewer.models ?? []).find((item) => item.name === hit.model);
       let instance;
       source?.traverse?.((item) => { if (item.path === hit.instance && item.part) instance = item; });
@@ -678,7 +719,9 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   const copy = async () => {
     if (!value) return;
     try {
-      await navigator.clipboard.writeText(copyLine(value));
+      const full = record(viewer, feed, presenter, OPEN_LIMITS, stale);
+      if (!full) return;
+      await navigator.clipboard.writeText(copyLine(full));
       copyStatus = '; copied to clipboard';
     } catch { copyStatus = '; could not copy selection'; }
     if (!disposed) display();

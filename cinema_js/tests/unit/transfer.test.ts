@@ -588,7 +588,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 22) =>
+const fileBytes = (value: unknown, version = 23) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -653,7 +653,7 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 22);
+  assert.equal(snapshot[8], 23);
   const regular = model(golf.export_transfer(group, 0.1, 15));
   const saved = model(snapshot);
   const geometry = (file: TransferModel) =>
@@ -665,18 +665,18 @@ test('a saved model draws the same occurrences as its ordinary export', () => {
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20, 21]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 23]) {
+  for (const version of [0, 1, 24]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 22$`),
+      new RegExp(`version ${version}; this viewer reads version 23$`),
     );
   }
   const emptyIndex = readTransfer(fileBytes(['index', [[], [], null, emptyAssembly]]));
@@ -699,10 +699,10 @@ test('older versions ask for a rerun, and other versions and malformed files are
     /file-local row 1/,
   );
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
-  // The final field carries the shared assembly definitions and display roots.
+  // The layout field carries the shared assembly definitions and display roots.
   const record = [[], [], null, emptyAssembly, [], [], [[], [], occurrenceId, '']];
   assert.equal(readTransfer(fileBytes(['model', record])).kind, 'model');
-  assert.throws(() => readTransfer(fileBytes(['model', [...record, null]])), /extra fields/);
+  assert.throws(() => readTransfer(fileBytes(['model', [...record, null, null]])), /extra fields/);
   assert.throws(() => readTransfer(fileBytes(['model', record.slice(0, 3)])), /missing fields/);
 });
 
@@ -2698,6 +2698,86 @@ test('Viewer.load fetches each distinct split part once, supports kernel inspect
     const recoveredInspect = await viewer.inspect(movedPinB.faces([movedPinB.faceIds[0]]));
     assert.ok(Object.keys(recoveredInspect.values).length > 0);
     assert.deepEqual(loads, [0, 1, 1]);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('saved selection distinguishes shared placements and independent definitions on whole and split loads', async () => {
+  const { whole, index, parts } = loadSplitFixture();
+  const { viewer } = await transferViewer(false);
+  const saved = { model: 'rig', fingerprint: 'revision-a' };
+  try {
+    const first = await viewer.load(whole, { saved });
+    const second = await viewer.load(index, {
+      saved,
+      parts: async (sha) => {
+        const part = parts.get(sha);
+        assert.ok(part);
+        return part;
+      },
+    });
+    const a = first.instance('/1');
+    const b = first.instance('/2');
+    const other = first.instance('/3');
+    const id = a.faceIds[0];
+    assert.match(id, /^Face#\d+@/);
+    assert.equal(id, b.faceIds[0]);
+    assert.notEqual(id, other.faceIds[0]);
+    const lookup = viewer.transferSelections(first.name);
+    assert.ok(lookup);
+    const record = lookup.record('/2', id);
+    assert.ok(record);
+    const value = lookup.selection('/2', record);
+    assert.ok(value);
+    assert.deepEqual(value.occurrence, b.occurrenceRef);
+    assert.equal(value.assembly_occurrence, null);
+    const selected = second.resolveSelection(JSON.parse(JSON.stringify(value)));
+    assert.deepEqual(selected.ids, [id]);
+    assert.equal(selected.instance.path, '/2');
+    assert.throws(() => second.resolveSelection({ ...value, occurrence: null }));
+    assert.throws(() => second.resolveSelection({ ...value, fingerprint: 'old' }));
+    assert.throws(() => second.resolveSelection({ ...value, model: 'another' }));
+    assert.throws(() => second.resolveSelection({ ...value, id: other.faceIds[0] }));
+    assert.throws(() => other.faces(id));
+    assert.throws(() => a.faces('Face(1v1)'));
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('tracking numbers survive the JavaScript safe integer boundary', async () => {
+  const [kind, data] = decodeFile(loadSplitFixture().whole);
+  const definitions = data.at(-1) as [unknown, string[][]][];
+  const faces = definitions[1][1][3];
+  faces[0] = '0020000000000000';
+  faces[1] = '0020000000000001';
+  const { viewer } = await transferViewer(false);
+  try {
+    const loaded = await viewer.load(fileBytes([kind, data]));
+    const pin = loaded.instance('/1');
+    for (const number of ['9007199254740992', '9007199254740993']) {
+      const id = pin.faceIds.find((value) => value.startsWith(`Face#${number}@`));
+      assert.ok(id);
+      assert.deepEqual(pin.faces(id).ids, [id]);
+    }
+    faces[1] = faces[0];
+    assert.throws(() => readTransfer(fileBytes([kind, data])), /duplicate tracking number/);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('a view without the identity table keeps row keys private', async () => {
+  const [kind, data] = decodeFile(loadSplitFixture().whole);
+  data.pop();
+  const { viewer } = await transferViewer(false);
+  try {
+    const loaded = await viewer.load(fileBytes([kind, data]));
+    const instance = loaded.instance('/1');
+    assert.deepEqual(instance.faceIds, []);
+    assert.deepEqual(instance.edgeIds, []);
+    assert.throws(() => instance.faces('Face(1v1)'), { code: 'CapabilityMissing' });
   } finally {
     viewer.dispose();
   }

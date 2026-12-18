@@ -130,6 +130,15 @@ pub(crate) fn record(
 }
 
 pub(crate) fn post(root: &Path, data: Value) -> io::Result<Value> {
+    publish(root, data, false)
+}
+
+pub(crate) fn exploration(root: &Path, data: Value) -> io::Result<Value> {
+    publish(root, data, true)
+}
+
+fn publish(root: &Path, data: Value, exploration: bool) -> io::Result<Value> {
+    let request = if exploration { "exploration" } else { "post" };
     let project = Project::new(root);
     let _lock = match http::lock_for_start(&project.out()) {
         Ok(lock) => lock,
@@ -137,13 +146,17 @@ pub(crate) fn post(root: &Path, data: Value) -> io::Result<Value> {
             if error.kind() == io::ErrorKind::ResourceBusy
                 && http::Status::read(&project.out()).is_some() =>
         {
-            return super::client::request_on_server(root, json!({"request":"post","data":data}));
+            return super::client::request_on_server(root, json!({"request":request,"data":data}));
         }
         Err(error) => return Err(error),
     };
     let live = Live::new(project);
     live.load_log()?;
-    live.post(data)
+    if exploration {
+        live.record_exploration(data)
+    } else {
+        live.post(data)
+    }
 }
 
 pub(crate) fn records_after(root: &Path, after: u64) -> io::Result<Records> {

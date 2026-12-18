@@ -1340,6 +1340,18 @@ impl Catalog {
         self.reports.get(report).map(|report| &report.inputs)
     }
 
+    pub(crate) fn selection_session(&self, name: &str) -> anyhow::Result<golf_session::Session> {
+        let model = self.models.get(name).context("Unknown saved model")?;
+        let group = model.payload.read_group(&model.fingerprint)?;
+        Ok(golf_session::Session::from_saved_model(
+            &group,
+            Some(golf_session::ArtifactContext {
+                model: name.to_owned(),
+                fingerprint: model.fingerprint.clone(),
+            }),
+        )?)
+    }
+
     pub(crate) fn fingerprints(&self) -> BTreeMap<&str, &str> {
         self.models
             .iter()
@@ -2332,6 +2344,9 @@ output='output/future'"
             .expect("configured project");
         let url = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}{MODEL_INDEX_SUFFIX}");
         let _ = catalog.geometry(&url).expect("server generates page files");
+        catalog
+            .selection_session("stand")
+            .expect("resolve schema 1 alias to build/stand");
 
         let snapshot_dir = |dir: &Path| {
             let mut entries = BTreeMap::new();

@@ -159,81 +159,94 @@ impl<V: Coords, T: Track<V>> Ranged<'_, V, T> {
             Some(shape) => (closed(shape, (lo, hi), objective, tolerance), Vec::new()),
             None => searched(self, objective, tolerance, need, search),
         };
-        let point = |u: f64, kind: StationaryKind| Stationary {
-            at: Umm(u),
-            value: value(&objective, track.at(u)),
-            kind,
-        };
-        let ends = match hi > lo {
-            true => vec![lo, hi],
-            false => vec![lo],
-        };
-        if hi > lo {
-            let at_ends = ends
-                .iter()
-                .filter(|&&u| !found.iter().any(|(f, _)| too_narrow((f.min(u), f.max(u)))))
-                .filter_map(|&u| stationary_end(track, &objective, (lo, hi), u))
-                .collect_vec();
-            found.extend(at_ends);
-        }
-        let mut all = ends
-            .into_iter()
-            .map(|u| point(u, StationaryKind::Boundary))
-            .chain(found.into_iter().map(|(u, kind)| point(u, kind)))
-            .collect_vec();
-        if let Objective::DistanceFrom(..) = objective {
-            let near_zero = all
-                .iter()
-                .filter(|s| touches_zero(s, tolerance))
-                .map(|s| Stationary {
-                    kind: StationaryKind::Root,
-                    ..*s
-                })
-                .collect_vec();
-            all.extend(near_zero);
-        }
-        all.sort_by(|a, b| {
-            a.at.0
-                .total_cmp(&b.at.0)
-                .then(rank(a.kind).cmp(&rank(b.kind)))
-        });
-        // A point found twice, as at an end and by the search beside it, is given once, as is a
-        // point within `tolerance` along the curve of an earlier one of its kind.
-        let size = rounding::range_size(lo, hi);
-        let mut kept: Vec<(Stationary<Umm>, f64)> = Vec::new();
-        all.retain(|s| {
-            if !interior(s.kind) || s.kind == StationaryKind::Root {
-                return true;
-            }
-            let speed = track.along(s.at.0).length();
-            let repeat = kept.iter().any(|&(k, other)| {
-                let apart = (k.at.0 - s.at.0).abs();
-                k.kind == s.kind
-                    && (rounding::params_equal(k.at.0, s.at.0, size)
-                        || rounding::to_t(tolerance, speed.max(other))
-                            .is_some_and(|step| apart <= step))
-            });
-            if !repeat {
-                kept.push((*s, speed));
-            }
-            !repeat
-        });
-        let mut roots: Vec<Stationary<Umm>> = Vec::new();
-        all.retain(|s| {
-            if s.kind != StationaryKind::Root {
-                return true;
-            }
-            let x = track.at(s.at.0);
-            let repeat = roots
-                .iter()
-                .any(|r| track.at(r.at.0).distance(x) <= tolerance);
-            if !repeat {
-                roots.push(*s);
-            }
-            !repeat
-        });
+        let all = finish_stationary(track, (lo, hi), objective, tolerance, &mut found);
         (all, near)
     }
+}
+
+fn cmp_stationary(a: &Stationary<Umm>, b: &Stationary<Umm>) -> Ordering {
+    a.at.0
+        .total_cmp(&b.at.0)
+        .then(rank(a.kind).cmp(&rank(b.kind)))
+}
+
+fn finish_stationary<V: Coords, T: Track<V>>(
+    track: &T,
+    (lo, hi): (f64, f64),
+    objective: Objective<V>,
+    tolerance: f64,
+    found: &mut Vec<(f64, StationaryKind)>,
+) -> Vec<Stationary<Umm>> {
+    let point = |u: f64, kind: StationaryKind| Stationary {
+        at: Umm(u),
+        value: value(&objective, track.at(u)),
+        kind,
+    };
+    let ends = match hi > lo {
+        true => vec![lo, hi],
+        false => vec![lo],
+    };
+    if hi > lo {
+        let at_ends = ends
+            .iter()
+            .filter(|&&u| !found.iter().any(|(f, _)| too_narrow((f.min(u), f.max(u)))))
+            .filter_map(|&u| stationary_end(track, &objective, (lo, hi), u))
+            .collect_vec();
+        found.extend(at_ends);
+    }
+    let mut all = ends
+        .into_iter()
+        .map(|u| point(u, StationaryKind::Boundary))
+        .chain(found.iter().map(|&(u, kind)| point(u, kind)))
+        .collect_vec();
+    if let Objective::DistanceFrom(..) = objective {
+        let near_zero = all
+            .iter()
+            .filter(|s| touches_zero(s, tolerance))
+            .map(|s| Stationary {
+                kind: StationaryKind::Root,
+                ..*s
+            })
+            .collect_vec();
+        all.extend(near_zero);
+    }
+    all.sort_by(cmp_stationary);
+    // A point found twice, as at an end and by the search beside it, is given once, as is a
+    // point within `tolerance` along the curve of an earlier one of its kind.
+    let size = rounding::range_size(lo, hi);
+    let mut kept: Vec<(Stationary<Umm>, f64)> = Vec::new();
+    all.retain(|s| {
+        if !interior(s.kind) || s.kind == StationaryKind::Root {
+            return true;
+        }
+        let speed = track.along(s.at.0).length();
+        let repeat = kept.iter().any(|&(k, other)| {
+            let apart = (k.at.0 - s.at.0).abs();
+            k.kind == s.kind
+                && (rounding::params_equal(k.at.0, s.at.0, size)
+                    || rounding::to_t(tolerance, speed.max(other))
+                        .is_some_and(|step| apart <= step))
+        });
+        if !repeat {
+            kept.push((*s, speed));
+        }
+        !repeat
+    });
+    let mut roots: Vec<Stationary<Umm>> = Vec::new();
+    all.retain(|s| {
+        if s.kind != StationaryKind::Root {
+            return true;
+        }
+        let x = track.at(s.at.0);
+        let repeat = roots
+            .iter()
+            .any(|r| track.at(r.at.0).distance(x) <= tolerance);
+        if !repeat {
+            roots.push(*s);
+        }
+        !repeat
+    });
+    all
 }
 
 /// What a search finds to the tolerance.
@@ -953,7 +966,7 @@ fn crossings<V: Coords, T: Track<V>>(
             }
         }
     }
-    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+    kept.sort_by(cmp_f64_pair);
     let mut stretches: Vec<Vec<f64>> = Vec::new();
     for (lo, hi) in kept {
         match stretches.last_mut() {
@@ -979,14 +992,14 @@ fn crossings<V: Coords, T: Track<V>>(
             Some((lo, hi, f(lo).0, f(hi).0))
         }))
         .collect_vec();
-    pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    pieces.sort_by(cmp_f64_quad);
     for (a, b) in pieces.iter().tuple_windows() {
         if a.1 == b.0 && a.3 * b.2 < 0. {
             found.push((a.1, crossing(Some(a.3 < 0.))));
         }
     }
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
-    settled.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.sort_by(cmp_crossing);
+    settled.sort_by(cmp_f64_pair);
     let stretches = stretches
         .iter()
         .filter_map(|samples| Some((*samples.first()?, *samples.last()?)))
@@ -1057,8 +1070,20 @@ fn along_stretch(samples: &[f64], f: &impl Fn(f64) -> (f64, f64)) -> Vec<(f64, C
             found.push((u, Crossing::Touching));
         }
     }
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.sort_by(cmp_crossing);
     found
+}
+
+fn cmp_f64_pair(a: &(f64, f64), b: &(f64, f64)) -> Ordering {
+    a.0.total_cmp(&b.0)
+}
+
+fn cmp_f64_quad(a: &(f64, f64, f64, f64), b: &(f64, f64, f64, f64)) -> Ordering {
+    a.0.total_cmp(&b.0)
+}
+
+fn cmp_crossing(a: &(f64, Crossing), b: &(f64, Crossing)) -> Ordering {
+    a.0.total_cmp(&b.0)
 }
 
 /// A crossing that rises, falls, or, where neither is known, touches.

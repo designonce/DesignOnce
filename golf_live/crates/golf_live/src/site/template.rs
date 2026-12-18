@@ -27,6 +27,13 @@ export const golfPresence = sqliteTable("golf_presence", {
   at: integer("at").notNull(),
 });
 
+export const golfPose = sqliteTable("golf_pose", {
+  id: integer("id").primaryKey(),
+  generation: text("generation").notNull(),
+  counter: integer("counter").notNull(),
+  value: text("value").notNull(),
+});
+
 export const golfEvents = sqliteTable("golf_events", {
   cursor: integer("cursor").primaryKey({ autoIncrement: true }),
   eventId: text("event_id").notNull().unique(),
@@ -76,6 +83,12 @@ pub(super) const RUNTIME_MIGRATION_SQL: &str = r#"CREATE TABLE IF NOT EXISTS `go
 pub(super) const PRESENCE_MIGRATION_SQL: &str = r#"CREATE TABLE IF NOT EXISTS `golf_presence` (
 	`id` integer PRIMARY KEY NOT NULL,
 	`at` integer NOT NULL
+);
+"#;
+
+/// A single replaceable camera sample outside the event log.
+pub(super) const POSE_MIGRATION_SQL: &str = r#"CREATE TABLE IF NOT EXISTS golf_pose (
+    id INTEGER PRIMARY KEY, generation TEXT NOT NULL, counter INTEGER NOT NULL, value TEXT NOT NULL
 );
 "#;
 

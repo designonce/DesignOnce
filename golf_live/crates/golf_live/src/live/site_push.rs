@@ -839,6 +839,8 @@ mod record_tests {
 
 #[derive(Default)]
 struct WorkerState {
+    pose_sequence: u64,
+    last_pose: Option<Instant>,
     session_id: String,
     seeded: bool,
     pushed_progress_id: u64,
@@ -936,6 +938,25 @@ impl WorkerState {
             let log = calls::lock(&live.log);
             let current_id = log.id();
             if self.seeded && self.pushed_progress_id == current_id && !changed_catalog {
+                if state.pose_sequence > self.pose_sequence
+                    && let Some(pose) = state.pose.clone()
+                    && self
+                        .last_pose
+                        .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
+                {
+                    let sequence = state.pose_sequence;
+                    drop(log);
+                    drop(connection);
+                    drop(state);
+                    post_event(
+                        base_url,
+                        creds,
+                        json!({"id":creds.session_id,"type":"exploration_pose","data":pose}),
+                    )?;
+                    self.pose_sequence = sequence;
+                    self.last_pose = Some(Instant::now());
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             let project = live.project.read().map_err(PushError::local)?;
@@ -1000,7 +1021,7 @@ impl WorkerState {
             // A page opened during a build shows the parts it made so far, as a local page does,
             // and the changes of each target's latest run.
             let snapshot = checkpoint.then(|| {
-                json!({"activities":state.activities,"progress_id":current_id,
+                json!({"activities":state.activities,"exploration":state.exploration,"progress_id":current_id,
                     "parts_shown":state.parts_shown(),
                     "model_states":state.model_states.values().collect::<Vec<_>>(),
                     "part_changes":*calls::lock(&live.part_changes)})
@@ -1231,20 +1252,20 @@ mod tests {
             for (code, body) in [
                 (
                     200,
-                    r#"{"golf_selection":{"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":123}"#,
+                    r#"{"golf_selection":{"format":6,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":123}"#,
                 ),
                 (200, r#"{"golf_selection":{"format":4},"at":124}"#),
                 (
                     200,
-                    r#"{"golf_selection":{"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,2,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":125}"#,
+                    r#"{"golf_selection":{"format":6,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,2,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":125}"#,
                 ),
                 (
                     409,
-                    r#"{"error":"golf selection requires format 5; reload the page to replace an older selection"}"#,
+                    r#"{"error":"golf selection requires format 6; reload the page to replace an older selection"}"#,
                 ),
                 (
                     409,
-                    r#"{"error":"selection requires a valid format 5 record or null"}"#,
+                    r#"{"error":"selection requires a valid format 6 record or null"}"#,
                 ),
             ] {
                 let (mut stream, _) = listener.accept().expect("accept Site read");
@@ -1285,7 +1306,7 @@ mod tests {
         assert_eq!(
             site.get_selection().expect("read Site selection"),
             Some((
-                json!({"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0}),
+                json!({"format":6,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0}),
                 123
             ))
         );
@@ -1293,25 +1314,25 @@ mod tests {
             site.get_selection()
                 .expect_err("old Site format refused")
                 .to_string(),
-            "golf selection requires format 5; reload the page to replace an older selection"
+            "golf selection requires format 6; reload the page to replace an older selection"
         );
         assert_eq!(
             site.get_selection()
                 .expect_err("invalid Site section refused")
                 .to_string(),
-            "selection requires a valid format 5 record or null"
+            "selection requires a valid format 6 record or null"
         );
         assert_eq!(
             site.get_selection()
                 .expect_err("old stored Site format refused")
                 .to_string(),
-            "golf selection requires format 5; reload the page to replace an older selection"
+            "golf selection requires format 6; reload the page to replace an older selection"
         );
         assert_eq!(
             site.get_selection()
                 .expect_err("invalid stored Site section refused")
                 .to_string(),
-            "selection requires a valid format 5 record or null"
+            "selection requires a valid format 6 record or null"
         );
         worker.join().expect("Site reply");
     }

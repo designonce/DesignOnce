@@ -3,6 +3,7 @@
 
 load("@oss//build/ainc/build_defs/elf:defs.bzl", "elf_patch")
 load("@oss//build/ainc/build_defs/python_wheel:defs.bzl", "binary_wheels", "pep440_version")
+load("@oss//build/macos:license.bzl", "needs_apple_sdk_license")
 load("@oss//build/windows:license.bzl", "needs_msvc_license")
 
 VERSION = read_root_config("golf_live", "version")
@@ -117,6 +118,7 @@ alias(
     name = "wheel-extension",
     actual = select({
         "config//os:linux": "oss//bindings/python/golf_py:golf_py-linux",
+        "config//os:macos": "oss//bindings/python/golf_py:golf_py__extension",
         "config//os:windows": "oss//bindings/python/golf_py:golf_py__extension",
     }),
 )
@@ -143,6 +145,7 @@ filegroup(
         "source-version": ":wheel-metadata[source-version]",
     } + select({
         "config//os:linux": {"python/golf_py.so": ":wheel-extension"},
+        "config//os:macos": {"python/golf_py.so": ":wheel-extension"},
         "config//os:windows": {"python/golf_py.pyd": ":wheel-extension"},
     }),
     out = "data",
@@ -153,23 +156,15 @@ alias(
     name = "wheel-binary",
     actual = select({
         "config//os:linux": ":golf-live-linux",
+        "config//os:macos": "oss//golf_live/crates/golf_live:golf-live",
         "config//os:windows": "oss//golf_live/crates/golf_live:golf-live",
     }),
 )
 
-# PyPI uses one self-contained design-once wheel per platform. GitHub holds those plus the
-# three-wheel backup set; its launcher URL and [serve] still install the platform package.
-binary_wheels(
-    name = "wheels",
-    visibility = ["PUBLIC"],
+# What the released wheels and the macOS wheel share.
+WHEEL = dict(
     binary = ":wheel-binary",
     data = ":wheel-data",
-    platforms = [
-        "oss//build/ainc/build_defs/python_wheel/platforms:linux-x86_64-gnu",
-        "oss//build/ainc/build_defs/python_wheel/platforms:win32-x64-msvc",
-    ],
-    # The Windows wheels need the MSVC CRT and Windows SDK (build/windows/license.bzl).
-    target_compatible_with = needs_msvc_license(),
     distribution = "design-once",
     command = "golf",
     summary = "Runs golf CAD scripts for an agent, as an MCP server or commands",
@@ -197,6 +192,19 @@ binary_wheels(
     },
     version = pep440_version(VERSION),
     requires_python = ">=3.11",
+)
+
+# PyPI uses one self-contained design-once wheel per platform. GitHub holds those plus the
+# three-wheel backup set; its launcher URL and [serve] still install the platform package.
+binary_wheels(
+    name = "wheels",
+    visibility = ["PUBLIC"],
+    platforms = [
+        "oss//build/ainc/build_defs/python_wheel/platforms:linux-x86_64-gnu",
+        "oss//build/ainc/build_defs/python_wheel/platforms:win32-x64-msvc",
+    ],
+    # The Windows wheels need the MSVC CRT and Windows SDK (build/windows/license.bzl).
+    target_compatible_with = needs_msvc_license(),
     glibc = "2_34",
     publish_refusal = select({
         "oss//build/ainc/mode:release": None,
@@ -208,6 +216,20 @@ binary_wheels(
     pages_branch = "gh-pages" if CHANNEL.startswith("branch-") else None,
     index_base_url = "https://designonce.github.io/golf-live" if CHANNEL.startswith("branch-") else None,
     index_channel = CHANNEL if CHANNEL.startswith("branch-") else None,
+    **WHEEL
+)
+
+# `[pypi]` is the self-contained macOS wheel. It is apart from `wheels` because only a Mac may use
+# Apple's SDK: release.yml builds it on a GitHub-hosted Mac, and `wheels` on Linux.
+binary_wheels(
+    name = "macos-wheels",
+    visibility = ["PUBLIC"],
+    platforms = ["oss//build/ainc/build_defs/python_wheel/platforms:darwin-arm64"],
+    target_compatible_with = needs_apple_sdk_license(),
+    publish_refusal = "release.yml publishes the macOS wheel to PyPI with the others; use [pypi].",
+    release_repo = "designonce/golf-live",
+    release_tag = RELEASE_TAG,
+    **WHEEL
 )
 
 # The entry skill, which installs golf and runs golf setup, and the README that links it.

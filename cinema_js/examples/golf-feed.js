@@ -21,6 +21,8 @@ const digestPattern = /^[a-f0-9]{64}$/;
  */
 /**
  * @typedef {object} FeedState
+ * @property {Record<string, unknown>[]} [exploration]
+ * @property {Record<string, unknown>} [pose]
  * @property {Activity[]} activities
  * @property {Map<string, { value: unknown, version?: number }>} posts Keyed by name, or name:version.
  * @property {number} progress_id
@@ -114,6 +116,8 @@ function apply(state, type, data) {
     case 'state_changed': {
       const next = snapshot(data, state.generation);
       Object.assign(state, next);
+      state.pose = next.pose;
+      state.exploration = [...(next.exploration ?? [])];
       break;
     }
     case 'activity_started':
@@ -149,6 +153,17 @@ function apply(state, type, data) {
         if (index < 0) item.targets.push(target);
         else item.targets[index] = target;
       }
+      break;
+    }
+    case 'exploration_history':
+      if (!Array.isArray(data.exploration)) return false;
+      state.exploration = [...data.exploration];
+      break;
+    case 'exploration': {
+      state.exploration ??= [];
+      const history = state.exploration;
+      if (!history.some((event) => event.id === data.id)) history.push(data);
+      while (history.length > 64) history.shift();
       break;
     }
     case 'content_posted':
@@ -801,6 +816,9 @@ class Feed {
             if (!this.closed) this.timer = this.clock.setTimeout(recoverLater, 5000);
           });
       source.addEventListener('reset', recover);
+      source.addEventListener('pose', (message) => {
+        if (this.stream === source) this.pose(JSON.parse(message.data));
+      });
       source.addEventListener('progress', (message) => {
         if (this.stream !== source) return;
         try {
@@ -887,6 +905,16 @@ class Feed {
     }
     this.statusTo('not-live', false, data.made ?? data.snapshot_made_at);
   }
+  pose(data) {
+    if (
+      !data ||
+      data.counter <= (this.state.pose?.counter ?? 0) ||
+      data.after < (this.state.exploration?.at(-1)?.id ?? 0)
+    )
+      return;
+    this.state.pose = data;
+    this.notify({ type: 'pose', data });
+  }
   async sitePoll() {
     const displayed = this.state;
     this.sitePending ??= empty();
@@ -898,7 +926,7 @@ class Feed {
       for (let page = 0; page < 20; page++) {
         const query = this.cursor ? `after=${this.cursor}` : 'from=latest_snapshot';
         // `page=1` tells the Site's Worker a page is open, so golf live sends a build's parts.
-        const payload = await jsonIfOk(this.url(`api/events?${query}&page=1`));
+        const payload = await jsonIfOk(this.url(`api/events?${query}&page=1&pose=1`));
         if (!Array.isArray(payload?.events)) return false;
         for (const record of payload.events) {
           if (
@@ -965,6 +993,12 @@ class Feed {
           }
           this.cursor = record.cursor;
         }
+        if (
+          !payload.has_more &&
+          payload.pose?.generation &&
+          payload.pose.generation === this.siteGeneration
+        )
+          this.pose(payload.pose.data);
         if (!payload.has_more || !payload.events.length) break;
       }
       this.sitePending = this.state;

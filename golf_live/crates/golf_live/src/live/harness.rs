@@ -105,13 +105,20 @@ pub(crate) fn sandboxed(env: Env) -> Option<bool> {
         return None;
     }
     let pid = env("CLAUDE_PID")?;
-    let mine = std::fs::read_link("/proc/self/ns/net").ok()?;
+    let mine = network()?;
     match std::fs::read_link(format!("/proc/{pid}/ns/net")) {
-        Ok(theirs) => Some(mine != theirs),
+        Ok(theirs) => Some(Path::new(&mine) != theirs),
         // A sandbox with its own processes does not show Claude Code's.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
         Err(_) => None,
     }
+}
+
+/// This process's network namespace, such as `net:[4026531840]`. `None` where the system has none.
+/// Processes in different namespaces do not share 127.0.0.1.
+pub(crate) fn network() -> Option<String> {
+    let link = std::fs::read_link("/proc/self/ns/net").ok()?;
+    Some(link.to_string_lossy().into_owned())
 }
 
 /// The user's home folder: `HOME`; on Windows `USERPROFILE` first, as Codex takes it there, and
@@ -167,6 +174,23 @@ pub(crate) fn remote_workspace(home: &Path) -> String {
          browser cannot reach the live page here",
         home.display()
     )
+}
+
+/// Why the commands of this Codex session run on another computer than the user's browser: golf
+/// finds no Codex folder here, or the agent reported it with `golf setup --check live=remote`.
+pub(crate) fn remote_codex(root: &Path, env: Env) -> Option<String> {
+    if Harness::detect(env) != Harness::Codex {
+        return None;
+    }
+    codex_elsewhere(env)
+        .map(|home| remote_workspace(&home))
+        .or_else(|| {
+            crate::setup::reported_remote(root, env).then(|| {
+                "the agent reported that this Codex session runs its commands on a remote \
+                 workspace, as ChatGPT Work does"
+                    .to_owned()
+            })
+        })
 }
 
 /// Why no idle Claude Code session waits to be woken: print or SDK mode, which an entry point that
@@ -351,7 +375,8 @@ pub(crate) fn check(root: &Path, exe: &Path, env: Env) -> Value {
             None => warnings.push(claude::FOLDER_UNREAD.to_owned()),
         }
     }
-    if let Some(reason) = access_reason(env) {
+    if let Some(reason) = remote_codex(root, env).or_else(|| access_reason(env).map(str::to_owned))
+    {
         warnings.push(format!(
             "{reason}: the user's browser may not reach http://127.0.0.1 here; check whether the page loads"
         ));

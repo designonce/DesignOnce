@@ -673,16 +673,21 @@ impl Mating {
             .collect()
     }
 
-    /// `None` where the threads do not fit: where they are on one side, are of a different form,
-    /// size, pitch, number of starts or hand, share no length, or are further than
-    /// [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE) from one axis over the length they share.
+    /// `None` where the threads do not fit: where either is a taper thread, they are on one side,
+    /// are of a different form, size, pitch, number of starts or hand, share no length, or are
+    /// further than [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE) from one axis over the
+    /// length they share.
     fn of(threads: [ModellingThread; 2], parts: [&Part; 2]) -> Result<Option<Self>> {
         let operation = "overlap";
         let notes = [
             threads[0].note(parts[0], operation)?,
             threads[1].note(parts[1], operation)?,
         ];
-        if notes[0].side == notes[1].side || !mates(&notes[0].spec, &notes[1].spec) {
+        // Two taper threads' cones enclose no tube between them.
+        if notes[0].side == notes[1].side
+            || !mates(&notes[0].spec, &notes[1].spec)
+            || notes.iter().any(|note| note.spec.taper().is_some())
+        {
             return Ok(None);
         }
         let shaft = usize::from(notes[1].side == ThreadSide::External);

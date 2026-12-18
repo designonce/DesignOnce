@@ -109,29 +109,59 @@ to turn a current hit into a selection for highlighting or `viewer.inspect`. A g
 commit ends the lifetime of those hits and their selections. A selection created with
 `instance.faces(ids)` keeps targeting its records while that instance remains at its path.
 
-Curve styles: use `instance.faces('Face(1v1)').style({ borderCurves: true })` to target one face's
-CAD boundary edges and its contour. The contour is the surface's outline as seen from the camera,
-drawn where no real CAD edge bounds it. It is separate from CAD edges. A model or node style passes
-to its faces. A face's `borderCurves: false` cancels inherited targeting, but selection targets that
-face regardless. A fill colour or an instance `outline` does not turn on contours. Real CAD edges
-remain visible without `borderCurves`. Set `curveShape: 'tube'` with a positive `tubeRadius` in
-model millimetres, either in the same patch or inherited from a parent. A generated contour remains
-a screen-width line; a tube applies only to real CAD edges. `strokeWidth` is in CSS pixels for line
-curves. An overlay `tube` is user-supplied geometry, not a model edge style. Contours are extracted
-from each styled face's mesh and drawn as full-width lines by the CAD curve renderer, including its
-hidden pass and front-depth hover and box previews. They follow the camera, sections and instance
-transforms; clicking a visible contour picks its host face, while surfaces in front block ordinary
-contour picks. Shaded and wireframe surfaces draw contours. Edges-only and computed looks do not.
-Edges-only fills faces in the stage background colour and keeps CAD edges visible. Depth-map uses a
-colour gradient across the shown depth range. Scene-normal colours normals in scene axes that match
-the view cube, independent of camera motion. Thickness colours the length from the visible entry to
-the first exit in that volume; later volumes do not show through. Sections clip the volume, and caps
-can form its entry or exit. Open sheets without a back face in the same solid are grey. Its
-automatic range is zero to the largest first-volume thickness visible in the picture. Styled face
-bounds and directly styled CAD edges draw tubes even without selection or hover. Selection and hover
-use the effective radius. Tubes use straight sampled segments with flat caps, follow instance
-transforms and sections, and replace the thin edge while active. Removing the style restores the
-thin edge.
+### Picking an image
+
+Use `const frame = await viewer.captureFrame()` after moving the camera. Read `frame.image` as a PNG
+Blob. Use integer pixels in that original image, from zero at the top left. For a cropped preview,
+undo the preview scale and add the crop origin before rounding down. Cinema samples pixel centres.
+Capture again after changing the camera, model, selection, styles, sections or viewport.
+
+`frame.pick(x, y)` returns the front face or an empty array. Pass `{all: true}` for all crossings in
+depth order, `{kind: 'edge'}` or `{kind: 'vertex'}` to snap within six pixels, or `{radius: 8}` to
+collect visible hits in a disc. `frame.pickBox(left, top, right, bottom)` excludes the right and
+bottom edges. `await frame.preview(hits)` tints the projected entities, including hidden portions.
+The legend gives kind, instance, ID, colour and depth. A through pick includes a separate detail for
+each of the first twelve crossings. Use `viewer.pickAt(event)` for pointer events.
+
+In `golf explore`, pass `{record: false}` to either pick method to probe without posting to history.
+Call `await window.golf.flush()` after recording the chosen picks. The stage uses
+`viewer.setExploration(views, hits)` to draw camera and query overlays with resolved selections.
+Pass two empty arrays to clear them. These overlays leave the user's camera and selection alone.
+
+Use `viewer.select(hit)` and `await viewer.inspect(hit, otherHit)` on current hits. Omit the second
+argument for one entity. `hit.point` and `hit.normal` follow display moves. `hit.authoredPoint` and
+`hit.authoredNormal` retain the original placement used for measurement. A normal may be absent. Use
+`instance.faces(hit.id)` when a face has an ID. OBJ files and file-local views without tracking
+metadata expose no IDs. Select their original hits directly. With a saved catalog entry, pass
+`saved: {model: alias, fingerprint}` to `viewer.load`. Pass the entire `hit.selection` to
+`model.resolveSelection` to validate a saved pick without moving the view. After a change, load the
+new saved revision before exporting selections again. A standalone file or direct import has no
+saved context. Keep local IDs with that model and load. Never infer a saved ID from an instance name
+or row number.
+
+Curve styles: use `instance.faces(instance.faceIds[0]).style({ borderCurves: true })` to target one
+face's CAD boundary edges and its contour. The contour is the surface's outline as seen from the
+camera, drawn where no real CAD edge bounds it. It is separate from CAD edges. A model or node style
+passes to its faces. A face's `borderCurves: false` cancels inherited targeting, but selection
+targets that face regardless. A fill colour or an instance `outline` does not turn on contours. Real
+CAD edges remain visible without `borderCurves`. Set `curveShape: 'tube'` with a positive
+`tubeRadius` in model millimetres, either in the same patch or inherited from a parent. A generated
+contour remains a screen-width line; a tube applies only to real CAD edges. `strokeWidth` is in CSS
+pixels for line curves. An overlay `tube` is user-supplied geometry, not a model edge style.
+Contours are extracted from each styled face's mesh and drawn as full-width lines by the CAD curve
+renderer, including its hidden pass and front-depth hover and box previews. They follow the camera,
+sections and instance transforms; clicking a visible contour picks its host face, while surfaces in
+front block ordinary contour picks. Shaded and wireframe surfaces draw contours. Edges-only and
+computed looks do not. Edges-only fills faces in the stage background colour and keeps CAD edges
+visible. Depth-map uses a colour gradient across the shown depth range. Scene-normal colours normals
+in scene axes that match the view cube, independent of camera motion. Thickness colours the length
+from the visible entry to the first exit in that volume; later volumes do not show through. Sections
+clip the volume, and caps can form its entry or exit. Open sheets without a back face in the same
+solid are grey. Its automatic range is zero to the largest first-volume thickness visible in the
+picture. Styled face bounds and directly styled CAD edges draw tubes even without selection or
+hover. Selection and hover use the effective radius. Tubes use straight sampled segments with flat
+caps, follow instance transforms and sections, and replace the thin edge while active. Removing the
+style restores the thin edge.
 
 References: `viewer.addReference({ kind: 'point', model, at: [1, 2, 3] })` returns a handle.
 `viewer.references` lists the current handles. Each handle has detached `options`, `set(patch)` and
@@ -234,7 +264,7 @@ tool changes. During a box drag it lists the box keys. Add a page hint with
 `hint.set({ text: 'Copy faces' })` to change it, or `hint.remove()` to remove it.
 
 Sharing: a page shares
-`{ "golf_selection": { "format": 5, "generation": "…", "version": 1, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
+`{ "golf_selection": { "format": 6, "generation": "…", "version": 1, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 Each group has a `colour`, `faces` and `references`. Each `faces` entry identifies a model,
 occurrence and part once, with `ids: [{ id, instance? }]` for the selected faces. Project entries
 include `artifact`, `fingerprint` and `occurrence`. References keep their model-space coordinates.
@@ -242,11 +272,11 @@ The required `sections` list is empty when no sections are shared. It includes t
 plane (even when off), followed by active presenter-owned agent planes, but not page-made sections
 or feature cuts. Only final section changes publish; sections use the same byte and entry limits as
 other selection data. When there is a selection, reference or section, Ctrl+C (Cmd+C on macOS)
-copies readable group and section lines (name, owner, on/off and plane) and the complete format 5
+copies readable group and section lines (name, owner, on/off and plane) and the complete format 6
 JSON record. In an artifact open next to a conversation, Ctrl+C instead adds the selection to the
 chat box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do not fit,
 it copies to the clipboard. The highlighted hint shows the shortcut. Older formats, including format
-4, are refused; reload the page for format 5. The sharing component converts reference handles to
+4, are refused; reload the page for format 6. The sharing component converts reference handles to
 plain data and checks the current model owner and attached face. Hidden or invalid references count
 as unsupported. `modelvisibilitychange` refreshes the record when model or node visibility changes;
 reusing a model name does not restore an old owner. A page claims copy with
@@ -263,7 +293,7 @@ Reports. Click a name to target it without changing face selection; the eye sets
 `setModelInfo` change this viewer's tree. `viewer.on('treechange', callback)` reports `tree.select`
 and `tree.hide` changes; direct `node.hidden` writes instead report `modelvisibilitychange`. When a
 model is removed its tree targets are cleared. Tree-only and section-only changes can be shared in
-the format 5 record. Captures do not include the panel or its target outline.
+the format 6 record. Captures do not include the panel or its target outline.
 
 Temporary appearance: `viewer.setDisplayLayer(name, entries)` replaces a named layer, where each
 entry is

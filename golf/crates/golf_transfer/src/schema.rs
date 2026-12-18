@@ -75,6 +75,9 @@ pub struct Index {
     /// The script's assembly definitions, which the [`assembly`](Self::assembly) tree expands.
     #[serde(default)]
     pub layout: Option<crate::AssemblyLayout>,
+    /// One identity map per part row for views that preserve tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identities: Option<Vec<crate::DefinitionIds>>,
 }
 
 /// Parts and the assembly tree that places them: what a viewer draws, and what
@@ -108,6 +111,9 @@ pub struct Model {
     /// The script's assembly definitions, which the [`assembly`](Self::assembly) tree expands.
     #[serde(default)]
     pub layout: Option<crate::AssemblyLayout>,
+    /// One identity map per part row for views that preserve tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identities: Option<Vec<crate::DefinitionIds>>,
 }
 
 impl Default for Model {
@@ -119,6 +125,7 @@ impl Default for Model {
             warnings: Vec::new(),
             script_uses: None,
             script_slots: None,
+            identities: None,
             layout: None,
             assembly: Assembly {
                 root,
@@ -950,6 +957,9 @@ pub struct PartChange {
     pub rename: Option<Rename>,
     /// The two versions, and how the bodies, sheets and wireframes of one became the other's.
     pub versions: PartVersions,
+    /// Tracking numbers for the target, sorted by record key in each table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::DefinitionIds>,
 }
 
 /// The versions a [`PartChange`] goes between, and how their bodies, sheets and wireframes were

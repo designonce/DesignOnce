@@ -76,7 +76,7 @@ test('feed_gives_same_state_on_three_hosts and feed_applies_posts', async () => 
     globalThis.fetch = async (input) => {
       const url = String(input);
       if (url.endsWith('/state')) return json({ activities: [], progress_id: 0 });
-      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1&pose=1'))
         return json({
           events: records.map((r, i) => ({ ...r, id: `run:p:${r.id}`, cursor: i + 1 })),
           has_more: false,
@@ -256,7 +256,7 @@ test('site_subfolder_finds_endpoints', async () => {
     };
     const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
     await wait(() => urls.some((url) => url.includes('/api/events')));
-    assert.ok(urls.includes('https://example.test/api/events?from=latest_snapshot&page=1'));
+    assert.ok(urls.includes('https://example.test/api/events?from=latest_snapshot&page=1&pose=1'));
     assert.ok(!urls.some((url) => url.includes('/parts/review/api/')));
     feed.close();
   } finally {
@@ -525,6 +525,30 @@ async function withArtifact(
   }
 }
 
+test('a checkpoint can restore exploration separately without a progress gap', async () => {
+  await withArtifact(async (feed, send) => {
+    const start = artifactDoc('1', [artifactRecord(9, 'state_changed', { activities: [] })]);
+    const extra = artifactDoc('2', [
+      {
+        id: 'g:checkpoint:9:10:exploration',
+        schema: 1,
+        type: 'exploration_history',
+        data: { exploration: [{ id: 8, kind: 'capture' }] },
+      },
+    ]);
+    const pick = artifactDoc('3', [artifactRecord(10, 'exploration', { id: 10, kind: 'pick' })]);
+    await send(start, extra);
+    assert.equal(feed.state.progress_id, 9);
+    await send(start, extra, pick);
+    await send(start, extra, pick);
+    assert.deepEqual(feed.state.exploration, [
+      { id: 8, kind: 'capture' },
+      { id: 10, kind: 'pick' },
+    ]);
+    assert.equal(feed.status.missing, false);
+  });
+});
+
 test('artifact records apply once, report gaps and missing updates, then replace a generation', async () => {
   await withArtifact(async (feed, send, subscriptions) => {
     assert.deepEqual(subscriptions, ['db', 'golf_sends', 'order']);
@@ -694,7 +718,7 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
       requests.push(url);
       if (url.endsWith('/state.json'))
         return json({ activities: [{ ...item, about: 'Snapshot' }], progress_id: 5 });
-      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1&pose=1'))
         return json({
           events: [
             {
@@ -716,7 +740,7 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
           ],
           has_more: false,
         });
-      if (url.endsWith('/api/events?after=4&page=1'))
+      if (url.endsWith('/api/events?after=4&page=1&pose=1'))
         return json({
           events: recovery
             ? [
@@ -750,7 +774,10 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
       const before = feed.state.progress_id;
       await (feed as any).siteSnapshot();
       assert.equal(feed.state.progress_id, before);
-      assert.equal(requests.filter((url) => url.endsWith('/api/events?after=4&page=1')).length, 2);
+      assert.equal(
+        requests.filter((url) => url.endsWith('/api/events?after=4&page=1&pose=1')).length,
+        2,
+      );
     } finally {
       feed.close();
     }
@@ -1735,7 +1762,7 @@ test('a Site page opened during a build gets the parts its checkpoint gives', as
     globalThis.fetch = async (input) => {
       const url = String(input);
       if (url.endsWith('/state.json')) return new Response('', { status: 404 });
-      if (url.endsWith('/api/events?from=latest_snapshot&page=1'))
+      if (url.endsWith('/api/events?from=latest_snapshot&page=1&pose=1'))
         return json({
           events: [
             {

@@ -5,6 +5,13 @@ description: Guides Golf modelling API design and explicit part ownership. Load 
 
 # Golf API design
 
+## Changes agents need to know about
+
+Apply [Golf guidance and starter projects](../../../AGENTS.md#golf-guidance-and-starter-projects)
+when designing an API change. Trace a real caller from the installed skill through a starter
+project. Check new operations, signatures, return values, ownership, defaults and errors against the
+examples in each binding.
+
 ## Explicit part ownership
 
 **Never hide a reference to a part.** A caller can tell from the public data model which values
@@ -376,6 +383,8 @@ that all intended placements share the replacement definition.
 
 ## Checks
 
+- Verify the same PR teaches the new API wherever agents use it. Check both the default builder and
+  the STEP importer, including generated analyses and tests.
 - Keep a handle and a result group, drop the part, and assert a Python weak reference expires.
 - Save a selection alone, then with an edited fork. Count stored definitions.
   Expect zero for the selection alone and one for the returned fork. Check the original handle

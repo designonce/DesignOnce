@@ -16,7 +16,9 @@
   that lead to an end no other curve meets are open wires, which end where more than two curves
   meet. The rest are closed wires: loops that use each curve once, pass through each vertex once,
   and touch other loops at vertices without crossing them. Wires are ordered by their first curve in
-  the sketch, and each runs that curve forwards; a closed wire starts with it.
+  the sketch, and each runs that curve forwards; a closed wire starts with it. A loop of one curve
+  whose parameter does not run round it once, such as a spline that ends where it starts, is cut in
+  two: at its spline knot nearest the middle of its parameter, or at that middle.
 - `Wire::domain` gives a closed wire as the domain of a face with that one loop, for
   `golf_core::geometry`'s queries on it.
 - An odd number of curve ends meeting at a vertex of the loops (`SketchError::Branch`), curves that

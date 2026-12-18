@@ -333,7 +333,9 @@ export function applyRender(
       ]),
     ];
     const colour = (id: string) => own.get(id) ?? look.highlight;
-    const faces = ids.filter((id) => id.startsWith('Face(') && owner.faceIds.includes(id));
+    const faces = ids.filter(
+      (id) => id.startsWith('Face(') && (owner.faceRecords?.() ?? owner.faceIds).includes(id),
+    );
     // A part a section view cuts already shows its inside, and faint would hide its cap.
     if (faces.length && !request.opaque?.includes(name(owner)) && !clipped.includes(owner)) {
       style(owner.path, { opacity: look.faintOpacity });
@@ -352,7 +354,7 @@ export function applyRender(
     }
     const others = ids.filter((id) => !id.startsWith('Face('));
     const edges = others.length ? owner.edgeIds : [];
-    for (const id of others.filter((id) => edges.includes(id))) {
+    for (const id of others.filter((id) => edges.includes(owner.presentationId?.(id) ?? id))) {
       style(owner.path, { color: colour(id), strokeWidth: look.highlightWidth }, id);
     }
   }

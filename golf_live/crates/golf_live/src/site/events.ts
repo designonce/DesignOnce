@@ -74,7 +74,11 @@ export async function GET(request: Request): Promise<Response> {
     };
   });
   const cursor = events.length > 0 ? events[events.length - 1].cursor : after;
-  return jsonResponse({ events, cursor, has_more: hasMore });
+  const pose = url.searchParams.get("pose") === "1" ?
+    await env.DB.prepare("SELECT generation, value FROM golf_pose WHERE id = 1").first<{generation:string;value:string}>() : null;
+  return jsonResponse({ events, cursor, has_more: hasMore,
+    ...(pose ? {pose:{generation:pose.generation,data:JSON.parse(pose.value)}} : {}) });
+
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -110,6 +114,13 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const payloadJson = JSON.stringify(parsed.data ?? {});
+  if (type === "exploration_pose") {
+    const counter = (parsed.data as {counter?:number})?.counter;
+    if (!counter || !Number.isSafeInteger(counter) || counter < 1) return jsonResponse({error:"invalid pose counter"},400);
+    await env.DB.prepare("INSERT INTO golf_pose (id,generation,counter,value) VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,counter=excluded.counter,value=excluded.value WHERE golf_pose.generation != excluded.generation OR golf_pose.counter < excluded.counter")
+      .bind(eventId,counter,payloadJson).run();
+    return jsonResponse({ok:true,id:eventId});
+  }
   const payloadSha256 = await sha256Hex(new TextEncoder().encode(payloadJson));
 
   await env.DB.prepare(

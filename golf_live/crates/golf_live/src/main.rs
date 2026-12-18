@@ -432,6 +432,8 @@ fn project_status(mut child: std::process::Command) -> ExitCode {
     reason = "parsed once from the command line, so its size does not matter"
 )]
 enum Command {
+    /// Open a private Cinema viewer for a saved model. Returns a local URL for browser automation.
+    Explore { model: String },
     /// The live page for the project, served on 127.0.0.1: the model, the user's selection and
     /// a history of the CAD commands the agent runs. Where the agent can be woken, opening the
     /// page starts its next turn. With no subcommand, the same as `golf live open`.
@@ -926,7 +928,9 @@ fn tool(
             }
             ("render", args)
         }
-        Command::Pick(_) | Command::Export { .. } => unreachable!("handled before"),
+        Command::Explore { .. } | Command::Pick(_) | Command::Export { .. } => {
+            unreachable!("handled before")
+        }
         Command::Bundle {
             out, model, wasm, ..
         } => ("bundle", json!({"out": out, "model": model, "wasm": wasm})),
@@ -1107,8 +1111,8 @@ fn main() -> ExitCode {
                 ..
             }
     ) || matches!(&cli.command, Command::Site(args) if args.is_read_only());
-    if let Command::Pick(args) = &cli.command {
-        return print_project_result("pick", pick::run(&project.root, args));
+    if let Command::Explore { model } = &cli.command {
+        return print_project_result("explore", live::explore::open(&project, model));
     }
     if let Command::Site(args) = &cli.command {
         return site::run(&project, args);
@@ -1144,6 +1148,7 @@ fn main() -> ExitCode {
                 },
             ),
             page::Command::Status => page::status(&project),
+            page::Command::Retry => page::retry(&project),
             page::Command::Send {
                 full,
                 reupload,
@@ -1216,6 +1221,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Command::Pick(args) = &cli.command {
+        if args.no_record {
+            return print_project_result("pick", pick::run(&project.root, args));
+        }
+        return project_activity(
+            "pick",
+            &project.root,
+            &settings,
+            &json!({}),
+            None,
+            |_| pick::run(&project.root, args),
+            |_, _| Ok(()),
+        );
+    }
     if let Command::Export {
         format,
         format_option,
@@ -1329,7 +1348,7 @@ fn main() -> ExitCode {
                 browser: std::env::var_os(render::browser::BROWSER_VARIABLE),
             }
         });
-        // The pages move their camera to the render's view as it starts, so they need the model.
+        // The history thumbnail and explicit replay need the saved model's name.
         let mut reported = arguments.clone();
         if let Ok(render) = &render
             && let Ok(Some(name)) = model_artifacts::logical_name(root, &render.model)

@@ -722,6 +722,10 @@ impl crate::Change {
             })
         };
         let authoring = [tables(before)?, tables(after)?];
+        // View rows reuse file-local numbers. An occurrence edit cannot replace their definitions.
+        if before.identities != after.identities {
+            return Err(Error::Change(ChangeError::RefreshRequired));
+        }
         if before.assembly.root != after.assembly.root
             || before.assembly.root_identity()? != after.assembly.root_identity()?
             || !before.assembly.retired.is_empty()

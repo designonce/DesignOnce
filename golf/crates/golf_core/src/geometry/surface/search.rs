@@ -569,6 +569,10 @@ fn one_answer(rule: ProjectionStop) -> bool {
     )
 }
 
+fn cmp_index_dist(a: &(usize, f64), b: &(usize, f64)) -> std::cmp::Ordering {
+    a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))
+}
+
 /// Whether a leaf not holding `best` holds a point nearer `p` by more than rounding, or one as
 /// near within rounding that answers the request differently. Each leaf that could hold a point
 /// as near is searched from its seed; one whose search does not settle counts where `unsettled`
@@ -583,7 +587,7 @@ fn rivalled(
     let slack = allowance(surface, p, rule);
     let hierarchy = surface.hierarchy();
     let mut leaves = hierarchy.within(p, best.distance + slack);
-    leaves.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    leaves.sort_by(cmp_index_dist);
     leaves.into_iter().any(|(k, _)| {
         let leaf = hierarchy.leaf(k);
         let holds = (0..2).all(|i| leaf.lo[i] <= best.uv[i] && best.uv[i] <= leaf.hi[i]);
@@ -836,7 +840,7 @@ pub(super) fn project_cells_with(
     best = nearer(best, first.and_then(|(_, start)| from(UVmm(start))));
     let reach = best.map_or(f64::INFINITY, |(d, _)| d);
     let mut within = hierarchy.within(p, reach);
-    within.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    within.sort_by(cmp_index_dist);
     let size = hierarchy.aabb();
     let slack = request.map_or_else(
         || NEARER_SHARE * (size.max - size.min).length(),

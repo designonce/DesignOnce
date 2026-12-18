@@ -25,6 +25,11 @@ import type { ReferenceStore } from './reference-store.ts';
 import type { ReferenceTool } from './reference-tool.ts';
 import type { SectionUi } from './section-ui.ts';
 
+export type FramePicker = {
+  cast(x: number, y: number, radius: number, through: boolean): Hit[];
+  path(hit: Hit): Path2D;
+};
+
 export type EdgeDisplay = 'visible' | 'hidden' | 'wireframe';
 
 export type { Hit } from '../render/pick.ts';
@@ -135,7 +140,25 @@ export type PortInput =
       metaKey: boolean;
     };
 
+export type ExplorationView = {
+  camera: { view: number[]; projectionMatrix: number[] };
+  rect: number[];
+  query?: number[];
+  radius?: number;
+  centre?: number[];
+};
 export interface RenderPort {
+  currentPose?(): CapturedCamera;
+  setExploration?(
+    views: ExplorationView[],
+    selected: {
+      model: string;
+      path: string;
+      record: string;
+      color: string;
+      point: [number, number, number];
+    }[],
+  ): void;
   applyChanges(changes: BodyChanges): void;
   /**
    * Places a body's instances and styles them, in the order the tree gives them; each row's
@@ -261,6 +284,8 @@ export interface RenderPort {
   /** The canvas's size and place on the page, in CSS pixels. */
   rect(): { left: number; top: number; width: number; height: number };
   /** Every hit under the pointer, nearest first; a section cap hides what is behind it. */
+  frameState?(): { epoch: number; dpr: number };
+  framePicker?(state: CameraState, width: number, height: number): FramePicker;
   pickAt(state: CameraState, clientX: number, clientY: number): Hit[];
   /** The instance whose section cap is the nearest thing under the pointer, if any. */
   capAt?(

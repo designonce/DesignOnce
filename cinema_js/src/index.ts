@@ -277,4 +277,5 @@ export {
   reviewHandles,
   Thread,
 } from './report/review.ts';
+export type { SavedModel, SavedSelection } from './transfer/selection.ts';
 export { version } from './version.ts';

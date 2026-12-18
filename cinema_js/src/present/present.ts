@@ -268,6 +268,7 @@ export function createPresenter(
     const picked = surfaces.map(({ part, face }) => {
       const instance = instances().find((i) => i.name === part);
       if (!instance) throw new Error(`Part ${part} is unavailable in version ${number}`);
+      face = instance.presentationId?.(face) ?? face;
       if (!instance.faceIds.includes(face))
         throw new Error(`Surface ${face} is unavailable in ${part}`);
       return { instance, face };
@@ -457,6 +458,7 @@ export function createPresenter(
           throw new Error('Face IDs need exactly one displayed part');
         if (faces.length) {
           const instance = selected[0];
+          for (const [i, id] of faces.entries()) faces[i] = instance.presentationId?.(id) ?? id;
           for (const face of faces)
             if (!instance.faceIds.includes(face))
               throw new Error(`Face ${face} is unavailable in ${instance.name}`);

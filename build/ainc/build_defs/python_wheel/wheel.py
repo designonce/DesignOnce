@@ -616,14 +616,25 @@ def _wheel_builds(directory, names):
             if single and entries != ["design_once/build-id"]:
                 sys.exit(f"{name}: expected design_once/build-id")
             build = archive.read(entries[0]).decode().strip()
-        system = "linux" if "linux" in name else "windows" if "win" in name else None
+        # Before "win": the macOS backup wheel's name has "darwin".
+        system = (
+            "macos"
+            if "macosx" in name or "darwin" in name
+            else "linux"
+            if "linux" in name
+            else "windows"
+            if "win" in name
+            else None
+        )
         layout = singles if single else builds
         if not system or not build or system in layout:
             sys.exit(f"{name}: cannot tell its platform, its build id is missing, or its platform is duplicated")
         layout[system] = build
     if singles:
-        if set(singles) != {"linux", "windows"} or (builds and set(builds) != set(singles)):
-            sys.exit("self-contained wheels and any backup wheels must each form a complete pair")
+        if set(singles) not in ({"linux", "windows"}, {"linux", "windows", "macos"}) or (
+            builds and set(builds) != set(singles)
+        ):
+            sys.exit("self-contained wheels and any backup wheels must each form a complete set")
         if builds and builds != singles:
             sys.exit("conflicting build id between self-contained and backup wheels")
         return singles
@@ -633,15 +644,16 @@ def _wheel_builds(directory, names):
 
 
 def wheel_build_ids(directory, version: str) -> dict[str, str]:
-    """Validate the exact PyPI pair and read its build ids using the release layout reader."""
+    """Validate the exact PyPI set and read its build ids using the release layout reader."""
     names = sorted(os.listdir(directory))
     expected = {
         f"design_once-{version}-cp311-abi3-manylinux_2_34_x86_64.whl",
         f"design_once-{version}-cp311-abi3-win_amd64.whl",
+        f"design_once-{version}-cp311-abi3-macosx_11_0_arm64.whl",
     }
     if set(names) != expected:
         sys.exit(
-            f"expected exactly the two self-contained wheels: missing {sorted(expected - set(names))}; unexpected {sorted(set(names) - expected)}"
+            f"expected exactly the three self-contained wheels: missing {sorted(expected - set(names))}; unexpected {sorted(set(names) - expected)}"
         )
     return _wheel_builds(directory, names)
 

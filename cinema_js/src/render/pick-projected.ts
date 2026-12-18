@@ -21,6 +21,7 @@ export function pickProjected(
   x: number,
   y: number,
   rect: Rect,
+  tolerance = PICK_RADIUS,
 ): Hit[] {
   const size = { width: rect.width, height: rect.height };
   const ray = pixelRay(camera, size, x, y);
@@ -30,6 +31,7 @@ export function pickProjected(
       ? ray.origin
       : (ray.origin.map((v, i) => v - ray.direction[i] * 1e5) as Vec);
   const hits = pickRay(scene, eye, ray.direction);
+  if (tolerance < 0) return hits;
   const seenVertices = new Set<string>();
   const range = (p: Vec) => Math.hypot(...p.map((v, i) => v - eye[i]));
   for (const body of scene.bodies.values()) {
@@ -63,10 +65,10 @@ export function pickProjected(
             maxY = Math.max(maxY, p.y);
           }
           return (
-            x >= minX - PICK_RADIUS &&
-            x <= maxX + PICK_RADIUS &&
-            y >= minY - PICK_RADIUS &&
-            y <= maxY + PICK_RADIUS
+            x >= minX - tolerance &&
+            x <= maxX + tolerance &&
+            y >= minY - tolerance &&
+            y <= maxY + tolerance
           );
         },
         (s) => {
@@ -104,7 +106,7 @@ export function pickProjected(
             ? Math.max(0, Math.min(1, ((x - pa.x) * dx + (y - pa.y) * dy) / length))
             : 0;
           const distance = Math.hypot(pa.x + t * dx - x, pa.y + t * dy - y);
-          if (distance <= PICK_RADIUS && (!best || distance < best.distance)) {
+          if (distance <= tolerance && (!best || distance < best.distance)) {
             const u =
               camera.projection === 'perspective'
                 ? (t * pa.depth) / ((1 - t) * pb.depth + t * pa.depth)
@@ -129,7 +131,7 @@ export function pickProjected(
           const point = world(pts, i, instance.matrix);
           const p = project(camera, size, point);
           if (p.depth <= 0 && camera.projection === 'perspective') continue;
-          if (Math.hypot(p.x - x, p.y - y) <= PICK_RADIUS) {
+          if (Math.hypot(p.x - x, p.y - y) <= tolerance) {
             const key = `${body.model}\u0000${instance.path}\u0000${id}`;
             if (seenVertices.has(key)) continue;
             seenVertices.add(key);

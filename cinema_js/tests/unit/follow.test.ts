@@ -455,18 +455,6 @@ test('a page shows the parts of a snapshot or replayed records once the feed is 
   assert.equal(follow.createPartReplay(true).pending, true);
 });
 
-test('a render that finishes after a newer one started gets no picture', () => {
-  const renders = follow.createRenderOrder();
-  assert.equal(renders.finished('1:0'), 0, 'a render from before the page opened');
-  assert.equal(renders.latest, 0);
-  assert.equal(renders.started('1:1'), 1);
-  assert.equal(renders.started('1:2'), 2);
-  assert.equal(renders.finished('1:1'), 1);
-  assert.notEqual(renders.finished('1:1'), renders.latest, 'an older render is not the latest');
-  assert.equal(renders.finished('1:2'), renders.latest);
-  assert.equal(renders.finished('1:0'), 0, 'older than every render the page saw start');
-});
-
 test('hiding the page ends the running move or scan, and the work goes on without it', async () => {
   const document = new EventTarget() as EventTarget & { hidden: boolean };
   document.hidden = false;

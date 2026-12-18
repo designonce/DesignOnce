@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use golf_core::geometry::CoedgeKind;
+use golf_core::geometry::Limit;
 use golf_core::geometry::Mark;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Umm;
@@ -183,7 +185,7 @@ pub(crate) fn add_marks(
         }
     }
     for (i, mut cuts) in section_cuts {
-        cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+        cuts.sort_by(super::cmp_f64_first);
         cuts.dedup_by(|x, y| x.1 == y.1);
         let mut parts = found.sections[i].parts(cuts).into_iter();
         if let Some(first) = parts.next() {
@@ -192,7 +194,7 @@ pub(crate) fn add_marks(
         found.sections.extend(parts);
     }
     for list in found.splits.values_mut() {
-        list.sort_by(|x, y| x.0.total_cmp(&y.0));
+        list.sort_by(super::cmp_f64_first);
         list.dedup_by(|x, y| x.1 == y.1);
     }
     let first = found.sections.len();
@@ -222,7 +224,7 @@ fn parts(
     reach: f64,
 ) -> Vec<(f64, f64, [usize; 2], bool)> {
     let near = Tolerances::same_parameter(to - from);
-    stops.sort_by(|x, y| x.0.total_cmp(&y.0));
+    stops.sort_by(super::cmp_f64_first);
     let mut merged = Vec::<(f64, usize)>::new();
     for (t, id) in stops {
         match merged.last() {
@@ -390,8 +392,25 @@ pub(crate) fn check_loose(
             let uv = parametric
                 .domain
                 .in_period_window(periods, pcurve.point(Umm(u)));
-            if parametric.domain.locate(uv, epsilon) != golf_core::geometry::Location::Inside {
-                return Err(UNJOINED_END);
+            // An end on a side of the period window is near no edge there: the face carries on
+            // across the side.
+            let on_side_only = || {
+                let loops = parametric.domain.loops();
+                parametric
+                    .domain
+                    .coedges_near(uv, epsilon)
+                    .iter()
+                    .all(|&((l, c), _)| {
+                        matches!(
+                            loops[l].coedges[c].kind,
+                            CoedgeKind::Limit(Limit::Period { .. })
+                        )
+                    })
+            };
+            match parametric.domain.locate(uv, epsilon) {
+                golf_core::geometry::Location::Inside => {}
+                golf_core::geometry::Location::On if on_side_only() => {}
+                _ => return Err(UNJOINED_END),
             }
             let Some(p) = section.point(operands.map(|part| part.view()), u) else {
                 continue;

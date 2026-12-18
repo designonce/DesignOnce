@@ -60,6 +60,14 @@ test('event writes validate JSON shape and a fresh reader starts at the latest c
     assert.equal((await events.POST(write('/api/events','POST',body))).status, 200);
   }
   const read = async query => (await events.GET(new Request('https://test.site/api/events?' + query))).json();
+  db.exec('CREATE TABLE golf_pose (id INTEGER PRIMARY KEY, generation TEXT, counter INTEGER, value TEXT)');
+  for (const counter of [1,4,2]) {
+    const body = JSON.stringify({id:'run', type:'exploration_pose', data:{counter}});
+    assert.equal((await events.POST(write('/api/events','POST',body))).status,200);
+  }
+  const latest = await read('after=4&pose=1');
+  assert.deepEqual(latest.events,[]);
+  assert.equal(latest.pose.data.counter,4);
   const bootstrap = await read('from=latest_snapshot&limit=1');
   assert.deepEqual(bootstrap.events.map(e => e.id), ['2']);
   assert.equal(bootstrap.has_more, true);
@@ -154,7 +162,7 @@ test('post then get returns the value, including a clear', async () => {
     method: 'POST', body, headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'same-origin'},
   }));
   const get = () => selection.GET(write('/api/selection', 'GET'));
-  const value = {format: 5, generation: 'abc', version: null, at: Date.now() + 300_000,
+  const value = {format: 6, generation: 'abc', version: null, at: Date.now() + 300_000,
     groups: [], tree: {selected: {report: 'analysis', overlay: 'result', fingerprint: 'abc', model: 'overlay'},
       hidden: [{artifact: 'bracket', fingerprint: 'abc', model: 'bracket', occurrence: '/0', part: 'base'}]},
     revisions: null, sections: [], omitted: 0, unsupported: 0};
@@ -166,19 +174,19 @@ test('post then get returns the value, including a clear', async () => {
     artifact: 'bracket', fingerprint: 'abc', model: 'bracket', group: 'transfer:frame'
   }, hidden: []}}))).status, 400, 'transfer-group keys are not tree targets');
   assert.ok(received.at >= before && received.at <= Date.now(), 'value ordered by Worker receipt');
-  const grouped = {...value, groups: [{colour: 'orange', references: [], faces: [{
+  const grouped = {...value, groups: [{colour: 'orange', references: [], entities: [{
     artifact: 'stand', fingerprint: 'a'.repeat(64), occurrence: '/plate', part: 'plate',
     ids: Array.from({length: 40}, (_, i) => ({id: `Face(${i}v1)`})),
   }]}]};
   assert.equal((await post(JSON.stringify(grouped))).status, 200, 'grouped faces accepted');
   assert.deepEqual((await (await get()).json()).golf_selection, grouped);
   assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
-    faces: [{...grouped.groups[0].faces[0], ids: [{id: 'Face(1v1)', fingerprint: 'bad'}]}]}]}))).status, 400,
+    entities: [{...grouped.groups[0].entities[0], ids: [{id: 'Face(1v1)', fingerprint: 'bad'}]}]}]}))).status, 400,
   'face identity cannot be repeated inside an id');
   assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
-    faces: [{...grouped.groups[0].faces[0], ids: Array.from({length: 4097}, (_, i) => ({id: `Face(${i}v1)`}))}]}]}))).status, 400,
+    entities: [{...grouped.groups[0].entities[0], ids: Array.from({length: 4097}, (_, i) => ({id: `Face(${i}v1)`}))}]}]}))).status, 400,
   'face count, not face-set count, enforces the entry limit');
-  const attached = {...value, groups: [{colour: 'orange', faces: [], references: [
+  const attached = {...value, groups: [{colour: 'orange', entities: [], references: [
     {kind: 'point', name: 'datum', at: [0, 0, 0],
       on: {part: 'plate', id: 'Face(1v1)', instance: '/plate'}},
   ]}]};
@@ -193,9 +201,9 @@ test('post then get returns the value, including a clear', async () => {
     delete broken.groups[0].references[0].on[key];
     assert.equal((await post(JSON.stringify(broken))).status, 400, `missing ${key} refused`);
   }
-  const {artifact: _artifact, ...missingArtifact} = grouped.groups[0].faces[0];
+  const {artifact: _artifact, ...missingArtifact} = grouped.groups[0].entities[0];
   assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
-    faces: [missingArtifact]}]}))).status, 400, 'partial identity refused');
+    entities: [missingArtifact]}]}))).status, 400, 'partial identity refused');
   assert.equal((await post('null')).status, 200);
   const cleared = await (await get()).json();
   assert.equal(cleared.golf_selection, null);
@@ -209,10 +217,10 @@ test('post then get returns the value, including a clear', async () => {
     method: 'POST', body: JSON.stringify(value),
     headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'cross-site'},
   }))).status, 403);
-  for (const format of [1, 2, 3, 4, 6]) {
+  for (const format of [1, 2, 3, 4, 5, 7]) {
     const old = await post(JSON.stringify({format}));
     assert.equal(old.status, 400);
-    assert.deepEqual(await old.json(), {error: 'golf selection requires format 5; reload the page to replace an older selection'});
+    assert.deepEqual(await old.json(), {error: 'golf selection requires format 6; reload the page to replace an older selection'});
   }
   const revision = {report: 'history', from: 'before', to: 'after', fraction: 0.5};
   const hidden = Array.from({length: 4095}, (_, i) => ({artifact: 'bracket',
@@ -227,7 +235,7 @@ test('post then get returns the value, including a clear', async () => {
   db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run('{"format":4}');
   const obsolete = await get();
   assert.equal(obsolete.status, 409, 'stored old format needs a reload');
-  assert.deepEqual(await obsolete.json(), {error: 'golf selection requires format 5; reload the page to replace an older selection'});
+  assert.deepEqual(await obsolete.json(), {error: 'golf selection requires format 6; reload the page to replace an older selection'});
   assert.equal((await (await get()).json()).golf_selection, null, 'obsolete selection cleared');
   const user = {name: 'user', plane: [0, 0, 1, 2], by: 'user', on: false};
   const agent = {name: 'cut', plane: [1, 0, 0, 3], by: 'agent', on: true};
@@ -250,7 +258,7 @@ test('post then get returns the value, including a clear', async () => {
   for (const sections of invalidSections) {
     const rejected = await post(JSON.stringify({...sectionOnly, sections}));
     assert.equal(rejected.status, 400, JSON.stringify(sections));
-    assert.deepEqual(await rejected.json(), {error: 'selection requires a valid format 5 record or null'});
+    assert.deepEqual(await rejected.json(), {error: 'selection requires a valid format 6 record or null'});
   }
   assert.deepEqual((await (await get()).json()).golf_selection, sectionOnly, 'invalid writes preserve prior value');
   const {sections: _sections, ...missingSections} = sectionOnly;
@@ -259,17 +267,17 @@ test('post then get returns the value, including a clear', async () => {
   assert.equal((await post(JSON.stringify({...sectionOnly,
     sections: [{...agent, name: 'é'.repeat(32), plane: [0, 0, 1 + 1e-12 / 4, 0]}]}))).status, 200);
   const eight = Array.from({length: 8}, (_, i) => ({...agent, name: `cut-${i}`}));
-  const bounded = {...sectionOnly, sections: eight, groups: [{colour: 'orange', references: [], faces: [{
+  const bounded = {...sectionOnly, sections: eight, groups: [{colour: 'orange', references: [], entities: [{
     part: 'plate', ids: Array.from({length: 4088}, (_, i) => ({id: `Face(${i}v1)`})),
   }]}]};
   assert.equal((await post(JSON.stringify(bounded))).status, 200, 'eight sections and 4088 faces fit');
   assert.equal((await post(JSON.stringify({...sectionOnly, sections: [...eight, agent]}))).status, 400, 'ninth section refused');
-  bounded.groups[0].faces[0].ids.push({id: 'Face(extra)'});
+  bounded.groups[0].entities[0].ids.push({id: 'Face(extra)'});
   assert.equal((await post(JSON.stringify(bounded))).status, 400, 'sections count against shared entry limit');
   db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run(JSON.stringify({...sectionOnly, sections: [{...agent, on: false}]}));
   const invalidStored = await get();
   assert.equal(invalidStored.status, 409);
-  assert.deepEqual(await invalidStored.json(), {error: 'selection requires a valid format 5 record or null'});
+  assert.deepEqual(await invalidStored.json(), {error: 'selection requires a valid format 6 record or null'});
   assert.equal((await (await get()).json()).golf_selection, null, 'invalid sections cleared');
   assert.equal((await post('x'.repeat(1_048_577))).status, 400);
   db.close();

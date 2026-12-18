@@ -34,6 +34,7 @@ fn is_valid_digest(text: &str) -> bool {
 
 impl Index {
     pub(crate) fn check_tables(&self) -> Result<(), Error> {
+        crate::DefinitionIds::check(self.identities.as_deref(), self.parts.len())?;
         let mut sizes = HashMap::with_capacity(self.parts.len());
         for part in &self.parts {
             if !is_valid_digest(&part.sha256) {
@@ -119,6 +120,7 @@ pub fn split(mut model: Model) -> Result<(Index, Vec<EncodedPart>), Error> {
     if model.parts.iter().any(open_body) {
         return Err(Error::Records(RecordError::OpenBody));
     }
+    model.check_identities()?;
     if let Some(slots) = &model.script_slots
         && (model.script_uses.is_none() || slots.len() != model.parts.len())
     {
@@ -187,6 +189,7 @@ pub fn split(mut model: Model) -> Result<(Index, Vec<EncodedPart>), Error> {
         assembly: model.assembly,
         script_uses: model.script_uses,
         layout: model.layout,
+        identities: model.identities,
     };
     index.check_tables()?;
     Ok((index, part_files))
@@ -290,7 +293,9 @@ pub fn join<B: AsRef<[u8]>>(
         script_uses: index.script_uses.clone(),
         script_slots,
         layout: index.layout.clone(),
+        identities: index.identities.clone(),
     };
+    model.check_identities()?;
     model.validate_layout()?;
     Ok(model)
 }

@@ -201,7 +201,7 @@ filegroup(
     genrule(
         name = "{}_wasm".format(name),
         out = "{}_wasm.js".format(name),
-        cmd = "(printf 'export default \"'; base64 -w0 $(location {})/golf_js_bg.wasm; printf '\";\\n') > $OUT".format(package),
+        cmd = "(printf 'export default \"'; base64 < $(location {})/golf_js_bg.wasm | tr -d '\\n'; printf '\";\\n') > $OUT".format(package),
         default_target_platform = "oss//build/platforms:wasm32",
         modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
     )
@@ -723,7 +723,7 @@ local_gpu_test(
 genrule(
     name = "transfer_fixture_b64",
     out = "assembly.golf-transfer.b64.txt",
-    cmd = "base64 -w76 $(location :transfer_fixture) > $OUT",
+    cmd = "{ base64 < $(location :transfer_fixture) | tr -d '\\n' | fold -w 76; echo; } > $OUT",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
@@ -753,7 +753,7 @@ local_gpu_test(
 genrule(
     name = "torus_b64",
     out = "torus_holes.step.b64.txt",
-    cmd = "base64 -w76 $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step > $OUT",
+    cmd = "{ base64 < $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step | tr -d '\\n' | fold -w 76; echo; } > $OUT",
 )
 
 [

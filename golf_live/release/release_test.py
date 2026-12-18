@@ -202,7 +202,11 @@ class ReleaseTest(unittest.TestCase):
 
     def test_wheel_pair_checks_version_channel_and_metadata(self):
         def write_pair(directory: Path, version: str, channel: str, **changes):
-            for tag, ident in (("manylinux_2_34_x86_64", "a" * 32), ("win_amd64", "b" * 32)):
+            for tag, ident in (
+                ("manylinux_2_34_x86_64", "a" * 32),
+                ("win_amd64", "b" * 32),
+                ("macosx_11_0_arm64", "c" * 32),
+            ):
                 info = f"design_once-{version}.dist-info"
                 files = {
                     "design_once/build-id": ident,
@@ -217,7 +221,7 @@ class ReleaseTest(unittest.TestCase):
                         if text is not None:
                             archive.writestr(name.format(info=info), text)
 
-        builds = {"linux": "a" * 32, "windows": "b" * 32}
+        builds = {"linux": "a" * 32, "windows": "b" * 32, "macos": "c" * 32}
         for version, channel in (("0.3.2.dev20261209000000", "beta"), ("0.3.2", "full")):
             with self.subTest(channel=channel), tempfile.TemporaryDirectory() as temp:
                 write_pair(Path(temp), version, channel)
@@ -768,7 +772,7 @@ class ReleaseTest(unittest.TestCase):
                     publish_marketplace.publish(
                         "beta",
                         "0.3.2.dev20261209000000",
-                        {"linux": "a" * 32, "windows": "b" * 32},
+                        {"linux": "a" * 32, "windows": "b" * 32, "macos": "c" * 32},
                         "a" * 40,
                         push=False,
                         npm_published=True,
@@ -780,7 +784,7 @@ class ReleaseTest(unittest.TestCase):
                 publish_marketplace.publish(
                     "beta",
                     "0.3.2.dev20261209000000",
-                    {"linux": "a" * 64, "windows": "b" * 32},
+                    {"linux": "a" * 64, "windows": "b" * 32, "macos": "c" * 32},
                     "a" * 40,
                     push=False,
                     npm_published=True,

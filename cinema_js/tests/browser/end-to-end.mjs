@@ -45,6 +45,7 @@ try {
   const faces = viewer.pickAt(centre).filter((h) => h.kind === 'face');
   check(faces.length >= 2, `${faces.length} faces under ${spot}`);
   const hit = faces[0];
+  check(/^Face#\d+@/.test(hit.id) && !hit.selection, 'a STEP import has its own unsaved identity');
   const instance = model.instance(hit.instance);
   instance.faces(hit.id).style({ color: '#ff0000' });
   const red = (await pixels(await viewer.capture()))(spot[0], spot[1]);

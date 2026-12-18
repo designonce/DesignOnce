@@ -288,15 +288,32 @@ class Worker:
 
 
 def stop_with_parent():
-    """On Linux, has the kernel stop the worker when golf-live stops, however it stops, so a script
-    that never ends does not outlive it."""
-    if sys.platform != "linux":
-        return
-    import ctypes
-    import signal
-
+    """On Linux and macOS, stops the worker when golf-live stops, however it stops, so a script that
+    never ends does not outlive it. On macOS a call that holds the GIL finishes first."""
     parent = os.getppid()
-    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    if sys.platform == "linux":
+        import ctypes
+        import signal
+
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    elif sys.platform == "darwin":
+        import select
+        import threading
+
+        # macOS has no PR_SET_PDEATHSIG; a kqueue reports when another process exits.
+        queue = select.kqueue()
+        try:
+            queue.control([select.kevent(parent, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+        except ProcessLookupError:
+            os._exit(1)
+
+        def wait():
+            queue.control(None, 1)
+            os._exit(1)
+
+        threading.Thread(target=wait, name="golf-parent", daemon=True).start()
+    else:
+        return
     # golf-live may have stopped before the request was made.
     if os.getppid() != parent:
         os._exit(1)

@@ -403,7 +403,7 @@ fn setup_requires_confirmation_for_a_clear_conflict_even_in_headless_mode() {
     assert_eq!(
         unmarked,
         json!({"complete": true, "summary": "Run check passed.",
-        "diagnostic": {"run": "passed"}, "page": false})
+        "diagnostic": {"run": "passed"}, "page": false, "next": FULL_CHECK})
     );
 }
 
@@ -480,7 +480,7 @@ fn an_unsupported_platform_stops_setup() {
     let reply = setup_once(
         &folders,
         &Pairs::new(),
-        ("macos", "aarch64"),
+        ("macos", "x86_64"),
         &args(None, &[]),
         Ok(None),
         Ok(Vec::new()),
@@ -489,7 +489,7 @@ fn an_unsupported_platform_stops_setup() {
     assert!(
         reply["tell_user"]
             .as_str()
-            .is_some_and(|t| t.contains("macos aarch64"))
+            .is_some_and(|t| t.contains("macos x86_64"))
     );
     assert!(!folders.root.join("AGENTS.md").exists());
 }
@@ -1604,7 +1604,14 @@ fn the_agent_reports_a_remote_workspace_that_golf_did_not_find() {
         "{next}"
     );
 
+    assert!(!reported_remote(&folders.root, &environment(&pairs)));
     let reported = once(&["live=remote"]);
+    // The Site waits for approval, and the live commands already know.
+    assert_eq!(reported["complete"], false, "{reported:#}");
+    assert!(reported_remote(&folders.root, &environment(&pairs)));
+    let mut moved = pairs.clone();
+    moved.push(("CODEX_HOME", "/another".to_owned()));
+    assert!(!reported_remote(&folders.root, &environment(&moved)));
     let record = Project::new(&folders.root).read().expect("project");
     assert!(hosted_codex_setup(
         &folders.root,
@@ -3123,7 +3130,8 @@ fn headless_check_does_not_probe_live_or_make_a_page() {
     );
     assert_eq!(
         reply,
-        json!({"complete": true, "summary": "Run check passed.", "diagnostic": {"run": "passed"}, "page": false})
+        json!({"complete": true, "summary": "Run check passed.", "diagnostic": {"run": "passed"}, "page": false,
+            "next": FULL_CHECK})
     );
     assert!(!folders.root.join(".golf/live/setup-check").exists());
     assert!(!folders.root.join(".golf/pages").exists());

@@ -642,7 +642,7 @@ class SingleWheelTest(unittest.TestCase):
             self.assertEqual(wheel._wheel_builds(directory, single), expected)
             self.assertEqual(wheel._wheel_builds(directory, split), expected)
             for incomplete in [names[:-1], [single[0]], [*single, split[0]]]:
-                with self.subTest(incomplete=incomplete), self.assertRaisesRegex(SystemExit, "complete pair"):
+                with self.subTest(incomplete=incomplete), self.assertRaisesRegex(SystemExit, "complete set"):
                     wheel._wheel_builds(directory, incomplete)
             with zipfile.ZipFile(Path(directory) / single[0], "w") as archive:
                 archive.writestr("design_once/build-id", "different-id\n")
@@ -670,23 +670,26 @@ PYPI = [
     "design_once-1.0.0-cp311-abi3-manylinux_2_34_x86_64.whl",
     "design_once-1.0.0-cp311-abi3-win_amd64.whl",
 ]
+# The wheels a release publishes to PyPI.
+RELEASE = [*PYPI, "design_once-1.0.0-cp311-abi3-macosx_11_0_arm64.whl"]
 
 
 class PublishPypiTest(unittest.TestCase):
-    def test_build_ids_come_from_the_single_project_pair(self):
+    def test_build_ids_come_from_the_single_project_set(self):
         with tempfile.TemporaryDirectory() as directory:
-            for name, build in zip(PYPI, ("linux-id", "windows-id")):
+            for name, build in zip(RELEASE, ("linux-id", "windows-id", "macos-id")):
                 with zipfile.ZipFile(Path(directory) / name, "w") as archive:
                     archive.writestr("design_once/build-id", build + "\n")
             self.assertEqual(
-                wheel.wheel_build_ids(Path(directory), "1.0.0"), {"linux": "linux-id", "windows": "windows-id"}
+                wheel.wheel_build_ids(Path(directory), "1.0.0"),
+                {"linux": "linux-id", "windows": "windows-id", "macos": "macos-id"},
             )
             with zipfile.ZipFile(Path(directory) / "unexpected.whl", "w"):
                 pass
             with self.assertRaisesRegex(SystemExit, "exactly"):
                 wheel.wheel_build_ids(Path(directory), "1.0.0")
             (Path(directory) / "unexpected.whl").unlink()
-            (Path(directory) / PYPI[1]).unlink()
+            (Path(directory) / RELEASE[1]).unlink()
             with self.assertRaisesRegex(SystemExit, "exactly"):
                 wheel.wheel_build_ids(Path(directory), "1.0.0")
             duplicate = "design_once-1.0.0-cp311-abi3-win32.whl"
@@ -694,11 +697,11 @@ class PublishPypiTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "exactly"):
                 wheel.wheel_build_ids(Path(directory), "1.0.0")
             (Path(directory) / duplicate).unlink()
-            with zipfile.ZipFile(Path(directory) / PYPI[1], "w") as archive:
+            with zipfile.ZipFile(Path(directory) / RELEASE[1], "w") as archive:
                 archive.writestr("design_once/build-id", "\n")
             with self.assertRaisesRegex(SystemExit, "build id"):
                 wheel.wheel_build_ids(Path(directory), "1.0.0")
-            with zipfile.ZipFile(Path(directory) / PYPI[1], "w") as archive:
+            with zipfile.ZipFile(Path(directory) / RELEASE[1], "w") as archive:
                 archive.writestr("other/build-id", "windows-id\n")
             with self.assertRaisesRegex(SystemExit, "design_once/build-id"):
                 wheel.wheel_build_ids(Path(directory), "1.0.0")

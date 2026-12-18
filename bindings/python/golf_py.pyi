@@ -1787,17 +1787,22 @@ class Part:
         step. The faces stay plain cylinders; `model_threads` cuts the groove. The faces' diameter
         must be the thread's. `length` is how far it goes, by default to the other end;
         `start_finish` and `far_finish` how it ends, by default on through a chamfer or a fillet
-        into the air at an open end, and `ThreadEnd.RunOut` elsewhere, with `ThreadEnd.Chamfer`
+        into the air at an open end, onto the point at a pointed end, and `ThreadEnd.RunOut`
+        elsewhere, with `ThreadEnd.Chamfer`
         cutting its chamfer now; `through` a point the middle of a ridge passes through; `start` an
         edge round the end of the cylinder the thread starts from, by default its lowest end along
-        its axis. A taper thread raises `UnsupportedError`; a custom groove raises
-        `InvalidArgumentError`: cut it with `cut_thread`.
+        its axis. A custom groove raises `InvalidArgumentError`: cut it with `cut_thread`. A taper
+        thread (`R`, `Rc`, NPT) goes on a cone of its taper, 1 in 16 on the diameter, whose
+        diameter at the gauge plane (the gauge length from an external thread's small end, at an
+        internal thread's wide end) is the thread's crest diameter within a turn of the taper;
+        its record's axis points to the cone's wide end.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     def cut_thread(self, faces: Face | Sequence[Face] | Hole, spec: ThreadSpec | str, length: float | None = None, start_finish: ThreadEnd | None = None, far_finish: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> ThreadEdit:
         """Cuts the groove of `spec`, a custom groove from `ThreadSpec.custom`, into the cylinder the
-        faces make, with the options `thread` takes. A standard thread raises
+        faces make, or with `ThreadSpec.with_taper` into a cone of its angle, with the options
+        `thread` takes. A standard thread raises
         `InvalidArgumentError`: record it with `thread`, then cut it with `model_threads`. A groove
         that cuts through a wall is refused and the part is unchanged.
         The returned `ThreadEdit` has one group for the groove and its chamfer faces.
@@ -1810,7 +1815,8 @@ class Part:
         it; returns one group per location in input order. `entry` is how the thread ends at the
         location: `ThreadEnd.Chamfer` chamfers the hole's mouth now. The middle of the groove
         crosses the location's xy plane along its +x, where `threaded_rod` puts the middle of its
-        ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`.
+        ridge. With a depth, `tip_angle` adds a drill point beyond it, as in `hole`. A taper thread
+        raises `UnsupportedError`: cut a conical hole and record the thread with `thread`.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -1819,7 +1825,8 @@ class Part:
         """A rod of the thread's major diameter with the thread recorded all along: along z, its
         middle at the origin as `cylinder` places it, the middle of a ridge crossing the xy plane
         along +x. `ends` is how the thread ends at both ends: `ThreadEnd.Chamfer` chamfers them
-        now. `threads()` gives the recorded thread.
+        now. `threads()` gives the recorded thread. A taper thread's rod is a cone of its taper, its
+        small end at the bottom and its gauge plane the gauge length up.
         """
     def bore_clearance(self, threads: CosmeticThread | Sequence[CosmeticThread], fit: ClearanceFit = ClearanceFit.Medium, diameter: float | None = None) -> ThreadEdit:
         """Opens each of `threads`, internal threads of this part, to a clearance hole for its bolt,
@@ -1973,7 +1980,8 @@ class ThreadSpec:
         """
     def with_taper(self, angle: float) -> ThreadSpec:
         """The same custom groove on a cone `angle` degrees from the axis, narrowing from the end the
-        thread starts at where `angle` is positive. Taper threads are not cut yet.
+        thread starts at where `angle` is positive, as `Part.cut_thread` cuts it: its outline
+        turned by the angle, so that it closes along the cone.
         """
     def designation(self) -> str | None:
         """Its designation, such as `"M6x1-6g"`; none for a custom groove."""
@@ -2009,7 +2017,8 @@ class ThreadSpec:
 
 class ThreadEnd:
     """How a thread ends: `Through` at full depth to the end, on through a chamfer or a fillet into
-    the air at an open end and square elsewhere; `RunOut` rising out of the face over its last
+    the air at an open end, on over a pointed end's cone with its depth falling to nothing at the
+    point, and square elsewhere; `RunOut` rising out of the face over its last
     pitch; `Chamfer` as `Through`, with the open end chamfered when the thread is recorded, or
     keeping its own chamfer.
     """
@@ -2037,7 +2046,8 @@ class ThreadSeries:
     Trapezoidal: ClassVar[ThreadSeries]
 
 class CosmeticThread:
-    """A thread a part records on a plain cylinder and does not model, as `Part.thread`,
+    """A thread a part records on a plain cylinder, or a taper thread on a plain cone, and does not
+    model, as `Part.thread`,
     `Part.tapped_hole` and `Part.threaded_rod` make it. The part's mass, meshes and images leave
     out its groove; `Part.model_threads` cuts it. An edit keeps the thread while it keeps some of
     its faces on its cylinder. Two threads are equal when they are the same entity of the same

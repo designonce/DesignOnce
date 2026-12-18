@@ -1914,7 +1914,7 @@ async function scope(fn: (s: ReturnType<typeof setup>) => Promise<void>) {
   }
 }
 
-test('a live reference handle records and copies plain format 5', async () => {
+test('a live reference handle records and copies plain format 6', async () => {
   const { viewer } = boxViewer();
   try {
     const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
@@ -1942,14 +1942,14 @@ test('a live reference handle records and copies plain format 5', async () => {
       },
     ]);
     assert.equal(value.groups[0].colour, 'green');
-    assert.equal(readSelection(value).format, 5);
+    assert.equal(readSelection(value).format, 6);
     assert.match(copyLine(value), /green: point \(1,2,3\)/);
   } finally {
     viewer.dispose();
   }
 });
 
-test('reference handles use current owners, faces and plain format-5 vectors', () => {
+test('reference handles use current owners, faces and plain format-6 vectors', () => {
   const s = setup();
   const owner = { ...s.model, tokenValue: {} };
   const other = { name: owner.name, tokenValue: {} };
@@ -1995,7 +1995,7 @@ test('reference handles use current owners, faces and plain format-5 vectors', (
       on: { part: 'plate', id: 'Face(12v4)', instance: '/plate' },
     },
   ]);
-  assert.equal(readSelection(value).format, 5);
+  assert.equal(readSelection(value).format, 6);
   assert.match(copyLine(value), /orange: point \(1,2,3\)/);
   part.visible = false;
   assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 3);
@@ -2115,7 +2115,7 @@ test('record groups faces and references by colour; references carry model-space
     },
   ].map((options) => ({ options: { ...options, group: options.colour } }));
   const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
-  assert.equal(value?.format, 5);
+  assert.equal(value?.format, 6);
   assert.deepEqual(
     value?.groups.map((group: any) => group.colour),
     ['orange', 'blue'],
@@ -2179,27 +2179,27 @@ test('section names, ownership, exact fields and serialized unit normals are che
   ])
     assert.throws(
       () => readSelection({ ...value, sections: [entry] }),
-      /selection requires a valid format 5 record or null/,
+      /selection requires a valid format 6 record or null/,
     );
   for (const patch of [
     { extra: true },
     { generation: '' },
     { version: -1 },
-    { groups: [{ colour: 'orange', faces: {}, references: [] }] },
+    { groups: [{ colour: 'orange', entities: {}, references: [] }] },
   ])
     assert.throws(
       () => readSelection({ ...value, ...patch }),
-      /selection requires a valid format 5 record or null/,
+      /selection requires a valid format 6 record or null/,
     );
   for (const sections of [undefined, [section, section], Array(9).fill(section)])
     assert.throws(
       () => readSelection({ ...value, sections }),
-      /selection requires a valid format 5 record or null/,
+      /selection requires a valid format 6 record or null/,
     );
   assert.equal(
     readSelection({ ...value, sections: [{ ...section, plane: [0, 0, Math.sqrt(1 + 5e-13), 0] }] })
       .format,
-    5,
+    6,
   );
   (s.presenter as any).sections = [
     { name: 'é'.repeat(32), plane: [1, 0, 0, 1] },
@@ -2245,7 +2245,7 @@ test('sections reserve byte and entry space before faces, references, tree and r
       Number(value.revisions !== null) +
       value.groups.reduce(
         (n: number, g: any) =>
-          n + g.references.length + g.faces.reduce((m: number, f: any) => m + f.ids.length, 0),
+          n + g.references.length + g.entities.reduce((m: number, f: any) => m + f.ids.length, 0),
         0,
       );
     assert.ok(count <= limits.entries);
@@ -2468,7 +2468,7 @@ test('revision and tree entries share the byte and entry budgets', () => {
   ];
   const value = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
   assert.ok(value);
-  assert.equal(value.groups[0].faces[0].ids.length, 4095);
+  assert.equal(value.groups[0].entities[0].ids.length, 4095);
   assert.equal(value.omitted, 1);
   assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= OPEN_LIMITS.bytes);
   assert.equal(
@@ -2628,10 +2628,10 @@ test('artifact record keeps 256 entries and 3072 bytes; live record caps at 4096
     },
   ];
   const live = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
-  assert.equal(live?.groups[0].faces[0].ids.length, 4096);
+  assert.equal(live?.groups[0].entities[0].ids.length, 4096);
   assert.equal(live?.omitted, 904);
   const artifactValue = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
-  assert.equal(artifactValue?.groups[0].faces[0].ids.length, 140);
+  assert.equal(artifactValue?.groups[0].entities[0].ids.length, 139);
   assert.ok(new TextEncoder().encode(JSON.stringify(artifactValue)).length <= 3072);
 });
 
@@ -2648,27 +2648,56 @@ test('a 64-character fingerprint is stored once and 134 faces fit in an artifact
   ];
   const value = record(s.viewer, { ...s.feed, host: 'artifact' } as any, s.presenter);
   assert.ok(value);
-  assert.deepEqual(value.groups[0].faces[0].artifact, 'stand');
-  assert.equal(value.groups[0].faces[0].fingerprint, 'a'.repeat(64));
-  assert.equal(value.groups[0].faces[0].ids.length, 134);
+  assert.deepEqual(value.groups[0].entities[0].artifact, 'stand');
+  assert.equal(value.groups[0].entities[0].fingerprint, 'a'.repeat(64));
+  assert.equal(value.groups[0].entities[0].ids.length, 134);
   assert.equal(value.omitted, 166);
   assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= 3072);
   const all = record(s.viewer, s.feed, s.presenter, { entries: 256, bytes: 1048576 });
   assert.ok(all);
-  assert.equal(all.groups[0].faces[0].ids.length, 256);
+  assert.equal(all.groups[0].entities[0].ids.length, 256);
   assert.equal(all.omitted, 44);
 });
 
+test('a single saved pick copies the CLI placement and exact inspect argument', () => {
+  const s = setup();
+  const instance = { ...s.instance('spacer_left', 'spacer_right'), path: '/2' };
+  const selection = {
+    schema: 'golf.selection.v1',
+    model: 'pair',
+    fingerprint: 'build',
+    definition: 'shared',
+    id: 'Face#0',
+    occurrence: { root: 'pair', path: ['right'] },
+  };
+  Object.assign(s.model, {
+    owner: { transferSelections: () => ({ record: () => 0, selection: () => selection }) },
+    resolveSelection: () => ({ instance }),
+  });
+  Object.assign(s.presenter, { identify: () => ({ artifact: 'pair', fingerprint: 'build' }) });
+  s.viewer.select({ instance, ids: [selection.id] });
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.ok(value);
+  assert.equal(value.groups[0].entities[0].part, 'spacer_left');
+  assert.equal(value.groups[0].entities[0].ids[0].instance, 'spacer_right');
+  const [label, argument] = copyLine(value).split('\n');
+  assert.equal(label, 'orange: spacer_right');
+  assert.deepEqual(JSON.parse(argument), selection);
+  assert.ok(copyLine(value).length < JSON.stringify(value).length / 2);
+  value.omitted = 1;
+  assert.deepEqual(JSON.parse(copyLine(value).split('\n')[1]).golf_selection, value);
+});
+
 test('older formats are refused; copyLine writes a line per group', () => {
-  for (const format of [1, 2, 3, 4, 6])
-    assert.throws(() => readSelection({ format }), /requires format 5; reload the page/);
+  for (const format of [1, 2, 3, 4, 5, 7])
+    assert.throws(() => readSelection({ format }), /requires format 6; reload the page/);
   for (const value of [
-    { format: 5 },
-    { format: 5, groups: {}, tree: {} },
-    { format: 5, groups: [], tree: [] },
-    { format: 5, groups: [], tree: null },
+    { format: 6 },
+    { format: 6, groups: {}, tree: {} },
+    { format: 6, groups: [], tree: [] },
+    { format: 6, groups: [], tree: null },
   ])
-    assert.throws(() => readSelection(value), /selection requires a valid format 5 record or null/);
+    assert.throws(() => readSelection(value), /selection requires a valid format 6 record or null/);
   const s = setup();
   s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
@@ -2699,7 +2728,7 @@ test('a changed artifact fingerprint drops old faces but keeps references', asyn
     const ui = shareSelection(s);
     s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
     await wait();
-    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'stand-before');
+    assert.equal(presence.at(-1).golf_selection.groups[0].entities[0].fingerprint, 'stand-before');
     fingerprint = 'stand-edited';
     s.viewer.emit('change');
     await wait();
@@ -2709,7 +2738,7 @@ test('a changed artifact fingerprint drops old faces but keeps references', asyn
     );
     notify();
     await wait();
-    assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
+    assert.deepEqual(presence.at(-1).golf_selection.groups[0].entities, []);
     assert.equal(presence.at(-1).golf_selection.groups[0].references.length, 1);
     ui.dispose();
   }));
@@ -2755,7 +2784,7 @@ test('project sharing accepts the first catalog after generation changes and inv
     s.feed.notify();
     s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
     await wait();
-    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'before');
+    assert.equal(presence.at(-1).golf_selection.groups[0].entities[0].fingerprint, 'before');
     fingerprint = 'after';
     ui.refresh();
     await wait();
@@ -2786,7 +2815,7 @@ test('a colour change cannot restore a face invalidated by its fingerprint', asy
     s.viewer.emit('pick', { hits: [{ id: 'Face(1v1)', model: 'version-7', instance: '/plate' }] });
     s.viewer.emit('selectionchange');
     await wait();
-    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'after');
+    assert.equal(presence.at(-1).golf_selection.groups[0].entities[0].fingerprint, 'after');
     ui.dispose();
   }));
 
@@ -2813,14 +2842,14 @@ test('a fresh Viewer click shares a face after the stale selection was cleared',
     click();
     assert.ok(viewer.selection.length, 'the viewer picked a face');
     await wait();
-    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'before');
+    assert.equal(presence.at(-1).golf_selection.groups[0].entities[0].fingerprint, 'before');
     fingerprint = 'after';
     viewer.select(null);
     await wait();
     assert.deepEqual(presence.at(-1), { golf_selection: null });
     click();
     await wait();
-    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'after');
+    assert.equal(presence.at(-1).golf_selection.groups[0].entities[0].fingerprint, 'after');
     share.dispose();
   } finally {
     for (const share of activeShares) share.dispose();
@@ -3021,7 +3050,8 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
             ...doc,
             async set(value: any) {
               await doc.set(value);
-              if (value.golf_selection.groups[0].faces[0].ids[0].id === 'Face(1v1)') await blocked;
+              if (value.golf_selection.groups[0].entities[0].ids[0].id === 'Face(1v1)')
+                await blocked;
             },
           };
         },
@@ -3033,7 +3063,7 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
       () =>
         writes.some(
           ([kind, data]) =>
-            kind === 'set' && data.golf_selection.groups[0].faces[0].ids[0].id === 'Face(1v1)',
+            kind === 'set' && data.golf_selection.groups[0].entities[0].ids[0].id === 'Face(1v1)',
         ),
       'old DB write starts',
     );
@@ -3045,11 +3075,14 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
       () =>
         writes.some(
           ([kind, data]) =>
-            kind === 'set' && data.golf_selection.groups[0].faces[0].ids[0].id === 'Face(2v1)',
+            kind === 'set' && data.golf_selection.groups[0].entities[0].ids[0].id === 'Face(2v1)',
         ),
       'new DB write',
     );
-    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces[0].ids[0].id, 'Face(2v1)');
+    assert.deepEqual(
+      writes.at(-1)?.[1]?.golf_selection.groups[0].entities[0].ids[0].id,
+      'Face(2v1)',
+    );
     assert.equal(
       writes.some(([kind]) => kind === 'delete'),
       false,
@@ -3088,7 +3121,7 @@ test('an old viewer cannot post a null after a newer viewer selection', async ()
         release();
         await until(() => requests.length === 2, 'new POST');
         assert.equal(
-          (host === 'local' ? requests[1].value : requests[1]).groups[0].faces[0].ids[0].id,
+          (host === 'local' ? requests[1].value : requests[1]).groups[0].entities[0].ids[0].id,
           'Face(2v1)',
         );
         assert.equal(
@@ -3119,7 +3152,7 @@ test('local posts the latest selection and a clear; Site posts only while live',
       s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
       await wait(300);
       assert.equal(requests.at(-1)?.url, 'http://localhost/event');
-      assert.equal(requests.at(-1)?.body.value.groups[0].faces[0].ids[0].id, 'Face(2v1)');
+      assert.equal(requests.at(-1)?.body.value.groups[0].entities[0].ids[0].id, 'Face(2v1)');
       ui.clear();
       await wait(300);
       assert.deepEqual(requests.at(-1)?.body, { action: 'selection', value: null });
@@ -3131,14 +3164,23 @@ test('local posts the latest selection and a clear; Site posts only while live',
       (s.feed as any).url = (path: string) => `https://site.example/${path}`;
       (s.feed as any).status = { kind: 'not-live' };
       const ui = shareSelection(s);
+      (s.feed as any).status.kind = 'live';
+      s.feed.notify('status');
+      await wait();
+      assert.equal(requests.length, 0, 'an idle tab must not clear another Site selection');
+      (s.feed as any).status.kind = 'not-live';
       s.viewer.select({ instance: s.instance('plate'), ids: ['Face(1v1)'] });
       await wait();
       assert.equal(requests.length, 0);
       (s.feed as any).status.kind = 'live';
-      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
+      s.feed.notify('status');
       await wait();
+      assert.equal(requests[0].body.groups[0].entities[0].ids[0].id, 'Face(1v1)');
+
+      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
+      await until(() => requests.length === 2, 'updated Site selection');
       assert.equal(requests.at(-1)?.url, '/api/selection');
-      assert.equal(requests.at(-1)?.body.groups[0].faces[0].ids[0].id, 'Face(2v1)');
+      assert.equal(requests.at(-1)?.body.groups[0].entities[0].ids[0].id, 'Face(2v1)');
       ui.clear();
       await wait(300);
       assert.equal(requests.at(-1)?.body, null);
@@ -3179,14 +3221,14 @@ test('entity ids, definition names, groups, models, occurrences and unsupported 
     );
     await wait();
     const record = presence.at(-1).golf_selection;
-    assert.equal(record.format, 5);
+    assert.equal(record.format, 6);
     assert.equal(record.generation, 'g7');
     assert.equal(record.version, 7);
     assert.equal(typeof record.at, 'number');
     assert.deepEqual(record.groups, [
       {
         colour: 'orange',
-        faces: [{ part: 'bracket', ids: [{ instance: 'bracket_2', id: 'Face(3v1)' }] }],
+        entities: [{ part: 'bracket', ids: [{ instance: 'bracket_2', id: 'Face(3v1)' }] }],
         references: [],
       },
     ]);
@@ -3205,7 +3247,7 @@ test('caps entries and UTF-8 bytes, reports omitted picks', async () =>
     s.viewer.select({ instance: part, ids: Array.from({ length: 90 }, (_, n) => `Face(${n}v1)`) });
     await wait();
     let value = presence.at(-1).golf_selection;
-    assert.equal(value.groups[0].faces[0].ids.length, 90);
+    assert.equal(value.groups[0].entities[0].ids.length, 90);
     assert.equal(value.omitted, 0);
     s.viewer.select({
       instance: part,
@@ -3228,10 +3270,11 @@ test('presence, owner db, clear and pending writes on version, model, generation
     const a = s.instance('bracket');
     s.viewer.select({ instance: a, ids: ['Face(3v1)'] });
     await until(
-      () => writes.at(-1)?.[1]?.golf_selection.groups[0].faces?.[0]?.ids?.[0]?.id === 'Face(3v1)',
+      () =>
+        writes.at(-1)?.[1]?.golf_selection.groups[0].entities?.[0]?.ids?.[0]?.id === 'Face(3v1)',
       'first DB selection',
     );
-    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces, [
+    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].entities, [
       { part: 'bracket', ids: [{ id: 'Face(3v1)' }] },
     ]);
     assert.match(s.status.textContent, /included with your next chat message/);
@@ -3329,26 +3372,26 @@ test('no send button beside a chat; failed presence reports not shared', async (
     ui.dispose();
   }));
 
-test('unsupported edges, vertices, nodes and models make a nonempty format 5 record', () => {
+test('unsupported edges, vertices, nodes and models make a nonempty format 6 record', () => {
   const s = setup();
   const part = s.instance('plate');
   s.viewer.select({ instance: part, ids: ['Edge(1v1)', 'Vertex(2v1)'] }, part, s.model);
   const value = record(s.viewer, s.feed, s.presenter);
-  assert.equal(value?.format, 5);
+  assert.equal(value?.format, 6);
   assert.deepEqual(value?.groups, []);
   assert.equal(value?.unsupported, 4);
   s.viewer.select();
   assert.equal(record(s.viewer, s.feed, s.presenter), null);
 });
 
-test('unsupported-only picks produce a format 5 record; failed loads clear the saved selection', async () =>
+test('unsupported-only picks produce a format 6 record; failed loads clear the saved selection', async () =>
   scope(async (s) => {
     const { presence, writes } = artifact();
     const ui = shareSelection(s);
     await wait();
     s.viewer.select(s.instance('simulation', 'simulation', { name: 'playback' } as any));
     const unsupported = record(s.viewer, s.feed, s.presenter);
-    assert.equal(unsupported?.format, 5);
+    assert.equal(unsupported?.format, 6);
     assert.deepEqual(unsupported?.groups, []);
     assert.equal(unsupported?.unsupported, 1);
     await wait();
@@ -3435,7 +3478,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
         ? {
             async presence(data: any) {
               calls.push(data);
-              if (data.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(1v1)')
+              if (data.golf_selection?.groups[0]?.entities[0]?.ids[0]?.id === 'Face(1v1)')
                 await blocked;
             },
             async canSendToClaudeSession() {
@@ -3456,7 +3499,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(2v1)'] });
     await wait();
     assert.equal(
-      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.entities[0]?.ids[0]?.id === 'Face(2v1)'),
       false,
     );
     s.presenter.version = 8;
@@ -3466,7 +3509,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
     await wait();
     assert.deepEqual(calls.at(-1), { golf_selection: null });
     assert.equal(
-      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.entities[0]?.ids[0]?.id === 'Face(2v1)'),
       false,
     );
     assert.equal(writes.length, 0);
@@ -3650,7 +3693,7 @@ test('off-artifact copies readable lines and the full record, never posts to a s
       const [summary, json] = copied[0].split('\n');
       assert.equal(summary, 'orange: bracket_2 Face(2v1), bracket Face(2v1)');
       assert.deepEqual(
-        JSON.parse(json).golf_selection.groups[0].faces.flatMap((face: any) =>
+        JSON.parse(json).golf_selection.groups[0].entities.flatMap((face: any) =>
           face.ids.map((pick: any) => pick.id),
         ),
         ['Face(2v1)', 'Face(2v1)'],
@@ -3666,7 +3709,7 @@ test('off-artifact copies readable lines and the full record, never posts to a s
 
 test('chat attachments omit oversized records and fall back to clipboard for oversized summaries', () => {
   const base = {
-    format: 5,
+    format: 6,
     sections: [],
     generation: 'g7',
     version: 7,
@@ -3681,7 +3724,7 @@ test('chat attachments omit oversized records and fall back to clipboard for ove
     groups: [
       {
         colour: 'orange',
-        faces: [
+        entities: [
           {
             part: 'plate',
             artifact: 'plate',
@@ -3703,7 +3746,7 @@ test('chat attachments omit oversized records and fall back to clipboard for ove
     groups: [
       {
         colour: 'orange',
-        faces: [{ part: 'plate', ids: [{ id: `Face(${'x'.repeat(4100)})` }] }],
+        entities: [{ part: 'plate', ids: [{ id: `Face(${'x'.repeat(4100)})` }] }],
         references: [],
       },
     ],
@@ -3750,7 +3793,7 @@ test('beside a conversation, the copy key stages the selection as one chat attac
       assert.equal(sent.label, '1 face on bracket');
       assert.equal(sent.selection, 'orange: bracket Face(2v1)');
       assert.deepEqual(
-        sent.golf_selection.groups[0].faces.flatMap((face: any) =>
+        sent.golf_selection.groups[0].entities.flatMap((face: any) =>
           face.ids.map((pick: any) => pick.id),
         ),
         ['Face(2v1)'],

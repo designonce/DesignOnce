@@ -70,8 +70,12 @@ pub(crate) enum BrowserError {
         /// The end of what the browser wrote to its standard error.
         output: String,
     },
-    #[error("{browser} drew nothing within {} seconds", LIMIT.as_secs())]
-    Timeout { browser: PathBuf },
+    #[error("{browser} drew nothing within {} seconds{}", LIMIT.as_secs(), said(.output))]
+    Timeout {
+        browser: PathBuf,
+        /// The end of what the browser wrote to its standard error.
+        output: String,
+    },
     #[error("the page in {browser} could not draw the render: {message}")]
     Page { browser: PathBuf, message: String },
     #[error("the page sent {sent} images where the render has {expected}")]
@@ -203,6 +207,10 @@ fn flags(root: bool) -> Vec<&'static str> {
     ];
     if root {
         flags.push("--no-sandbox");
+    }
+    if cfg!(target_os = "macos") {
+        // The profile is thrown away, and a Keychain prompt would stop a browser nobody sees.
+        flags.push("--use-mock-keychain");
     }
     flags
 }
@@ -547,6 +555,7 @@ fn wait(
         if Instant::now() >= deadline {
             return Err(BrowserError::Timeout {
                 browser: browser.to_owned(),
+                output: running.output(),
             });
         }
     }

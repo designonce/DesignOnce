@@ -8,6 +8,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]) + ["src/protocol_version.txt"],
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    wasm_opt_level = "z",
     deps = [
         "third_party//rust:serde",
         "third_party//rust:serde_json",

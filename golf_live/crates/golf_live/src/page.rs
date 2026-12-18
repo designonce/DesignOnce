@@ -107,6 +107,8 @@ pub(crate) enum Command {
         #[arg(long)]
         replace_other_session: bool,
     },
+    /// Repeat the last prepared write with its original file order and idempotency keys.
+    Retry,
     /// Sends unsent progress, or a full checkpoint with `--full`.
     Send {
         #[arg(long)]
@@ -252,6 +254,8 @@ struct State {
     /// `deliver` can give it again.
     #[serde(default)]
     completed_write: Option<CompletedWrite>,
+    #[serde(default)]
+    completed_send: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -538,6 +542,7 @@ fn new_state(env: Env) -> State {
         files: BTreeMap::new(),
         completed: None,
         completed_write: None,
+        completed_send: None,
     }
 }
 
@@ -754,6 +759,16 @@ pub(crate) fn prepare(
         Some(state) => state,
         None => new_state(&|name| std::env::var(name).ok()),
     };
+    if state.page_format != Some(PAGE_FORMAT) {
+        clear_pending_and_uploads(project)?;
+        state.completed = None;
+        state.completed_write = None;
+        state.completed_send = None;
+        state.last_send = None;
+        state.files.clear();
+        state.packs.clear();
+        state.assets.clear();
+    }
     state.page_format = Some(PAGE_FORMAT);
     write_state(project, &state)?;
     Ok(reply)
@@ -1884,6 +1899,28 @@ fn fit(mut record: Value) -> io::Result<Value> {
     }))
 }
 
+/// A checkpoint can still exceed one document after trimming activities. Keep
+/// its bounded exploration history alongside it without consuming progress.
+fn checkpoint_records(mut checkpoint: Value) -> io::Result<Vec<Value>> {
+    if fits(&checkpoint)? || checkpoint["data"]["exploration"].is_null() {
+        return Ok(vec![checkpoint]);
+    }
+    let trimmed = fit(checkpoint.clone())?;
+    if trimmed["type"] == "state_changed" {
+        return Ok(vec![trimmed]);
+    }
+    let history = checkpoint["data"]["exploration"].take();
+    checkpoint["data"]["exploration"] = json!([]);
+    let continuation = json!({
+        "id": format!("{}:exploration",checkpoint["id"].as_str().unwrap_or_default()),
+        "schema": 1,
+        "type": "exploration_history",
+        "at": checkpoint["at"],
+        "data": {"exploration": history},
+    });
+    Ok(vec![fit(checkpoint)?, continuation])
+}
+
 fn build_write_calls(
     page: &ArtifactPage,
     slug: &str,
@@ -2207,6 +2244,37 @@ pub(crate) fn attach(root: &Path, reply: &mut Value) {
     }
 }
 
+fn check_stage_format(state: &State) -> io::Result<()> {
+    if state.page_format != Some(PAGE_FORMAT) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "republish the stage (`golf page prepare`, then publish to the same URL)",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn retry(project: &Project) -> io::Result<Value> {
+    retry_env(project, &|name| std::env::var(name).ok())
+}
+
+fn retry_env(project: &Project, env: Env) -> io::Result<Value> {
+    let _lock = lock(project)?;
+    guard_session(project, false, env)?;
+    let state = read_state(project)?.ok_or_else(|| io::Error::other("no page recorded"))?;
+    check_stage_format(&state)?;
+    if read_pending(project)?.is_some() {
+        return Err(io::Error::other(
+            "finish the pending upload before retrying a write",
+        ));
+    }
+    let write = state
+        .completed_write
+        .filter(|batch| batch.send_id == state.send_id)
+        .ok_or_else(|| io::Error::other("no prepared write to retry"))?;
+    Ok(json!({"page":write.page}))
+}
+
 pub(crate) fn send(root: &Path) -> io::Result<Option<Value>> {
     send_guarded(root, false, false, false)
 }
@@ -2332,15 +2400,7 @@ fn send_with_full_locked(
         .artifact_page
         .clone()
         .ok_or_else(|| io::Error::other("no artifact page is recorded"))?;
-    if state
-        .page_format
-        .is_none_or(|version| version < PAGE_FORMAT)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "republish the stage (`golf page prepare`, then publish to the same URL)",
-        ));
-    }
+    check_stage_format(state)?;
     let open_pending = read_pending(project)?
         .filter(|pending| pending.generation == state.generation && pending.url == page.url);
     // The changes of the builds since the last send go with it.
@@ -2520,13 +2580,13 @@ fn send_with_full_locked(
             changes.part(change);
         }
         collector.append(changes)?;
-        collector.records.push(json!({
+        collector.records.extend(checkpoint_records(json!({
             "id": format!("{}:checkpoint:{}:{next_send_id}", state.generation, read.last),
             "schema": 1,
             "type": "state_changed",
             "at": now_ms() / 1000,
             "data": snapshot,
-        }));
+        }))?);
         for (index, post) in posts.as_array().into_iter().flatten().enumerate() {
             let mut post_assets = Assets::default();
             post_assets.post(post);
@@ -2682,12 +2742,13 @@ fn send_with_full_locked(
         "generation": state.generation,
         "send_id": state.send_id,
     }));
+    state.completed_write = Some(CompletedWrite {
+        send_id: state.send_id,
+        page: reply.clone(),
+    });
     if let Some(pending) = open_pending {
         state.completed = Some(pending.id);
-        state.completed_write = Some(CompletedWrite {
-            send_id: state.send_id,
-            page: reply.clone(),
-        });
+        state.completed_send = Some(state.send_id);
         clear_pending_and_uploads(project)?;
     }
     write_state(project, state)?;
@@ -2782,6 +2843,7 @@ fn deliver_with_budget(
         ));
     };
 
+    check_stage_format(&state)?;
     if state.completed.as_deref() == Some(pending_id) {
         if state.session.is_some() && state.session != session(env) {
             return Err(io::Error::new(
@@ -2791,10 +2853,9 @@ fn deliver_with_budget(
         }
         // Give the write again while no later send has been handed over: the agent may not have
         // made it yet, and making it twice is safe because of its idempotencyKey.
-        let write = state
-            .completed_write
-            .as_ref()
-            .filter(|write| write.send_id == state.send_id);
+        let write = state.completed_write.as_ref().filter(|write| {
+            write.send_id == state.send_id && state.completed_send == Some(write.send_id)
+        });
         return Ok(match write {
             Some(write) => json!({
                 "already_delivered": true,
@@ -4512,6 +4573,49 @@ mod tests {
         assert_eq!(after_status["assets"]["count"], 1);
         assert!(after_status["assets"]["bytes"].as_u64().expect("bytes") > 0);
         assert!(after_status["pending_send"].is_null());
+    }
+
+    #[test]
+    fn retry_returns_the_same_activity_only_write_after_restart() {
+        let dir = project();
+        let root = dir.path();
+        recorded(root);
+        run(root, 1);
+        let upload = send_with_session(root)
+            .expect("first send")
+            .expect("upload");
+        deliver_all(root, &upload, "doc");
+        let event = json!({"kind":"pick","model":"plate","hits":[]});
+        crate::live::headless::exploration(root, event).expect("record");
+        let write = send_with_session(root).expect("send").expect("write");
+        assert_eq!(write["next"], "write");
+        assert_eq!(
+            retry_env(&Project::new(root), &session_env).expect("retry")["page"],
+            write
+        );
+        assert!(send_with_session(root).expect("already sent").is_none());
+    }
+
+    #[test]
+    fn checkpoint_preserves_exploration_under_document_pressure() {
+        let history = json!([{"id":8,"kind":"pick","detail":"x".repeat(40*1024)}]);
+        let records = super::checkpoint_records(json!({
+            "id":"g:checkpoint:9:10","schema":1,"type":"state_changed","at":1,
+            "data":{"progress_id":9, "activities":[], "exploration":history,
+                "part_changes":["y".repeat(170*1024)]}
+        }))
+        .expect("split checkpoint");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["type"], "state_changed");
+        assert_eq!(records[0]["data"]["progress_id"], 9);
+        assert_eq!(records[1]["type"], "exploration_history");
+        assert_eq!(records[1]["data"]["exploration"], history);
+        assert!(records[1]["data"].get("progress_id").is_none());
+        assert!(
+            records
+                .iter()
+                .all(|record| super::fits(record).expect("fits"))
+        );
     }
 
     #[test]

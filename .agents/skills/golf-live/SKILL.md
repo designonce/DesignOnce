@@ -12,8 +12,10 @@ ______________________________________________________________________
 
 ## Maintaining Golf CLI skills
 
-- When changing the project workflow, update the agent-facing Golf CLI skills in the same change.
-  Check every supported environment, including plugin entry skills.
+- Apply [Golf guidance and starter projects](../../../AGENTS.md#golf-guidance-and-starter-projects)
+  in the same PR. Compare the CLI help, output and suggested next command with each affected
+  session's instructions. Check what a fresh `golf init` writes as well as what an existing project
+  can run.
 - When introducing or changing project scaffolding, make every Golf CLI skill direct agents to run
   `golf init` when starting a project, including projects with a standalone Python file. Keep
   `golf setup` instructions focused on checking session capabilities.
@@ -50,8 +52,6 @@ cd ~/.cache/golf-try/stand
   `render --highlight`. Check an exact snapshot and a stale image after rebuilding.
 - Inspect, render, export and analyse open a saved build. Use `--model <directory>` for a variant.
 - Use `golf live open` for the stage, the only live page.
-- Edit plugin guidance under `golf_live/plugins/design-once/skills/` and page components under
-  `golf_live/crates/golf_guidance/templates/`.
 
 ## Tests
 

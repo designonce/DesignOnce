@@ -39,6 +39,10 @@ mod snap;
 mod split;
 pub(crate) mod tolerances;
 
+pub(super) fn cmp_f64_first<U>(a: &(f64, U), b: &(f64, U)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0)
+}
+
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -954,7 +958,7 @@ fn all_regions(
                 found,
                 epsilon,
                 tolerances,
-                &mut loose,
+                arrange::LooseParts::Boolean(&mut loose),
                 &mut narrow,
             )?);
         }

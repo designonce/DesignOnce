@@ -1,6 +1,6 @@
 ---
 name: rust-code-review
-description: Reviews Rust changes in nine checks, each reported OK / FIX / N/A, and the short review of one's own diff before finishing work. Load when asked to review a Rust change, branch or PR, or before finishing a change; load /rust-style first.
+description: Reviews Rust changes in ten checks, each reported OK / FIX / N/A, and the short review of one's own diff before finishing work. Load when asked to review a Rust change, branch or PR, or before finishing a change; load /rust-style first.
 ---
 
 # Rust Code Review
@@ -18,7 +18,7 @@ reviewer would. Look for:
 
 | Look for                    | Examples                                                                                     |
 | --------------------------- | -------------------------------------------------------------------------------------------- |
-| Skill violations            | `.unwrap()`, a suppressed lint, a range on an exact result, a bare float bound               |
+| Skill violations            | `.unwrap()`, a suppressed lint, a range on an exact result, a bare float bound, an inline `.sort_by` closure inside a generic fn or on `f64` |
 | Epsilons                    | a new threshold that is not one of the five kinds in `rust-style`'s epsilons.md              |
 | Dead code                   | a helper nothing calls since the change, an import only an earlier version used              |
 | Leftovers                   | timers, counters, `eprintln!`, temporary prints, `dev_*` tests, a file reverted only in part |
@@ -26,17 +26,18 @@ reviewer would. Look for:
 | References outside the code | a plan, an issue list, a step number or a branch named in a comment                          |
 | Lines rustfmt leaves alone  | doc comments and strings past 100 columns                                                    |
 
-Fix what you find. Then say, in your reply, what you fixed, or that nothing needed changing.
+Run [check 10](#10-golf-guidance-and-starter-projects) even when the diff contains no docs. Fix what
+you find. Then say, in your reply, what you fixed, or that nothing needed changing.
 
 ______________________________________________________________________
 
 ## The full review
 
-Nine checks. Run all of them on the diff and report `OK`, `FIX: <file:line> <one line>` or `N/A` for
+Ten checks. Run all of them on the diff and report `OK`, `FIX: <file:line> <one line>` or `N/A` for
 each. Then list the proposed fixes and ask which to apply. How fixes are committed is the
 developer's decision.
 
-Run it only when asked: it is nine passes over the diff, too heavy for every change.
+Run it only when asked: it is ten passes over the diff, too heavy for every change.
 
 ### 1. `/rust-style`
 
@@ -171,6 +172,14 @@ Check 9 (epsilons): FIX: `near` (meet.rs:212) is 1e-9 on a distance between poin
   1e3; use rounding::of(size_of(..)) and test it at a translation of 1e6.
 ```
 
+### 10. Golf guidance and starter projects
+
+Use [the shared checklist](../../../AGENTS.md#golf-guidance-and-starter-projects). Review the
+affected files even if absent from the diff. Could an agent discover the new capability, follow the
+shipped example and run a newly initialized project? Report `FIX` with the missing or stale
+instruction or template and its location. For `OK`, name what was checked. For `N/A`, explain why
+the change leaves agent workflows unchanged.
+
 ______________________________________________________________________
 
 ## Adding to a dependency
@@ -195,6 +204,7 @@ Check 6 (fix at the source): OK
 Check 7 (tests): FIX: the new branch for touching inputs has no test (split.rs:444).
 Check 8 (doc comments): FIX: 2 of 3 new docs delete entirely (mod.rs:812, mod.rs:940).
 Check 9 (epsilons): OK
+Check 10 (Golf guidance and starter projects): OK (CAD skill, guide and both init examples checked).
 
 Proposed fixes:
   1. Use `crossings` in `count_crossings`.

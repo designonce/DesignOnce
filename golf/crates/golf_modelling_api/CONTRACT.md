@@ -978,16 +978,31 @@ attribution. Repeated materialisations have distinct histories.
   `with_allowance` change it; a size, pitch, class or start count its standard does not have is
   `InvalidArgument`. Anything that takes a spec also takes a designation.
 - `thread(faces, spec)` and `thread_with(faces, spec, options)` record a standard thread on the
-  cylinder the faces make, of one radius about one axis and neighbouring each other, outside a shaft
-  or inside a hole as the faces' material is; `faces` may also be a found `Hole`. Their errors name
-  the operation `thread`. A custom groove is refused; `cut_thread(faces, spec, options)` cuts one at
-  once and refuses a standard thread. The cylinder's diameter must be the thread's: for an external
-  thread from its class's smallest major diameter (grade 6, `2A` or class B with no class) to the
-  basic major diameter, for an internal one from the basic minor diameter to its class's largest
-  minor diameter, either within the faces' tolerance and half the last digit of the diameter as
-  printed with at least two decimals (4.917 for M6's 4.917468 is within 0.0005); a Whitworth form's
-  round crest may also be cut flat halfway down it. A cylinder beyond the class's crest is turned or
-  bored to it first. A custom groove closes on the cylinder.
+  cylinder (or for a taper thread the cone) the faces make, of one radius about one axis and
+  neighbouring each other, outside a shaft or inside a hole as the faces' material is; `faces` may
+  also be a found `Hole`. Their errors name the operation `thread`. A custom groove is refused;
+  `cut_thread(faces, spec, options)` cuts one at once and refuses a standard thread. The cylinder's
+  diameter must be the thread's: for an external thread from its class's smallest major diameter
+  (grade 6, `2A` or class B with no class) to the basic major diameter, for an internal one from the
+  basic minor diameter to its class's largest minor diameter, either within the faces' tolerance and
+  half the last digit of the diameter as printed with at least two decimals (4.917 for M6's 4.917468
+  is within 0.0005); a Whitworth form's round crest may also be cut flat halfway down it. A cylinder
+  beyond the class's crest is turned or bored to it first. A custom groove closes on the cylinder.
+- A taper thread (`R`, `Rc`, NPT) goes on a cone of its standard's taper, 1 in 16 on the diameter,
+  within the faces' tolerance and the printed rounding over their length; a parallel thread on a
+  cone and a taper thread on a cylinder are `InvalidArgument`. Its gauge plane is the gauge length
+  from an external thread's small end and at an internal thread's wide end, and there the cone's
+  diameter must be from the crest cut flat to the crest's (the major outside, the minor inside),
+  within a turn's growth of the taper and the same allowance. The groove is the standard's profile
+  at the gauge plane, its flanks square to the axis, each groove moved out from the axis as the cone
+  widens (`Sketch::sweep_helical_tapered`); its crest and root are cones of the taper. The record's
+  frame points to the cone's wide end whichever end the thread starts from, and its radius is the
+  cone's in the frame's xy plane. `threaded_rod` makes a cone with its small end at the bottom and
+  the crest radius at the gauge plane, the gauge length up. A cut with a tool that records a taper
+  thread leaves no mating thread, and two taper threads make no thread fit.
+- `ThreadSpec::with_taper(angle)` puts a custom groove on a cone `angle` degrees from the axis,
+  narrowing from the start end where positive; `cut_thread` refuses one on a cylinder or on a cone
+  of another angle or way. Its outline is turned by the angle, so that it closes along the cone.
 - A recorded thread (`ModellingThread`, from `threads()`) changes nothing in the part's faces,
   volume or mass. It keeps its spec, side, axis, band along the axis and the ends asked for, and
   follows its cylinder's faces through later edits: a Boolean, split, mirror (which keeps its hand),
@@ -1042,12 +1057,16 @@ attribution. Repeated materialisations have distinct histories.
   every start in one sketch, cut from the part in one edit: an error leaves the part as it was. At
   an open end, where the faces past the end (a chamfer or fillet that does not rise above an
   external cylinder or close in below an internal one) end in planes square to the axis facing away,
-  across every radius the groove reaches, the groove runs on past those faces, which cut it.
-  Elsewhere it runs out by default (`ThreadEnd::RunOut`), outside a shaft or inside a hole: a
-  tapered helical sweep rising out of the face over the thread's last pitch, ending at its end.
-  `ThreadEnd::Through` stops it square to the axis there instead. `ThreadEnd::Chamfer` chamfers an
-  open square end at 45° to a tenth of a pitch past the groove's depth when the thread is recorded,
-  and keeps an end already chamfered or rounded.
+  across every radius the groove reaches, the groove runs on past those faces, which cut it. At a
+  pointed end of a shaft, where the only face past the end is a cone on the axis going on from the
+  cylinder to a point on the axis, it runs on by default over the cone, one start only: its root on
+  the cone from the groove's root at the end to the point, so that its depth falls in step with the
+  cone's radius, stopping where the root is half a pitch from the axis. Elsewhere it runs out by
+  default (`ThreadEnd::RunOut`), outside a shaft or inside a hole: a tapered helical sweep rising
+  out of the face over the thread's last pitch, ending at its end. `ThreadEnd::Through` stops it
+  square to the axis there instead. `ThreadEnd::Chamfer` chamfers an open square end at 45° to a
+  tenth of a pitch past the groove's depth when the thread is recorded, and keeps an end already
+  chamfered or rounded.
 - Where the options give no point for a ridge to pass through, the middle of an external thread's
   ridge, and of an internal thread's groove, crosses the start end's plane along the cylinder's x
   axis. `threaded_rod(spec, length, at, ends)` makes a cylinder at the crest radius, along z and
@@ -1058,8 +1077,8 @@ attribution. Repeated materialisations have distinct histories.
 - Refused: faces that are not one cylinder, a diameter the thread does not take, a spec of the other
   side, a start edge that is not round an end, a length beyond the cylinder or too short for its
   run-outs, a chamfer at an end that is not open and a thread deeper than its hole when the thread
-  is recorded; a groove that cuts the part into more solids when it is cut (`InvalidArgument`);
-  taper threads, `R`, `Rc`, NPT and custom grooves with a taper (`Unsupported`).
+  is recorded; a groove that cuts the part into more solids when it is cut (`InvalidArgument`); a
+  tapped hole of a taper thread (`Unsupported`): `tapped_hole` drills cylinders.
 
 ## Possible threads
 

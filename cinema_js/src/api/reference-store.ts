@@ -88,7 +88,7 @@ function checked(
         !Object.hasOwn(value, 'id') ||
         typeof (value as { path?: unknown }).path !== 'string' ||
         typeof (value as { id?: unknown }).id !== 'string' ||
-        !/^Face\(\d+v\d+\)$/.test((value as { id: string }).id)
+        !/^Face(?:\(\d+v\d+\)|#\d+@[0-9a-f]{48}\.[0-9a-f]{16})$/.test((value as { id: string }).id)
       )
         throw invalid('reference.on', 'needs a path and face id');
       const on = value as { path: string; id: string };

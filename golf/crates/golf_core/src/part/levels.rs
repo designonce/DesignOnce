@@ -215,7 +215,7 @@ impl crate::part::Part {
     /// Faces that are not in the part are left out.
     pub fn domain_failures(&self, faces: &[FaceKey]) -> Vec<(FaceKey, DomainError)> {
         let mut keys = faces.to_vec();
-        keys.sort_unstable();
+        keys.sort();
         keys.dedup();
         keys.into_iter()
             .filter(|&face| self.face_record(face).is_ok())

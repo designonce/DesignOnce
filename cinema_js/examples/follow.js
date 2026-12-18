@@ -4,8 +4,8 @@
 // What the stage does with no action from the agent: it shows the parts a build makes as it makes
 // them, each pulsing and over everything while it is being built (until golf live finds what it
 // changed, or the build ends), draws the volume each changed part added and removed, as golf live
-// computed it (`part_change` records), shows each of the agent's renders as the render drew it,
-// and frames the agent's queries. It shows the target tree the agent works on: work on a target that no run
+// computed it (`part_change` records), and overlays the agent's camera and picks.
+// It shows the target tree the agent works on: work on a target that no run
 // connects to the models shown clears them. The history (`history.js`) lists the runs. The page
 // follows the agent until the user turns "Follow agent" off, and again once the user turns it on:
 // moving the view or selecting does not change it. An agent's camera move waits while the user
@@ -14,7 +14,6 @@
 import { endMove, moveCamera } from './camera-move.js';
 import { applyRender, ownStyles, restoreOwnStyles } from './cinema.js';
 import { focusSteps, QUERY_TOOLS, RUN_TOOLS, runTarget, targetTrees } from './history.js';
-import { captureScan, inspectScan } from './live-scan.js';
 import { pulse } from './model-state.js';
 import { renderView as firstView, renderCamera } from './render-capture.js';
 
@@ -70,7 +69,7 @@ export const CHANGE_MARKS = {
 export const QUERY_COLOUR = '#2f74e0';
 
 /**
- * Whether the page follows the agent (`following`) or leaves the camera to the user (`off`). Only
+ * Whether the page shows agent overlays (`following`) or hides them (`off`). Only
  * the user's "Follow agent" toggle changes it (`toggle()`); it starts on. `hold()` says the user
  * holds a pointer down on the view and `release()` that it is up again: `released()` resolves at
  * once, or once nothing is held, so an agent's move never fights a drag. `onChange` gets each new
@@ -144,8 +143,8 @@ export function createAgentMoves({ attention, allowed = () => true }) {
 
 /**
  * Plays the queries a running script records, one at a time. `push` adds one; when more than
- * `backlog` wait, only the newest is kept. Before each, the queue waits for `ready()` (so a query
- * never plays over a capture scan), then skips it when `stale(item)`, else awaits `play(item)`.
+ * `backlog` wait, only the newest is kept. Before each, the queue waits for `ready()` (so the parts
+ * are ready), then skips it when `stale(item)`, else awaits `play(item)`.
  */
 export function createQueryQueue({
   play,
@@ -256,6 +255,11 @@ export function changeRole(name) {
  * all, so no drawn face lies on another. The change takes no clicks: they reach the part it covers.
  * Gives the selections of the faces it hid.
  */
+function presentationFaces(instance, records) {
+  const ids = new Set(instance.faceIds);
+  return records.map((id) => instance.presentationId?.(id) ?? id).filter((id) => ids.has(id));
+}
+
 export function drawChange(model, record) {
   const hid = [];
   for (const instance of instancesOf(model)) {
@@ -268,7 +272,7 @@ export function drawChange(model, record) {
           : { opacity: UNCHANGED_OPACITY };
     instance.style({ ...look, pickable: false });
     const hidden = record?.hidden?.[instance.name];
-    const faces = Array.isArray(hidden) ? hidden.filter((id) => instance.faceIds.includes(id)) : [];
+    const faces = Array.isArray(hidden) ? presentationFaces(instance, hidden) : [];
     if (!faces.length) continue;
     const selection = instance.faces(faces);
     selection.style({ visible: false });
@@ -360,7 +364,7 @@ const findPart = (model, part) => {
 
 /**
  * `work`'s promise, or one that resolves when `document` is hidden first. On hiding, `end()` ends
- * the camera move or scan that runs, so it does not go on when the page shows again, and the work
+ * the camera move that runs, so it does not go on when the page shows again, and the work
  * queued after it does not wait for frames a hidden page does not draw. A page already hidden ends
  * the work at once.
  */
@@ -390,32 +394,6 @@ export function whileShown(work, { document = globalThis.document, end = () => {
       },
     );
   });
-}
-
-/**
- * Numbers the agent's renders in the order they start. `started(key)` gives a new render its
- * number; `finished(key)` gives the number of the render that finished, and forgets it: 0 for a
- * render that started before the page heard of any, as it is older than all those. A render is the
- * latest while its number is `latest`.
- */
-export function createRenderOrder() {
-  const numbers = new Map();
-  let latest = 0;
-  return {
-    get latest() {
-      return latest;
-    },
-    started(key) {
-      latest += 1;
-      numbers.set(key, latest);
-      return latest;
-    },
-    finished(key) {
-      const number = numbers.get(key) ?? 0;
-      numbers.delete(key);
-      return number;
-    },
-  };
 }
 
 /**
@@ -486,9 +464,7 @@ function addStyle() {
  * A render shows on the view as the render drew it: its camera, section, hidden and faint parts,
  * highlights and hidden edges, with the other models, the changes and the last query's colours put
  * away, and with no out-of-date look (`showingModel` names its model). It stays until the user leaves
- * it ("Back to model" or Escape), which puts back the view the user had, or, while the page follows,
- * until the agent's next render, query or run that sends parts.
- *
+ * it ("Back to model" or Escape), or the displayed model changes.
  * The page shows the saved models of the target tree the agent works on (`focusSteps`). While the
  * page follows, work on a target no run connects to the models shown clears them; while it does
  * not, nothing is cleared, the history marks what would be (`asideMarks`), and turning following on
@@ -504,14 +480,13 @@ function addStyle() {
  * `userHidden(instance)` says whether the user hid a part, as the assembly tree does: follow never
  * draws a part the user hid, nor a change of it, and a saved part the user hid takes no clicks.
  * Call `userHiddenChanged()` after the user hides or shows parts. A saved part that a query
- * highlights or scans, or that the user selects, shows in place of the change drawn over it while
+ * highlights, or that the user selects, shows in place of the change drawn over it while
  * that lasts, so the colours show on what is drawn.
  *
  * The "Follow agent" button turns following off and on; nothing else does.
  *
  * Records the feed marks `replay` (those from before the page opened) update the page but play
- * nothing: no camera move, no scan, and no part of a run that finished is fetched. While the page
- * is hidden, moves and scans are skipped, and of the renders that wait only the newest plays.
+ * nothing. No part of a run that finished is fetched.
  */
 export function createFollow({
   feed,
@@ -527,7 +502,7 @@ export function createFollow({
   const followButton = document.createElement('button');
   followButton.type = 'button';
   followButton.textContent = 'Follow agent';
-  followButton.title = 'Move the view to what the agent does';
+  followButton.title = 'Show the agent’s view and picks over your model';
   followButton.setAttribute('aria-pressed', 'true');
   actions.append(followButton);
   // The bar that says the view shows a render, and leaves it.
@@ -559,6 +534,7 @@ export function createFollow({
     onChange(state) {
       followButton.setAttribute('aria-pressed', String(state === 'following'));
       element.dataset.attention = state;
+      drawExploration(state === 'following' ? latestExploration() : null);
       changed();
     },
   });
@@ -594,7 +570,7 @@ export function createFollow({
     return queue;
   };
   /**
-   * The camera moves and scans of renders and finished queries, one at a time. Each starts once
+   * Highlights from finished queries, one at a time. Each starts once
    * the parts and changes queued before it are drawn, but the parts and changes queued after it do
    * not wait for it: a part shows as soon as its record comes.
    */
@@ -631,8 +607,6 @@ export function createFollow({
   const running = new Set();
   /** The builds and analyses running, by activity id, whether or not their target is known. */
   const going = new Set();
-  /** The renders' numbers, so a render that waited behind a newer one is skipped. */
-  const renders = createRenderOrder();
   /** What to undo when the follower is disposed. */
   const cleanups = [];
   /**
@@ -640,15 +614,13 @@ export function createFollow({
    * its part's `partKey`.
    */
   let queried;
-  /** The render's camera move and capture scan while they run. */
-  let capturing;
   /**
    * The revision slider of the newest finished build's changes (`syncCompare`): `{ key, target,
    * controller, entries, models }`, `models` the names of the change transfers it draws.
    */
   let compare;
-  /** The saved parts a query scans or colours for a moment, by `partKey`. */
-  const scanned = new Map();
+  /** The saved parts a query colours for a moment, by `partKey`. */
+  const highlightedParts = new Map();
   /** Whether a `recoverAll` for the user's hides waits in the queue. */
   let recoveryQueued = false;
   /** What the user selected, as `{ model, path }`; '' is a whole model. */
@@ -657,11 +629,62 @@ export function createFollow({
   const owners = new Map();
   const queries = createQueryQueue({
     play: playQuery,
-    // Parts load before their queries play, and no query scan plays over a capture scan.
-    ready: () => Promise.all([queue, effects, capturing]),
+    ready: () => Promise.all([queue, effects]),
     stale: staleQuery,
   });
 
+  let exploration;
+  function drawExploration(event) {
+    if (!viewer?.setExploration) return;
+    exploration = event;
+    const model = event && catalogFind?.(event.model, event.fingerprint);
+    if (!model || catalogVisible[event.model] !== event.fingerprint) {
+      viewer.setExploration([], []);
+      return;
+    }
+    const views = [];
+    const highlights = [];
+    const tiles = event.tiles ?? [{ camera: event.camera, rect: [0, 0, ...event.size] }];
+    const groups = event.groups ?? [event];
+    for (const group of groups) {
+      const query =
+        group.query ??
+        group.box ??
+        (Array.isArray(group.at) ? [...group.at, group.at[0] + 1, group.at[1] + 1] : undefined);
+      for (const { camera, rect } of tiles) {
+        const [x, y, w, h] = rect;
+        if (query && (query[2] <= x || query[3] <= y || query[0] >= x + w || query[1] >= y + h))
+          continue;
+        views.push({
+          camera: {
+            view: camera.view,
+            projectionMatrix: camera.projectionMatrix ?? camera.projection_matrix,
+          },
+          rect,
+          query,
+          radius: event.radius,
+          centre: event.centre,
+        });
+      }
+      for (const hit of group.hits ?? []) {
+        try {
+          const selection = model.resolveSelection(hit.selection);
+          const color = Array.isArray(hit.colour)
+            ? `#${hit.colour.map((n) => n.toString(16).padStart(2, '0')).join('')}`
+            : hit.colour;
+          highlights.push({ selection, color, point: hit.point });
+        } catch {
+          /* A historical selection may no longer resolve. */
+        }
+      }
+    }
+    viewer.setExploration(views, highlights);
+  }
+  function latestExploration() {
+    const events = feed.state?.exploration ?? [];
+    const pose = feed.state?.pose;
+    return pose && pose.after >= (events.at(-1)?.id ?? 0) ? pose : events.at(-1);
+  }
   const following = () => attention.state === 'following';
   const shown = () => !globalThis.document?.hidden;
   const agentMoves = createAgentMoves({
@@ -700,25 +723,12 @@ export function createFollow({
   globalThis.document?.addEventListener('visibilitychange', hiddenChange);
   cleanups.push(() => globalThis.document?.removeEventListener('visibilitychange', hiddenChange));
 
-  /** Ends the camera move and the scan that run, when the page is hidden. */
-  const endMotion = () => {
-    if (!viewer) return;
-    endMove(viewer);
-    try {
-      viewer.stopScan?.();
-    } catch {
-      /* The viewer was disposed. */
-    }
-  };
-  const untilHidden = (work) => whileShown(work, { end: endMotion });
-  /** Plays a scan only while the page follows and shows. */
-  const scan = (play) => (following() && shown() ? untilHidden(play()) : undefined);
+  const untilHidden = (work) => whileShown(work, { end: () => viewer && endMove(viewer) });
   followButton.addEventListener('click', () => {
     attention.toggle();
     if (!following()) return;
     // What the agent's work cleared while following was off goes now.
     setDisplayed(focus.shown);
-    later(fitAll);
   });
 
   const modelFor = (target) => {
@@ -731,7 +741,7 @@ export function createFollow({
   };
   /**
    * An agent's camera move (`createAgentMoves`): `apply` moves the camera, smoothly, and `then` runs
-   * after the move, such as a scan. Only while following and shown. While a pointer is held on the
+   * after the move. Only while following and shown. While a pointer is held on the
    * view it returns at once, and the move and `then` run once the pointer is up, unless a later
    * agent move or presentation came first; then neither runs.
    */
@@ -1066,7 +1076,7 @@ export function createFollow({
   const partKey = (instance) => `${instance.model?.name}\u0000${instance.path}`;
   /** Whether a query or the user's selection is on the saved part `instance`. */
   function uncovered(instance) {
-    if (scanned.has(partKey(instance))) return true;
+    if (highlightedParts.has(partKey(instance))) return true;
     if (queried?.key === partKey(instance)) return true;
     const model = instance.model?.name;
     return selected.some(
@@ -1085,14 +1095,14 @@ export function createFollow({
   async function uncoverWhile(instance, work) {
     if (!instance) return work();
     const key = partKey(instance);
-    scanned.set(key, (scanned.get(key) ?? 0) + 1);
+    highlightedParts.set(key, (highlightedParts.get(key) ?? 0) + 1);
     recoverAll();
     try {
       return await work();
     } finally {
-      const left = (scanned.get(key) ?? 1) - 1;
-      if (left > 0) scanned.set(key, left);
-      else scanned.delete(key);
+      const left = (highlightedParts.get(key) ?? 1) - 1;
+      if (left > 0) highlightedParts.set(key, left);
+      else highlightedParts.delete(key);
       recoverAll();
     }
   }
@@ -1300,8 +1310,9 @@ export function createFollow({
     } else entry.streamed.model.style(placement(location));
     // A change found already draws in place of the streamed part: `cover` hides it.
     cover(entry, modelFor(record.target));
-    // A new part may lie outside the view; the next part need not wait for the move.
-    if (!findPart(modelFor(record.target), record.part)) void fitAll().catch(() => {});
+    // Frame the first streamed model without refitting a user's existing saved view.
+    if (!Object.keys(catalogVisible).length && viewer.models.length === 1)
+      void fitAll().catch(() => {});
   }
 
   /**
@@ -1542,42 +1553,6 @@ export function createFollow({
     });
   }
 
-  async function renderStarted(key, activity, number) {
-    // A newer render waits behind this one, or the page is hidden: nothing to play.
-    if (number !== renders.latest || !shown() || !following()) return;
-    // A render of a model of another target tree shows once that model has loaded.
-    await untilShown(activity.arguments?.artifact ?? activity.arguments?.model);
-    if (number !== renders.latest || !viewer || !following()) return;
-    const model = renderModel(activity);
-    if (!model) return;
-    // The render shows, and the capture scan plays after the move, only if the move plays: while
-    // the user holds the view, both wait for the pointer to come up, and a later agent move takes
-    // their place.
-    const done = Promise.resolve(
-      move(
-        () => {
-          const camera = applyReplay(key, activity);
-          if (camera) viewer.camera.copy(camera);
-        },
-        () => scan(() => captureScan(viewer, [model])),
-      ),
-    );
-    const settled = done.catch(() => {});
-    capturing = settled;
-    try {
-      await done;
-    } finally {
-      if (capturing === settled) capturing = undefined;
-    }
-  }
-
-  /** golf live resolved the render's request: the render shown takes it, as its capture did. */
-  function renderFinished(key, activity) {
-    if (showing?.key !== key || !activity.result?.resolved_render || activity.error) return;
-    const camera = applyReplay(key, activity);
-    if (camera && following()) void move(() => viewer.camera.copy(camera));
-  }
-
   /** The saved model a render drew, and the camera of its first image, when the page shows it. */
   function renderView(activity) {
     const model = renderModel(activity);
@@ -1631,7 +1606,7 @@ export function createFollow({
   }
   /** Faces `faces` of `instance`, or the whole part, coloured and framed for the user. */
   async function showFaces(instance, faces) {
-    const ids = faces.filter((id) => instance.faceIds.includes(id));
+    const ids = presentationFaces(instance, faces);
     setQueried(instance, instance.faces(ids.length ? ids : instance.faceIds));
     await moveCamera(viewer, () => viewer.camera.fit(instance));
   }
@@ -1640,54 +1615,19 @@ export function createFollow({
     const presentation = activity.presentation ?? {};
     const faces = presentation.faces ?? [];
     if (activity.error || !viewer) return;
-    if (!faces.length) {
-      await partsFinished(presentation, replayed);
-      return;
-    }
+    if (!faces.length) return;
     // A query of a model of another target tree plays once that model has loaded.
     if (!replayed && following()) await untilShown(presentation.artifact);
     const model = modelFor(presentation.artifact);
     const instance =
       (presentation.parts?.length === 1 && findPart(model, presentation.parts[0])) ||
-      instancesOf(model).find((item) => faces.every((id) => item.faceIds.includes(id)));
-    if (!instance) return;
-    // The query takes the place of the render shown, when the page follows.
-    if (!replayed && following()) await leaveReplay();
-    const selection = instance.faces(faces);
+      instancesOf(model).find((item) => presentationFaces(item, faces).length === faces.length);
+    if (!instance || showing) return;
+    const ids = presentationFaces(instance, faces);
+    if (ids.length !== faces.length) return;
+    const selection = instance.faces(ids);
     setQueried(instance, selection);
-    if (replayed || !following()) return;
-    await move(
-      () => viewer.camera.fit(instance),
-      () => scan(() => inspectScan(viewer, [instance.model], [selection])),
-    );
   }
-
-  /**
-   * A query that names parts but no faces finished (`golf features`, `validate`, `contacts`):
-   * while following, frames its parts, or the model when it names none, and scans them.
-   */
-  async function partsFinished(presentation, replayed) {
-    if (replayed || !following()) return;
-    await untilShown(presentation.artifact);
-    const model = modelFor(presentation.artifact);
-    if (!viewer || !model || !following()) return;
-    const parts = (presentation.parts ?? []).map((part) => findPart(model, part)).filter(Boolean);
-    await leaveReplay();
-    const framed = parts.length === 1 ? parts[0] : model;
-    await move(
-      () => viewer.camera.fit(framed),
-      () =>
-        scan(() =>
-          inspectScan(
-            viewer,
-            [model],
-            parts.map((part) => part.faces(part.faceIds)),
-          ),
-        ),
-    );
-  }
-
-  /** Colours `faces` in the query's blue; gives what `unhighlight` takes. */
   function highlight(faces) {
     const saved = ownStyles(faces, ['color']);
     faces.style({ color: QUERY_COLOUR });
@@ -1712,10 +1652,7 @@ export function createFollow({
     return Date.now() / 1000 - activity.finished > QUERY_STALE_SECONDS;
   }
 
-  /**
-   * Plays a query a running script recorded: while following, frames its part and scans its faces
-   * (the whole part when it names none); while following is off, colours its faces briefly.
-   */
+  /** Briefly colour the faces a running script queried, keeping the user’s camera. */
   async function playQuery(record) {
     viewer = ensureViewer() ?? viewer;
     if (!viewer || stopped) return;
@@ -1731,21 +1668,10 @@ export function createFollow({
         ? findPart(saved, record.part)
         : undefined;
     const instance = found || undefined;
-    const model = instance?.model ?? streamed?.model ?? saved;
-    if (!model) return;
-    const ids = instance ? record.faces.filter((id) => instance.faceIds.includes(id)) : [];
+    if (!instance || showing) return;
+    const ids = presentationFaces(instance, record.faces);
     // A saved part a change covers shows while the query plays on it.
     const onSaved = streamed ? undefined : instance;
-    if (following()) {
-      await leaveReplay();
-      const faces = instance ? [instance.faces(ids.length ? ids : instance.faceIds)] : record.faces;
-      await move(
-        () => viewer.camera.fit(instance ?? model),
-        () => uncoverWhile(onSaved, () => scan(() => inspectScan(viewer, [model], faces))),
-      );
-      return;
-    }
-    if (!instance) return;
     // The faces' own colours, or a highlight, come back after.
     await uncoverWhile(onSaved, async () => {
       const before = highlight(instance.faces(ids.length ? ids : instance.faceIds));
@@ -1827,6 +1753,11 @@ export function createFollow({
     const data = change?.data;
     // A record from before the page opened: keep what it says, play nothing.
     const replayed = change?.replay === true;
+    if (['exploration', 'pose'].includes(change?.type) && following() && !replayed)
+      drawExploration(data);
+    if (['snapshot', 'state_changed', 'exploration_history'].includes(change?.type) && following())
+      drawExploration(latestExploration());
+    if (change?.type === 'generation') drawExploration(null);
     if (change?.type === 'generation') {
       knownSame.clear();
       queries.clear();
@@ -1870,20 +1801,9 @@ export function createFollow({
           later(() => diffFor(target, run));
         }
       }
-      if (activity.tool === 'render' && !replayed) {
-        const key = `${activity.id}`;
-        const number = renders.started(key);
-        play(() => renderStarted(key, activity, number));
-      }
     }
     if (change?.type === 'activity_finished' && activity) {
       if (RUN_TOOLS.includes(activity.tool)) later(() => finishRun(activity, replayed));
-      // A render that finished leaves the renders that wait.
-      if (activity.tool === 'render') {
-        const key = `${activity.id}`;
-        renders.finished(key);
-        play(async () => renderFinished(key, activity));
-      }
       if (QUERY_TOOLS.includes(activity.tool)) play(() => queryFinished(activity, replayed));
     }
   });
@@ -1945,6 +1865,7 @@ export function createFollow({
       catalogFind = findModel;
       const same = JSON.stringify(visible) === JSON.stringify(catalogVisible);
       catalogVisible = visible;
+      if (!same) drawExploration(following() ? latestExploration() : null);
       entries = [...Object.keys(catalog?.models ?? {}), ...Object.keys(catalog?.reports ?? {})];
       syncFocus();
       for (const item of waiting.filter((other) => visible[other.target] !== undefined))
@@ -1966,6 +1887,7 @@ export function createFollow({
     },
     /** The user hid or showed parts: what the follower draws of them follows. */
     userHiddenChanged() {
+      if (exploration) drawExploration(exploration);
       // A page may hide many parts in one task (`syncUnchanged`): one recovery after them.
       if (recoveryQueued) return;
       recoveryQueued = true;
@@ -2100,9 +2022,14 @@ export function createFollow({
       const instance =
         (presentation.parts?.length === 1 && findPart(model, presentation.parts[0])) ||
         (faces.length &&
-          instancesOf(model).find((item) => faces.every((id) => item.faceIds.includes(id))));
+          instancesOf(model).find(
+            (item) => presentationFaces(item, faces).length === faces.length,
+          ));
       if (instance) await showFaces(instance, faces);
       else await moveCamera(viewer, () => viewer.camera.fit(model));
+    },
+    replayExploration(event) {
+      drawExploration(event);
     },
     /** Colours the faces of a query a script made (a `query` record) and frames them. */
     async replayQuery(record) {

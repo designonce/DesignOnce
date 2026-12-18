@@ -568,6 +568,9 @@ class CommandLine(InitializedProject):
         self.assertEqual(code, 0, detected)
         self.assertEqual(detected["harness"], "claude-remote")
         self.assertEqual(detected["profile"], "claude-artifact")
+        status, code = self.project.cli("live", "status", env={**env, "CLAUDE_CODE_REMOTE": "true"})
+        self.assertEqual(code, 0, status)
+        self.assertEqual(status["profile"], detected["profile"])
         obsolete = subprocess.run(
             [GOLF_LIVE, "--project", str(self.project.root), "setup", "--anyway"],
             capture_output=True,
@@ -758,14 +761,14 @@ class CommandLine(InitializedProject):
             with urllib.request.urlopen(stage + "state", timeout=10) as response:
                 self.assertEqual(json.load(response)["generation"], generation, "pages read the generation")
             selection = {
-                "format": 5,
+                "format": 6,
                 "generation": generation,
                 "version": 1,
                 "at": int(time.time() * 1000),
                 "groups": [
                     {
                         "colour": "blue",
-                        "faces": [],
+                        "entities": [],
                         "references": [
                             {"kind": "plane", "name": "blue plane 1", "origin": [1, 2, 3], "normal": [0, 0, 1]}
                         ],
@@ -788,7 +791,7 @@ class CommandLine(InitializedProject):
             )
             with urllib.request.urlopen(event, timeout=3) as response:
                 self.assertEqual(response.status, 200)
-            for old_format in (1, 2, 3, 4, 6):
+            for old_format in (1, 2, 3, 4, 5, 7):
                 obsolete = urllib.request.Request(
                     stage + "event",
                     data=json.dumps({"action": "selection", "value": {"format": old_format}}).encode(),
@@ -799,7 +802,7 @@ class CommandLine(InitializedProject):
                     urllib.request.urlopen(obsolete, timeout=3)
                 self.assertEqual(refused.exception.code, 400)
                 self.assertIn(
-                    "golf selection requires format 5; reload the page to replace an older selection",
+                    "golf selection requires format 6; reload the page to replace an older selection",
                     refused.exception.read().decode(),
                 )
             broken = {**selection, "sections": [{"name": "user", "plane": [0, 0, 2, 0], "by": "user", "on": True}]}
@@ -812,7 +815,7 @@ class CommandLine(InitializedProject):
             with self.assertRaises(urllib.error.HTTPError) as refused:
                 urllib.request.urlopen(invalid, timeout=3)
             self.assertEqual(refused.exception.code, 400)
-            self.assertIn("selection requires a valid format 5 record or null", refused.exception.read().decode())
+            self.assertIn("selection requires a valid format 6 record or null", refused.exception.read().decode())
             received, code = self.project.cli("live", "selection", env=environment)
             self.assertEqual(received, {"golf_selection": selection})
             prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "prompt-test"}
@@ -834,7 +837,7 @@ class CommandLine(InitializedProject):
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
-                        "additionalContext": "The user's selection on the golf page (format 5):\n"
+                        "additionalContext": "The user's selection on the golf page (format 6):\n"
                         + json.dumps(selection, separators=(",", ":"), sort_keys=True)
                         + '\nSection "user" (user, off): [0,0,1,2]\nSection "cut" (agent, on): [1,0,0,3]',
                     }

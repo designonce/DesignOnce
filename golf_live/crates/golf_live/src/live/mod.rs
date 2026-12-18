@@ -7,6 +7,7 @@ pub(crate) mod claude;
 pub(crate) mod client;
 pub(crate) mod codex;
 mod dev;
+pub(crate) mod explore;
 pub(crate) mod harness;
 pub(crate) mod headless;
 pub(crate) mod http;
@@ -359,19 +360,37 @@ const SELECTION_NORMAL_ROUNDING: f64 = 1e-12;
 
 #[derive(Debug, thiserror::Error)]
 enum SelectionError {
-    #[error("golf selection requires format 5; reload the page to replace an older selection")]
+    #[error("golf selection requires format 6; reload the page to replace an older selection")]
     Format,
-    #[error("selection requires a valid format 5 record or null")]
+    #[error("selection requires a valid format 6 record or null")]
     Invalid,
     #[error("selection exceeds 1 MiB")]
     TooLarge,
+}
+
+fn valid_entity(placed: &Value, pick: &Value) -> bool {
+    let Some(id) = pick["id"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let Some(value) = pick.get("selection") else {
+        return pick["scope"] == "local" || (pick.get("scope").is_none() && !id.contains('#'));
+    };
+    pick.get("scope").is_none()
+        && serde_json::from_value::<golf_live_protocol::EntitySelection>(value.clone()).is_ok_and(
+            |saved| {
+                saved.id == id
+                    && !saved.definition.is_empty()
+                    && placed["artifact"] == saved.model
+                    && placed["fingerprint"] == saved.fingerprint
+            },
+        )
 }
 
 fn validate_selection(selection: &Value) -> Result<(), SelectionError> {
     if selection.is_null() {
         return Ok(());
     }
-    if selection["format"] != 5 {
+    if selection["format"] != 6 {
         return Err(SelectionError::Format);
     }
     if !valid_selection(selection) {
@@ -508,7 +527,7 @@ fn valid_selection(selection: &Value) -> bool {
     .iter()
     .any(|key| !fields.contains_key(*key))
         || fields.len() != 10
-        || selection["format"] != 5
+        || selection["format"] != 6
         || !valid_selection_sections(&selection["sections"])
         || selection["at"].as_u64().is_none_or(|n| n > MAX_SAFE)
         || !selection["version"].is_null()
@@ -568,7 +587,7 @@ fn valid_selection(selection: &Value) -> bool {
             groups
                 .iter()
                 .map(|group| {
-                    group["faces"].as_array().map_or(0, |faces| {
+                    group["entities"].as_array().map_or(0, |faces| {
                         faces
                             .iter()
                             .map(|face| face["ids"].as_array().map_or(0, Vec::len))
@@ -587,7 +606,7 @@ fn valid_selection(selection: &Value) -> bool {
                 let colour = group["colour"].as_str().unwrap_or_default();
                 ["orange", "green", "blue"].contains(&colour)
                     && colours.insert(colour)
-                    && group["faces"].as_array().is_some_and(|faces| {
+                    && group["entities"].as_array().is_some_and(|faces| {
                         faces.iter().all(|face| {
                             face.as_object().is_some_and(|fields| {
                                 fields.keys().all(|key| {
@@ -607,9 +626,10 @@ fn valid_selection(selection: &Value) -> bool {
                                         && ids.iter().all(|pick| {
                                             pick.as_object().is_some_and(|fields| {
                                                 fields.keys().all(|key| {
-                                                    ["id", "instance"].contains(&key.as_str())
+                                                    ["id", "instance", "scope", "selection"]
+                                                        .contains(&key.as_str())
                                                 })
-                                            }) && pick["id"].as_str().is_some_and(|s| !s.is_empty())
+                                            }) && valid_entity(face, pick)
                                                 && pick.get("instance").is_none_or(|instance| {
                                                     instance.as_str().is_some_and(|s| !s.is_empty())
                                                 })
@@ -869,6 +889,8 @@ fn public_result(value: &Value) -> Value {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exploration: Vec<Value>,
     activities: Vec<Activity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     posts: Vec<Value>,
@@ -891,6 +913,9 @@ struct Seen {
 
 #[derive(Clone, Default)]
 struct State {
+    pose: Option<Value>,
+    pose_sequence: u64,
+    exploration: Vec<Value>,
     /// The commands, oldest first; each one's id is its index.
     activities: Vec<Activity>,
     posts: Vec<Value>,
@@ -966,6 +991,7 @@ pub struct Live {
     /// The address the user's browser uses, where a forwarder passes it on to `endpoint`.
     public_url: Mutex<Option<public_url::PublicUrl>>,
     pub(super) generation: String,
+    explorers: Mutex<Vec<explore::Explorer>>,
     agent_token: String,
     assets: Mutex<Option<std::path::PathBuf>>,
     dev_assets: std::sync::OnceLock<dev::Assets>,
@@ -1044,9 +1070,13 @@ pub(crate) fn static_snapshot(project: &Project) -> io::Result<Value> {
         .as_ref()
         .map_or_else(Vec::new, |s| s.activities.clone());
     let posts = saved.as_ref().map_or_else(Vec::new, |s| s.posts.clone());
+    let exploration = saved
+        .as_ref()
+        .map_or_else(Vec::new, |s| s.exploration.clone());
     let part_changes = saved.map_or_else(Vec::new, |s| s.part_changes);
     Ok(json!({
         "activities": activities,
+        "exploration": exploration,
         "posts": posts,
         "part_changes": part_changes,
         "progress_id": log.id(),
@@ -1162,6 +1192,7 @@ impl Live {
             endpoint: Mutex::new(None),
             public_url: Mutex::new(None),
             generation: http::random_hex(16),
+            explorers: Mutex::default(),
             agent_token: http::random_hex(16),
             assets: Mutex::new(None),
             dev_assets: std::sync::OnceLock::new(),
@@ -1244,6 +1275,7 @@ impl Live {
     fn saved(state: &State, part_changes: Vec<Value>) -> Saved {
         Saved {
             activities: state.activities.clone(),
+            exploration: state.exploration.clone(),
             posts: state.posts.clone(),
             part_changes,
             progress_id: None,
@@ -1714,6 +1746,7 @@ impl Live {
                 *calls::lock(&self.log) = log;
                 if let Some(saved) = saved {
                     state.activities = saved.activities;
+                    state.exploration = saved.exploration;
                     state.posts = saved.posts;
                     *calls::lock(&self.part_changes) = saved.part_changes;
                 }
@@ -1815,7 +1848,7 @@ impl Live {
         );
         let state = self.state();
         let mut snapshot = json!({"project":self.project.root,"generation":self.generation,"url":url,
-            "local_url":endpoint,"public_url":public,"viewer_connected":state.connected(),"activities":state.activities,"posts":state.posts,
+            "local_url":endpoint,"public_url":public,"viewer_connected":state.connected(),"activities":state.activities,"posts":state.posts,"exploration":state.exploration,
             "last_displayed_models":state.displayed_models,
             "renderer_stage":state.renderer_stage,
             "agent":state.wake.as_ref().map(wake::Wake::snapshot),
@@ -2716,7 +2749,7 @@ mod tests {
     #[test]
     fn selection_sections_require_unique_names_unit_planes_and_exact_fields() {
         let section = json!({"name":"user","plane":[0,0,1,12],"by":"user","on":false});
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,
             "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
             "sections":[section],"omitted":0,"unsupported":0});
         assert!(
@@ -2808,7 +2841,7 @@ mod tests {
             "plane":[0,0,1,i],"by":"agent","on":true})
             })
             .collect::<Vec<_>>();
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,
             "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
             "sections":sections,"omitted":0,"unsupported":0});
         assert!(valid_selection(&record), "eight sections fit");
@@ -2818,7 +2851,7 @@ mod tests {
             .push(json!({"name":"ninth","plane":[0,0,1,9],"by":"agent","on":true}));
         assert!(!valid_selection(&record), "at most eight sections");
         record["sections"] = json!(sections);
-        record["groups"] = json!([{"colour":"orange","references":[],"faces":[{
+        record["groups"] = json!([{"colour":"orange","references":[],"entities":[{
             "part":"plate","ids":(0..MAX_SELECTION_ENTRIES - 8)
                 .map(|i| json!({"id":format!("Face({i}v1)")})).collect::<Vec<_>>()
         }]}]);
@@ -2835,7 +2868,7 @@ mod tests {
 
     #[test]
     fn revision_state_counts_against_shared_selection_entry_limit() {
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[],"tree":{"selected":null,"hidden":[]},
             "revisions":{"report":"history","from":"before","to":"after","fraction":0.5},
             "omitted":0,"unsupported":0});
@@ -2860,7 +2893,7 @@ mod tests {
 
     #[test]
     fn tree_targets_accept_paths_but_refuse_transfer_group_keys() {
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[],"tree":{"selected":{"artifact":"bracket","fingerprint":"abc",
                 "model":"assembly","occurrence":"/frame/bolt"},"hidden":[]},
             "revisions":null,"omitted":0,"unsupported":0});
@@ -2874,16 +2907,16 @@ mod tests {
         let ids = (0..MAX_SELECTION_ENTRIES)
             .map(|i| json!({"id": format!("Face({i}v1)")}))
             .collect::<Vec<_>>();
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
-            "groups":[{"colour":"orange","faces":[{"artifact":"stand",
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,"sections":[],
+            "groups":[{"colour":"orange","entities":[{"artifact":"stand",
                 "fingerprint":"a".repeat(64),"occurrence":"/plate","part":"plate",
                 "ids":ids}],"references":[]}],
             "tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         assert!(valid_selection(&record), "4096 faces in one set fit");
         record["format"] = json!(4);
         assert!(!valid_selection(&record), "older format refused");
-        record["format"] = json!(5);
-        record["groups"][0]["faces"][0]["ids"]
+        record["format"] = json!(6);
+        record["groups"][0]["entities"][0]["ids"]
             .as_array_mut()
             .expect("face ids")
             .push(json!({"id":"Face(extra)"}));
@@ -2895,8 +2928,8 @@ mod tests {
 
     #[test]
     fn attached_selection_references_require_a_complete_on_target() {
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
-            "groups":[{"colour":"orange","faces":[],"references":[
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,"sections":[],
+            "groups":[{"colour":"orange","entities":[],"references":[
                 {"kind":"point","name":"datum","at":[0,0,0],
                  "on":{"part":"plate","id":"Face(1v1)","instance":"/plate"}}
             ]}],"tree":{"selected":null,"hidden":[]},"revisions":null,

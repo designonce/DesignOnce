@@ -116,7 +116,7 @@ export async function captureFrame(
 }
 
 /** The camera a picture was drawn with, as plain numbers. */
-function drawnCamera(camera: OrthographicCamera | PerspectiveCamera): CapturedCamera {
+export function drawnCamera(camera: OrthographicCamera | PerspectiveCamera): CapturedCamera {
   camera.updateMatrixWorld();
   return {
     projection: camera instanceof PerspectiveCamera ? 'perspective' : 'orthographic',

@@ -86,7 +86,7 @@ function fixture(host = 'artifact', catalog: any = { models: {}, reports: {} }, 
     },
     camera: { fit() {} },
     redraw() {
-      setImmediate(() => events.draw({ error: null }));
+      setImmediate(() => events.draw?.({ error: null }));
     },
     async load(path: string) {
       const model = {
@@ -233,8 +233,12 @@ test('stopping a project detaches listeners from an externally owned viewer', as
   const f = fixture();
   await tick();
   assert.equal(Object.keys(f.events).length, 4);
+  const count = f.writes.length;
+  f.viewer.redraw();
   f.stop();
+  await new Promise(setImmediate);
   assert.deepEqual(Object.keys(f.events), []);
+  assert.equal(f.writes.length, count);
 });
 
 test('piece progress permits a load longer than the stall limit', async () => {
@@ -313,13 +317,14 @@ test('a draw timeout releases refresh so a new catalog can draw', async () => {
     { models: {}, reports: {} },
     { timing: { clock, stallMs: 20, drawMs: 20 } },
   );
+  const redraw = f.viewer.redraw;
   f.viewer.redraw = () => {};
   try {
     await tick();
     clock.advance(21);
     await tick();
     assert.match(f.writes.at(-1)?.renderer.error, /Final draw timed out/);
-    f.viewer.redraw = () => setImmediate(() => f.events.draw({ error: null }));
+    f.viewer.redraw = redraw;
     f.notify({ type: 'snapshot' });
     await tick();
     assert.equal(f.writes.at(-1)?.renderer.status, 'ready');

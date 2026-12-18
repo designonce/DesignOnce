@@ -39,16 +39,25 @@ about geometry, run a script that shows only the subject, with the question as i
 ending with `?`, and ask the same question in chat; see
 [ask with a script](../golf-cad/reference/live-commands.md#3-ask-with-a-script).
 
+For interactive inspection of a saved model, run `golf explore plate` with the model alias. Open its
+private URL in one agent tab on the same machine. Run the command again for a new tab. Keep the URL
+out of shared pages, screenshots and chat. If loopback or WebGL2 is unavailable, use `golf render`
+and `golf pick`. See
+[interactive inspection](../golf-cad/reference/live-commands.md#interactive-inspection).
+
 Use `golf render` only for:
 
-- images you look at yourself, to check your own work. Do not send them to the user. A render also
-  moves the user's camera to its view, so it can point the user at a view or section.
+- images you look at yourself, to check your own work. Do not send them to the user. Users can
+  replay a render from history. Rendering leaves their camera alone.
 - a PDF, printed sheet or other static file the user asked for, which cannot hold a 3D viewer.
 
-1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
-   unless the user requested one. If the user declines hosting, work in a local Git repository.
-   Local Codex and Claude Code use the active repository; Claude chat uses a local project
-   directory. ChatGPT Chat cannot run golf: suggest Codex or ChatGPT Work.
+1. Choose the project folder before the first golf command. In ChatGPT Work, commands run on a
+   remote workspace, so the user's browser cannot open a page there and a private ChatGPT Site shows
+   the model. For any CAD request there, even one that does not mention a Site, ask whether to
+   create a private Site unless the user requested one. If they approve, obtain the Site's Git
+   checkout and work in it. If they decline, work in a local Git repository, deliver files and say
+   that there is no interactive view. Local Codex and Claude Code use the active repository; Claude
+   chat uses a local project directory. ChatGPT Chat cannot run golf: suggest Codex or ChatGPT Work.
 
 2. Check `golf --version`, and whether the project's `pyproject.toml` has a `[tool.golf]` table. If
    golf is missing or the project has no such table, set it up. On the user's own computer (local
@@ -88,6 +97,7 @@ Use `golf render` only for:
    | Local Claude Code                 | [Claude live](../golf-cad/sessions/claude-live.md)         |
    | Local Codex                       | [Codex live](../golf-cad/sessions/codex-live.md)           |
    | Codex cloud with forwarded ports  | [Codex live](../golf-cad/sessions/codex-live.md#forwarded) |
+   | ChatGPT Work, Site not approved   | None: ask as in step 1                                     |
    | Approved ChatGPT Site             | [Codex Site](../golf-cad/sessions/codex-artifact.md)       |
 
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
@@ -96,9 +106,9 @@ Use `golf render` only for:
    display cannot be confirmed, say so and try a supported page route; do not treat an unconfirmed
    view as success. If the stage fails, before other work tell the user what failed and the next
    step; do not substitute comparison, analysis or images for a 3D view. For a local live stage, run
-   `golf live status`, restart or diagnose with `golf setup diagnose` according to the failure, and
-   report the outcome. For an artifact client failure, read both `golf_context/runtime` and
-   `golf_context/runtime_failure` as described in the
+   `golf live status`, follow its `next`, restart or diagnose with `golf setup diagnose` according
+   to the failure, and report the outcome. For an artifact client failure, read both
+   `golf_context/runtime` and `golf_context/runtime_failure` as described in the
    [artifact session](../golf-cad/sessions/claude-artifact.md); report the affected client and try a
    supported publication route, not local repair. For an open failure, report its client and phase
    in chat and show prepared still images there as fixed images, not an interactive view. If a

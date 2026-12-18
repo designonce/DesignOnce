@@ -511,7 +511,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, loadPart, viewer:
       let loadPhase = 'other';
       const live = () => current(identity) && serial === loadSerial;
       // Each completed piece resets the stall timer; drawing has its own wait below.
-      async function loadModel(path, overlay) {
+      async function loadModel(path, overlay, saved) {
         const controller = new AbortController();
         loadController = controller;
         let timer;
@@ -546,6 +546,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, loadPart, viewer:
           if (!live() || expired) return null;
           progress(); // Fetch/decode finished; wait separately for the renderer's load step.
           const drawn = await viewer.load(bytes, {
+            ...(saved ? { saved } : {}),
             ...(partSource ? { parts: partSource } : {}),
             signal: controller.signal,
             progress,
@@ -582,7 +583,10 @@ function showProject(stage, readCatalog, loadGeometry, { feed, loadPart, viewer:
         let drawn;
         let parts;
         try {
-          const result = await loadModel(model.geometry, name);
+          const [alias, overlay] = JSON.parse(name);
+          const saved = overlay === undefined && model.fingerprint
+            ? { model: alias, fingerprint: model.fingerprint } : undefined;
+          const result = await loadModel(model.geometry, name, saved);
           drawn = result?.drawn;
           parts = result?.parts;
         } catch (error) {

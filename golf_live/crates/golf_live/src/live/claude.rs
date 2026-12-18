@@ -671,7 +671,7 @@ fn selection_context(record: &Value) -> Result<String, super::SelectionError> {
     if record.is_null() {
         return Ok("The user's selection on the golf page was cleared.".to_owned());
     }
-    let mut text = format!("The user's selection on the golf page (format 5):\n{record}");
+    let mut text = format!("The user's selection on the golf page (format 6):\n{record}");
     if let Some(sections) = record["sections"].as_array() {
         sections.iter().for_each(|section| {
             let by = if section["by"] == "user" {
@@ -844,7 +844,7 @@ mod tests {
 
     #[test]
     fn selection_context_includes_sections_and_refuses_invalid_records() {
-        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":6,"generation":"g","version":null,"at":1,
             "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
             "sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false},
                 {"name":"cut","plane":[1,0,0,3],"by":"agent","on":true}],
@@ -852,7 +852,7 @@ mod tests {
         assert_eq!(
             selection_context(&record).expect("section-only prompt"),
             format!(
-                "The user's selection on the golf page (format 5):\n{record}\nSection \"user\" (user, off): [0,0,1,2]\nSection \"cut\" (agent, on): [1,0,0,3]"
+                "The user's selection on the golf page (format 6):\n{record}\nSection \"user\" (user, off): [0,0,1,2]\nSection \"cut\" (agent, on): [1,0,0,3]"
             )
         );
         record["format"] = json!(4);
@@ -860,15 +860,15 @@ mod tests {
             selection_context(&record)
                 .expect_err("old selection refused")
                 .to_string(),
-            "golf selection requires format 5; reload the page to replace an older selection"
+            "golf selection requires format 6; reload the page to replace an older selection"
         );
-        record["format"] = json!(5);
+        record["format"] = json!(6);
         record["sections"][1]["on"] = json!(false);
         assert_eq!(
             selection_context(&record)
                 .expect_err("invalid section refused")
                 .to_string(),
-            "selection requires a valid format 5 record or null"
+            "selection requires a valid format 6 record or null"
         );
         assert_eq!(
             selection_context(&Value::Null).expect("clear prompt"),

@@ -119,6 +119,11 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   destination. Each PNG carries the fitted cameras, visibility and model fingerprint in a private
   chunk. Use `--no-pick-metadata` to omit it. Site and Artifact strip it from published page images.
 
+- For interactive inspection of a saved model, run `golf explore plate` with the model alias. Open
+  its private URL in an agent browser on the same machine. Keep the URL out of shared pages,
+  screenshots and chat. If loopback or WebGL2 is unavailable, use `golf render` and `golf pick`. See
+  [interactive inspection](plugins/design-once/skills/golf-cad/reference/live-commands.md#interactive-inspection).
+
 - `golf pick build/renders/bracket/view_1_iso.png --at 642,318` reads native pixels from the top
   left and writes a separate preview. The command works offline and never rebuilds. A historical
   result names the matching snapshot. Reuse a hit's JSON selection with `inspect --id`,
@@ -274,14 +279,17 @@ Unix socket and file-queue commands use private folders instead. The file queue 
 to `.golf/live/`; it works on Linux and Windows, and carries commands that a sandbox refuses
 sockets, as Codex's does, with a `route_note` that says so. From such a command `browser_reachable`
 is `null`: golf could not check the page. `golf live open` itself must run outside the sandbox to
-serve the page; `page_error` says so where the sandbox refused it. If golf reports a live process
-from a different golf, stop that process outside golf: `golf live stop --force` cannot stop it. Then
-start `golf live open` again. If the token file is missing and only TCP is available, stop the
-process outside golf and open again. A container or private network may serve a page the user's
-browser cannot reach: check `browser_reachable` and have the user confirm access before giving a
-local URL. Use `golf live status` to read command route, page and wake separately, and show rendered
-images in chat if the page does not load. A local-only URL can work on the same computer. If the
-background process stops between turns, restart it.
+serve the page; `page_error` says so where the sandbox refused it. `browser_reachable` is also
+`null` where the command runs in another network namespace than the live process
+(`network_namespace`), and, on Linux, in a Codex session with no route to its thread, which can run
+on the user's computer or on a remote workspace. If golf reports a live process from a different
+golf, stop that process outside golf: `golf live stop --force` cannot stop it. Then start
+`golf live open` again. If the token file is missing and only TCP is available, stop the process
+outside golf and open again. A container or private network may serve a page the user's browser
+cannot reach: check `browser_reachable` and have the user confirm access before giving a local URL.
+Use `golf live status` to read command route, page and wake separately, and show rendered images in
+chat if the page does not load. A local-only URL can work on the same computer. If the background
+process stops between turns, restart it.
 
 The stage shows the model and, beside it, a history of the commands the agent ran, and nothing else:
 no text the agent writes. golf records the history by itself. It lists each build and analysis with
@@ -347,7 +355,8 @@ answers there. Publish requested in-depth analyses on named project pages linked
   there. The live check fails with that reason (`checks.live.found.remote_workspace`), the agent can
   ask permission for a Site or show images in chat. Where a workspace has the folder, golf cannot
   tell: after a failed live check in Codex, setup asks the agent to report it with
-  `golf setup --check live=remote`.
+  `golf setup --check live=remote`. From then on `golf live open`, `status` and `check` take the
+  session as remote, also while setup waits for the user to approve a Site.
 
 ## `golf setup`: optional session checks
 
@@ -574,17 +583,19 @@ Minimum Python also checks setup and process discovery. Current Python checks Li
 and server shutdown. The third test covers wheel selection and offline installation. Linux runs the
 full CAD, project and page workflows.
 
-PyPI releases go to one project, `design-once`, with two wheels per version:
-`design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl` and
-`design_once-<version>-cp311-abi3-win_amd64.whl`. A beta version has the form
+PyPI releases go to one project, `design-once`, with three wheels per version:
+`design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl`,
+`design_once-<version>-cp311-abi3-win_amd64.whl` and
+`design_once-<version>-cp311-abi3-macosx_11_0_arm64.whl`. A beta version has the form
 `0.3.2.devYYYYMMDDHHMMSS`. On each push to `designonce/DesignOnce` `main`, `release.yml` builds and
-publishes the two wheels and the matching npm packages. It then publishes the beta plugin. The
-plugin installs its exact beta version from PyPI. Beta has no GitHub release, Pages index,
-`beta.json`, or fallback release.
+publishes the three wheels and the matching npm packages. It builds the macOS wheel on a
+GitHub-hosted Mac, with its Xcode's SDK. It then publishes the beta plugin. The plugin installs its
+exact beta version from PyPI. Beta has no GitHub release, Pages index, `beta.json`, or fallback
+release.
 
 A full release has a final version, such as `0.4.0`. A maintainer runs `release.yml` in
 `designonce/DesignOnce` with channel `full`, the head of `main` and the version; it builds only that
-commit. It runs the same jobs as a beta: the npm packages with dist-tag `latest`, the two wheels,
+commit. It runs the same jobs as a beta: the npm packages with dist-tag `latest`, the three wheels,
 then `plugin/full`, then a ChatGPT plugin ZIP. Every release comes from this one workflow in
 `designonce/DesignOnce`, so PyPI and npm name the same source for each version.
 
@@ -610,11 +621,23 @@ matches its `install` and exact `version`. Run that command directly, not throug
 unreachable because of DNS, a connection failure, or an explicit block. Stop on a reachable 404,
 missing version, incompatible wheel, bad hash, or invalid metadata.
 
+### macOS wheel
+
+`oss//golf_live:macos-wheels[pypi]` is a self-contained wheel for macOS 11 or later on arm64. It
+needs Apple's SDK ([build/macos/README.md](../build/macos/README.md)), so `release.yml` builds it on
+a GitHub-hosted Mac and publishes it to PyPI with the other two. Branch releases do not include it,
+and its own publish commands refuse to run. `oss//golf_live/tests:test-macos-wheel` checks the CPU,
+macOS version, libraries and signature of its native files. It does not run them. On a Mac,
+`python tests/try_wheel.py <wheel>` installs the wheel and uses it: it makes a project, builds,
+renders, opens the live page, and checks that a builder stops when `golf` is killed.
+
 ### npm packages
 
-For local use, Golf downloads both exact package archives from `registry.npmjs.org` over HTTPS. It
-checks the runtime hashes before installing a cache entry. A verified cache works offline. Published
-page imports still use jsDelivr.
+For local use, Golf downloads both exact package archives over HTTPS from the registry in
+`NPM_CONFIG_REGISTRY` or `npm_config_registry`, defaulting to `https://registry.npmjs.org`. If the
+direct download fails, Golf tries `npm pack --ignore-scripts` for the same version when npm is
+available. Both routes verify the runtime files against the wheel's SHA-256 hashes before caching
+them. A verified cache works offline. Published page imports still use jsDelivr.
 
 Full and beta wheels carry the npm version and SHA-256 hashes in `live/runtime.json`. The release
 build hashes the optimized files before removing them from the wheel. Branch wheels keep those files

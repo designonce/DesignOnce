@@ -101,13 +101,13 @@ the Nix development shell, builds everything else: the bindings, the `golf` comm
 
 ## Platform support
 
-| What                        | Platforms                                                             |
-| --------------------------- | --------------------------------------------------------------------- |
-| The `golf` command          | Linux x86_64 (glibc 2.34 or later) and Windows x64, with Python 3.11+ |
-| The Rust crates             | Rust 1.97 or later; CI tests on Linux x86_64                          |
-| Building with Buck2 and Nix | Linux x86_64                                                          |
+| What                        | Platforms                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------- |
+| The `golf` command          | Linux x86_64 (glibc 2.34 or later), Windows x64 and macOS 11+ on Apple silicon, with Python 3.11+ |
+| The Rust crates             | Rust 1.97 or later; CI tests on Linux x86_64                                                      |
+| Building with Buck2 and Nix | Linux x86_64                                                                                      |
 
-The `golf` command does not run on macOS yet.
+The macOS wheel is built on a Mac: see [golf_live/README.md](golf_live/README.md#macos-wheel).
 
 ## Repository layout
 

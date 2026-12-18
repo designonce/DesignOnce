@@ -86,6 +86,7 @@ fn apply(state: &mut Saved, kind: &str, data: Value) -> io::Result<()> {
                 }
             }
         }
+        "exploration" => super::explore::retain(&mut state.exploration, data),
         "content_posted" => {
             let name: String = serde_json::from_value(field("name")?)?;
             state.posts.retain(|post| post["name"] != name);
@@ -353,7 +354,7 @@ impl Log {
             if let Some(saved) = saved {
                 records.push(
                     json!({"schema":PAGE_FORMAT,"type":"state_changed","at":super::wake::now_ms()/1000,
-                    "data":{"activities":saved.activities,"progress_id":last}}),
+                    "data":{"activities":saved.activities,"exploration":saved.exploration,"progress_id":last}}),
                 );
                 records.extend(saved.posts.into_iter().map(|post| json!({
                     "schema":PAGE_FORMAT,"type":"content_posted","at":super::wake::now_ms()/1000,"data":post
@@ -861,6 +862,7 @@ mod tests {
     fn saved() -> Saved {
         Saved {
             activities: Vec::new(),
+            exploration: Vec::new(),
             posts: Vec::new(),
             part_changes: Vec::new(),
             progress_id: None,

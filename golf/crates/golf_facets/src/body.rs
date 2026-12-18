@@ -192,7 +192,7 @@ impl FacetBody {
                 .filter(|(_, uses)| *uses != [1, 1])
                 .map(|(e, _)| e)
                 .collect::<Vec<_>>();
-            open.sort_unstable();
+            open.sort();
             open
         })
     }
@@ -658,7 +658,7 @@ impl FacetBody {
                 crossing.push([t, u]);
             }
         });
-        crossing.sort_unstable();
+        crossing.sort();
         if !crossing.is_empty() || !self.is_closed() {
             return crossing
                 .into_iter()

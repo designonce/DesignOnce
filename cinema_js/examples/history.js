@@ -707,6 +707,7 @@ export function createHistory({
   /** What the page saw of each run while it was open, by activity id. */
   const live = new Map();
   /** The rows of finished commands, by their records, which golf-live replaces when they change. */
+  const explorationRows = new WeakMap();
   let finishedRows = new WeakMap();
   /**
    * The rows drawn, by key: `{ item, activity, structure, line, times }`. `times` are the elements
@@ -1017,14 +1018,40 @@ export function createHistory({
       item.append(more);
       items.push(item);
     }
-    if (!rows.length)
+    const exploration = feed.state?.exploration ?? [];
+    for (const event of exploration) {
+      const cached = explorationRows.get(event);
+      if (cached) {
+        items.unshift(cached);
+        continue;
+      }
+      const item = node('li', 'golf-history-row golf-history-exploration');
+      const groups = event.groups ?? [event];
+      const count = groups.reduce((total, g) => total + (g.hits?.length ?? 0), 0);
+      const detail = event.kind === 'pick' ? ` · ${count ? `${count} picked` : 'miss'}` : '';
+      const button = node(
+        'button',
+        'golf-history-main',
+        event.model +
+          (event.session ? ' · Browser ' : ' · CLI ') +
+          event.kind +
+          detail +
+          (event.omitted ? ` · ${event.omitted} omitted` : ''),
+      );
+      button.type = 'button';
+      button.addEventListener('click', () => follow?.replayExploration?.(event));
+      item.append(button);
+      explorationRows.set(event, item);
+      items.unshift(item);
+    }
+    if (!items.length)
       items.push(node('li', 'golf-history-empty', 'What the agent does with golf shows here.'));
     // Only a list whose items changed is put together again, so a running row's time is all that
     // changes each second.
     const children = list.children;
     if (children.length !== items.length || items.some((item, index) => children[index] !== item))
       list.replaceChildren(...items);
-    element.dataset.rows = String(rows.length);
+    element.dataset.rows = String(rows.length + exploration.length);
     thumbnailLatest(all);
     if (rows.some((row) => row.running)) timer = clock.setTimeout(schedule, 1000);
   }
@@ -1037,7 +1064,7 @@ export function createHistory({
   }
 
   const unsubscribe = feed.subscribe?.((_source, change) => {
-    if (stopped) return;
+    if (stopped || change?.type === 'pose') return;
     const data = change?.data;
     if (change?.type === 'generation' || change?.type === 'snapshot') {
       // A new run of golf live, or a state read whole: what was kept of the last one goes.
@@ -1545,7 +1572,7 @@ export function createRunCards({
     const now = Date.now() / 1000;
     const rows = history.rows();
     const entry = runEntries(rows).at(-1);
-    historyButton.disabled = rows.length === 0;
+    historyButton.disabled = rows.length === 0 && !feed.state?.exploration?.length;
     if (!entry) {
       // Nothing ran yet: one quiet line that says the page is connected.
       const { state, text } = statusCard(undefined, feed.host, feed.status);

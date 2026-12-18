@@ -1247,7 +1247,7 @@ fn sets(part: &Part, edges: &[EdgeKey]) -> Result<Vec<Vec<EdgeKey>>, OpError> {
         .iter()
         .map(|members| {
             let mut members = members.clone();
-            members.sort_unstable();
+            members.sort();
             members.into_iter().map(|i| edges[i]).collect()
         })
         .collect())

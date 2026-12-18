@@ -48,6 +48,7 @@ downcast-rs 2.0.2 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crate
 either 1.19.0 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/either/1.19.0
 ena 0.14.4 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/ena/0.14.4
 encase 0.12.1 | MIT-0 | https://crates.io/crates/encase/0.12.1
+errno 0.3.14 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/errno/0.3.14
 fastrand 2.5.0 | Apache-2.0 OR MIT (used under MIT) | https://crates.io/crates/fastrand/2.5.0
 fdeflate 0.3.7 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/fdeflate/0.3.7
 filetime 0.2.29 | MIT/Apache-2.0 (used under MIT) | https://crates.io/crates/filetime/0.2.29
@@ -98,6 +99,10 @@ num-complex 0.4.6 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crate
 num-integer 0.1.47 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/num-integer/0.1.47
 num-rational 0.4.2 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/num-rational/0.4.2
 num-traits 0.2.19 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/num-traits/0.2.19
+objc2 0.6.5 | MIT | https://crates.io/crates/objc2/0.6.5
+objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT (used under Apache-2.0) | https://crates.io/crates/objc2-core-foundation/0.3.2
+objc2-encode 4.1.0 | MIT | https://crates.io/crates/objc2-encode/4.1.0
+objc2-io-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT (used under Apache-2.0) | https://crates.io/crates/objc2-io-kit/0.3.2
 once_cell 1.21.4 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/once_cell/1.21.4
 once_cell_polyfill 1.70.2 | MIT OR Apache-2.0 (used under MIT) | https://crates.io/crates/once_cell_polyfill/1.70.2
 ordered-float 5.5.0 | MIT | https://crates.io/crates/ordered-float/5.5.0
@@ -242,7 +247,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---- 3 ----
-Included in: approx 0.5.1 (LICENSE), parry3d-f64 0.31.1 (standard Apache-2.0 text), profiling 1.0.18 (standard Apache-2.0 text), rapier3d-f64 0.36.1 (standard Apache-2.0 text), rstar 0.13.1 (standard Apache-2.0 text), ryu-js 0.2.2 (LICENSE-APACHE)
+Included in: approx 0.5.1 (LICENSE), objc2-core-foundation 0.3.2 (standard Apache-2.0 text), objc2-io-kit 0.3.2 (standard Apache-2.0 text), parry3d-f64 0.31.1 (standard Apache-2.0 text), profiling 1.0.18 (standard Apache-2.0 text), rapier3d-f64 0.36.1 (standard Apache-2.0 text), rstar 0.13.1 (standard Apache-2.0 text), ryu-js 0.2.2 (LICENSE-APACHE)
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1689,7 +1694,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---- 28 ----
-Included in: fdeflate 0.3.7 (LICENSE-MIT)
+Included in: errno 0.3.14 (LICENSE-MIT)
+
+Copyright (c) 2014 Chris Wong
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---- 29 ----
+Included in: fdeflate 0.3.7 (LICENSE-MIT), objc2 0.6.5 (standard MIT text), objc2-encode 4.1.0 (standard MIT text)
 
 MIT License
 
@@ -1717,7 +1751,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 29 ----
+---- 30 ----
 Included in: flate2 1.1.10 (LICENSE-MIT)
 
 Copyright (c) 2014-2026 Alex Crichton
@@ -1746,7 +1780,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 30 ----
+---- 31 ----
 Included in: foldhash 0.2.0 (LICENSE)
 
 Copyright (c) 2024 Orson Peters
@@ -1769,7 +1803,7 @@ the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
----- 31 ----
+---- 32 ----
 Included in: font-types 0.12.7 (LICENSE-MIT), read-fonts 0.47.0 (LICENSE-MIT), skrifa 0.50.0 (LICENSE-MIT)
 
 Copyright (c) 2019 Fontations Developers
@@ -1798,7 +1832,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 32 ----
+---- 33 ----
 Included in: fontconfig-parser 0.5.9 (LICENSE)
 
 MIT License
@@ -1823,7 +1857,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 33 ----
+---- 34 ----
 Included in: fontdb 0.24.0 (LICENSE)
 
 The MIT License (MIT)
@@ -1848,7 +1882,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 34 ----
+---- 35 ----
 Included in: form_urlencoded 1.2.3 (LICENSE-MIT)
 
 Copyright (c) 2013-2016 The rust-url developers
@@ -1877,7 +1911,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 35 ----
+---- 36 ----
 Included in: futures-core 0.3.34 (LICENSE-MIT), futures-task 0.3.34 (LICENSE-MIT), futures-util 0.3.34 (LICENSE-MIT)
 
 Copyright (c) 2016 Alex Crichton
@@ -1907,7 +1941,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 36 ----
+---- 37 ----
 Included in: generic-array 0.14.7 (LICENSE)
 
 The MIT License (MIT)
@@ -1932,7 +1966,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 37 ----
+---- 38 ----
 Included in: getrandom 0.4.3 (LICENSE-MIT)
 
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -1962,7 +1996,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 38 ----
+---- 39 ----
 Included in: golf_boolmesh 0.3.0 (LICENSE)
 
 Mozilla Public License Version 2.0
@@ -2339,7 +2373,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
----- 39 ----
+---- 40 ----
 Included in: hash32 0.3.1 (LICENSE-MIT)
 
 Copyright (c) 2018 Jorge Aparicio
@@ -2368,7 +2402,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 40 ----
+---- 41 ----
 Included in: hashbrown 0.17.1 (LICENSE-MIT)
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -2397,7 +2431,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 41 ----
+---- 42 ----
 Included in: heapless 0.8.0 (LICENSE-MIT)
 
 Copyright (c) 2017 Jorge Aparicio
@@ -2426,7 +2460,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 42 ----
+---- 43 ----
 Included in: icu_collections 2.3.0 (LICENSE), icu_locale_core 2.3.0 (LICENSE), icu_normalizer 2.3.0 (LICENSE), icu_normalizer_data 2.3.0 (LICENSE), icu_properties 2.3.0 (LICENSE), icu_properties_data 2.3.0 (LICENSE), icu_provider 2.3.1 (LICENSE), litemap 0.8.3 (LICENSE), potential_utf 0.1.6 (LICENSE), tinystr 0.8.4 (LICENSE), writeable 0.6.4 (LICENSE), yoke 0.8.3 (LICENSE), zerofrom 0.1.8 (LICENSE), zerotrie 0.2.5 (LICENSE), zerovec 0.11.8 (LICENSE)
 
 UNICODE LICENSE V3
@@ -2476,7 +2510,7 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
----- 43 ----
+---- 44 ----
 Included in: idna 1.1.0 (LICENSE-MIT), percent-encoding 2.3.2 (LICENSE-MIT), url 2.5.9 (LICENSE-MIT)
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -2505,7 +2539,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 44 ----
+---- 45 ----
 Included in: idna_adapter 1.2.2 (LICENSE-MIT)
 
 Copyright (c) The rust-url developers
@@ -2534,7 +2568,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 45 ----
+---- 46 ----
 Included in: libc 0.2.191 (LICENSE-MIT)
 
 Copyright (c) The Rust Project Developers
@@ -2563,7 +2597,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 46 ----
+---- 47 ----
 Included in: libm 0.2.16 (LICENSE.txt)
 
 rust-lang/libm as a whole is available for use under the MIT license:
@@ -2825,7 +2859,7 @@ have been licensed under extremely permissive terms.
 
 Copyright notices are retained in src/* files where relevant.
 
----- 47 ----
+---- 48 ----
 Included in: matrixmultiply 0.3.11 (LICENSE-MIT)
 
 Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss"
@@ -2856,7 +2890,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 48 ----
+---- 49 ----
 Included in: miniz_oxide 0.8.9 (LICENSE-MIT.md), miniz_oxide 0.9.1 (LICENSE-MIT.md)
 
 MIT License
@@ -2884,7 +2918,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 49 ----
+---- 50 ----
 Included in: nalgebra 0.35.0 (LICENSE), simba 0.10.2 (LICENSE)
 
                                  Apache License
@@ -3089,7 +3123,7 @@ Included in: nalgebra 0.35.0 (LICENSE), simba 0.10.2 (LICENSE)
    See the License for the specific language governing permissions and
    limitations under the License.
 
----- 50 ----
+---- 51 ----
 Included in: ntapi 0.4.3 (LICENSE-MIT)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -3110,7 +3144,23 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE 
 SOFTWARE.
 
----- 51 ----
+---- 52 ----
+Included in: objc2 0.6.5 (no licence file in the crate), objc2-encode 4.1.0 (no licence file in the crate)
+
+No licence file in the crate. Its Cargo.toml says:
+
+license = "MIT"
+authors = ["Mads Marquart <mads@marquart.dk>"]
+
+---- 53 ----
+Included in: objc2-core-foundation 0.3.2 (no licence file in the crate), objc2-io-kit 0.3.2 (no licence file in the crate)
+
+No licence file in the crate. Its Cargo.toml says:
+
+license = "Zlib OR Apache-2.0 OR MIT"
+authors = []
+
+---- 54 ----
 Included in: ordered-float 5.5.0 (LICENSE-MIT)
 
 Copyright (c) 2015 Jonathan Reem
@@ -3139,7 +3189,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 52 ----
+---- 55 ----
 Included in: parry3d-f64 0.31.1 (no licence file in the crate)
 
 No licence file in the crate. Its Cargo.toml says:
@@ -3147,7 +3197,7 @@ No licence file in the crate. Its Cargo.toml says:
 license = "Apache-2.0"
 authors = ["S\u00e9bastien Crozet <developer@crozet.re>"]
 
----- 53 ----
+---- 56 ----
 Included in: png 0.17.16 (LICENSE-MIT)
 
 Copyright (c) 2015 nwin
@@ -3176,7 +3226,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 54 ----
+---- 57 ----
 Included in: profiling 1.0.18 (no licence file in the crate)
 
 No licence file in the crate. Its Cargo.toml says:
@@ -3184,7 +3234,7 @@ No licence file in the crate. Its Cargo.toml says:
 license = "MIT OR Apache-2.0"
 authors = ["Philip Degarmo <aclysma@gmail.com>"]
 
----- 55 ----
+---- 58 ----
 Included in: pyo3 0.30.1 (LICENSE-MIT), pyo3-ffi 0.30.1 (LICENSE-MIT)
 
 Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
@@ -3213,7 +3263,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 56 ----
+---- 59 ----
 Included in: rand 0.10.3 (LICENSE-MIT)
 
 Copyright 2018 Developers of the Rand project
@@ -3243,7 +3293,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 57 ----
+---- 60 ----
 Included in: rand_core 0.10.1 (LICENSE-MIT)
 
 Copyright (c) 2018-2026 The Rand Project Developers
@@ -3272,7 +3322,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 58 ----
+---- 61 ----
 Included in: rapier3d-f64 0.36.1 (no licence file in the crate)
 
 No licence file in the crate. Its Cargo.toml says:
@@ -3280,7 +3330,7 @@ No licence file in the crate. Its Cargo.toml says:
 license = "Apache-2.0"
 authors = ["S\u00e9bastien Crozet <sebcrozet@dimforge.com>"]
 
----- 59 ----
+---- 62 ----
 Included in: rmp 0.8.15 (LICENSE), rmp-serde 1.3.1 (LICENSE)
 
 MIT License
@@ -3305,7 +3355,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 60 ----
+---- 63 ----
 Included in: robust 1.2.0 (LICENSE-MIT)
 
 Copyright (c) 2017 The Spade Developers
@@ -3335,7 +3385,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 61 ----
+---- 64 ----
 Included in: roxmltree 0.21.3 (LICENSE-MIT)
 
 The MIT License (MIT)
@@ -3360,7 +3410,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 62 ----
+---- 65 ----
 Included in: rstar 0.13.1 (no licence file in the crate)
 
 No licence file in the crate. Its Cargo.toml says:
@@ -3368,7 +3418,7 @@ No licence file in the crate. Its Cargo.toml says:
 license = "MIT OR Apache-2.0"
 authors = ["Stefan Altmayer <stoeoef@gmail.com>", "The Georust Developers <mods@georust.org>"]
 
----- 63 ----
+---- 66 ----
 Included in: ryu-js 0.2.2 (LICENSE-BOOST)
 
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -3395,7 +3445,7 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 64 ----
+---- 67 ----
 Included in: safe_arch 1.2.0 (LICENSE-MIT.md)
 
 MIT License
@@ -3408,7 +3458,7 @@ The above copyright notice and this permission notice (including the next paragr
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
----- 65 ----
+---- 68 ----
 Included in: sha2 0.10.9 (LICENSE-MIT)
 
 Copyright (c) 2006-2009 Graydon Hoare
@@ -3439,7 +3489,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 66 ----
+---- 69 ----
 Included in: simd-adler32 0.3.10 (LICENSE.md)
 
 MIT License
@@ -3464,7 +3514,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 67 ----
+---- 70 ----
 Included in: slab 0.4.12 (LICENSE)
 
 Copyright (c) 2019 Carl Lerche
@@ -3493,7 +3543,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 68 ----
+---- 71 ----
 Included in: slotmap 1.1.1 (LICENSE)
 
 Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
@@ -3516,7 +3566,7 @@ the following restrictions:
 
  3. This notice may not be removed or altered from any source distribution.
 
----- 69 ----
+---- 72 ----
 Included in: smallvec 1.16.3 (LICENSE-MIT)
 
 Copyright (c) 2018 The Servo Project Developers
@@ -3545,7 +3595,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 70 ----
+---- 73 ----
 Included in: stable_deref_trait 1.2.1 (LICENSE-MIT)
 
 Copyright (c) 2017 Robert Grosse
@@ -3574,7 +3624,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 71 ----
+---- 74 ----
 Included in: static_assertions 1.1.0 (LICENSE-MIT)
 
 MIT License
@@ -3599,7 +3649,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 72 ----
+---- 75 ----
 Included in: strsim 0.11.1 (LICENSE)
 
 The MIT License (MIT)
@@ -3626,7 +3676,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 73 ----
+---- 76 ----
 Included in: subtle 2.6.1 (LICENSE)
 
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
@@ -3659,7 +3709,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
 
----- 74 ----
+---- 77 ----
 Included in: sysinfo 0.40.4 (LICENSE)
 
 The MIT License (MIT)
@@ -3684,7 +3734,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 75 ----
+---- 78 ----
 Included in: tar 0.4.47 (LICENSE-MIT)
 
 Copyright (c) The tar-rs Project Contributors
@@ -3713,7 +3763,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 76 ----
+---- 79 ----
 Included in: tempfile 3.27.0 (LICENSE-MIT)
 
 Copyright (c) 2015 Steven Allen
@@ -3742,7 +3792,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 77 ----
+---- 80 ----
 Included in: typenum 1.20.1 (LICENSE-MIT)
 
 The MIT License (MIT)
@@ -3767,7 +3817,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 78 ----
+---- 81 ----
 Included in: typewit 1.15.2 (LICENSE-ZLIB.md)
 
 Copyright (c) 2023 Matias Rodriguez.
@@ -3788,7 +3838,7 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 
----- 79 ----
+---- 82 ----
 Included in: unicode-ident 1.0.12 (LICENSE-UNICODE)
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
@@ -3838,7 +3888,7 @@ shall not be used in advertising or otherwise to promote the sale,
 use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 
----- 80 ----
+---- 83 ----
 Included in: utf8_iter 1.0.4 (LICENSE-MIT)
 
 Copyright Mozilla Foundation
@@ -3867,7 +3917,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 81 ----
+---- 84 ----
 Included in: utf8parse 0.2.2 (LICENSE-MIT)
 
 Copyright (c) 2016 Joe Wilm
@@ -3896,7 +3946,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
----- 82 ----
+---- 85 ----
 Included in: wide 1.7.1 (LICENSE-MIT.txt)
 
 MIT License
@@ -3921,7 +3971,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 83 ----
+---- 86 ----
 Included in: winapi 0.3.9 (LICENSE-MIT)
 
 Copyright (c) 2015-2018 The winapi-rs Developers
@@ -3944,7 +3994,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
----- 84 ----
+---- 87 ----
 Included in: windows 0.62.2 (license-mit), windows-collections 0.3.2 (license-mit), windows-core 0.62.2 (license-mit), windows-future 0.3.2 (license-mit), windows-link 0.2.1 (license-mit), windows-numerics 0.3.1 (license-mit), windows-result 0.4.1 (license-mit), windows-strings 0.5.1 (license-mit), windows-sys 0.61.2 (license-mit), windows-threading 0.2.1 (license-mit)
 
     MIT License
@@ -3969,7 +4019,7 @@ Included in: windows 0.62.2 (license-mit), windows-collections 0.3.2 (license-mi
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
----- 85 ----
+---- 88 ----
 Included in: zstd 0.14.5 (LICENSE), zstd-safe 8.4.0 (LICENSE), zstd-sys 2.2.0+zstd.1.6.0 (LICENSE)
 
 BSD 3-Clause License
@@ -4001,7 +4051,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- 86 ----
+---- 89 ----
 Included in: zstd-sys 2.2.0+zstd.1.6.0 (LICENSE.BSD-2-Clause)
 
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
@@ -4034,7 +4084,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
----- 87 ----
+---- 90 ----
 Included in: zstd-sys 2.2.0+zstd.1.6.0 (LICENSE.BSD-3-Clause)
 
 The auto-generated bindings are under the 3-clause BSD license:

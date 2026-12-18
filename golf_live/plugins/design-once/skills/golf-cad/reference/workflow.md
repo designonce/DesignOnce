@@ -229,7 +229,7 @@ with the handle or the Section dialog. An omitted `user` plane stays as the user
 only the section and `remove:true`. The next presentation removes any omitted agent planes. Stage
 presentations allow at most eight distinct names; `handle` can be `false`, `true` (translation),
 `"translate"`, `"rotate"` or `"both"`. Handle, show, hatch, ghost and union default to false.
-`models` takes shown viewer model names, not CAD part names. On a feed-backed page, the format 5
+`models` takes shown viewer model names, not CAD part names. On a feed-backed page, the format 6
 selection's required `sections` list includes the remembered `user` plane (even when off) and active
 agent planes from the presenter, but not feature cuts or page-made sections. Copy selection includes
 readable section lines (name, owner, on/off and plane) and the full JSON record. Offline bundles

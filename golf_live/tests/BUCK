@@ -3,6 +3,7 @@
 
 load("@oss//build/ainc/build_defs:local_gpu_test.bzl", "local_gpu_test")
 load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
+load("@oss//build/macos:license.bzl", "needs_apple_sdk_license")
 load(":release.bzl", "release_alias")
 
 rust_binary(
@@ -246,6 +247,23 @@ python_test(
         "GOLF_WHEEL_ROOT": "$(location :linked-split)",
         "GOLF_WHEEL_PYPI": "$(location :linked-pypi)",
     },
+)
+
+release_alias(
+    name = "macos-wheel",
+    actual = "oss//golf_live:macos-wheels[pypi]",
+    target_compatible_with = needs_apple_sdk_license(),
+)
+
+python_test(
+    name = "test-macos-wheel",
+    srcs = {
+        "test_macos_wheel.py": "test_macos_wheel.py",
+        "wheel_cache.py": "oss//golf_live:wheel-cache-source",
+    },
+    base_module = "",
+    env = {"GOLF_MACOS_WHEEL": "$(location :macos-wheel)"},
+    target_compatible_with = needs_apple_sdk_license(),
 )
 
 # Linux additionally exercises uv's tool installer; Wine uses the packaged Python's pip.

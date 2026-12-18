@@ -24,7 +24,7 @@ file), report summaries and matching overlays without another deployment. Open t
 verify the result before reporting it as visible.
 
 When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
-format 5 record, including its `sections` list, through `golf live site-connect`. A static snapshot
+format 6 record, including its `sections` list, through `golf live site-connect`. A static snapshot
 has only Copy selection, so ask the user to paste it in chat.
 
 For static viewing, run `golf site init . --snapshot` and deploy. For each later snapshot, run

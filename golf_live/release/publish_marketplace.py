@@ -520,13 +520,13 @@ def publish(
         not isinstance(build_id, dict)
         or not build_id
         or any(
-            key not in ("linux", "windows") or not isinstance(value, str) or not value
+            key not in ("linux", "windows", "macos") or not isinstance(value, str) or not value
             for key, value in build_id.items()
         )
     ):
         raise SystemExit("build id must contain platform build ids")
-    if channel == "beta" and (set(build_id) != {"linux", "windows"} or not npm_published):
-        raise SystemExit("beta requires both platform build ids and published npm packages")
+    if channel == "beta" and (set(build_id) != {"linux", "windows", "macos"} or not npm_published):
+        raise SystemExit("beta requires every platform's build id and published npm packages")
     if channel == "beta" and any(not re.fullmatch(r"[0-9a-f]{32}", value) for value in build_id.values()):
         raise SystemExit("beta build ids must be 32 lowercase hex digits")
     if channel == "full" and launcher_url:

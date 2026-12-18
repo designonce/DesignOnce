@@ -25,7 +25,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 22;
+export const TRANSFER_VERSION = 23;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -91,7 +91,7 @@ export type TransferBody = {
   threads?: TransferThread[];
 };
 /** A part as the file stores it, with its bodies, sheets and wireframes. */
-export type TransferPart = TransferBody & { ownership: Ownership };
+export type TransferPart = TransferBody & { ownership: Ownership; notes?: { id: Id }[] };
 export type TransferNode = {
   occurrenceId?: string;
   ownerKey?: string;
@@ -150,18 +150,20 @@ export type OccurrenceChange = {
 export type TransferChange = {
   occurrences: OccurrenceChange | null;
   bodies: Array<{
-    removed: { vertices?: Id[]; edges?: Id[]; faces?: Id[]; threads?: Id[] };
+    removed: { vertices?: Id[]; edges?: Id[]; faces?: Id[]; threads?: Id[]; notes?: Id[] };
     added: TransferPart;
     faceColours: Array<[Id, Colour | null]>;
     rename: [string | null, string | null] | null;
     /** The source and target part versions, the origin, and the successor steps. */
     versions: unknown[];
+    identity?: DefinitionIds;
   }>;
   record?: { made: string[]; changed: string[]; removed: string[] } | null;
 };
 export type TransferPartRef = { sha256: string; size: number };
 export type TransferPartSlots = [number[], number[], number[]];
 export type TransferIndex = {
+  identities?: DefinitionIds[];
   parts: TransferPartRef[];
   warnings: string[];
   display: DisplayRecord | null;
@@ -375,7 +377,7 @@ const asThread = (value: unknown): TransferThread => {
  * Its face notes and the program its file came from follow; a viewer does not use them.
  */
 export const asBody = (value: unknown): TransferPart => {
-  const [, surfaces, vertices, edges, faces, colour, name, ownership, marks, threads] = row(
+  const [, surfaces, vertices, edges, faces, colour, name, ownership, marks, threads, notes] = row(
     value,
     'a part',
     12,
@@ -403,6 +405,7 @@ export const asBody = (value: unknown): TransferPart => {
         }),
       };
     }),
+    notes: rows(notes, (note) => ({ id: asId(row(note, 'face note')[0]) })),
     ownership: readOwnership(ownership),
     vertices: rows(vertices, (v) => {
       const [id, point] = row(v, 'a vertex');
@@ -474,11 +477,79 @@ const asDisplay = (value: unknown): DisplayRecord | null => {
   };
 };
 /** A model: its parts, warnings, display, assembly, the script's part uses and slot generations. */
+export type DefinitionIds = { revision: string; numbers: string[][] };
+
+function readIdentities(value: unknown, count: number): DefinitionIds[] | undefined {
+  if (value == null) return undefined;
+  const seen = new Set<string>();
+  return row(value, 'definition identities', count, count).map((entry) => {
+    const [source, tables] = row(entry, 'definition identity', 2, 2);
+    const revision = asPartRevision(source);
+    if (/^0+\./.test(revision) || seen.has(revision))
+      throw invalid('transfer', 'invalid or duplicate definition revision');
+    seen.add(revision);
+    const numbers = row(tables, 'tracking tables', 7, 7).map((table) => {
+      const values = row(table, 'tracking numbers');
+      if (
+        new Set(values).size !== values.length ||
+        !values.every((v) => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v))
+      )
+        throw invalid('transfer', 'invalid or duplicate tracking number');
+      return values as string[];
+    });
+    return { revision, numbers };
+  });
+}
+
+export type DefinitionLookup = {
+  revision: string;
+  records: Map<string, string>;
+  stable: Map<string, string>;
+};
+
+export function bindIdentities(
+  parts: TransferPart[],
+  rows?: DefinitionIds[],
+  sorted = false,
+): DefinitionLookup[] | undefined {
+  return rows?.map(({ revision, numbers }, index) => {
+    const part = parts[index];
+    const records = new Map<string, string>();
+    const stable = new Map<string, string>();
+    const history = revision.slice(0, revision.lastIndexOf('.'));
+    const tables = [
+      part.ownership.bodies.filter((b) => b.kind === 'body'),
+      part.vertices,
+      part.edges,
+      part.faces,
+      part.marks?.flatMap((group) => group.marks),
+      part.threads,
+      part.notes,
+    ];
+    const kinds = ['Body', 'Vertex', 'Edge', 'Face', 'Mark', 'Thread', 'FaceNote'];
+    tables.forEach((table, i) => {
+      if ((table?.length ?? 0) !== numbers[i].length)
+        throw invalid('transfer', 'tracking table length differs from record count');
+      const recordsInOrder = sorted
+        ? table?.slice().sort((a, b) => a.id.index - b.id.index || a.id.version - b.id.version)
+        : table;
+      recordsInOrder?.forEach(({ id }, n) => {
+        const record = idText(kinds[i] as Parameters<typeof idText>[0], id);
+        if (records.has(record)) throw invalid('transfer', 'duplicate tracked record');
+        const name = `${kinds[i]}#${BigInt(`0x${numbers[i][n]}`)}@${history}`;
+        records.set(record, name);
+        stable.set(name, record);
+      });
+    });
+    return { revision, records, stable };
+  });
+}
+
 const asModel = (value: unknown): TransferModel => {
-  const [parts, warnings, display, assembly, scriptUses, scriptSlots, layout] = row(
+  const [parts, warnings, display, assembly, scriptUses, scriptSlots, layout, identity] = row(
     value,
     'a model',
-    7,
+    8,
     4,
   );
   const definitions = rows(parts, asBody);
@@ -487,6 +558,7 @@ const asModel = (value: unknown): TransferModel => {
   return project(
     {
       parts: definitions,
+      identities: bindIdentities(definitions, readIdentities(identity, definitions.length)),
       layout: readLayout(layout, definitions.length),
       tree: readAssembly(assembly),
       scriptUses: uses,
@@ -499,10 +571,10 @@ const asModel = (value: unknown): TransferModel => {
 
 /** A split model index: its part references, warnings, display, assembly, script uses and layout. */
 const asIndex = (value: unknown): TransferIndex => {
-  const [parts, warnings, display, assembly, scriptUses, layout] = row(
+  const [parts, warnings, display, assembly, scriptUses, layout, identity] = row(
     value,
     'a model index',
-    6,
+    7,
     4,
   );
   const sizes = new Map<string, number>();
@@ -544,6 +616,7 @@ const asIndex = (value: unknown): TransferIndex => {
   }
   return {
     parts: partRefs,
+    identities: readIdentities(identity, partRefs.length),
     warnings: rows(warnings, (w) => String(w)),
     display: asDisplay(display),
     tree,
@@ -648,6 +721,7 @@ export async function joinTransfer(
   return project(
     {
       parts,
+      identities: bindIdentities(parts, index.identities),
       layout: index.layout,
       tree: index.tree,
       scriptUses: index.scriptUses,
@@ -681,15 +755,22 @@ const asChange = (value: unknown): TransferChange => {
   return {
     occurrences: asOccurrences(occurrences),
     bodies: rows(bodies, (c) => {
-      const [removed, added, faceColours, rename, versions] = row(c, 'a part change', 5, 5);
-      const [, , vertices, edges, faces, threads] = row(removed, 'the records removed', 7);
+      const [removed, added, faceColours, rename, versions, identity] = row(
+        c,
+        'a part change',
+        6,
+        5,
+      );
+      const [, , vertices, edges, faces, threads, notes] = row(removed, 'the records removed', 7);
       return {
+        identity: identity == null ? undefined : readIdentities([identity], 1)?.[0],
         versions: row(versions, 'part versions', 4, 4),
         removed: {
           vertices: rows(vertices, asId),
           edges: rows(edges, asId),
           faces: rows(faces, asId),
           threads: rows(threads, asId),
+          notes: rows(notes, asId),
         },
         added: asBody(added),
         faceColours: rows(faceColours, (pair) => {
@@ -735,7 +816,7 @@ export function readTransfer(bytes: Uint8Array): TransferFile {
 
 /** An id as scripts and `inspect` write it, such as `Face(3v1)`. */
 export function idText(
-  kind: 'Vertex' | 'Edge' | 'Face' | 'Shell' | 'Mark' | 'Thread',
+  kind: 'Vertex' | 'Edge' | 'Face' | 'Shell' | 'Mark' | 'Thread' | 'Body' | 'FaceNote',
   id: Id,
 ): string {
   return `${kind}(${id.index}v${id.version})`;
@@ -1108,11 +1189,14 @@ export function faceIdentity(file: TransferModel, path: string, face: string): F
   const use = index && instances(file)[Number(index[1])];
   if (!use?.leaf) return null;
   const leaf = file.source.tree.leaves.find((row) => row.key === use.leaf);
-  const part = file.source.parts.find((row) => row.ownership.part === leaf?.part);
+  const indexOfPart = file.source.parts.findIndex((row) => row.ownership.part === leaf?.part);
+  const part = file.source.parts[indexOfPart];
+  const ids = file.source.identities?.[indexOfPart];
+  const record = ids?.stable.get(face) ?? face;
   if (
     !part ||
     !leaf ||
-    !file.bodies[use.body]?.faces?.some((row) => idText('Face', row.id) === face)
+    !file.bodies[use.body]?.faces?.some((row) => idText('Face', row.id) === record)
   )
     return null;
   return {
@@ -1120,7 +1204,7 @@ export function faceIdentity(file: TransferModel, path: string, face: string): F
     face,
     leaf: use.leaf,
     occurrenceRef: use.occurrenceRef,
-    part: part.ownership.part,
+    part: ids?.revision ?? part.ownership.part,
     body: leaf.body,
   };
 }

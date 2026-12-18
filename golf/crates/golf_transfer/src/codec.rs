@@ -13,7 +13,7 @@ use crate::SplitError;
 use crate::TreeError;
 
 /// Any schema change increments this: records are written as arrays of their fields in order.
-pub const VERSION: u16 = 22;
+pub const VERSION: u16 = 23;
 const MAGIC: &[u8; 8] = b"GOLFTRNS";
 const HEADER: usize = MAGIC.len() + size_of::<u16>();
 
@@ -53,6 +53,7 @@ impl File {
         }
         match self {
             File::Model { model } => {
+                model.check_identities()?;
                 if let Some(slots) = &model.script_slots
                     && (model.script_uses.is_none() || slots.len() != model.parts.len())
                 {
@@ -85,8 +86,11 @@ impl File {
     ///
     /// Those of [`write_to`](Self::write_to) but [`Error::Write`].
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        self.check_tables()?;
         let mut output = Vec::new();
-        self.write_to(&mut output)?;
+        output.extend_from_slice(MAGIC);
+        output.extend_from_slice(&VERSION.to_le_bytes());
+        rmp_serde::encode::write(&mut output, self)?;
         Ok(output)
     }
 
@@ -104,10 +108,8 @@ impl File {
     /// - The errors of [`Model::validate_layout`](crate::Model::validate_layout).
     /// - [`Error::Encode`] or [`Error::Write`] when encoding or writing fails.
     pub fn write_to(&self, output: &mut impl Write) -> Result<(), Error> {
-        self.check_tables()?;
-        output.write_all(MAGIC)?;
-        output.write_all(&VERSION.to_le_bytes())?;
-        rmp_serde::encode::write(output, self)?;
+        let bytes = self.to_bytes()?;
+        output.write_all(&bytes)?;
         Ok(())
     }
 

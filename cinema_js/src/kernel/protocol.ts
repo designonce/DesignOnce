@@ -11,6 +11,7 @@ export const PROTOCOL_VERSION = 1;
 /** What a request asks the kernel to do. */
 export type RequestKind =
   | 'init'
+  | 'importView'
   | 'load'
   | 'show'
   | 'remove'

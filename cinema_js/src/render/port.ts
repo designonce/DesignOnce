@@ -25,7 +25,7 @@ import { ControlsHint } from '../ui/controls-hint.ts';
 import { GroupDots } from '../ui/group-dots.ts';
 import { ReferenceBadges } from '../ui/reference-badges.ts';
 import { Ruler } from '../ui/ruler.ts';
-import { capture, captureFrame } from './capture.ts';
+import { capture, captureFrame, drawnCamera } from './capture.ts';
 import { SceneCubeHost } from './cube-host.ts';
 import { EDGE_COLOR } from './edges.ts';
 import { FaceIdPass } from './face-ids.ts';
@@ -42,6 +42,7 @@ import {
   pickAt,
   pickRay,
   pickSurface,
+  previewPath,
   snapAt,
 } from './pick.ts';
 import { pickReference, type ReferenceGizmo, ReferenceGizmos } from './reference-gizmos.ts';
@@ -91,6 +92,7 @@ export function createRenderPort(
     if (statusLabel) statusLabel.hidden = scanLabel !== undefined;
   };
   const picks = new PickScene();
+  let epoch = 0;
   const faceIds = new FaceIdPass(scene.renderer, () => scene.gpu.limits);
   scene.beforeDraw.push(() => {
     if (scene.isAnimating) faceIds.invalidate();
@@ -104,7 +106,7 @@ export function createRenderPort(
   // front of the first face hit, and the body of that face crosses the ray behind the plane as the
   // cap's stencil counts it, back faces up and front faces down, to other than zero. Hits from its
   // depth on are hidden.
-  const capUnder = (state: CameraState, hits: readonly Hit[]) => {
+  const capUnder = (state: CameraState, hits: readonly Hit[], source = picks) => {
     let nearest: {
       model: string;
       path: string;
@@ -117,7 +119,7 @@ export function createRenderPort(
     } | null = null;
     for (const face of hits) {
       if (face.kind !== 'face') continue;
-      const located = picks.locate(face.model, face.instance);
+      const located = source.locate(face.model, face.instance);
       if (!located) continue;
       const toward =
         state.projection === 'perspective'
@@ -526,16 +528,20 @@ export function createRenderPort(
 
   scene.setCaptureLayerMode((on) => {
     capturing = on;
+    const exploration = namedOverlays.get('golf-exploration');
+    if (exploration) exploration.visible = !on;
     for (const { model, body, rows } of authored.values()) applyStyles(model, body, rows);
   });
 
   const port: RenderPort = {
     applyChanges(changes) {
+      epoch++;
       faceIds.invalidate();
       scene.applyChanges(changes);
       picks.updateBody(changes);
     },
     setStyles(model, body, instances) {
+      epoch++;
       authored.set(JSON.stringify([model, body]), {
         model,
         body,
@@ -544,6 +550,7 @@ export function createRenderPort(
       applyStyles(model, body, instances);
     },
     setDisplayLayer(name, rows, capture) {
+      epoch++;
       if (rows)
         layers.set(name, {
           rows: rows.map((row) => ({ ...row, style: { ...row.style } })),
@@ -558,6 +565,7 @@ export function createRenderPort(
         layers.set(name, { ...layer, rows: layer.rows.filter((row) => row.model !== model) });
     },
     removeBody(model, body) {
+      epoch++;
       authored.delete(JSON.stringify([model, body]));
       faceIds.invalidate();
       scene.removeBody(model, body);
@@ -622,6 +630,7 @@ export function createRenderPort(
       port.setEdgeDisplay?.(on ? 'hidden' : 'visible');
     },
     setEdgeDisplay(mode) {
+      epoch++;
       edgeDisplay = mode;
       if (host) host.edgeDisplay = mode;
       scene.showHiddenEdges = mode === 'hidden';
@@ -636,6 +645,7 @@ export function createRenderPort(
       if (host) host.requestEdgeDisplay = handler;
     },
     setCamera(state: CameraState) {
+      epoch++;
       faceIds.invalidate();
       scene.setCamera(state);
       labels.setCamera(state);
@@ -674,6 +684,96 @@ export function createRenderPort(
         rings.set(point);
         scene.redraw();
       }
+    },
+    setExploration(event, selected) {
+      const shapes: Shape[] = [];
+      const style = { color: '#0085cc', width: 2, depth: 'model' as const };
+      const line = (points: [number, number, number][]) =>
+        shapes.push({ type: 'line', points, style });
+      for (const { camera, rect, query, radius, centre: pixel } of event) {
+        const [left, top, w, h] = rect;
+        const inverse = new THREE.Matrix4()
+          .fromArray(camera.view)
+          .invert()
+          .multiply(new THREE.Matrix4().fromArray(camera.projectionMatrix).invert());
+        const world = (x: number, y: number, z: number) =>
+          new THREE.Vector3((2 * (x - left)) / w - 1, 1 - (2 * (y - top)) / h, z)
+            .applyMatrix4(inverse)
+            .toArray();
+        const ring = (points: number[][], z: number) =>
+          line([...points, points[0]].map(([x, y]) => world(x, y, z)));
+        const centre = [left + w / 2, top + h / 2];
+        const cameraBox = [
+          [-1, -1],
+          [1, -1],
+          [1, 1],
+          [-1, 1],
+        ].map(([x, y]) => [centre[0] + w * x * 0.055, centre[1] + h * y * 0.055]);
+        ring(cameraBox, -1);
+        const origin = world(centre[0], centre[1], -1);
+        const direction = new THREE.Vector3()
+          .fromArray(world(centre[0], centre[1], 1))
+          .sub(new THREE.Vector3().fromArray(origin));
+        const tip = new THREE.Vector3()
+          .fromArray(origin)
+          .addScaledVector(direction, -0.045)
+          .toArray();
+        for (const [x, y] of cameraBox) line([tip, world(x, y, -1)]);
+        shapes.push({
+          type: 'line',
+          points: [
+            tip,
+            new THREE.Vector3().fromArray(origin).addScaledVector(direction, 0.15).toArray(),
+          ],
+          arrows: 'end',
+          style,
+        });
+        if (!query) continue;
+        const [x, y, r, b] = query;
+        const boundary = radius
+          ? Array.from({ length: 32 }, (_, i) => [
+              (pixel ? pixel[0] + 0.5 : (x + r) / 2) + radius * Math.cos((i * Math.PI) / 16),
+              (pixel ? pixel[1] + 0.5 : (y + b) / 2) + radius * Math.sin((i * Math.PI) / 16),
+            ])
+          : r === x + 1 && b === y + 1
+            ? [[x + 0.5, y + 0.5]]
+            : [
+                [x, y],
+                [r, y],
+                [r, b],
+                [x, b],
+              ];
+        if (boundary.length > 1) {
+          ring(boundary, -1);
+          ring(boundary, 1);
+        }
+        for (const [i, [u, v]] of boundary.entries())
+          if (i % Math.max(1, boundary.length / 4) === 0) line([world(u, v, -1), world(u, v, 1)]);
+      }
+      for (const { model, path, record, color, point } of selected) {
+        const instance = picks.instance(model, path);
+        const placed = instance?.body.instances.find((i) => i.path === path);
+        if (!instance || !placed?.shown || placed.excludedFaces.has(record)) continue;
+        if (record.startsWith('Face(')) {
+          for (const shape of faceHighlights(picks, [{ model, path, faceId: record }], color))
+            shapes.push(shape);
+        } else {
+          const edge = instance.body.edges.get(record);
+          if (edge) {
+            const points: [number, number, number][] = [];
+            for (let i = 0; i < edge.points.length; i += 3)
+              points.push(
+                new THREE.Vector3()
+                  .fromArray(edge.points, i)
+                  .applyMatrix4(new THREE.Matrix4().fromArray(instance.matrix))
+                  .toArray(),
+              );
+            shapes.push({ type: 'line', points, style: { ...style, color, width: 4 } });
+          }
+        }
+        shapes.push({ type: 'point', position: point, diameter: 9, style: { ...style, color } });
+      }
+      port.setOverlay('golf-exploration', shapes.length ? shapes : null);
     },
     setOverlay(name, shapes) {
       const old = namedOverlays.get(name);
@@ -721,6 +821,7 @@ export function createRenderPort(
       );
     },
     setSections(list, update) {
+      epoch++;
       faceIds.invalidate();
       sectionHandle = list.some((section) => section.handle);
       updateTouchAction();
@@ -858,10 +959,35 @@ export function createRenderPort(
       const r = canvas.getBoundingClientRect();
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     },
+    currentPose: () => drawnCamera(scene.camera),
+    frameState: () => ({ epoch, dpr: scene.renderer.getPixelRatio() }),
+    framePicker(state, width, height) {
+      const source = new PickScene();
+      const restore = scene.beginCapture();
+      try {
+        for (const [key, body] of picks.bodies) source.bodies.set(key, { ...body });
+      } finally {
+        restore();
+      }
+      const rect = { left: 0, top: 0, width, height };
+      return {
+        path: (hit) =>
+          previewPath(source, hit, state, rect, (point) => scene.sections.keeps(hit.model, point)),
+        cast(x, y, radius, through) {
+          const all = kept(pickAt(source, state, x, y, rect, radius));
+          const cap = !through && capUnder(state, all, source);
+          return (cap ? all.filter((hit) => hit.depth < cap.depth) : all).map((hit) =>
+            source.authored(outside(hit)),
+          );
+        },
+      };
+    },
     pickAt: (state, x, y) => {
       const all = kept(pickAt(picks, state, x, y, port.rect()));
       const cap = capUnder(state, all);
-      const hits = (cap ? all.filter((hit) => hit.depth < cap.depth) : all).map(outside);
+      const hits = (cap ? all.filter((hit) => hit.depth < cap.depth) : all).map((hit) =>
+        picks.authored(outside(hit)),
+      );
       if (hits.some((hit) => hit.kind === 'face')) return hits;
       // The scene checks the visible line against all drawn surfaces, including unpickable ones.
       const contour = scene.contourHit(x, y, port.rect());
@@ -938,7 +1064,8 @@ export function createRenderPort(
         port.rect(),
         (model, point) => !scene.sections.hides(model) && scene.sections.keeps(model, point),
       ),
-    pickRay: (origin, direction) => kept(pickRay(picks, origin, direction)),
+    pickRay: (origin, direction) =>
+      kept(pickRay(picks, origin, direction)).map((hit) => picks.authored(hit)),
     facesInBox: (state, box) =>
       facesInBox(
         picks,

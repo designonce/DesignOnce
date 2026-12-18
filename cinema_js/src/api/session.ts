@@ -36,6 +36,7 @@ export type BodyState = {
 
 /** One model's tree and bodies. */
 export type ModelState = {
+  displayOnly?: boolean;
   name: string;
   nodes: TreeNodeData[];
   bodies: Map<string, BodyState>;
@@ -134,6 +135,7 @@ export class Session {
       parts?: Map<string, Uint8Array>;
       changes: Uint8Array[];
       file: TransferModel;
+      selections?: import('../transfer/selection.ts').TransferSelections;
       display: TransferModel['display'];
       instances: TransferInstance[];
       colours: ReturnType<typeof instanceColours>;

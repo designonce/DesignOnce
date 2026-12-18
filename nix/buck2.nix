@@ -57,19 +57,11 @@
   # Check the rust-toolchain.toml in the repo for your chosen revision, the `channel = ...` field.
   nightly = "2026-08-15";
 
-  maybeDarwinDeps = pkgs.lib.optionals pkgs.stdenv.isDarwin (with pkgs.darwin.apple_sdk.frameworks; [
-    SystemConfiguration
-    CoreServices
-    CoreFoundation
-    IOKit
-    Security
-  ]);
-
   common = {
     inherit src cargoLock nightly outputHashes;
 
     # otherwise openssl complains
-    buildInputs = [pkgs.pkg-config pkgs.openssl pkgs.protobuf] ++ maybeDarwinDeps;
+    buildInputs = [pkgs.pkg-config pkgs.openssl pkgs.protobuf];
     # buck2 uses a lot of protobuf. depends on tonic as well
     nativeBuildInputs = [pkgs.protobuf];
     doCheck = false;
@@ -124,7 +116,7 @@
       # Keep in sync with the `channel` in the repo's rust-toolchain file for the rev above.
       nightly = "2026-07-05";
       doCheck = false;
-      buildInputs = [pkgs.pkg-config pkgs.openssl] ++ maybeDarwinDeps;
+      buildInputs = [pkgs.pkg-config pkgs.openssl];
       nativeBuildInputs = [pkgs.pkg-config];
     };
 
@@ -153,7 +145,6 @@
       nightly = "2026-04-11";
       cargoExtraArgs = "-p supertd";
       doCheck = false;
-      buildInputs = maybeDarwinDeps;
     };
 
   # for reindeer vendor.
@@ -167,7 +158,7 @@
       sha256 = "sha256-dzdcdM2TJTqRvK44oJtSKOwishTouY5+PNsgfcMikus=";
     };
     doCheck = false;
-    buildInputs = [pkgs.pkg-config pkgs.openssl] ++ maybeDarwinDeps;
+    buildInputs = [pkgs.pkg-config pkgs.openssl];
     nativeBuildInputs = [pkgs.pkg-config];
   };
 in {

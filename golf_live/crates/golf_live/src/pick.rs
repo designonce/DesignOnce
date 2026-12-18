@@ -66,6 +66,9 @@ pub(crate) struct Args {
     all: bool,
     #[arg(long, value_enum, default_value = "face")]
     kind: Kind,
+    /// Return hits and previews without recording a Live activity or sending a page update.
+    #[arg(long)]
+    pub(crate) no_record: bool,
     /// Directory for confirmation images. Defaults to the input's directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -73,7 +76,10 @@ pub(crate) struct Args {
 
 impl Args {
     fn check(&self, [width, height]: [u32; 2]) -> anyhow::Result<()> {
-        ensure!(self.at.len() <= 256, "At most 256 points per pick");
+        ensure!(
+            self.at.len() <= 256,
+            "At most 256 points per pick. Split the --at arguments into batches or use --box"
+        );
         ensure!(
             !self.all || self.kind == Kind::Face,
             "--all applies to faces only"
@@ -171,11 +177,57 @@ pub(crate) fn run(root: &Path, args: &Args) -> anyhow::Result<Value> {
         .through
         .map(|png| write_image(&out, "through-", &png))
         .transpose()?;
-    Ok(json!({
+    let mut result = json!({
         "model":model,"historical":model.starts_with("snapshot:"),"fingerprint":meta.fingerprint,
         "size":meta.size,"groups":groups,"preview":preview,
         "through":through,"through_tiles":picked.through_tiles,"omitted_through_tiles":picked.omitted_through_tiles,
-    }))
+    });
+    if args.no_record {
+        return Ok(result);
+    }
+    // Leave room for the sequence, timestamp and truncation counts added by Live.
+    let mut activity = json!({"kind":"pick","model":model,"fingerprint":meta.fingerprint,"size":meta.size,
+      "radius":args.radius,"all":args.all});
+    let mut remaining = 15800usize.saturating_sub(serde_json::to_vec(&activity)?.len());
+    let mut tiles = Vec::new();
+    for tile in &meta.tiles {
+        let entry = json!({"rect":tile.rect,"camera":tile.camera});
+        let Some(left) = remaining.checked_sub(serde_json::to_vec(&entry)?.len() + 1) else {
+            break;
+        };
+        remaining = left;
+        tiles.push(entry);
+    }
+    activity["omitted_tiles"] = json!(meta.tiles.len() - tiles.len());
+    activity["tiles"] = Value::Array(tiles);
+    let mut summaries = Vec::new();
+    let mut omitted = 0;
+    for group in &groups {
+        let mut summary = json!({"at":group["at"],"box":group["box"],"hits":[]});
+        let Some(left) = remaining.checked_sub(serde_json::to_vec(&summary)?.len() + 1) else {
+            break;
+        };
+        remaining = left;
+        let mut hits = Vec::new();
+        for hit in group["hits"].as_array().into_iter().flatten() {
+            let detail = json!({"selection":hit["selection"],"point":hit["point_mm"],"colour":hit["colour"],"tile":hit["tile"],"occluded":hit["occluded"]});
+            if let Some(left) = remaining.checked_sub(serde_json::to_vec(&detail)?.len() + 1) {
+                remaining = left;
+                hits.push(detail);
+            } else {
+                omitted += 1;
+            }
+        }
+        summary["hits"] = Value::Array(hits);
+        summaries.push(summary);
+    }
+    activity["omitted_groups"] = json!(groups.len() - summaries.len());
+    activity["groups"] = Value::Array(summaries);
+    activity["omitted"] = json!(omitted);
+    if let Err(error) = crate::live::headless::exploration(root, activity) {
+        result["live_warning"] = json!(error.to_string());
+    }
+    Ok(result)
 }
 
 // Exclusive creation also preserves a source PNG called pick.png and concurrent picks.

@@ -241,7 +241,7 @@ impl Molded {
         if let Some((first, partner, _, _)) = best {
             let mut pair = vec![first];
             pair.extend(partner);
-            pair.sort_unstable();
+            pair.sort();
             let makes = |i: usize| area_of(&(&candidates[i].coverage | &candidates[i].rescued));
             if let [a, b] = pair[..]
                 && makes(b) - makes(a) > GAIN_TOLERANCE * makes(a).max(makes(b))

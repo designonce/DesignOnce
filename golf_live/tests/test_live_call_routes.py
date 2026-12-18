@@ -518,6 +518,49 @@ class LiveCallRoutes(LiveCallBase):
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertTrue(json.loads(status.stdout)["running"])
 
+    @opens_own_live
+    def test_codex_commands_in_separate_networks_do_not_call_the_page_broken(self):
+        if subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode != 0:
+            self.skipTest("unshare -rn is unavailable")
+        if Path("/.dockerenv").exists():
+            self.skipTest("golf names the container first")
+        home = self.root / "codex-home"
+        home.mkdir()
+        env = {
+            **environment(CODEX_THREAD_ID="thread", CODEX_HOME=str(home)),
+            "GOLF_SETUP_CACHE": str(self.root / "setup-cache"),
+        }
+        # golf names an SSH session first.
+        env.pop("SSH_CONNECTION", None)
+        golf = [GOLF, "--project", str(self.root)]
+
+        def status(*wrap):
+            done = subprocess.run([*wrap, *golf, "live", "status"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+        stopped = status()
+        self.assertFalse(stopped["running"])
+        self.assertIn("live=remote", stopped["next"])
+        self.assertNotIn("is running", stopped["next"])
+        self.live = subprocess.Popen(
+            [*golf, "live", "open", "--no-browser"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+        )
+        # With no route to the thread, golf cannot tell whose computer this is.
+        for reply in (self.read_status(self.live), status()):
+            self.assertIsNone(reply["browser_reachable"], reply)
+            self.assertIn("live=remote", reply["next"])
+        apart = status("unshare", "-rn")
+        self.assertTrue(apart["running"])
+        self.assertIsNone(apart["browser_reachable"], apart)
+        self.assertIn("another network namespace", apart["browser_reachability"])
+        self.assertNotIn("repair", apart["next"])
+
     def test_a_page_of_an_older_golf_is_refused_and_commands_run_locally(self):
         self.proxy(released=True)
         done = subprocess.run(

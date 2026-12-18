@@ -81,7 +81,16 @@ test('viewer.load draws an OBJ file without the kernel', async () => {
     ['left', 'right'],
   );
   const right = loaded.children[1] as Instance;
-  assert.equal(right.edgeIds.length, 12);
+  assert.deepEqual(right.edgeIds, []);
+  assert.deepEqual(right.faceIds, []);
+  assert.throws(() => right.faces('Face(1v1)'), { code: 'CapabilityMissing' });
+  const hit = viewer.pickRay([3.5, 0.4, 2], [0, 0, -1])[0];
+  assert.ok(hit);
+  assert.equal('id' in hit, false);
+  assert.equal('selection' in hit, false);
+  viewer.select(hit);
+  assert.equal(viewer.selectionGroupOf(hit), 'orange');
+  assert.deepEqual(viewer.selectionFromHit(hit).ids, []);
   const centre = right.centre();
   assert.ok(centre);
   assert.ok(Math.abs(centre[0] - 3.5) < 1e-6, `the middle of the right cube: ${centre}`);

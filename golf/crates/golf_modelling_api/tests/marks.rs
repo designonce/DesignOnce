@@ -415,3 +415,104 @@ fn the_marks_an_imprint_makes_follow_a_later_edit() {
         ]
     ));
 }
+
+/// How high the bodies of the helical marks' tests are, from z = 0.
+const BODY_HEIGHT: f64 = 4.;
+
+/// The radii at z = 0 and at [`BODY_HEIGHT`] of a cylinder, and of cones of a 1 in 16 and a 1 in
+/// 4 taper on the diameter.
+const SIDES: [[f64; 2]; 3] = [[3., 3.], [3., 2.875], [3., 2.5]];
+
+/// The radius at height `z` of the side with `radii` at its bottom and top.
+fn radius_at(radii: [f64; 2], z: f64) -> f64 {
+    radii[0] + (radii[1] - radii[0]) * z / BODY_HEIGHT
+}
+
+/// A sheet swept along `turns` turns of a helix rising 1 a turn from z = `z` on the side with
+/// `radii`, across that side from 0.1 inside it to 0.1 outside.
+fn helical_sheet(radii: [f64; 2], turns: f64, z: f64) -> Part {
+    let start = radius_at(radii, z);
+    let at = Location::translation(0., 0., z).expect("a translation");
+    let path = golf_modelling_api::Path::helix_tapered_placed(
+        start,
+        radius_at(radii, z + turns),
+        1.,
+        turns,
+        &at,
+    )
+    .expect("a helix");
+    Chain::polyline(&[Point2::new(start - 0.1, 0.), Point2::new(start + 0.1, 0.)])
+        .and_then(|c| c.placed_on(&Plane::XZ))
+        .and_then(|c| c.moved(&at))
+        .and_then(|c| c.sweep_open_with(&path, golf_modelling_api::FrameMode::Frenet))
+        .expect("a helical sheet")
+}
+
+/// A cylinder or cone with `radii` at z = 0 and [`BODY_HEIGHT`], turned `angle` degrees about z,
+/// which moves where its side's parameters start.
+fn turned_body(radii: [f64; 2], angle: f64) -> Part {
+    let mut part = Location::translation(0., 0., BODY_HEIGHT / 2.)
+        .and_then(|at| match radii[0] == radii[1] {
+            true => Part::cylinder(radii[0], BODY_HEIGHT, Some(&at)),
+            false => Part::cone(radii[0], radii[1], BODY_HEIGHT, Some(&at)),
+        })
+        .expect("a cylinder or cone");
+    Location::rotation(0., 0., angle)
+        .and_then(|turn| part.move_by(&turn))
+        .expect("a turn about z");
+    part
+}
+
+/// Imprints each sheet on `part` in turn, and checks that the marks rise `rise` in all, that the
+/// part is valid and that its volume does not change.
+fn assert_marks_rise(mut part: Part, sheets: &[Part], rise: f64, case: &str) {
+    let volume = part.volume().expect("a volume");
+    for sheet in sheets {
+        part.imprint(sheet)
+            .unwrap_or_else(|e| panic!("{case}: the sheet imprints: {e}"));
+    }
+    assert!(part.is_valid(), "{case}");
+    let after = part.volume().expect("a volume");
+    assert!(
+        (after - volume).abs() <= golf_spaces::rounding::of(volume),
+        "{case}: volume {volume} became {after}"
+    );
+    let marked = ends(&part)
+        .iter()
+        .map(|[a, b]| (a.z - b.z).abs())
+        .sum::<f64>();
+    assert!(
+        (marked - rise).abs() <= golf_spaces::rounding::of(SIZE),
+        "{case}: the marks rise {marked}, not {rise}"
+    );
+}
+
+#[test]
+fn a_helical_sheet_marks_a_cylinder_or_cone_wherever_its_side_s_parameters_start() {
+    // Each helix ends, or crosses its middle turn, where the side's parameters start or end.
+    for radii in SIDES {
+        for (turns, angle) in [(1.25, 0.), (1.25, 90.), (1.25, -90.), (1.5, 0.), (2., 0.)] {
+            assert_marks_rise(
+                turned_body(radii, angle),
+                &[helical_sheet(radii, turns, 0.25)],
+                turns,
+                &format!("{turns} turns on radii {radii:?} turned {angle} degrees"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_helical_mark_carries_on_from_one_that_ends_where_it_starts() {
+    for radii in SIDES {
+        assert_marks_rise(
+            turned_body(radii, 0.),
+            &[
+                helical_sheet(radii, 1., 0.25),
+                helical_sheet(radii, 1., 1.25),
+            ],
+            2.,
+            &format!("two turns, one after the other, on radii {radii:?}"),
+        );
+    }
+}

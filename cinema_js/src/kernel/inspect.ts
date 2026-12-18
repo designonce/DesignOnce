@@ -182,7 +182,8 @@ class MeasurementQuery {
       });
     }
     const add = (selection: MeasurementSelection) => this.selected.push(selection) - 1;
-    if (ref.ids.length === 0) return [add(golf.MeasurementSelection.part(slot))];
+    if (ref.ids.length === 0 || (ref.ids.length === 1 && ref.ids[0].startsWith('Body(')))
+      return [add(golf.MeasurementSelection.part(slot))];
     const input = slot;
     const part = instance.part;
     const ids = ref.ids.flatMap((id) => this.host.kernelIds(ref.model, ref.path, id));

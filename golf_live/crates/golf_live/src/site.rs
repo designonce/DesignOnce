@@ -248,7 +248,8 @@ pub(crate) enum SiteCommand {
     /// Installs golf's live root viewer and Vinext Worker API (D1 + R2) into a Site checkout,
     /// preserving existing sub-pages, `pages.json`, starter configuration and `.git`.
     Init {
-        /// Path to the Site source checkout folder (outside the golf project).
+        /// Path to the Site source checkout folder: `.` where the golf project is in the checkout,
+        /// or another folder.
         checkout: PathBuf,
         /// Copy `.golf/live/setup-check/` into `setup-check/` beside the live viewer.
         #[arg(long)]
@@ -815,6 +816,7 @@ impl<'a> Install<'a> {
             ("golf_selection", template::SELECTION_MIGRATION_SQL),
             ("golf_runtime", template::RUNTIME_MIGRATION_SQL),
             ("golf_presence", template::PRESENCE_MIGRATION_SQL),
+            ("golf_pose", template::POSE_MIGRATION_SQL),
         ] {
             let entries = meta["entries"]
                 .as_array_mut()
@@ -2014,6 +2016,7 @@ mod tests {
             "0001_golf_selection",
             "0002_golf_runtime",
             "0003_golf_presence",
+            "0004_golf_pose",
         ] {
             fs::remove_file(checkout.join(format!("drizzle/{later}.sql")))
                 .expect("remove a later migration");
@@ -2027,7 +2030,7 @@ mod tests {
             &fs::read_to_string(checkout.join("drizzle/meta/_journal.json")).expect("journal"),
         )
         .expect("json");
-        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(4));
+        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(5));
 
         fs::write(checkout.join("db/schema.ts"), "custom schema").expect("edit schema");
         let before = fs::read(checkout.join("public/index.html")).expect("before");

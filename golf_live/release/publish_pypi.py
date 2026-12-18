@@ -3,9 +3,9 @@
 
 """Start a full release: DesignOnce's release.yml builds the head of its main at a final version.
 
-The workflow publishes the npm packages, both PyPI wheels and plugin/full, in that order, so PyPI and
-npm name DesignOnce and the released commit as their source. It refuses any commit but the one it
-runs on, which is the head of main when it starts.
+The workflow publishes the npm packages, the three PyPI wheels and plugin/full, in that order, so
+PyPI and npm name DesignOnce and the released commit as their source. It refuses any commit but the
+one it runs on, which is the head of main when it starts.
 """
 
 import argparse

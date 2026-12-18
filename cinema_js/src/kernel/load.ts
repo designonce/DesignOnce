@@ -46,6 +46,20 @@ export type LoadResult = { parts: string[]; warnings: string[] };
 
 /** Adds the `load` request to a kernel host. */
 export function registerLoad(host: KernelHost): void {
+  host.register('importView', (p) => {
+    const { bytes, name } = p as LoadPayload;
+    const kind = fileKind(name, bytes);
+    const stl = kind === 'stl' ? name.replace(/\.[^.]*$/, '') : undefined;
+    const golf = host.golf as typeof host.golf & {
+      __hostImportView(
+        bytes: Uint8Array,
+        stl: string | undefined,
+        chord: number,
+        angle: number,
+      ): Uint8Array;
+    };
+    return golf.__hostImportView(bytes, stl, 0.12, 15);
+  });
   host.register('load', (p) => load(host, p as LoadPayload));
 }
 

@@ -9,6 +9,14 @@ toolchains), as Windows does. The Nix shell writes `.buckconfig.d/07-kmart-macos
 from the Linux and Windows toolchain files. Unwrapped Clang receives explicit target and SDK
 arguments. Darwin libraries and setup hooks do not enter the Linux `kmart-env`.
 
+## Building on a Mac
+
+On an Apple silicon Mac running macOS, the dev shell (`aarch64-darwin`) builds macOS targets
+natively with the `host` execution platform. `.buckconfig.d/07-kmart-macos.ini` then names the SDK
+of the installed Xcode or Command Line Tools (`xcode_sdk_buckconfig.sh`), not a downloaded one. The
+private repo's `golf-live / macOS` workflow builds and tries the arm64 wheel this way on a
+GitHub-hosted Mac.
+
 ## SDK and tools
 
 Apple's macOS SDK is under Apple's Xcode and Apple SDKs Agreement, not under this repository's

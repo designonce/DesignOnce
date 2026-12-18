@@ -1379,7 +1379,7 @@ fn repaired_tracked(
     // Pairs over the same corners facing both ways enclose nothing; equal triangles count once.
     let key = |t: &[u32; 3]| {
         let mut k = *t;
-        k.sort_unstable();
+        k.sort();
         k
     };
     let way = |t: &[u32; 3]| usize::from(rotated_to_least(t) != key(t));
@@ -1449,7 +1449,7 @@ fn filled(points: &[Point3], triangles: &[[u32; 3]], width: f64) -> Vec<Fill> {
         });
     let mut loops = Vec::new();
     let mut starts = next.keys().copied().collect::<Vec<_>>();
-    starts.sort_unstable();
+    starts.sort();
     for start in starts {
         while next.get(&start).is_some_and(|n| !n.is_empty()) {
             // A loop through a point twice is split there into loops through each point once.

@@ -121,7 +121,7 @@ impl Part {
         for (_, body) in self.bodies() {
             if self.shell_record(body.bounding)?.closed_by_face_uses() {
                 let mut voids = body.voids.to_vec();
-                voids.sort_unstable();
+                voids.sort();
                 groups.push(
                     std::iter::once(body.bounding)
                         .chain(voids)
@@ -520,7 +520,7 @@ impl Part {
             .shells()
             .flat_map(|(_, shell)| shell.face_keys())
             .collect::<Vec<_>>();
-        listed.sort_unstable();
+        listed.sort();
         listed.len() == self.geometry.faces.len()
             && listed.windows(2).all(|pair| pair[0] != pair[1])
             && listed

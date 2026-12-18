@@ -57,6 +57,11 @@ use crate::topology::failed;
 /// reach, so that none ends on one of the part's faces. A design value, not a rounding bound.
 const CLEAR: f64 = 0.5;
 
+/// How far from the axis, as a share of the pitch, the groove's root stops on a pointed end. A
+/// design value: golf's Booleans cannot yet trace the sections of a groove's root nearer a cone's
+/// apex than a few tenths of a millimetre.
+const POINT_CLEAR: f64 = 0.5;
+
 /// How much deeper than the groove a [`ThreadEnd::Chamfer`] chamfers, as a share of the pitch.
 const CHAMFER_PAST_GROOVE: f64 = 0.1;
 
@@ -384,7 +389,7 @@ impl ThreadSpec {
     }
 
     /// A custom groove on a cone `angle` degrees from the axis, narrowing from the end the thread
-    /// starts at where `angle` is positive.
+    /// starts at where `angle` is positive, as [`Part::cut_thread`] cuts it.
     ///
     /// # Errors
     ///
@@ -554,7 +559,10 @@ impl ThreadSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThreadEnd {
     /// The groove runs at full depth to the end. At an open end of the cylinder it runs on
-    /// through the faces past the end, a chamfer or a fillet, into the air; elsewhere it stops
+    /// through the faces past the end, a chamfer or a fillet, into the air. At a pointed end of a
+    /// shaft, a cone past it closing to a point on the axis, it runs on over the cone, its root on
+    /// the cone from the groove's root at the end to the point, so that its depth falls to
+    /// nothing there; it stops where its root is half a pitch from the axis. Elsewhere it stops
     /// square to the axis, in a plane.
     Through,
     /// The groove rises out of the face over the last pitch of the thread's length, outside a
@@ -576,10 +584,12 @@ pub struct ThreadOptions {
     /// other end of the cylinder.
     pub length: Option<f64>,
     /// How the thread ends at its start and at its far end. `None`: [`ThreadEnd::Through`] where
-    /// the end is open, and [`ThreadEnd::RunOut`] where it is not. An end is open where the
+    /// the end is open or pointed, and [`ThreadEnd::RunOut`] where it is not. An end is open where the
     /// faces past it, such as a chamfer or a fillet, do not rise above the cylinder outside it or
     /// close in below it inside it, and end in planes square to the axis that face away from it,
-    /// with those faces across every radius the groove reaches.
+    /// with those faces across every radius the groove reaches. An end of a shaft is pointed
+    /// where the only face past it is a cone on its axis that goes on from it and closes to a
+    /// point on the axis.
     pub ends: [Option<ThreadEnd>; 2],
     /// A point the middle of a ridge passes through. `None`: the middle of an external thread's
     /// ridge, and of an internal thread's groove, crosses the plane of the start end along the
@@ -679,6 +689,14 @@ impl Part {
     /// its last digit, a hundredth of a millimetre or finer). Within the thread the model cuts the
     /// material back to the class's profile.
     ///
+    /// A taper thread (`R`, `Rc`, NPT) goes on a cone of its standard's taper, 1 in 16 on the
+    /// diameter. Its gauge plane, where the cone's diameter is the thread's crest diameter (the
+    /// major outside, the minor inside), must be where its standard puts it, within a pitch: the
+    /// gauge length from the small end of an external thread, at the wide end of an internal one.
+    /// The groove's flanks are the standard's profile square to the axis, moved out from the axis
+    /// as the cone widens; its crest and root follow the cone. The record's
+    /// [`axis`](ModellingThread::axis) points to the cone's wide end.
+    ///
     /// # Errors
     ///
     /// The errors of [`thread_with`](Self::thread_with).
@@ -702,8 +720,9 @@ impl Part {
     ///   their side is not the spec's (`Rc` or `6H` outside a shaft, `R` or `6g` in a hole); where
     ///   `start` is not an edge round an end of the cylinder, `length` is not positive or is
     ///   longer than the cylinder or too short for the ends; and where a chamfered end is not an
-    ///   open end. The part is then unchanged.
-    /// - [`Unsupported`](crate::ErrorKind::Unsupported) for taper threads (`R`, `Rc`, NPT).
+    ///   open end. For a taper thread, where the faces are not one cone of its taper or its gauge
+    ///   plane is more than a pitch from where its standard puts it; for a parallel thread, where
+    ///   they make a cone. The part is then unchanged.
     /// - [`WrongPart`](crate::ErrorKind::WrongPart) and [`NotFound`](crate::ErrorKind::NotFound)
     ///   for faces or edges that are not this part's.
     /// - [`Failed`](crate::ErrorKind::Failed) where the result fails the kernel's checks.
@@ -735,13 +754,17 @@ impl Part {
     /// length, with chosen ends. A standard thread is recorded with [`thread`](Self::thread) and
     /// cut with [`model_threads`](Self::model_threads).
     ///
+    /// A groove [`with_taper`](ThreadSpec::with_taper) goes on a cone of its angle that narrows
+    /// from the end the thread starts at, or widens for a negative angle. Its outline is turned by
+    /// the angle, so that it closes along the cone and its depth is square to the cone's face.
+    ///
     /// # Errors
     ///
     /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the spec is a standard
     ///   thread, where the groove reaches the axis or cuts through a wall, so that the part would
-    ///   have more solids, and the placement errors of [`thread_with`](Self::thread_with). The
-    ///   part is then unchanged.
-    /// - [`Unsupported`](crate::ErrorKind::Unsupported) for a groove with a taper.
+    ///   have more solids, where a groove with a taper is not on a cone of its angle that narrows
+    ///   or widens as it says, or a groove without one is not on a cylinder, and the placement
+    ///   errors of [`thread_with`](Self::thread_with). The part is then unchanged.
     /// - [`WrongPart`](crate::ErrorKind::WrongPart) and [`NotFound`](crate::ErrorKind::NotFound)
     ///   for faces or edges that are not this part's.
     /// - [`Failed`](crate::ErrorKind::Failed) where the result fails the kernel's checks.
@@ -790,7 +813,8 @@ impl Part {
     /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the spec is a custom groove
     ///   or names an external thread, `thread_depth` is deeper than `depth`, or the errors of
     ///   [`hole`](Self::hole) and [`thread_with`](Self::thread_with). The part is then unchanged.
-    /// - [`Unsupported`](crate::ErrorKind::Unsupported) for taper threads.
+    /// - [`Unsupported`](crate::ErrorKind::Unsupported) for taper threads: cut a conical hole and
+    ///   record the thread with [`thread`](Self::thread).
     pub fn tapped_hole(
         &mut self,
         locations: &[Location],
@@ -802,6 +826,13 @@ impl Part {
         let operation = "tapped_hole";
         let options = depth.into();
         let spec = spec.into_thread_spec().map_err(|e| e.during(operation))?;
+        if spec.is_taper() {
+            return Err(ModelError::unsupported(
+                operation,
+                "a tapped hole of a taper thread: cut a conical hole and record the thread on it \
+                 with thread",
+            ));
+        }
         if let Some(t) = thread_depth {
             positive(operation, &[t])?;
             if options.depth.is_some_and(|d| t > d + JOIN) {
@@ -848,12 +879,15 @@ impl Part {
     ///
     /// On the location's xy plane, the middle of the thread's ridge lies along the location's +x.
     ///
+    /// A taper thread's rod is a cone of its taper, its small end at the bottom, at the thread's
+    /// major diameter (a round crest cut as for a cylinder) at the gauge plane, the gauge length
+    /// up from the bottom.
+    ///
     /// # Errors
     ///
-    /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the spec is a custom groove
-    ///   or names an internal thread, the length is not positive, or the ends leave no room for
-    ///   the thread.
-    /// - [`Unsupported`](crate::ErrorKind::Unsupported) for taper threads.
+    /// [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the spec is a custom groove
+    /// or names an internal thread, the length is not positive, or the ends leave no room for the
+    /// thread.
     pub fn threaded_rod(
         spec: impl IntoThreadSpec,
         length: f64,
@@ -865,11 +899,26 @@ impl Part {
         positive(operation, &[length])?;
         let radius = blank_radius(operation, &spec, ThreadSide::External)?;
         let location = at.copied().unwrap_or(Location::IDENTITY);
-        let mut rod =
-            Part::cylinder(radius, length, Some(&location)).map_err(|e| e.during(operation))?;
-        let faces = rod
-            .faces()
-            .filter_by(&rod, &crate::Filter::Surface(SurfaceKind::Cylinder))?;
+        let taper = spec.standard().and_then(Spec::taper);
+        let mut rod = match taper {
+            None => Part::cylinder(radius, length, Some(&location)),
+            // A cone from the small end at the bottom, at its crest at the gauge plane.
+            Some(taper) => {
+                let slope = golf_threads::Taper::RATE / 2.;
+                Part::cone(
+                    radius - slope * taper.gauge_length,
+                    radius + slope * (length - taper.gauge_length),
+                    length,
+                    Some(&location),
+                )
+            }
+        }
+        .map_err(|e| e.during(operation))?;
+        let kind = match taper {
+            None => SurfaceKind::Cylinder,
+            Some(_) => SurfaceKind::Cone,
+        };
+        let faces = rod.faces().filter_by(&rod, &crate::Filter::Surface(kind))?;
         let placed = rod.place_thread(
             operation,
             &faces,
@@ -1078,12 +1127,6 @@ impl Part {
             .map(ModellingFace::debug_record_key)
             .collect::<Vec<_>>();
         let with_inputs = |e: ModelError| e.input_records(self, inputs.iter().copied());
-        if spec.is_taper() {
-            return Err(with_inputs(ModelError::unsupported(
-                operation,
-                "a taper thread (R, Rc, NPT or a tapered custom groove)",
-            )));
-        }
         let bore = self.bore(operation, faces)?;
         if let Some(named) = spec.side().filter(|&named| named != bore.side) {
             return Err(with_inputs(ModelError::invalid(
@@ -1102,7 +1145,10 @@ impl Part {
                 ),
             )));
         }
-        if let Some(standard) = spec.standard() {
+        check_shape(operation, &spec, &bore).map_err(with_inputs)?;
+        if let Some(standard) = spec.standard()
+            && bore.slope == 0.
+        {
             check_diameter(
                 operation,
                 &spec,
@@ -1113,39 +1159,93 @@ impl Part {
             )
             .map_err(with_inputs)?;
         }
-        let profile =
-            Profile::new(operation, &spec, bore.side, bore.radius).map_err(with_inputs)?;
-        let frame = self.frame(operation, &bore, &placement)?;
-        let along = |p: Point3| frame.plane.to_local(p).z;
-        // The cylinder's ends in the frame, the start end first.
-        let ends_at = [frame.start, 1 - frame.start]
+        let running = self.frame(operation, &bore, &placement)?;
+        // How much the cone grows along the way the thread runs.
+        let grows = bore.slope * running.plane.z_dir().dot(bore.axis.direction()).signum();
+        if let Groove::Custom(custom) = &spec.0
+            && custom.taper != 0.
+            && (grows < 0.) != (custom.taper > 0.)
+        {
+            return Err(with_inputs(ModelError::invalid(
+                operation,
+                format!(
+                    "a taper of {} degrees narrows from the end the thread starts at, and these \
+                     faces {} from it: use a taper of {}",
+                    custom.taper,
+                    match grows < 0. {
+                        true => "narrow",
+                        false => "widen",
+                    },
+                    -custom.taper
+                ),
+            )));
+        }
+        let along = |p: Point3| running.plane.to_local(p).z;
+        // The cylinder's ends in the running frame, the start end first.
+        let mut ends_at = [running.start, 1 - running.start]
             .map(|end| along(bore.axis.origin() + bore.axis.direction() * bore.extent[end]));
         let Asked {
-            band,
-            ends: requested,
+            mut band,
+            ends: mut requested,
             through,
         } = asked(operation, ends_at, &placement).map_err(with_inputs)?;
+        // The bore's end at each end of the band.
+        let mut bore_ends = [running.start, 1 - running.start];
+        // A standard taper thread's frame points to its cone's wide end.
+        let flip = spec.standard().is_some() && grows < 0.;
+        let plane = match flip {
+            true => {
+                ends_at = [-ends_at[1], -ends_at[0]];
+                band = [-band[1], -band[0]];
+                requested.reverse();
+                bore_ends.reverse();
+                Plane::new(
+                    running.plane.origin(),
+                    running.plane.x_dir(),
+                    -running.plane.z_dir(),
+                )
+                .map_err(|e| e.during(operation))?
+            }
+            false => running.plane,
+        };
+        let cone = FrameCone {
+            radius: bore.radius_near(plane.origin()),
+            slope: match flip {
+                true => -grows,
+                false => grows,
+            },
+            gauge: gauge_plane(&spec, bore.side, band),
+        };
+        check_gauge(operation, &spec, bore.side, cone, bore.tolerance).map_err(with_inputs)?;
+        let profile = Profile::new(operation, &spec, bore.side, cone).map_err(with_inputs)?;
         let at_end = [
             (band[0] - ends_at[0]).abs() <= JOIN,
             (band[1] - ends_at[1]).abs() <= JOIN,
         ];
         // The ends as a cut now would make them: a chamfer is refused at an end that is not open,
         // and run-outs need room for a full groove between them.
-        let reach = profile.reach();
         let mut ends = [EndCut::Open; 2];
         let mut past = [0.; 2];
         for i in [0, 1] {
-            let opening = match at_end[i] {
-                true => self.opening(&bore, [frame.start, 1 - frame.start][i], reach)?,
-                false => None,
+            let (opening, point) = match at_end[i] {
+                true => (
+                    self.opening(&bore, bore_ends[i], profile.reach(ends_at[i]))?,
+                    self.point(&bore, bore_ends[i])?,
+                ),
+                false => (None, None),
             };
-            (ends[i], past[i]) = end_cut(operation, EndRule::Own(requested[i]), opening.as_ref())
-                .map_err(with_inputs)?;
+            (ends[i], past[i]) = end_cut(
+                operation,
+                EndRule::Own(requested[i]),
+                opening.as_ref(),
+                point,
+            )
+            .map_err(with_inputs)?;
         }
         let groove = match through {
             None => profile.phase,
             Some(point) => {
-                let local = frame.plane.to_local(point);
+                let local = plane.to_local(point);
                 let turned = real::atan2(local.y, local.x) / core::f64::consts::TAU;
                 // The ridge's middle at the point, so the groove's half a pitch on.
                 local.z - profile.hand * profile.lead() * turned + profile.pitch / 2.
@@ -1159,7 +1259,7 @@ impl Part {
             phase: groove,
         };
         plan.sweep(operation).map_err(with_inputs)?;
-        let at = frame.plane.location().map_err(|e| e.during(operation))?;
+        let at = plane.location().map_err(|e| e.during(operation))?;
         let chamfers = plan
             .chamfers()
             .and_then(|tools| {
@@ -1178,9 +1278,10 @@ impl Part {
                 .iter()
                 .map(|face| face.key_at(self, operation))
                 .collect::<Result<_>>()?,
-            radius: bore.radius,
+            radius: cone.radius,
+            slope: cone.slope,
             side: bore.side,
-            frame: frame.plane,
+            frame: plane,
             band: [bound(0), bound(1)],
             ends: requested,
             groove,
@@ -1197,8 +1298,6 @@ impl Part {
             .iter()
             .map(|&key| ModellingFace::new(self.part(), key))
             .collect::<Result<Vec<_>>>()?;
-        let profile = Profile::new(operation, &placed.spec, placed.side, placed.radius)?;
-        let reach = profile.reach();
         let plane = placed.frame;
         let along = |p: Point3| plane.to_local(p).z;
         let band = placed.band.map(ThreadBound::at);
@@ -1226,6 +1325,25 @@ impl Part {
             .iter()
             .enumerate()
             .map(|(k, (bore, start, span))| {
+                // A taper thread's groove follows the cone as it is now; a parallel one is cut
+                // to the cylinder it was placed on.
+                let cone = match placed.slope {
+                    0. => FrameCone {
+                        radius: placed.radius,
+                        slope: 0.,
+                        gauge: 0.,
+                    },
+                    _ => FrameCone {
+                        radius: bore.radius_near(plane.origin()),
+                        slope: bore.slope * plane.z_dir().dot(bore.axis.direction()).signum(),
+                        gauge: gauge_plane(
+                            &placed.spec,
+                            placed.side,
+                            placed.band.map(ThreadBound::at),
+                        ),
+                    },
+                };
+                let profile = Profile::new(operation, &placed.spec, placed.side, cone)?;
                 let mut ends = [EndCut::Open; 2];
                 let mut past = [0.; 2];
                 for i in [0, 1] {
@@ -1243,11 +1361,15 @@ impl Part {
                         (false, true, ThreadBound::End(_)) => (EndRule::Own(placed.ends[i]), true),
                         (false, _, _) => (EndRule::Interrupted, true),
                     };
-                    let opening = match at_end {
-                        true => self.opening(bore, [*start, 1 - *start][i], reach)?,
-                        false => None,
+                    let bore_end = [*start, 1 - *start][i];
+                    let (opening, point) = match at_end {
+                        true => (
+                            self.opening(bore, bore_end, profile.reach(span[i]))?,
+                            self.point(bore, bore_end)?,
+                        ),
+                        false => (None, None),
                     };
-                    (ends[i], past[i]) = end_cut(operation, rule, opening.as_ref())?;
+                    (ends[i], past[i]) = end_cut(operation, rule, opening.as_ref(), point)?;
                 }
                 let plan = Plan {
                     profile: &profile,
@@ -1268,6 +1390,9 @@ impl Part {
                         .copied()
                         .filter(|f| bore.faces.contains(&f.debug_record_key()))
                         .collect(),
+                    frame: plane,
+                    slope: profile.slope,
+                    at: profile.at,
                     // A near-nominal shaft or bore keeps its measured radius unless turned.
                     crest: profile.turn.unwrap_or(profile.face),
                     peak: placed
@@ -1402,7 +1527,7 @@ impl Part {
         let not_one = |why: &str| {
             ModelError::invalid(
                 operation,
-                format!("the faces to thread must make one cylinder: {why}"),
+                format!("the faces to thread must make one cylinder or cone: {why}"),
             )
             .selections(faces.iter().copied().map(crate::EntityHandle::Face))
         };
@@ -1410,26 +1535,25 @@ impl Part {
             return Err(ModelError::invalid(operation, "no faces to thread"));
         };
         let view = first.view(self, operation)?;
-        let surface = view
-            .surface()
-            .map_err(|e| ModelError::new(crate::ErrorKind::Failed, operation, e.to_string()))?;
-        let golf_core::geometry::Surface::Cylinder(cylinder) = &**surface.geometry else {
+        let Some(round) = self.round_surface(operation, first)? else {
             return Err(not_cylinder(operation, self, first)?);
         };
-        let radius = cylinder.radius();
-        let placement = surface.isometry;
-        let origin: Point3 = placement.translation();
-        let direction = placement.transform_vector(Vector3::Z);
-        let x_dir = placement.transform_vector(Vector3::X);
-        let axis = Axis::new(origin, direction).map_err(ModelError::geometry)?;
+        let (origin, direction) = (round.axis.origin(), round.axis.direction());
+        let x_dir = round.x_dir;
+        let axis = round.axis;
+        let (radius, slope) = (round.radius, round.slope);
         for face in rest {
-            if face.kind(self)? != SurfaceKind::Cylinder {
+            let Some(other) = self.round_surface(operation, face)? else {
                 return Err(not_cylinder(operation, self, face)?);
-            }
-            if face.radius(self)?.is_none_or(|r| (r - radius).abs() > JOIN)
+            };
+            let along = other.axis.direction().dot(direction).signum();
+            if (other.radius_near(origin) - radius).abs() > JOIN
+                || (other.slope * along - slope).abs() > ANGULAR_TOLERANCE
                 || !first.is_coaxial(self, face, None)?
             {
-                return Err(not_one("the faces are not of one radius about one axis"));
+                return Err(not_one(
+                    "the faces are not of one radius and taper about one axis",
+                ));
             }
         }
         if self.cylinder_pieces(faces)?.len() > 1 {
@@ -1456,7 +1580,7 @@ impl Part {
         )?;
         let end = |at: f64, outward: Vector3| -> Result<BoreEnd> {
             Ok(BoreEnd {
-                beyond: self.beyond(faces, &ids, &axis, radius, at)?,
+                beyond: self.beyond(faces, &ids, &axis, radius + slope * at, at)?,
                 outward,
             })
         };
@@ -1470,12 +1594,45 @@ impl Part {
             tolerance,
             axis,
             radius,
+            slope,
             side,
             extent,
             x_dir: (x_dir - direction * x_dir.dot(direction)).normalize(),
             ends,
             faces: ids,
         })
+    }
+
+    /// The face's surface where it is a cylinder or a cone, in the part's frame; `None` for other
+    /// surfaces.
+    fn round_surface(
+        &self,
+        operation: &'static str,
+        face: &ModellingFace,
+    ) -> Result<Option<RoundSurface>> {
+        let surface = face
+            .view(self, operation)?
+            .surface()
+            .map_err(|e| ModelError::new(crate::ErrorKind::Failed, operation, e.to_string()))?;
+        let (radius, slope) = match &**surface.geometry {
+            Surface::Cylinder(cylinder) => (cylinder.radius(), 0.),
+            Surface::Cone(cone) => (cone.radius(), cone.slope()),
+            _ => return Ok(None),
+        };
+        let placement = surface.isometry;
+        let axis = Axis::new(
+            placement.translation(),
+            placement.transform_vector(Vector3::Z),
+        )
+        .map_err(ModelError::geometry)?;
+        let x_dir = placement.transform_vector(Vector3::X);
+        let x_dir = (x_dir - axis.direction() * x_dir.dot(axis.direction())).normalize();
+        Ok(Some(RoundSurface {
+            axis,
+            radius,
+            slope,
+            x_dir,
+        }))
     }
 
     /// The other faces of the faces' circle edges at `at` along the axis.
@@ -1487,6 +1644,7 @@ impl Part {
         radius: f64,
         at: f64,
     ) -> Result<Vec<ModellingFace>> {
+        // `radius` is the faces' radius at `at`.
         let mut beyond = Vec::new();
         for face in faces {
             for edge in face.edges(self)?.iter() {
@@ -1529,6 +1687,7 @@ impl Part {
             (off - direction * off.dot(direction)).length()
         };
         let along = |p: Point3| (p - centre).dot(outward);
+        let radius = bore.radius_at(bore.extent[end]);
         let mut queue = bore_end.beyond.clone();
         let mut seen = HashSet::new();
         let (mut ends, mut past) = (Vec::new(), Vec::new());
@@ -1549,6 +1708,17 @@ impl Part {
                 }
                 // The cylinder going on, or another past the end, would take the groove too.
                 SurfaceKind::Cylinder => return Ok(None),
+                // So would the thread's cone going on.
+                SurfaceKind::Cone if bore.slope != 0. => {
+                    if let Some(cone) = self.round_surface("thread", &face)? {
+                        let along = cone.axis.direction().dot(direction).signum();
+                        if (cone.slope * along - bore.slope).abs() <= ANGULAR_TOLERANCE
+                            && (cone.radius_near(centre) - radius).abs() <= JOIN
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
                 _ => {}
             }
             for edge in face.edges(self)?.iter() {
@@ -1556,8 +1726,8 @@ impl Part {
                     let p = edge.point_at(self, t)?;
                     let r = radius_of(p);
                     let rises = match bore.side {
-                        ThreadSide::External => r > bore.radius + JOIN,
-                        ThreadSide::Internal => r < bore.radius - JOIN,
+                        ThreadSide::External => r > radius + JOIN,
+                        ThreadSide::Internal => r < radius - JOIN,
                     };
                     if rises || along(p) < -JOIN {
                         return Ok(None);
@@ -1609,6 +1779,49 @@ impl Part {
         Ok(Some(Opening { beyond }))
     }
 
+    /// How far past the end `end` of a shaft's cylinder its point is, when the only face past
+    /// that end is a cone on the same axis, which goes on from the cylinder's radius and closes
+    /// to a point on the axis.
+    fn point(&self, bore: &Bore, end: usize) -> Result<Option<f64>> {
+        if bore.side != ThreadSide::External || bore.slope != 0. {
+            return Ok(None);
+        }
+        let bore_end = &bore.ends[end];
+        let keys: HashSet<_> = bore_end
+            .beyond
+            .iter()
+            .map(ModellingFace::debug_record_key)
+            .collect();
+        let face = match (bore_end.beyond.first(), keys.len()) {
+            (Some(face), 1) => face,
+            _ => return Ok(None),
+        };
+        if face.kind(self)? != SurfaceKind::Cone {
+            return Ok(None);
+        }
+        let Some(cone) = self.round_surface("thread", face)? else {
+            return Ok(None);
+        };
+        let (origin, direction) = (bore.axis.origin(), bore.axis.direction());
+        let outward = bore.ends[end].outward;
+        let centre = origin + direction * bore.extent[end];
+        let off = cone.axis.origin() - origin;
+        let coaxial = cone.axis.direction().dot(direction).abs() >= 1. - ANGULAR_TOLERANCE
+            && (off - direction * off.dot(direction)).length() <= JOIN;
+        // How much the cone's radius falls for each millimetre outward.
+        let fall = -cone.slope * cone.axis.direction().dot(outward).signum();
+        if !coaxial
+            || fall <= ANGULAR_TOLERANCE
+            || (cone.radius_near(centre) - bore.radius).abs() > JOIN
+        {
+            return Ok(None);
+        }
+        // The face reaches the apex.
+        let apex = bore.radius / fall;
+        let tip = centre + outward * apex;
+        Ok(((face.closest_point(self, tip)? - tip).length() <= JOIN).then_some(apex))
+    }
+
     /// The thread's frame: its origin on the axis, z along the axis the way the thread runs, x
     /// where the reference ridge or groove crosses the frame's xy plane.
     fn frame(
@@ -1632,17 +1845,17 @@ impl Part {
                             )
                             .selection(edge)
                         };
-                        if edge.kind(self)? != CurveKind::Circle
-                            || edge
-                                .radius(self)?
-                                .is_none_or(|r| (r - bore.radius).abs() > JOIN)
-                        {
+                        if edge.kind(self)? != CurveKind::Circle {
                             return Err(wrong());
                         }
                         let [p, _] = edge.ends(self)?;
                         let t = (p - origin).dot(direction);
                         let off = p - origin - direction * t;
-                        if ((off.length() - bore.radius).abs()) > JOIN {
+                        if edge
+                            .radius(self)?
+                            .is_none_or(|r| (r - bore.radius_at(t)).abs() > JOIN)
+                            || (off.length() - bore.radius_at(t)).abs() > JOIN
+                        {
                             return Err(wrong());
                         }
                         match (
@@ -1677,13 +1890,14 @@ impl Part {
     }
 }
 
-/// The error for a face to thread that is not a cylinder, naming it and its kind.
+/// The error for a face to thread that is neither a cylinder nor a cone, naming it and its kind.
 fn not_cylinder(operation: &'static str, part: &Part, face: &ModellingFace) -> Result<ModelError> {
     let kind = format!("{:?}", face.kind(part)?).to_lowercase();
     Ok(ModelError::invalid(
         operation,
         format!(
-            "the faces to thread must make one cylinder: {} is a {kind}, not a cylinder",
+            "the faces to thread must make one cylinder, or one cone for a taper thread: {} is a \
+             {kind}",
             face.debug_record_key()
         ),
     )
@@ -1911,7 +2125,7 @@ impl Part {
 }
 
 /// The radius `threaded_rod` and `tapped_hole` make their cylinder: the thread's crest, a round
-/// crest cut as [`Spec::blank_diameter`] says.
+/// crest cut as [`Spec::blank_diameter`] says. A taper thread's is at its gauge plane.
 fn blank_radius(operation: &'static str, spec: &ThreadSpec, side: ThreadSide) -> Result<f64> {
     let Some(standard) = spec.standard() else {
         return Err(ModelError::invalid(
@@ -1931,12 +2145,6 @@ fn blank_radius(operation: &'static str, spec: &ThreadSpec, side: ThreadSide) ->
                     ThreadSide::Internal => "an external thread; a hole's thread is internal",
                 }
             ),
-        ));
-    }
-    if spec.is_taper() {
-        return Err(ModelError::unsupported(
-            operation,
-            "a taper thread (R, Rc, NPT or a tapered custom groove)",
         ));
     }
     Ok(crest(standard, side).flat)
@@ -2008,6 +2216,12 @@ pub struct ThreadGroup {
 /// A thread planned on a part, to cut from it.
 struct ThreadCut {
     selected: Vec<ModellingFace>,
+    /// The thread's frame, in the part's frame.
+    frame: Plane,
+    /// How much the radii below grow for each millimetre along the frame's z.
+    slope: f64,
+    /// Where along the frame's z the radii below are.
+    at: f64,
     crest: f64,
     /// A round crest's peak lies beyond the flat cut across it.
     peak: f64,
@@ -2041,11 +2255,36 @@ impl ThreadCut {
             ThreadSide::External => (&mut result.major_faces, &mut result.minor_faces),
             ThreadSide::Internal => (&mut result.minor_faces, &mut result.major_faces),
         };
+        // A point given in a face's surface's frame, as its distance from the thread's axis and
+        // where it is along the thread's frame's z.
+        let in_frame = |face: ModellingFace, local: Point3| -> Option<(f64, f64)> {
+            let key = face.selected_key();
+            let record = part.part().face_record(key).ok()?;
+            let body = part.part().body_placement(Entity::Face(key)).ok()?.rigid();
+            let q = self
+                .frame
+                .to_local(body * (record.surface_local().isometry * local));
+            Some((real::hypot(q.x, q.y), q.z))
+        };
+        // The radius `r`, given at `at`, at `z`.
+        let grown = |r: f64, z: f64| r + self.slope * (z - self.at);
         for &face in faces.iter() {
             let Ok(record) = part.part().face_record(face.selected_key()) else {
                 continue;
             };
             match record.surface_local().geometry.as_ref() {
+                Surface::Cone(c) if self.slope != 0. => {
+                    let Some((r, z)) = in_frame(face, Point3::new(c.radius(), 0., 0.)) else {
+                        continue;
+                    };
+                    let crest_at = grown(self.crest, z);
+                    let root_at = grown(self.root, z);
+                    if (r - crest_at).abs() <= rounding::of(crest_at) {
+                        crest.push(face);
+                    } else if (r - root_at).abs() <= rounding::of(root_at) {
+                        root.push(face);
+                    }
+                }
                 Surface::Cylinder(c)
                     if (c.radius() - self.crest).abs() <= rounding::of(self.crest) =>
                 {
@@ -2056,14 +2295,29 @@ impl ThreadCut {
                 {
                     root.push(face)
                 }
-                // Only the tapered run-out sweeps introduce radial drift.
-                Surface::Helicoid(h) if h.drift() != 0. => result.run_out.push(face),
+                // Only the run-out sweeps move out from the axis faster or slower than the cone.
+                Surface::Helicoid(h)
+                    if ((h.drift() / h.rise()).abs() - self.slope.abs()).abs()
+                        > ANGULAR_TOLERANCE =>
+                {
+                    result.run_out.push(face)
+                }
                 Surface::Helicoid(h) => {
                     // The rounded crest and root of a Whitworth profile follow circular arcs.
                     let profile = h.profile();
                     if let Curve::Circle(circle) = profile.curve() {
-                        let centre = (profile.isometry() * Point2::ZERO).x;
+                        // The arc's centre, in the plane of distance from the axis and height
+                        // along it, at the angle 0.
+                        let centre = profile.isometry() * Point2::ZERO;
+                        let (centre, z) = match self.slope {
+                            0. => (centre.x, self.at),
+                            _ => match in_frame(face, Point3::new(centre.x, 0., centre.y)) {
+                                Some(at) => at,
+                                None => continue,
+                            },
+                        };
                         let reaches = |radius: f64| {
+                            let radius = grown(radius, z);
                             ((centre - radius).abs() - circle.radius()).abs()
                                 <= rounding::of(centre.abs().max(radius))
                         };
@@ -2105,9 +2359,14 @@ struct Placed {
     /// The cylinder's faces.
     faces: Vec<FaceKey>,
     side: ThreadSide,
+    /// The radius of the cylinder, or of the cone in the frame's xy plane.
     radius: f64,
-    /// In the part's frame: its origin on the axis, z along the axis the way the thread runs, x
-    /// where the reference ridge or groove crosses the xy plane.
+    /// How much the cone's radius grows for each millimetre along the frame's z: 0 for a
+    /// cylinder.
+    slope: f64,
+    /// In the part's frame: its origin on the axis, z along the axis the way the thread runs (for
+    /// a standard taper thread, towards the cone's wide end), x where the reference ridge or
+    /// groove crosses the xy plane.
     frame: Plane,
     /// Along the frame's z, the start first.
     band: [ThreadBound; 2],
@@ -2147,6 +2406,7 @@ impl Placed {
             faces: note.faces.clone(),
             side: note.side,
             radius: note.radius,
+            slope: note.slope(),
             frame: Plane::from_location(&Location::from_pose(*note.frame.raw())?),
             band: note.band,
             ends: note.ends.map(|end| end.map(ThreadEnd::of)),
@@ -2195,12 +2455,17 @@ enum EndRule {
     Interrupted,
 }
 
-/// How an end is cut by `rule`, given what is past it, and how far past the end its faces reach.
+/// How an end is cut by `rule`, given what is past it, and how far past the end its faces reach:
+/// those of an open end, or the point of a pointed one.
 fn end_cut(
     operation: &'static str,
     rule: EndRule,
     opening: Option<&Opening>,
+    point: Option<f64>,
 ) -> Result<(EndCut, f64)> {
+    if let (EndRule::Own(None | Some(ThreadEnd::Through)), Some(point)) = (rule, point) {
+        return Ok((EndCut::Point, point));
+    }
     let past = opening.map_or(0., |o| o.beyond);
     // An end already chamfered or rounded keeps its own.
     let shaped = past > JOIN;
@@ -2307,11 +2572,14 @@ fn record_notes(
     Ok(batch.materialize()?.threads().to_vec())
 }
 
-/// A cylinder of a part, in the part's frame.
+/// A cylinder or cone of a part, in the part's frame.
 pub(crate) struct Bore {
     /// Its axis, with a unit direction.
     pub(crate) axis: Axis,
+    /// Its radius at the axis's origin.
     pub(crate) radius: f64,
+    /// How much its radius grows for each millimetre along the axis: 0 for a cylinder.
+    pub(crate) slope: f64,
     pub(crate) side: ThreadSide,
     /// The faces' least and greatest distances along the axis from its origin.
     pub(crate) extent: [f64; 2],
@@ -2323,6 +2591,37 @@ pub(crate) struct Bore {
     faces: HashSet<EntityId>,
     /// The largest tolerance of its faces.
     pub(crate) tolerance: f64,
+}
+
+impl Bore {
+    /// Its radius `t` millimetres along its axis from the axis's origin.
+    pub(crate) fn radius_at(&self, t: f64) -> f64 {
+        self.radius + self.slope * t
+    }
+
+    /// Its radius at the point of its axis nearest `p`.
+    fn radius_near(&self, p: Point3) -> f64 {
+        self.radius_at((p - self.axis.origin()).dot(self.axis.direction()))
+    }
+}
+
+/// A face's cylinder or cone, in the part's frame.
+struct RoundSurface {
+    /// Its axis, with a unit direction.
+    axis: Axis,
+    /// Its radius at the axis's origin.
+    radius: f64,
+    /// How much its radius grows for each millimetre along the axis.
+    slope: f64,
+    /// Its x axis, square to the axis.
+    x_dir: Vector3,
+}
+
+impl RoundSurface {
+    /// Its radius at the point of its axis nearest `p`.
+    fn radius_near(&self, p: Point3) -> f64 {
+        self.radius + self.slope * (p - self.axis.origin()).dot(self.axis.direction())
+    }
 }
 
 pub(crate) struct BoreEnd {
@@ -2348,7 +2647,9 @@ struct Frame {
 }
 
 /// A groove's profile in the plane through the axis: u the depth into the material from where the
-/// groove closes, v along the axis from the groove's middle.
+/// groove closes, v along the axis from the groove's middle. On a cone the groove closes along the
+/// cone, and a standard thread's root follows it too; each groove along the thread is the same
+/// profile moved out from the axis as the cone widens.
 struct Profile {
     /// One groove's closed outline.
     curves: Vec<SketchCurve>,
@@ -2370,8 +2671,25 @@ struct Profile {
     hand: f64,
     /// Where the middle of the groove is at the reference, along the axis, from the reference.
     phase: f64,
-    /// The face's radius.
+    /// The face's radius at `at`.
     face: f64,
+    /// How much the face's radius grows for each millimetre along the frame's z: 0 on a
+    /// cylinder.
+    slope: f64,
+    /// Where along the frame's z `close` and `face` are radii of the face: a taper thread's gauge
+    /// plane, or the frame's origin.
+    at: f64,
+}
+
+/// A cylinder or cone in a thread's frame: its radius in the frame's xy plane, and how much that
+/// grows for each millimetre along the frame's z.
+#[derive(Clone, Copy)]
+struct FrameCone {
+    radius: f64,
+    slope: f64,
+    /// Where along the frame's z the thread has its standard's diameters: a taper thread's gauge
+    /// plane, 0 for others.
+    gauge: f64,
 }
 
 impl Profile {
@@ -2379,8 +2697,10 @@ impl Profile {
         operation: &'static str,
         spec: &ThreadSpec,
         side: ThreadSide,
-        face: f64,
+        cone: FrameCone,
     ) -> Result<Self> {
+        let (slope, at) = (cone.slope, cone.gauge);
+        let face = cone.radius + slope * at;
         let sense = match side {
             ThreadSide::External => 1.,
             ThreadSide::Internal => -1.,
@@ -2409,11 +2729,22 @@ impl Profile {
             hand,
             phase,
             face,
+            slope,
+            at,
         };
+        // The face's line in the profile: u = -k v.
+        let k = sense * slope;
         match &spec.0 {
             Groove::Custom(custom) => {
-                let (_, depth) = extent(&custom.outline, Vector2::X);
-                let (low, high) = extent(&custom.outline, Vector2::Y);
+                // Turned so that it closes along the cone.
+                let outline = match k {
+                    0. => custom.outline.clone(),
+                    _ => Sketch::from_curves(&custom.outline)?
+                        .rotated(real::atan(k).to_degrees())?
+                        .curves()?,
+                };
+                let (_, depth) = extent(&outline, Vector2::X);
+                let (low, high) = extent(&outline, Vector2::Y);
                 if side == ThreadSide::External && depth >= face - JOIN {
                     return Err(ModelError::invalid(
                         operation,
@@ -2424,13 +2755,7 @@ impl Profile {
                         ),
                     ));
                 }
-                Ok(base(
-                    custom.outline.clone(),
-                    face,
-                    None,
-                    depth,
-                    (high - low) / 2.,
-                ))
+                Ok(base(outline, face, None, depth, (high - low) / 2.))
             }
             Groove::Standard(standard) => {
                 let crest = crest(standard, side);
@@ -2447,18 +2772,24 @@ impl Profile {
                 let depth = sense * (close - root);
                 let at_pitch = sense * (close - d.pitch / 2.);
                 let alpha = half_angle(standard.form());
-                let slope = real::tan(alpha);
-                let half_width = |u: f64| pitch / 4. + (at_pitch - u) * slope;
+                let flank = real::tan(alpha);
                 match standard.form() {
                     Form::Iso | Form::Npt | Form::Trapezoidal => {
-                        let (w0, w1) = (half_width(0.), half_width(depth));
-                        let curves = polygon_curves(&[
-                            Point2::new(depth, -w1),
-                            Point2::new(0., -w0),
-                            Point2::new(0., w0),
-                            Point2::new(depth, w1),
-                        ]);
-                        Ok(base(curves, close, turn, depth, w0))
+                        // Where each flank, v = ∓(a - u·flank), meets the line u = c - k·v.
+                        let a = pitch / 4. + at_pitch * flank;
+                        let left = |c: f64| {
+                            let u = (c + k * a) / (1. + k * flank);
+                            Point2::new(u, u * flank - a)
+                        };
+                        let right = |c: f64| {
+                            let u = (c - k * a) / (1. - k * flank);
+                            Point2::new(u, a - u * flank)
+                        };
+                        let (top_left, top_right) = (left(0.), right(0.));
+                        let curves =
+                            polygon_curves(&[left(depth), top_left, top_right, right(depth)]);
+                        let half = top_right.y.max(-top_left.y);
+                        Ok(base(curves, close, turn, depth, half))
                     }
                     Form::Whitworth => {
                         let rho = WHITWORTH_RADIUS * pitch;
@@ -2469,21 +2800,28 @@ impl Profile {
                             let (s, c) = real::sin_cos(phi);
                             Point2::new(peak + rho * (1. - c), v * (pitch / 2. - rho * s))
                         };
-                        let closing = real::acos(1. + peak / rho);
+                        // Where the crest's arc on the side `v` crosses the face's line.
+                        let closing = |v: f64| {
+                            let m = k * v;
+                            real::atan(m)
+                                + real::acos(
+                                    (peak + rho + m * pitch / 2.) / (rho * real::hypot(1., m)),
+                                )
+                        };
                         let tangent = core::f64::consts::FRAC_PI_2 - alpha;
-                        let between = (closing + tangent) / 2.;
+                        let between = |v: f64| (closing(v) + tangent) / 2.;
                         let root_tangent =
                             |v: f64| Point2::new(depth - rho + rho * sin, v * rho * cos);
                         let arc =
                             |a: Point2, b: Point2, c: Point2| SketchCurve::arc_through(a, b, c);
                         let curves = vec![
                             SketchCurve::Line {
-                                start: on_crest(closing, 1.),
-                                end: on_crest(closing, -1.),
+                                start: on_crest(closing(1.), 1.),
+                                end: on_crest(closing(-1.), -1.),
                             },
                             arc(
-                                on_crest(closing, -1.),
-                                on_crest(between, -1.),
+                                on_crest(closing(-1.), -1.),
+                                on_crest(between(-1.), -1.),
                                 on_crest(tangent, -1.),
                             )?,
                             SketchCurve::Line {
@@ -2497,11 +2835,13 @@ impl Profile {
                             },
                             arc(
                                 on_crest(tangent, 1.),
-                                on_crest(between, 1.),
-                                on_crest(closing, 1.),
+                                on_crest(between(1.), 1.),
+                                on_crest(closing(1.), 1.),
                             )?,
                         ];
-                        let half = on_crest(closing, 1.).y;
+                        let half = on_crest(closing(1.), 1.)
+                            .y
+                            .max(-on_crest(closing(-1.), -1.).y);
                         Ok(base(curves, close, turn, depth, half))
                     }
                 }
@@ -2518,7 +2858,7 @@ impl Profile {
             .collect::<Result<Vec<_>>>()?;
         let all = first.fuse_all(&others)?;
         let plane = Plane::new(
-            Point3::new(self.close + self.sense * out, 0., centre),
+            Point3::new(self.close_at(centre) + self.sense * out, 0., centre),
             Vector3::X * -self.sense,
             Vector3::Y * self.sense,
         )?;
@@ -2529,9 +2869,25 @@ impl Profile {
         self.pitch * f64::from(self.starts)
     }
 
-    /// The radii the groove reaches, from the face to its root, which an open end's faces cross.
-    fn reach(&self) -> [f64; 2] {
-        [self.face, self.close - self.sense * self.depth]
+    /// The radii the groove reaches at `z` along the frame, from the face to its root, which an
+    /// open end's faces cross.
+    fn reach(&self, z: f64) -> [f64; 2] {
+        let grown = self.slope * (z - self.at);
+        [
+            self.face + grown,
+            self.close_at(z) - self.sense * self.depth,
+        ]
+    }
+
+    /// The radius the groove closes along at `z` along the frame.
+    fn close_at(&self, z: f64) -> f64 {
+        self.close + self.slope * (z - self.at)
+    }
+
+    /// The angle, in degrees, of [`Sketch::sweep_helical_tapered`] that moves the sketch out from
+    /// the axis by `out` for each millimetre along it, the cone's growth included.
+    fn drift(&self, out: f64) -> f64 {
+        -real::atan(self.slope + out).to_degrees()
     }
 }
 
@@ -2546,6 +2902,8 @@ enum EndCut {
     RunOut,
     /// The end is chamfered, then open.
     Chamfer,
+    /// The groove runs on over a cone past the end to its point, its root falling to the point.
+    Point,
 }
 
 /// A thread resolved to its frame: everything in the frame's coordinates.
@@ -2554,7 +2912,8 @@ struct Plan<'a> {
     /// The thread from and to, along the frame's z.
     band: [f64; 2],
     ends: [EndCut; 2],
-    /// How far past each open end the faces before its plane reach, along the axis.
+    /// How far past each open end the faces before its plane reach, along the axis, and past
+    /// each pointed end its point.
     past: [f64; 2],
     /// Where the middle of the first start's groove is at the frame's +x, along its z.
     phase: f64,
@@ -2567,13 +2926,14 @@ impl Plan<'_> {
         let p = self.profile;
         let clear = CLEAR * p.pitch;
         let size = p.depth + CHAMFER_PAST_GROOVE * p.pitch;
-        let (r, s) = (p.close, p.sense);
+        let s = p.sense;
         let [a, b] = self.band;
         [(a, -1.), (b, 1.)]
             .into_iter()
             .zip(self.ends)
             .filter(|&(_, end)| end == EndCut::Chamfer)
             .map(|((at, out), _)| {
+                let r = p.close_at(at);
                 revolved(&[
                     Point2::new(r - s * (size + clear), at + out * clear),
                     Point2::new(r + s * clear, at + out * clear),
@@ -2599,19 +2959,28 @@ impl Plan<'_> {
         let aligned_below = |z: f64| self.phase + pitch * ((z - self.phase) / pitch).floor();
         let aligned_above = |z: f64| self.phase + pitch * ((z - self.phase) / pitch).ceil();
         let highest = f64::from(p.starts - 1) * pitch;
+        if p.starts > 1 && self.ends.contains(&EndCut::Point) {
+            return Err(ModelError::invalid(
+                operation,
+                "a thread that runs onto a point has one start",
+            ));
+        }
         // Past an open or square end, every start's first and last grooves lie wholly beyond the
-        // faces there, so that the sweep's ends are in the air.
+        // faces there, so that the sweep's ends are in the air. At a pointed end the sweep stops
+        // at the end, where the sweep onto the point goes on.
         let first = match self.ends[0] {
             EndCut::Open | EndCut::Chamfer | EndCut::Square => {
                 aligned_below(a - self.past[0] - clear - highest - p.half_width)
             }
             EndCut::RunOut => aligned_above(a + pitch + p.half_width),
+            EndCut::Point => a,
         };
         let last = match self.ends[1] {
             EndCut::Open | EndCut::Chamfer | EndCut::Square => {
                 b + self.past[1] + clear + p.half_width
             }
             EndCut::RunOut => b - pitch - highest - p.half_width,
+            EndCut::Point => b,
         };
         let height = last - first;
         if height <= JOIN {
@@ -2639,21 +3008,22 @@ impl Plan<'_> {
         let clear = CLEAR * pitch;
         let reach = |i: usize| match self.ends[i] {
             EndCut::Open | EndCut::Chamfer => clear + self.past[i],
-            EndCut::Square | EndCut::RunOut => 0.,
+            EndCut::Square | EndCut::RunOut | EndCut::Point => 0.,
         };
         if let Some(radius) = p.turn {
             let (z0, z1) = (a - reach(0), b + reach(1));
+            let grown = |r: f64, z: f64| r + p.slope * (z - p.at);
             let outline = match p.sense > 0. {
                 true => [
-                    Point2::new(radius, z0),
-                    Point2::new(p.face + clear, z0),
-                    Point2::new(p.face + clear, z1),
-                    Point2::new(radius, z1),
+                    Point2::new(grown(radius, z0), z0),
+                    Point2::new(grown(p.face + clear, z0), z0),
+                    Point2::new(grown(p.face + clear, z1), z1),
+                    Point2::new(grown(radius, z1), z1),
                 ],
                 false => [
                     Point2::new(0., z0),
-                    Point2::new(radius, z0),
-                    Point2::new(radius, z1),
+                    Point2::new(grown(radius, z0), z0),
+                    Point2::new(grown(radius, z1), z1),
                     Point2::new(0., z1),
                 ],
             };
@@ -2664,10 +3034,40 @@ impl Plan<'_> {
         let chamfers = start..tools.len();
         let [first, last] = self.sweep(operation)?;
         let height = last - first;
-        let turns = |advance: f64| p.hand * 360. * advance / lead;
-        let mut main = p
-            .sketch(first, 0.)?
-            .sweep_helical(&Axis::Z, p.hand * lead, height)?;
+        // How far round a sweep starting at `z` turns its sketch, made with the middle of its
+        // groove at the frame's +x, so that the groove's middle crosses the +x at `self.phase`.
+        let spin = |z: f64| -> Result<Location> {
+            let turn = (p.hand * 360. * (z - self.phase) / lead).rem_euclid(360.);
+            Location::about(&Axis::Z, turn)
+        };
+        let mut main = p.sketch(first, 0.)?.sweep_helical_tapered(
+            &Axis::Z,
+            p.hand * lead,
+            height,
+            p.drift(0.),
+        )?;
+        main.move_by(&spin(first)?)?;
+        // Onto a point the groove's root runs on a cone from its root at the end to the point:
+        // the radius it falls by for each millimetre along the axis, and where it stops.
+        let onto_point = |i: usize| {
+            let at = self.band[i];
+            let root = p.close_at(at) - p.depth;
+            (root / self.past[i], POINT_CLEAR * pitch, root)
+        };
+        if self.ends[0] == EndCut::Point {
+            // From the first groove whose root is clear of the point, out to the start end,
+            // where the main sweep goes on.
+            let (fall, stop, root) = onto_point(0);
+            let lowest = a - self.past[0] + stop / fall;
+            let start = self.phase + pitch * ((lowest - self.phase) / pitch).ceil();
+            if start < a - JOIN && root > stop {
+                let mut tip = p
+                    .sketch(start, -fall * (a - start))?
+                    .sweep_helical_tapered(&Axis::Z, p.hand * lead, a - start, p.drift(fall))?;
+                tip.move_by(&spin(start)?)?;
+                tools.push(tip);
+            }
+        }
         if self.ends[0] == EndCut::Square {
             main.split(
                 &Plane::new(Point3::new(0., 0., a), Vector3::X, Vector3::Z)?,
@@ -2684,23 +3084,39 @@ impl Plan<'_> {
         // A run-out at the start comes out of the face to full depth over the pitch before the
         // main sweep; one at the end rises back out of the face over the pitch after it.
         let lift = p.depth;
-        let rise = real::atan(lift / pitch).to_degrees() * p.sense;
+        let rise = p.sense * lift / pitch;
         if self.ends[0] == EndCut::RunOut {
             let mut entry = p.sketch(first - pitch, lift)?.sweep_helical_tapered(
                 &Axis::Z,
                 p.hand * lead,
                 pitch,
-                rise,
+                p.drift(-rise),
             )?;
-            entry.move_by(&Location::about(&Axis::Z, -turns(pitch))?)?;
+            entry.move_by(&spin(first - pitch)?)?;
             tools.push(entry);
         }
         if self.ends[1] == EndCut::RunOut {
-            let mut exit =
-                p.sketch(last, 0.)?
-                    .sweep_helical_tapered(&Axis::Z, p.hand * lead, pitch, -rise)?;
-            exit.move_by(&Location::about(&Axis::Z, turns(height))?)?;
+            let mut exit = p.sketch(last, 0.)?.sweep_helical_tapered(
+                &Axis::Z,
+                p.hand * lead,
+                pitch,
+                p.drift(rise),
+            )?;
+            exit.move_by(&spin(last)?)?;
             tools.push(exit);
+        }
+        if self.ends[1] == EndCut::Point {
+            let (fall, stop, root) = onto_point(1);
+            if root > stop {
+                let mut tip = p.sketch(b, 0.)?.sweep_helical_tapered(
+                    &Axis::Z,
+                    p.hand * lead,
+                    (root - stop) / fall,
+                    p.drift(-fall),
+                )?;
+                tip.move_by(&spin(b)?)?;
+                tools.push(tip);
+            }
         }
         Ok((tools, chamfers))
     }
@@ -2786,6 +3202,104 @@ fn check_diameter(
         ));
     }
     Ok(())
+}
+
+/// Checks that the bore is a cylinder for a parallel thread, and a cone of the thread's taper for a
+/// taper thread: within the faces' tolerance and the rounding of a printed diameter over their
+/// length.
+fn check_shape(operation: &'static str, spec: &ThreadSpec, bore: &Bore) -> Result<()> {
+    let wanted = match &spec.0 {
+        Groove::Standard(standard) => standard
+            .taper()
+            .map_or(0., |_| golf_threads::Taper::RATE / 2.),
+        Groove::Custom(custom) => real::tan(custom.taper.abs().to_radians()),
+    };
+    let length = bore.extent[1] - bore.extent[0];
+    let diameter = 2.
+        * bore
+            .radius_at(bore.extent[1])
+            .max(bore.radius_at(bore.extent[0]));
+    let allowance = diameter_allowance(diameter, bore.tolerance) / 2.;
+    if (bore.slope.abs() - wanted).abs() * length <= allowance {
+        return Ok(());
+    }
+    let angle = |slope: f64| mm(real::atan(slope).to_degrees());
+    let needs = match wanted {
+        0. => "a parallel thread: it needs a cylinder".to_owned(),
+        _ => format!(
+            "a taper thread: it needs a cone {} degrees from its axis",
+            angle(wanted)
+        ),
+    };
+    let found = match bore.slope {
+        0. => "these faces make a cylinder".to_owned(),
+        slope => format!(
+            "these faces make a cone {} degrees from its axis",
+            angle(slope.abs())
+        ),
+    };
+    Err(ModelError::invalid(
+        operation,
+        format!("{} is {needs}; {found}", spec.name()),
+    ))
+}
+
+/// Where along the frame's z a standard taper thread on a band whose frame points to its wide end
+/// has its gauge plane: the gauge length from an external thread's small end, at an internal
+/// thread's wide, open end. 0 for other threads.
+fn gauge_plane(spec: &ThreadSpec, side: ThreadSide, band: [f64; 2]) -> f64 {
+    match (spec.standard().and_then(Spec::taper), side) {
+        (None, _) => 0.,
+        (Some(taper), ThreadSide::External) => band[0] + taper.gauge_length,
+        (Some(_), ThreadSide::Internal) => band[1],
+    }
+}
+
+/// Checks that a standard taper thread's cone takes it at its gauge plane: from the diameter of
+/// its crest cut flat to its crest's, the major outside and the minor inside, or within a turn's
+/// growth of the cone, and the faces' tolerance and the rounding of a printed diameter.
+fn check_gauge(
+    operation: &'static str,
+    spec: &ThreadSpec,
+    side: ThreadSide,
+    cone: FrameCone,
+    tolerance: f64,
+) -> Result<()> {
+    let Some(standard) = spec.standard() else {
+        return Ok(());
+    };
+    let Some(taper) = standard.taper() else {
+        return Ok(());
+    };
+    let crest = crest(standard, side);
+    let [low, high] = match crest.flat <= crest.peak {
+        true => [crest.flat, crest.peak],
+        false => [crest.peak, crest.flat],
+    };
+    let radius = cone.radius + cone.slope * cone.gauge;
+    let turn = cone.slope.abs() * spec.lead();
+    let allowance = turn + diameter_allowance(2. * radius, tolerance) / 2.;
+    if radius >= low - allowance && radius <= high + allowance {
+        return Ok(());
+    }
+    let range = match high - low <= JOIN {
+        true => mm(2. * low),
+        false => format!("{} to {}", mm(2. * low), mm(2. * high)),
+    };
+    let at = match side {
+        ThreadSide::External => format!("{} from its small end", mm(taper.gauge_length)),
+        ThreadSide::Internal => "at its wide end".to_owned(),
+    };
+    Err(ModelError::invalid(
+        operation,
+        format!(
+            "{} needs a cone of diameter {range} at its gauge plane, {at}, within a turn of the \
+             taper ({} on the diameter); these faces' is {} there",
+            spec.name(),
+            mm(2. * turn),
+            mm(2. * radius)
+        ),
+    ))
 }
 
 /// A length for a message: to a ten-thousandth of a millimetre, with no trailing zeros.

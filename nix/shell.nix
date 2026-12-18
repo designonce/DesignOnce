@@ -36,7 +36,12 @@
         oldGlibc = nixpkgs-glibc.legacyPackages.${pkgs.stdenv.hostPlatform.system}.glibc;
       }
     else null;
-  customStdenv = pkgs.callPackage ./llvmStdenv.nix {inherit llvmPackages linkGlibc;};
+  # On macOS, nixpkgs' own stdenv: cache.nixos.org has it, and the macOS toolchain does not use it
+  # (local-remote-execution/lre-macos.nix).
+  customStdenv =
+    if pkgs.stdenv.isDarwin
+    then pkgs.stdenv
+    else pkgs.callPackage ./llvmStdenv.nix {inherit llvmPackages linkGlibc;};
   mkShell = pkgs.mkShell.override {stdenv = customStdenv;};
 
   # The binaries available to build actions. They are part of the build environment that the
@@ -166,7 +171,8 @@
   # cinema tool paths, with the driver's Vulkan command for the local GPU tests, to
   # .buckconfig.d/07-cinema-tools.ini, and on x86_64 Linux the Windows cross toolchain from
   # local-remote-execution/lre-windows.nix to .buckconfig.d/07-kmart-windows.ini, and the macOS
-  # cross toolchain and SDK from lre-macos.nix to .buckconfig.d/07-kmart-macos.ini on Linux.
+  # cross toolchain and SDK from lre-macos.nix to .buckconfig.d/07-kmart-macos.ini on Linux. On a Mac
+  # that file has lre-macos.nix's tools and the installed Xcode's SDK.
   #
   # The shellHook runs in whatever folder the shell was started from. It only writes generated files
   # when that folder is the root of the repo the flake belongs to: the folder where `rootMarker` (a
@@ -205,6 +211,13 @@
             overwrite ${cinema-tools gpu} .buckconfig.d/07-cinema-tools.ini
             ${pkgs.lib.optionalString isX86_64Linux "overwrite ${lre-windows.kmart_windows_toolchains_file} .buckconfig.d/07-kmart-windows.ini"}
             ${pkgs.lib.optionalString pkgs.stdenv.isLinux "overwrite ${lre-macos.kmart_macos_toolchains_file} .buckconfig.d/07-kmart-macos.ini"}
+            ${pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+            # On a Mac, the SDK is the one of the installed Xcode or Command Line Tools.
+            macos_ini=$(mktemp)
+            { cat ${lre-macos.kmart_macos_toolchains_file}; "$(dirname ${rootMarker})/../build/macos/xcode_sdk_buckconfig.sh"; } > "$macos_ini" \
+              && overwrite "$macos_ini" .buckconfig.d/07-kmart-macos.ini
+            rm -f "$macos_ini"
+          ''}
             ${pkgs.lib.concatStringsSep "\n" (pkgs.lib.mapAttrsToList (dest: src: "overwrite ${src} ${dest}") extraGeneratedFiles)}
           else
             echo "dev shell: not at the repo root, so generated files such as .buckconfig.d/06-kmart-toolchains.ini were not updated" >&2

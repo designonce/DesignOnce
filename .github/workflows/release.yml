@@ -145,8 +145,6 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    outputs:
-      build_id: ${{ steps.wheels.outputs.build_id }}
     steps:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -162,14 +160,102 @@ jobs:
         run: |
           sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=1024
           printf '[buck2]\nfile_watcher = notify\n\n[licenses]\naccept_msvc_license = true\n' > .buckconfig.local
-      - name: Build and check both PyPI wheels
-        id: wheels
+      - name: Build the Linux and Windows PyPI wheels
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           nix develop --command buck2 build -m release -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" 'oss//golf_live:wheels[pypi]' --out dist
+          sha256sum dist/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: pypi-wheels-linux-windows
+          path: dist/
+          if-no-files-found: error
+
+  # Apple's agreement allows its macOS SDK only on a Mac running macOS, so the macOS wheel is built
+  # on one, with the SDK of its Xcode and without the dev shell (build/macos/README.md).
+  build-macos-wheel:
+    needs: plan
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - name: Download buck2
+        run: |
+          set -euo pipefail
+          # Upstream's release one commit after nix/buck2.nix's revision. Building that revision on
+          # this runner takes about 30 minutes.
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/facebook/buck2/releases/download/2026-11-01/buck2-aarch64-apple-darwin.zst \
+            | zstd -d -o "$RUNNER_TEMP/bin/buck2"
+          chmod +x "$RUNNER_TEMP/bin/buck2"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Write the toolchain files and configure Buck
+        run: |
+          set -euo pipefail
+          flake="builtins.getFlake (toString ./.)"
+          shell="($flake).legacyPackages.aarch64-darwin.shell"
+          pkgs="($flake).legacyPackages.aarch64-darwin.pkgs"
+          cc=$(nix build --no-link --print-out-paths --impure --expr "$shell.lre-cc.mkToolchainsFile {}")
+          macos=$(nix build --no-link --print-out-paths --impure --expr "$shell.lre-macos.kmart_macos_toolchains_file")
+          cinema=$(nix build --no-link --print-out-paths --impure --expr "(import ./nix/cinema-tools.nix { pkgs = $pkgs; }).buckconfig_file")
+          mkdir -p .buckconfig.d
+          cp "$cc" .buckconfig.d/06-kmart-toolchains.ini
+          cp "$cinema" .buckconfig.d/07-cinema-tools.ini
+          { cat "$macos"; build/macos/xcode_sdk_buckconfig.sh; } > .buckconfig.d/07-kmart-macos.ini
+          chmod u+w .buckconfig.d/*.ini
+          printf '[build]\nexecution_platforms = oss//build/platforms:host\n\n[buck2]\nfile_watcher = notify\n' > .buckconfig.local
+          # The tools the dev shell puts on PATH (toolchainBinaryDeps in nix/shell.nix), which local
+          # actions run with: GNU bash, coreutils and so on, not macOS's own.
+          tools=$(nix build --no-link --print-out-paths --impure --expr "with $pkgs; buildEnv { name = \"build-tools\"; paths = [ bash coreutils findutils gnugrep gnused gnutar which jq zstd ripgrep fd sd pkg-config protobuf ]; }")
+          echo "$tools/bin" >> "$GITHUB_PATH"
+      - name: Build the macOS PyPI wheel
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          buck2 build -m release -c "golf_live.channel=$CHANNEL" -c "golf_live.version=$VERSION" 'oss//golf_live:macos-wheels[pypi]' --out dist
+          shasum -a 256 dist/*.whl
+      - name: Stop the buck2 daemon
+        if: always()
+        run: buck2 kill || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: pypi-wheels-macos
+          path: dist/
+          if-no-files-found: error
+
+  check-wheels:
+    needs: [plan, build-wheels, build-macos-wheel]
+    runs-on: ubuntu-latest
+    outputs:
+      build_id: ${{ steps.wheels.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: pypi-wheels-*
+          merge-multiple: true
+          path: dist/
+      - name: Check the three PyPI wheels
+        id: wheels
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
           builds=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel "$CHANNEL")
           echo "build_id=$builds" >> "$GITHUB_OUTPUT"
           sha256sum dist/*.whl
@@ -180,7 +266,7 @@ jobs:
           if-no-files-found: error
 
   check-plugin:
-    needs: [plan, build-wheels]
+    needs: [plan, check-wheels]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -199,7 +285,7 @@ jobs:
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
-          BUILDS: ${{ needs.build-wheels.outputs.build_id }}
+          BUILDS: ${{ needs.check-wheels.outputs.build_id }}
         run: |
           python3 golf_live/release/publish_marketplace.py --channel "$CHANNEL" --golf-version "$VERSION" \
             --build-id "$BUILDS" --commit "$GITHUB_SHA" --npm-published --dry-run
@@ -225,7 +311,7 @@ jobs:
         run: python3 golf_live/release/publish_npm.py npm-dist --tag "$NPM_TAG" --dry-run
 
   publish-npm:
-    needs: [plan, build-npm, build-wheels, check-plugin, check-npm]
+    needs: [plan, build-npm, check-wheels, check-plugin, check-npm]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment: npm
@@ -268,7 +354,7 @@ jobs:
           python3 golf_live/release/publish_npm.py npm-dist --tag "$NPM_TAG" --publish
 
   publish-pypi:
-    needs: [plan, build-wheels, publish-npm]
+    needs: [plan, check-wheels, publish-npm]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment: pypi
@@ -284,16 +370,17 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          [ "$(find dist -maxdepth 1 -type f | wc -l)" = 2 ]
+          [ "$(find dist -maxdepth 1 -type f | wc -l)" = 3 ]
           test -f "dist/design_once-$VERSION-cp311-abi3-manylinux_2_34_x86_64.whl"
           test -f "dist/design_once-$VERSION-cp311-abi3-win_amd64.whl"
+          test -f "dist/design_once-$VERSION-cp311-abi3-macosx_11_0_arm64.whl"
       # A full release does not skip existing files: if an upload stops partway, release a higher
       # version.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           packages-dir: dist/
           skip-existing: ${{ needs.plan.outputs.channel == 'beta' }}
-      - name: Wait until PyPI serves both wheels on both indexes
+      - name: Wait until PyPI serves the three wheels on both indexes
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -306,7 +393,7 @@ jobs:
           import urllib.request
 
           version = os.environ['VERSION']
-          expected = {f'design_once-{version}-cp311-abi3-{tag}.whl' for tag in ('manylinux_2_34_x86_64', 'win_amd64')}
+          expected = {f'design_once-{version}-cp311-abi3-{tag}.whl' for tag in ('manylinux_2_34_x86_64', 'win_amd64', 'macosx_11_0_arm64')}
           urls = (f'https://pypi.org/pypi/design-once/{version}/json', 'https://pypi.org/simple/design-once/')
 
           class Links(html.parser.HTMLParser):
@@ -333,15 +420,15 @@ jobs:
               except (OSError, ValueError, KeyError) as error:
                   print(f'PyPI is not ready: {error}', flush=True)
               if time.monotonic() >= deadline:
-                  raise SystemExit('PyPI did not serve both wheels on JSON and simple within 20 minutes')
+                  raise SystemExit('PyPI did not serve the three wheels on JSON and simple within 20 minutes')
               time.sleep(20)
-          # The plugin installs this version, so its files must be exactly the two wheels.
+          # The plugin installs this version, so its files must be exactly the three wheels.
           if files != expected:
               raise SystemExit(f'PyPI has unexpected files for {version}: {sorted(files - expected)}')
           PY
 
   publish-plugin:
-    needs: [plan, build-wheels, publish-npm, publish-pypi]
+    needs: [plan, check-wheels, publish-npm, publish-pypi]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -368,7 +455,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
-          BUILDS: ${{ needs.build-wheels.outputs.build_id }}
+          BUILDS: ${{ needs.check-wheels.outputs.build_id }}
         run: |
           set -euo pipefail
           recorded=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel "$CHANNEL")
@@ -377,7 +464,7 @@ jobs:
             --build-id "$recorded" --commit "$GITHUB_SHA" --npm-published
 
   chatgpt-package:
-    needs: [plan, build-wheels, publish-plugin]
+    needs: [plan, check-wheels, publish-plugin]
     if: needs.plan.outputs.channel == 'full'
     runs-on: ubuntu-latest
     steps:
@@ -387,7 +474,7 @@ jobs:
       - name: Package the full ChatGPT plugin
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-          BUILD_IDS: ${{ needs.build-wheels.outputs.build_id }}
+          BUILD_IDS: ${{ needs.check-wheels.outputs.build_id }}
           PRIVACY_POLICY_URL: ${{ vars.CHATGPT_PRIVACY_POLICY_URL }}
           TERMS_OF_SERVICE_URL: ${{ vars.CHATGPT_TERMS_OF_SERVICE_URL }}
         run: |

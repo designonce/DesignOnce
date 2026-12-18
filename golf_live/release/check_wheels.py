@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the exact PyPI wheel pair of a beta or full release and print its platform build IDs."""
+"""Check the exact PyPI wheel set of a beta or full release and print its platform build IDs."""
 
 import argparse
 from email import policy

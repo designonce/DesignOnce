@@ -24,6 +24,9 @@
       # esbuild bundles and Biome formats and lints oss/cinema_js.
       esbuild = "${pkgs.esbuild}/bin/esbuild";
       biome = "${pkgs.biome}/bin/biome";
+    }
+    # The browser and GPU tests run only on Linux, where nixpkgs has these.
+    // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
       playwright_module = "${playwright}";
       playwright_browsers = "${browsers}";
       lavapipe_icd = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";

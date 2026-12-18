@@ -288,17 +288,18 @@ class PluginSkillsTest(unittest.TestCase):
         self.assertIn("referencechange", sharing)
         self.assertIn("copySelection", sharing)
 
-    def test_pages_describe_current_controls_without_capture(self):
+    def test_pages_describe_current_controls_without_legacy_capture(self):
         skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
         for path in skills.rglob("*.md"):
             with self.subTest(path=path.relative_to(skills)):
-                self.assertNotIn("viewer.capture", path.read_text())
+                self.assertNotRegex(path.read_text(), r"\bviewer\.capture\b")
         pages = skills / "golf-pages"
         for relative in ("SKILL.md", "reference/cinema-api.md", "reference/feed-and-components.md"):
             text = (pages / relative).read_text()
             with self.subTest(path=relative):
                 self.assertNotRegex(text, r"(?i)(?:\b(?:scheme|long.press|box select)\b|bindings\.touches|`touches`)")
         api = " ".join((pages / "reference/cinema-api.md").read_text().split())
+        self.assertIn("viewer.captureFrame()", api)
         self.assertIn("one finger orbits, two fingers pan, pinch zooms, and twist rolls", api)
         self.assertIn("only the first volume along the view ray", api)
 

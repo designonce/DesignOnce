@@ -381,3 +381,14 @@ impl TransferImport {
             .collect())
     }
 }
+
+/// Imports STEP or STL into a view without flattening shared definitions.
+#[wasm_bindgen(skip_typescript, js_name = __hostImportView)]
+pub fn import_view(
+    bytes: &[u8],
+    stl_name: Option<String>,
+    chord: f64,
+    angle: f64,
+) -> Result<Vec<u8>, JsValue> {
+    api::import_view(bytes, stl_name.as_deref(), chord, angle).map_err(crate::__js::error)
+}

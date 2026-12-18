@@ -1362,6 +1362,25 @@ fn shared<V: Coords>(
     })
 }
 
+fn cmp_overlap_pair(a: &((f64, f64), (f64, f64)), b: &((f64, f64), (f64, f64))) -> Ordering {
+    a.0.0.total_cmp(&b.0.0)
+}
+
+fn cmp_meet_start<V: Coords>(a: &Meet<V>, b: &Meet<V>) -> Ordering {
+    let start = |m: &Meet<V>| match *m {
+        Meet::Point { a, .. } => a,
+        Meet::Overlap { a, .. } => a.0,
+    };
+    start(a).total_cmp(&start(b))
+}
+
+fn sort_groups_by_x<V: Coords>(groups: &mut [Vec<usize>], places: &[V]) {
+    for indices in groups.iter_mut() {
+        indices.sort_by(|&i, &j| places[i][0].total_cmp(&places[j][0]));
+    }
+    groups.sort_by(|left, right| places[left[0]][0].total_cmp(&places[right[0]][0]));
+}
+
 /// `found` with points of one contact, or inside an overlap, made one, and overlaps that meet made
 /// one, sorted along the first curve.
 fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
@@ -1371,10 +1390,6 @@ fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
     epsilon: f64,
 ) -> Vec<Meet<V>> {
     let (ta, tb) = (a.track(), b.track());
-    let start = |m: &Meet<V>| match *m {
-        Meet::Point { a, .. } => a,
-        Meet::Overlap { a, .. } => a.0,
-    };
     let mut overlaps = found
         .iter()
         .filter_map(|m| match *m {
@@ -1382,7 +1397,7 @@ fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
             Meet::Point { .. } => None,
         })
         .collect::<Vec<_>>();
-    overlaps.sort_by(|x, y| x.0.0.total_cmp(&y.0.0));
+    overlaps.sort_by(cmp_overlap_pair);
     let mut merged: Vec<((f64, f64), (f64, f64))> = Vec::new();
     // Overlaps that meet along the first curve are one where the second runs on from one into the
     // next, and not where it starts again round a closed curve.
@@ -1456,7 +1471,7 @@ fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
         .into_iter()
         .filter(|m| matches!(m, Meet::Point { .. }) && !in_overlap(m))
         .collect::<Vec<_>>();
-    points.sort_by(|x, y| start(x).total_cmp(&start(y)));
+    points.sort_by(cmp_meet_start::<V>);
     let near = |p: V, q: V| p.distance(q) <= ONE_CONTACT * epsilon;
     let one_contact = |x: &Meet<V>, y: &Meet<V>| match (*x, *y) {
         (Meet::Point { a: xa, b: xb, .. }, Meet::Point { a: ya, b: yb, .. }) => {
@@ -1492,14 +1507,8 @@ fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
         groups.entry(sets.root(i)).or_default().push(i);
         groups
     });
-    let mut groups = groups
-        .into_values()
-        .map(|mut indices| {
-            indices.sort_by(|&i, &j| places[i][0].total_cmp(&places[j][0]));
-            indices
-        })
-        .collect::<Vec<_>>();
-    groups.sort_by(|left, right| places[left[0]][0].total_cmp(&places[right[0]][0]));
+    let mut groups = groups.into_values().collect::<Vec<_>>();
+    sort_groups_by_x(&mut groups, &places);
     groups.iter().enumerate().for_each(|(k, left)| {
         let last = left[left.len() - 1];
         groups[k + 1..]
@@ -1535,7 +1544,7 @@ fn tidy<V: Coords, A: Track<V>, B: Track<V>>(
     });
     let mut kept = best.values().map(|&i| points[i]).collect::<Vec<_>>();
     kept.extend(merged.into_iter().map(|(a, b)| Meet::Overlap { a, b }));
-    kept.sort_by(|x, y| start(x).total_cmp(&start(y)));
+    kept.sort_by(cmp_meet_start::<V>);
     kept
 }
 

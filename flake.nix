@@ -35,8 +35,8 @@
   }:
     flake-parts.lib.mkFlake {inherit inputs;}
     {
-      # macOS is not supported yet: the toolchains in nix/local-remote-execution/lre-cc.nix are Linux only.
-      systems = ["x86_64-linux" "aarch64-linux"];
+      # aarch64-darwin builds macOS targets on a Mac (build/macos/README.md); Linux builds everything.
+      systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin"];
       perSystem = {system, ...}: let
         pkgs = import nixpkgs {
           inherit system;

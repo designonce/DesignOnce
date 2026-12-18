@@ -474,7 +474,12 @@ pub(super) fn swept_sheets(
                     (off > margin && off < (to - from).abs() - margin).then_some(from + off * sign)
                 })
                 .collect::<Vec<_>>();
-            at.sort_by(|a, b| ((a - from) * (to - from)).total_cmp(&((b - from) * (to - from))));
+            if to > from {
+                at.sort_by(f64::total_cmp);
+            } else if to < from {
+                at.sort_by(f64::total_cmp);
+                at.reverse();
+            }
             // Pieces either side of an axis through the circle's centre turn about one sphere,
             // which more than half a turn covers twice.
             if place == AxisPlace::ThroughCentre && !at.is_empty() && angle > PI {

@@ -96,7 +96,7 @@ impl Mesh {
                 around.push((p, [q, r]));
             }
         }
-        sides.sort_unstable();
+        sides.sort();
         for run in sides.chunk_by(|x, y| x.0 == y.0) {
             let side = run[0].0;
             let backward = run.iter().filter(|s| s.1).count() as u32;

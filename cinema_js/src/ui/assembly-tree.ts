@@ -319,6 +319,7 @@ export class AssemblyTreePanel {
       case 'h':
       case 'H':
         if (row.target.model) {
+          item.focus({ preventScroll: true });
           this.tree.hide(row.target, !row.hidden);
         }
         break;

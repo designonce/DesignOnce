@@ -112,7 +112,8 @@ A free function that just forwards, reorders args, or supplies a default fails b
   adds navigation without reuse. Inline those helpers unless each has a clear independent purpose.
 
 A helper earns its place when it has a clean signature and either gets reused or represents an
-independent operation.
+independent operation. Named comparator `fn`s for sorting (see [§ Sorting](#sorting)) are exempt
+from this rule.
 
 ### A method that simplifies access
 
@@ -130,6 +131,25 @@ impl Table {
 ```
 
 The caller can retrieve a cell without repeating the selected-row lookup and bounds checks.
+
+______________________________________________________________________
+
+## Sorting
+
+`slice::sort_by::<T, F>` monomorphizes `driftsort` (~6 KB at `-O3` in Wasm) for every `(T, F)` pair.
+An inline closure inside a generic function inherits the outer type parameters and duplicates the
+sort for every instantiation.
+
+- Pass `f64::total_cmp` directly for `&mut [f64]`, not `|a, b| a.total_cmp(b)`. For descending
+  order, call `sort_by(f64::total_cmp)` then `.reverse()`.
+- Pass a named `fn` comparator instead of an inline closure whenever the comparator captures no
+  local state — especially inside generic functions. Parameterize the comparator only by the sorted
+  element type, not outer curve/surface generics.
+- For capturing comparators inside generic functions, extract a helper parameterized only by what
+  the closure uses.
+- Use one sort variant (`.sort()` by default, not a mix of `.sort()` and `.sort_unstable()`) per
+  element type `T`: at `-O3`, `ipnsort` is similar in size to `driftsort`, so mixing both pays
+  twice.
 
 ______________________________________________________________________
 

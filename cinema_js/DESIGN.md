@@ -378,8 +378,8 @@ can call `show` again: each call replaces the last one with that name, in the or
 
 - `renderCamera(viewer, model, request, view = 'iso')` gives the camera of one view of a request,
   framed as `applyRender`'s scene frames it, without styling anything or moving the viewer's camera.
-  The stage uses it to frame a render's thumbnail; to show the user a render as the agent saw it, it
-  applies the whole request with `applyRender` and moves its camera to the scene's camera.
+  The stage uses it to frame a render's thumbnail. When the user chooses replay, the stage applies
+  the whole request with `applyRender` and moves its camera to the scene's camera.
 
 - `layoutLeaders(leaders, options)` is a pure exported function for drafting-leader placement. Its
   inputs are `{ x, y, width, height, previous? }` entries and
@@ -779,7 +779,7 @@ remain unchanged after a hold ends.
 with `set({ text })` and `remove()`.
 
 Pages share
-`{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
+`{ "golf_selection": { "format": 6, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 Each group has a `colour`, a `faces` list and a `references` list. Each `faces` entry has `part` and
 `ids: [{ id, instance? }]`; project entries also have `artifact`, `fingerprint` and `occurrence`
 once per model, occurrence and part. Points have `at`; axes have `anchor` and `direction`; planes
@@ -797,7 +797,7 @@ feature cuts are excluded. Final section changes publish even without a face sel
 reserve byte and entry space before other selection data. Copy includes readable section lines
 (name, owner, on/off and plane) before the full JSON. Offline bundles have the Section toolbar and
 dialog but do not share or copy selections. Older formats, including format 4, are refused with an
-error requesting format 5.
+error requesting format 6.
 
 - `inspect` takes one or two current selections or instances shown in this viewer. Boolean
   comparisons also require two current instances shown in this viewer. Neither operation uses a

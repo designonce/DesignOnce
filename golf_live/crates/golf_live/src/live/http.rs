@@ -1005,6 +1005,7 @@ fn stream_events(
     let Some(mut cursor) = cursor else {
         return stream.write_all(b"event: reset\ndata: {}\n\n");
     };
+    let mut pose_sequence = 0;
     let mut connected = live.state().connected();
     let mut next_keepalive = Instant::now() + interval;
     loop {
@@ -1019,6 +1020,15 @@ fn stream_events(
                 write!(stream, "id: {id}\nevent: progress\ndata: {record}\n\n")?;
                 cursor = id;
             }
+            continue;
+        }
+        if state.pose_sequence > pose_sequence
+            && let Some(pose) = &state.pose
+        {
+            pose_sequence = state.pose_sequence;
+            let pose = pose.to_string();
+            drop(state);
+            write!(stream, "event: pose\ndata: {pose}\n\n")?;
             continue;
         }
         let (state, _) = live
@@ -1146,6 +1156,7 @@ fn request(
     };
     slots.line = None;
     let mut host = String::new();
+    let mut credential = None;
     let mut origin = None;
     let mut length = 0;
     let mut last_event_id = None;
@@ -1168,6 +1179,7 @@ fn request(
             .ok_or_else(|| invalid("invalid header"))?;
         match key.to_ascii_lowercase().as_str() {
             "host" => host = value.trim().to_owned(),
+            "authorization" => credential = value.trim().strip_prefix("Bearer ").map(str::to_owned),
             "origin" => origin = Some(value.trim().to_owned()),
             "content-length" => length = value.trim().parse::<usize>().map_err(invalid_parse)?,
             "last-event-id" => {
@@ -1197,6 +1209,26 @@ fn request(
         live.public_url().as_ref(),
     ) {
         return Err(invalid("foreign origin"));
+    }
+    if method == "POST" && path == "exploration" {
+        if host != authority
+            || origin.as_deref() != Some(format!("http://{authority}").as_str())
+            || length > 16 * 1024
+        {
+            return Err(invalid("invalid explorer request"));
+        }
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes)?;
+        let result = live.explore_event(
+            credential
+                .as_deref()
+                .ok_or_else(|| invalid("missing explorer credential"))?,
+            &bytes,
+        )?;
+        return Ok(Answer::Whole(
+            "application/json",
+            serde_json::to_vec(&result)?,
+        ));
     }
     if method == "POST" && ["event", "agent"].contains(&path) {
         if length > MAX_REQUEST {
@@ -1339,6 +1371,12 @@ fn request(
         ));
     }
     let path = path.split_once('?').map_or(path, |(name, _)| name);
+    if path == "explore.html" && host == authority {
+        return Ok(Answer::Whole(
+            "text/html; charset=utf-8",
+            include_bytes!("explore.html").to_vec(),
+        ));
+    }
     if path == HEADLESS_PAGE {
         return Ok(Answer::Whole(
             "text/html; charset=utf-8",

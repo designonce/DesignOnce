@@ -467,7 +467,10 @@ fn several_starts_and_the_left_hand_turn_the_ridges() {
         let (s, c) = angle.to_radians().sin_cos();
         for z in [ridge - 1., ridge + 1.] {
             let p = Point3::new(pitch_radius * c, pitch_radius * s, z);
-            let off = off_faces(&screw, SurfaceKind::Helicoid, p);
+            let off = [SurfaceKind::Helicoid, SurfaceKind::Cylinder]
+                .map(|kind| off_faces(&screw, kind, p))
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
             assert!(off <= ON_FACE, "{p:?} is {off} from the flanks");
         }
     }
@@ -812,7 +815,8 @@ fn thread_refuses_faces_that_do_not_take_the_thread() {
             ErrorKind::InvalidArgument,
             "thread",
             format!(
-                "the faces to thread must make one cylinder: {} is a plane, not a cylinder",
+                "the faces to thread must make one cylinder, or one cone for a taper thread: {} \
+                 is a plane",
                 planes[0].debug_record_key()
             )
         )
@@ -825,7 +829,7 @@ fn thread_refuses_faces_that_do_not_take_the_thread() {
         .expect_err("a plane");
     assert_eq!(error.operation, "thread");
     let error = rod.thread(&faces, "R1/4").expect_err("a taper thread");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
     let other = Part::cylinder(4., 10., None).expect("another rod");
     let error = rod
         .thread(&faces_of(&other, SurfaceKind::Cylinder), "M8")
@@ -2922,4 +2926,457 @@ fn an_edit_lists_the_threads_it_made_and_dropped() {
         .expect("the hole cut away");
     assert_eq!(edit.changes.dropped_threads, vec![thread]);
     assert_eq!((edit.threads_made, plate.threads()), (vec![], vec![]));
+}
+
+/// How far a point of ISO 7-1's flanks may be from where the 55° profile through the table's pitch
+/// diameter puts it, in millimetres. Its round crest and root are drawn from the table's major and
+/// minor diameters, rounded to a micrometre, and the flanks join them: G1/2's, with no taper, are
+/// 2.5e-5 off.
+const WHITWORTH_FLANK: f64 = 5e-5;
+
+/// How much a taper pipe thread's radius grows for each millimetre along its axis: 1 in 16 on the
+/// diameter.
+const TAPER_SLOPE: f64 = 1. / 32.;
+
+/// Asserts that the grooves of a thread on a cone, each `half_angle` degrees a side from square to
+/// the axis, whose middles cross the xz plane at `grooves` along z on the +x side, have their
+/// flanks where the profile, moved out from the axis as the cone widens, puts them: half a pitch
+/// wide at the pitch radius `pitch_radius(z)` of their middle, within `within` millimetres.
+#[allow(clippy::too_many_arguments, reason = "one assertion's measurements")]
+fn assert_taper_flanks(
+    part: &Part,
+    side: ThreadSide,
+    pitch: f64,
+    half_angle: f64,
+    within: f64,
+    pitch_radius: impl Fn(f64) -> f64,
+    grooves: &[f64],
+    what: &str,
+) {
+    let tan = half_angle.to_radians().tan();
+    // An external groove widens out from the axis, an internal one narrows.
+    let sense = match side {
+        ThreadSide::External => 1.,
+        ThreadSide::Internal => -1.,
+    };
+    for &groove in grooves {
+        let at = pitch_radius(groove);
+        for r in [at - 0.1 * pitch, at, at + 0.1 * pitch] {
+            let half = pitch / 4. + sense * (r - at) * tan;
+            for z in [groove - half, groove + half] {
+                let p = Point3::new(r, 0., z);
+                let off = off_faces(part, SurfaceKind::Helicoid, p);
+                assert!(off <= within, "{what}: {p:?} is {off} from the flanks");
+            }
+        }
+    }
+}
+
+/// The distance from `p` to the nearest cone face.
+fn off_cones(part: &Part, p: Point3) -> f64 {
+    off_faces(part, SurfaceKind::Cone, p)
+}
+
+#[test]
+fn a_taper_threaded_rod_has_its_standard_s_profile_along_its_taper() {
+    // ISO 7-1's R1/2 and ASME B1.20.1's 1/2 NPT: the gauge length, pitch and the diameters at the
+    // gauge plane from their tables (NPT's E1 = 0.77843 in, its depth 0.8 of a pitch).
+    for (designation, gauge_length, pitch, major, pitch_diameter, half_angle, within) in [
+        (
+            "R1/2",
+            8.2,
+            25.4 / 14.,
+            20.955,
+            19.793,
+            27.5,
+            WHITWORTH_FLANK,
+        ),
+        (
+            "1/2-14 NPT",
+            8.128,
+            25.4 / 14.,
+            21.2235,
+            19.7721,
+            30.,
+            ON_FACE,
+        ),
+    ] {
+        let spec = ThreadSpec::named(designation).expect("a taper thread");
+        let at_gauge = [
+            spec.major_diameter(ThreadSide::External),
+            spec.pitch_diameter(ThreadSide::External),
+        ]
+        .map(|d| d.expect("a standard thread's diameter"));
+        assert!(
+            (at_gauge[0] - major).abs() <= 0.5e-3 && (at_gauge[1] - pitch_diameter).abs() <= 0.5e-3,
+            "{designation}: {at_gauge:?}"
+        );
+        let length = 16.;
+        let rod = Part::threaded_rod(designation, length, None, None)
+            .unwrap_or_else(|e| panic!("{designation}: {e}"));
+        // A cone, its small end at the bottom: the gauge plane is the gauge length up.
+        let gauge = -length / 2. + gauge_length;
+        let thread = the_thread(&rod);
+        let axis = thread.axis(&rod).expect("an axis");
+        assert!(
+            (axis.direction() - Vector3::Z).length() <= RADIUS,
+            "{designation}: {axis:?}"
+        );
+        // The crest at the major diameter at the gauge plane, or for ISO 7-1's round crest where
+        // it is cut, below it.
+        let crest = crest_radius(&rod, length / 2.);
+        let major_at_0 = at_gauge[0] / 2. - TAPER_SLOPE * gauge;
+        assert!(
+            crest <= major_at_0 + RADIUS && crest >= major_at_0 - 0.1 * pitch,
+            "{designation}: {crest} for {major_at_0}"
+        );
+        if designation.contains("NPT") {
+            assert!((crest - major_at_0).abs() <= RADIUS, "{designation}");
+        }
+        let rod = modelled(&rod);
+        assert_one_valid_solid(&rod, designation);
+        assert_eq!(rod.threads(), vec![]);
+        // The crests are left on the rod's cone.
+        let pitch_radius = |z: f64| at_gauge[1] / 2. + TAPER_SLOPE * (z - gauge);
+        let ridges = [-6., 0., 6.].map(|z: f64| (z / pitch).round() * pitch);
+        for ridge in ridges {
+            let r = crest + TAPER_SLOPE * ridge;
+            let off = off_cones(&rod, Point3::new(r, 0., ridge));
+            assert!(
+                off <= ON_FACE,
+                "{designation}: the crest at {ridge} is {off} off"
+            );
+        }
+        assert_taper_flanks(
+            &rod,
+            ThreadSide::External,
+            pitch,
+            half_angle,
+            within,
+            pitch_radius,
+            &ridges.map(|z| z + pitch / 2.),
+            designation,
+        );
+    }
+}
+
+/// The radius at z = 0 of the rod's one cone face, which runs from z = -`half` to `half`: the
+/// mean of its end circles' radii.
+fn crest_radius(rod: &Part, half: f64) -> f64 {
+    let faces = faces_of(rod, SurfaceKind::Cone);
+    assert_eq!(faces.len(), 1);
+    let [bottom, top] = [-half, half].map(|z| {
+        let [circle] = circles_at(rod, &faces, z)[..] else {
+            panic!("one circle at {z}");
+        };
+        circle.radius(rod).expect("an edge").expect("a radius")
+    });
+    (bottom + top) / 2.
+}
+
+/// A plate 10 thick with a hole through it of the internal taper thread's minor diameter at the
+/// gauge plane at its top face, at z = 5, narrowing downwards on a 1 in 16 taper.
+fn taper_hole(designation: &str) -> (Part, f64) {
+    let spec = ThreadSpec::named(designation).expect("a taper thread");
+    let minor = spec
+        .minor_diameter(ThreadSide::Internal)
+        .expect("a diameter");
+    let radius = |z: f64| minor / 2. + TAPER_SLOPE * (z - 5.);
+    let mut plate = Part::cuboid(40., 40., 10., None).expect("a plate");
+    plate
+        .cut(&Part::cone(radius(-6.), radius(6.), 12., None).expect("a cone"))
+        .expect("the hole cut");
+    (plate, minor)
+}
+
+#[test]
+fn a_conical_hole_takes_an_internal_taper_thread_with_its_gauge_plane_at_its_mouth() {
+    for (designation, half_angle, within) in [
+        ("Rc1/2", 27.5, WHITWORTH_FLANK),
+        ("1/2-14 NPT", 30., ON_FACE),
+    ] {
+        let spec = ThreadSpec::named(designation).expect("a taper thread");
+        let (mut plate, minor) = taper_hole(designation);
+        let cone = faces_of(&plate, SurfaceKind::Cone);
+        // Threaded from the mouth, its ridge's middle through the +x side of the mouth's plane.
+        let mouth = circles_at(&plate, &cone, 5.);
+        plate
+            .thread_with(
+                &cone,
+                designation,
+                &ThreadOptions {
+                    start: Some(mouth[0]),
+                    through: Some(Point3::new(minor / 2., 0., 0.)),
+                    ..ThreadOptions::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{designation}: {e}"));
+        // The record's axis points to the cone's wide end, the mouth.
+        let thread = the_thread(&plate);
+        let axis = thread.axis(&plate).expect("an axis");
+        assert!(
+            (axis.direction() - Vector3::Z).length() <= RADIUS,
+            "{designation}: {axis:?}"
+        );
+        let band = thread.band(&plate).expect("a band");
+        let ends = band.map(|t| axis.origin().z + t);
+        assert!(
+            (ends[0] + 5.).abs() <= RADIUS && (ends[1] - 5.).abs() <= RADIUS,
+            "{designation}: {ends:?}"
+        );
+        let edit = plate.model_threads(&[]).expect("the grooves cut");
+        let group = &edit.groups[0];
+        assert!(
+            !group.flanks.is_empty() && !group.minor_faces.is_empty(),
+            "{designation}: {group:?}"
+        );
+        assert!(group.run_out.is_empty(), "{designation}: {group:?}");
+        assert_one_valid_solid(&plate, designation);
+        let pitch = spec.pitch();
+        let pitch_diameter = spec
+            .pitch_diameter(ThreadSide::Internal)
+            .expect("a diameter");
+        let pitch_radius = |z: f64| pitch_diameter / 2. + TAPER_SLOPE * (z - 5.);
+        // The crests along the cone: NPT's flat at the minor diameter at the gauge plane, ISO
+        // 7-1's round crest bored out a little past it, where it is cut flat.
+        for ridge in [-3., 0., 3.].map(|z: f64| (z / pitch).round() * pitch) {
+            let r = minor / 2. + TAPER_SLOPE * (ridge - 5.);
+            let p = Point3::new(r, 0., ridge);
+            let crest = faces_of(&plate, SurfaceKind::Cone)
+                .iter()
+                .map(|f| f.closest_point(&plate, p).expect("a nearest point"))
+                .min_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()))
+                .expect("a cone face");
+            let bored = (crest - p).length();
+            match designation.contains("NPT") {
+                true => assert!(
+                    bored <= ON_FACE,
+                    "{designation}: the crest at {ridge} is {bored} off"
+                ),
+                false => assert!(
+                    bored > ON_FACE && bored <= 0.1 * pitch,
+                    "{designation}: the crest at {ridge} is {bored} off"
+                ),
+            }
+        }
+        assert_taper_flanks(
+            &plate,
+            ThreadSide::Internal,
+            pitch,
+            half_angle,
+            within,
+            pitch_radius,
+            &[-4., -1., 2.].map(|z: f64| (z / pitch).round() * pitch + pitch / 2.),
+            designation,
+        );
+    }
+}
+
+#[test]
+fn a_cone_threaded_from_its_wide_end_records_its_axis_to_the_wide_end() {
+    // The R1/2 rod's cone, turned over: its small end at the top.
+    let length = 16.;
+    let rod = Part::threaded_rod("R1/2", length, None, None).expect("an R1/2 rod");
+    let r = crest_radius(&rod, length / 2.);
+    let small = r - TAPER_SLOPE * length / 2.;
+    let mut cone = Part::cone(small + TAPER_SLOPE * length, small, length, None).expect("a cone");
+    let faces = faces_of(&cone, SurfaceKind::Cone);
+    let bottom = circles_at(&cone, &faces, -length / 2.);
+    cone.thread_with(
+        &faces,
+        "R1/2",
+        &ThreadOptions {
+            start: Some(bottom[0]),
+            ..ThreadOptions::default()
+        },
+    )
+    .expect("an R1/2 thread from the wide end");
+    let thread = the_thread(&cone);
+    let axis = thread.axis(&cone).expect("an axis");
+    assert!(
+        (axis.direction() + Vector3::Z).length() <= RADIUS,
+        "{axis:?}"
+    );
+    let cone = modelled(&cone);
+    assert_one_valid_solid(&cone, "R1/2 from its wide end");
+}
+
+#[test]
+fn a_taper_thread_needs_a_cone_of_its_taper_with_its_gauge_plane_in_place() {
+    // A taper thread on a cylinder, and a parallel one on a cone.
+    let mut rod = Part::cylinder(10.5, 16., None).expect("a rod");
+    let faces = faces_of(&rod, SurfaceKind::Cylinder);
+    let error = rod.thread(&faces, "R1/2").expect_err("R1/2 on a cylinder");
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (
+            ErrorKind::InvalidArgument,
+            "R1/2 is a taper thread: it needs a cone 1.7899 degrees from its axis; these faces \
+             make a cylinder"
+        )
+    );
+    let mut cone = Part::cone(3., 3.5, 16., None).expect("a cone");
+    let faces = faces_of(&cone, SurfaceKind::Cone);
+    let error = cone.thread(&faces, "M6").expect_err("M6 on a cone");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert!(
+        error
+            .message
+            .starts_with("M6 is a parallel thread: it needs a cylinder"),
+        "{error}"
+    );
+    // The R1/2 rod's cone moved four pitches along its axis: at its gauge plane it is four turns'
+    // growth too wide.
+    let rod = Part::threaded_rod("R1/2", 16., None, None).expect("an R1/2 rod");
+    let r = crest_radius(&rod, 8.) + 4. * 25.4 / 14. * TAPER_SLOPE;
+    let mut moved =
+        Part::cone(r - 8. * TAPER_SLOPE, r + 8. * TAPER_SLOPE, 16., None).expect("a cone");
+    let faces = faces_of(&moved, SurfaceKind::Cone);
+    let error = moved
+        .thread(&faces, "R1/2")
+        .expect_err("a gauge plane out of place");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert!(
+        error
+            .message
+            .contains("at its gauge plane, 8.2 from its small end"),
+        "{error}"
+    );
+    // tapped_hole drills cylinders.
+    let mut plate = Part::cuboid(40., 40., 10., None).expect("a plate");
+    let error = plate
+        .tapped_hole(&[located(0., 0., 5.)], "Rc1/2", None, None, None)
+        .expect_err("a taper tapped hole");
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+}
+
+#[test]
+fn a_tapered_custom_groove_is_cut_into_a_cone() {
+    // A square groove 1 wide and 1 deep, pitch 2, on a cone 5 degrees from its axis narrowing
+    // from the bottom, where the thread starts.
+    let groove = Chain::polyline(&[
+        Point2::new(0., -0.5),
+        Point2::new(1., -0.5),
+        Point2::new(1., 0.5),
+        Point2::new(0., 0.5),
+    ])
+    .expect("a groove");
+    let spec = ThreadSpec::custom(&groove, 2.)
+        .and_then(|s| s.with_taper(5.))
+        .expect("a tapered groove");
+    let tan = 5_f64.to_radians().tan();
+    let mut cone = Part::cone(8. + 10. * tan, 8. - 10. * tan, 20., None).expect("a cone");
+    let faces = faces_of(&cone, SurfaceKind::Cone);
+    let edit = cone
+        .cut_thread(&faces, &spec, &ThreadOptions::default())
+        .expect("the groove cut");
+    assert_eq!(edit.groups[0].flanks.len(), 2, "{:?}", edit.groups[0]);
+    assert_one_valid_solid(&cone, "tapered groove");
+    // The groove's root: the cone 1 below the face, square to it. The thread starts at the
+    // bottom, z = -10, with the middle of a ridge on the +x side: the grooves' middles are half
+    // a pitch on, at odd z.
+    let root = 1. / 5_f64.to_radians().cos();
+    for groove in [-5., 1., 7.] {
+        let p = Point3::new(8. - groove * tan - root, 0., groove);
+        let off = off_cones(&cone, p);
+        assert!(off <= ON_FACE, "the root at {groove} is {off} off");
+    }
+    // A taper that narrows the other way is refused.
+    let mut other = Part::cone(8. - 10. * tan, 8. + 10. * tan, 20., None).expect("a cone");
+    let faces = faces_of(&other, SurfaceKind::Cone);
+    let error = other
+        .cut_thread(&faces, &spec, &ThreadOptions::default())
+        .expect_err("a cone that widens");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert!(error.message.contains("use a taper of -5"), "{error}");
+}
+
+/// A shank of radius 5 from z = -10 to 10 with a point 10 long past one end: past z = 10 when
+/// `at_top`, else below z = -10.
+fn pointed_shank(at_top: bool) -> Part {
+    let mut shank = Part::cylinder(5., 20., None).expect("a shank");
+    let (radii, z) = match at_top {
+        true => ((5., 0.), 15.),
+        false => ((0., 5.), -15.),
+    };
+    let at = Location::translation(0., 0., z).expect("a place");
+    let tip = Part::cone(radii.0, radii.1, 10., Some(&at)).expect("a point");
+    shank.fuse(&tip).expect("the point on the shank");
+    shank
+}
+
+/// A groove 0.9 deep with 60 degree flanks and a flat root 0.26 wide, pitch 1.5.
+fn wood_screw_groove() -> ThreadSpec {
+    let half = 0.13 + 0.9 * 30_f64.to_radians().tan();
+    let groove = Chain::polyline(&[
+        Point2::new(0., -half),
+        Point2::new(0.9, -0.13),
+        Point2::new(0.9, 0.13),
+        Point2::new(0., half),
+    ])
+    .expect("a groove");
+    ThreadSpec::custom(&groove, 1.5).expect("a groove")
+}
+
+#[test]
+fn a_thread_runs_from_a_shank_onto_its_point_with_its_depth_falling_to_nothing() {
+    let spec = wood_screw_groove();
+    for at_top in [true, false] {
+        let mut screw = pointed_shank(at_top);
+        let shank = cylinder_faces(&screw, 5.);
+        screw
+            .cut_thread(&shank, &spec, &ThreadOptions::default())
+            .expect("the thread cut");
+        let what = format!("a pointed screw, point at the top: {at_top}");
+        assert_one_valid_solid(&screw, &what);
+        // On the shank the root is 0.9 in. On the point it lies on the cone from there to the
+        // point, so that the groove's depth falls in step with the point's radius, until the root
+        // is half a pitch from the axis. The thread starts at z = -10 with the middle of a ridge
+        // at +x, so the middles of the grooves are at +x at z = -9.25 + 1.5 k.
+        let (middles, end) = match at_top {
+            true => ([-4.75, 11.75, 14.75, 17.75], 10.),
+            false => ([-4.75, -10.75, -13.75, -16.75], -10_f64),
+        };
+        for z in middles {
+            let into_point = match at_top {
+                true => z - end,
+                false => end - z,
+            }
+            .max(0.);
+            let p = Point3::new(4.1 * (1. - into_point / 10.), 0., z);
+            let off = [SurfaceKind::Helicoid, SurfaceKind::Cylinder]
+                .map(|kind| off_faces(&screw, kind, p))
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= ON_FACE, "{what}: the root at {z} is {off} off");
+        }
+    }
+}
+
+#[test]
+fn a_standard_thread_runs_onto_a_point_by_default() {
+    let mut screw = pointed_shank(true);
+    let shank = cylinder_faces(&screw, 5.);
+    screw.thread(&shank, "M10").expect("the thread recorded");
+    let modelled = modelled(&screw);
+    assert_one_valid_solid(&modelled, "an M10 screw with a point");
+    // The groove reaches past the shank, onto the point.
+    let beyond = faces_of(&modelled, SurfaceKind::Helicoid)
+        .iter()
+        .flat_map(|f| f.edges(&modelled).expect("edges"))
+        .map(|e| e.point_at(&modelled, 0.5).expect("a point").z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(beyond > 12., "the groove stops at {beyond}");
+    // A thread of two starts cannot run onto the point.
+    let mut screw = pointed_shank(true);
+    let shank = cylinder_faces(&screw, 5.);
+    let spec = wood_screw_groove().with_starts(2).expect("two starts");
+    let error = screw
+        .cut_thread(&shank, &spec, &ThreadOptions::default())
+        .expect_err("two starts onto a point");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert!(
+        error.message.contains("onto a point has one start"),
+        "{error}"
+    );
 }

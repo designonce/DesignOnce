@@ -9,7 +9,9 @@ import {
   asOccurrenceId,
   asPartRevision,
   asTransform,
+  bindIdentities,
   type Colour,
+  type DefinitionLookup,
   type DisplayRecord,
   type FaceIdentity,
   faceIdentity,
@@ -162,6 +164,7 @@ type ScriptUse = {
   owners: string[] | null;
 };
 export type OwnedModel = {
+  identities?: DefinitionLookup[];
   parts: TransferPart[];
   tree: Assembly;
   scriptUses?: ScriptUse[];
@@ -848,11 +851,13 @@ export function faceSuccessors(
     if (edits.length !== 1 || asPartRevision(edits[0].versions[1]) !== next.part) return null;
     const requested = asPartRevision(edits[0].versions[0]);
     const origin = edits[0].versions[2];
-    const from = before.source.parts.some((part) => part.ownership.part === requested)
-      ? requested
-      : origin == null
-        ? null
-        : asPartRevision(origin);
+    const from =
+      (before.source.identities?.some((ids) => ids.revision === requested) ??
+      before.source.parts.some((part) => part.ownership.part === requested))
+        ? requested
+        : origin == null
+          ? null
+          : asPartRevision(origin);
     if (old.part !== from) return null;
     // Each successor step must keep the same body. A later reuse of its ID is not continuity.
     for (const step of row(edits[0].versions[3], 'body successor steps')) {
@@ -868,7 +873,15 @@ export function faceSuccessors(
       )
         return null;
     }
-    const id = /^Face\((\d+)v(\d+)\)$/.exec(old.face);
+    const oldIds = before.source.identities?.find((ids) => ids.revision === old.part);
+    const record = oldIds?.stable.get(old.face) ?? old.face;
+    if (
+      oldIds &&
+      after.source.identities?.find((ids) => ids.revision === next.part)?.stable.get(next.face) !==
+        record
+    )
+      return null;
+    const id = /^Face\((\d+)v(\d+)\)$/.exec(record);
     if (!id) return null;
     const sameFace = (face: Id) => face.index === Number(id[1]) && face.version === Number(id[2]);
     if (
@@ -882,10 +895,30 @@ export function faceSuccessors(
 
 export function replayOwned(model: TransferModel, change: TransferChange): TransferModel {
   const source = model.source;
+  if (
+    source.identities &&
+    change.occurrences &&
+    JSON.stringify(change.occurrences.sourceParts) !==
+      JSON.stringify(change.occurrences.targetParts)
+  ) {
+    throw new ViewerError('RefreshRequired', 'load the updated definition identities');
+  }
   let parts = [...source.parts];
   let tree = { ...source.tree };
   let uses = source.scriptUses;
   let layout = source.layout;
+  const identities = source.identities?.slice();
+  function rekey(keys: string[]) {
+    const map = new Map(parts.map((p, i) => [p.ownership.part, keys[i]]));
+    const remap = <T extends { part: string }>(use: T) => ({
+      ...use,
+      part: map.get(use.part) ?? bad('unknown definition'),
+    });
+    parts = parts.map((p) => ({ ...p, ownership: remap(p.ownership) }));
+    tree = { ...tree, leaves: tree.leaves.map(remap) };
+    uses = uses?.map(remap);
+  }
+  if (identities && change.bodies.length) rekey(identities.map((ids) => ids.revision));
   if (change.occurrences) {
     if (change.bodies.length) return bad('mixed assembly and part changes');
     const { sourceRoot, sourceParts, targetParts, added, leaves, nodes, steps } =
@@ -986,11 +1019,26 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
       ...add,
       name: c.rename ? c.rename[1] : old.name,
       faces,
+      notes: updateRows(old.notes ?? [], c.removed.notes ?? [], add.notes ?? []),
       vertices: updateRows(old.vertices ?? [], c.removed.vertices ?? [], add.vertices ?? []),
       edges: updateRows(old.edges ?? [], c.removed.edges ?? [], add.edges ?? []),
       marks: updateMarks(old.marks ?? [], faces, add.marks ?? []),
       threads: updateThreads(old.threads ?? [], c.removed.threads ?? [], add.threads ?? [], faces),
     };
+    if (identities) {
+      if (
+        !c.identity ||
+        c.identity.revision !== to ||
+        identities.some((row, i) => i !== index && row.revision === to)
+      )
+        throw new ViewerError('RefreshRequired', 'missing or incompatible target identities');
+      try {
+        identities[index] =
+          bindIdentities([parts[index]], [c.identity], true)?.[0] ?? bad('missing identities');
+      } catch {
+        throw new ViewerError('RefreshRequired', 'invalid target identities');
+      }
+    }
     let terminal = new Map(old.ownership.bodies.map((b) => [ownerKey(b), [ownerKey(b)]]));
     const ordered = row(steps, 'successor steps').map((step) => {
       const [adds, pairs] = row(step, 'body step', 2);
@@ -1182,12 +1230,17 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
     seen.add(id);
     return true;
   });
+  if (identities && change.bodies.length) rekey(source.parts.map((p) => p.ownership.part));
   const old = new Set(model.warnings?.length ? meshWarnings(source.parts, source.tree) : []);
   const warnings = [
     ...(model.warnings ?? []).filter((w) => !old.has(w)),
     ...meshWarnings(parts, tree),
   ];
-  return project({ parts, tree, scriptUses: uses, layout }, model.display ?? null, warnings);
+  return project(
+    { parts, tree, scriptUses: uses, layout, identities },
+    model.display ?? null,
+    warnings,
+  );
 }
 
 function meshWarnings(parts: TransferPart[], tree: Assembly): string[] {

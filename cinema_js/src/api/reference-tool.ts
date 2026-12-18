@@ -20,6 +20,7 @@ export class ReferenceTool {
     camera: Camera;
     port: RenderPort;
     references: ReferenceStore;
+    faceId?(model: string, path: string, record: string): string;
     addReference(options: ReferenceOptions): AnyReference;
     addChain(options: Extract<ReferenceOptions, { kind: 'point' }>, previous: string): AnyReference;
     group(): GroupColour;
@@ -105,7 +106,14 @@ export class ReferenceTool {
     if (plane || axis) {
       if (surface && (!snap || hit || !surface.id)) {
         const at = hit?.point ?? surface.point;
-        const attachment = surface.id ? { on: { path: surface.instance, id: surface.id } } : {};
+        const attachment = surface.id
+          ? {
+              on: {
+                path: surface.instance,
+                id: this.host.faceId?.(surface.model, surface.instance, surface.id) ?? surface.id,
+              },
+            }
+          : {};
         this.add(
           plane
             ? {
@@ -136,7 +144,14 @@ export class ReferenceTool {
               at: hit.point,
               snap: hit.kind,
               ...(surface && surface.model === hit.model && surface.instance === hit.instance
-                ? { on: { path: surface.instance, id: surface.id } }
+                ? {
+                    on: {
+                      path: surface.instance,
+                      id:
+                        this.host.faceId?.(surface.model, surface.instance, surface.id) ??
+                        surface.id,
+                    },
+                  }
                 : {}),
             }
           : surface && (!snap || !surface.id)
@@ -145,7 +160,16 @@ export class ReferenceTool {
                 group,
                 model: surface.model,
                 at: surface.point,
-                ...(surface.id ? { on: { path: surface.instance, id: surface.id } } : {}),
+                ...(surface.id
+                  ? {
+                      on: {
+                        path: surface.instance,
+                        id:
+                          this.host.faceId?.(surface.model, surface.instance, surface.id) ??
+                          surface.id,
+                      },
+                    }
+                  : {}),
               }
             : null;
         if (options) {

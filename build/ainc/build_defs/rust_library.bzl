@@ -67,14 +67,21 @@ def _mk_rustdoc_flags(prefix: str, deps, features) -> list[str]:
     )
     return ["--html-before-content=$(location :{})".format(name)]
 
-def _mk_rustc_flags(rustc_flags, allow_unused = None):
+def _mk_rustc_flags(rustc_flags, allow_unused = None, wasm_opt_level = None):
     if allow_unused == False:
         unused = ["-Wunused-crate-dependencies"]
     elif allow_unused == True:
         unused = ["-Aunused-crate-dependencies"]
     else:
         unused = []
-    return unused + ["--cfg=buck_build"] + track_change_detection_cfgs + rust_config.opt_level_args + rustc_flags
+    wasm_opt = select({
+        "config//cpu:wasm32": select({
+            "oss//build/ainc/mode:release": ["-Copt-level=" + wasm_opt_level],
+            "DEFAULT": [],
+        }),
+        "DEFAULT": [],
+    }) if wasm_opt_level else []
+    return unused + ["--cfg=buck_build"] + track_change_detection_cfgs + rust_config.opt_level_args + wasm_opt + rustc_flags
 
 def _override_bool(kwargs_val: bool | None, fallback: bool) -> bool:
     if kwargs_val != None:
@@ -115,6 +122,7 @@ def rust_library(
         preferred_linkage = "any",
         link_style = None,
         rustc_flags = [],
+        wasm_opt_level = None,
         proc_macro = False,
         # Write a Cargo.toml. Default: for open-source crates only. Nothing in the private repo is
         # built with Cargo, so private crates need none.
@@ -292,7 +300,7 @@ def rust_library(
             visibility = visibility,
             tests = test_targets,
             resources = resources,
-            rustc_flags = _mk_rustc_flags(rustc_flags, allow_unused = False),
+            rustc_flags = _mk_rustc_flags(rustc_flags, allow_unused = False, wasm_opt_level = wasm_opt_level),
             incremental_enabled = incremental_enabled(False),
             **kwargs
         )
@@ -333,7 +341,7 @@ def rust_library(
             doc_link_style = doc_link_style,
             resources = resources,
             link_style = link_style,
-            rustc_flags = _mk_rustc_flags(rustc_flags, allow_unused = False),
+            rustc_flags = _mk_rustc_flags(rustc_flags, allow_unused = False, wasm_opt_level = wasm_opt_level),
             rustdoc_flags = rustdoc_flags,
             incremental_enabled = incremental_enabled(False),
             **kwargs

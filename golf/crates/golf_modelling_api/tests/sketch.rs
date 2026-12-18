@@ -7,15 +7,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::PI;
 
 use golf_modelling_api::Align;
+use golf_modelling_api::Axis;
 use golf_modelling_api::Chain;
 use golf_modelling_api::Corners;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::Keep;
 use golf_modelling_api::Location;
+use golf_modelling_api::LoftMatching;
 use golf_modelling_api::OutlineSide;
+use golf_modelling_api::Part;
+use golf_modelling_api::Path;
 use golf_modelling_api::Plane;
 use golf_modelling_api::Point2;
 use golf_modelling_api::Point3;
+use golf_modelling_api::Result;
 use golf_modelling_api::Sketch;
 use golf_modelling_api::SketchCurve;
 use golf_modelling_api::Vector2;
@@ -1279,4 +1284,69 @@ fn moved_sides_that_touch_along_a_large_radius_split_the_offset_at_the_touch() {
         angle: turn,
     };
     loops_are(pocket(floor, rise), 2. * under);
+}
+
+/// How far, as a fraction, what a spline through 48 points of a circle bounds may differ from
+/// what the circle bounds.
+const SPLINE_FIT: f64 = 1e-3;
+
+type Sweep<'a> = dyn Fn(&Sketch) -> Result<Part> + 'a;
+
+/// The spline through `n` points on the circle of `radius` about `centre`, back to the first,
+/// leaving and reaching it along the circle's tangent there: one closed curve.
+fn closed_spline_circle(centre: Point2, radius: f64, n: usize) -> SketchCurve {
+    let mut points = (0..n)
+        .map(|i| {
+            let t = 2. * PI * i as f64 / n as f64;
+            centre + Vector2::new(t.cos(), t.sin()) * radius
+        })
+        .collect::<Vec<_>>();
+    points.push(points[0]);
+    let tangent = Vector2::new(0., 1.);
+    SketchCurve::spline(&points, Some([tangent, tangent])).expect("a closed spline")
+}
+
+#[test]
+fn a_sketch_bounded_by_one_closed_spline_sweeps_as_its_circle_does() {
+    let (centre, radius) = (Point2::new(2.05, 0.), 1.6);
+    let spline =
+        Sketch::from_curves(&[closed_spline_circle(centre, radius, 48)]).expect("a sketch");
+    let circle = Sketch::circle(radius)
+        .and_then(|c| c.translated(centre.x, centre.y))
+        .expect("a circle");
+    let area = PI * radius * radius;
+    assert!(
+        (spline.area() - area).abs() <= SPLINE_FIT * area,
+        "area {} against {area}",
+        spline.area()
+    );
+    let up = Path::line(Point3::ZERO, Point3::new(0., 0., 5.)).expect("a line");
+    let lifted = Location::translation(0., 0., 5.).expect("a translation");
+    let sweeps: [(&str, &Sweep<'_>); 6] = [
+        ("extrude", &|s| s.extrude(5.)),
+        ("revolve", &|s| s.revolve(&Axis::Y, 360.)),
+        ("sweep_helical", &|s| s.sweep_helical(&Axis::Y, 8., 5.)),
+        ("sweep", &|s| s.sweep(&up)),
+        ("sweep_translated", &|s| s.sweep_translated(&up)),
+        ("loft", &|s| {
+            Part::loft(&[s.clone(), s.moved(&lifted)?], LoftMatching::Length)
+        }),
+    ];
+    let wrong = sweeps
+        .iter()
+        .filter_map(|(name, sweep)| {
+            let of_circle = sweep(&circle)
+                .unwrap_or_else(|e| panic!("{name} sweeps the circle: {e}"))
+                .volume()
+                .expect("a volume");
+            let solid = match sweep(&spline) {
+                Ok(solid) => solid,
+                Err(e) => return Some(format!("{name}: {e}")),
+            };
+            let volume = solid.volume().expect("a volume");
+            let right = solid.is_valid() && (volume - of_circle).abs() <= SPLINE_FIT * of_circle;
+            (!right).then(|| format!("{name}: the spline sweeps {volume}, the circle {of_circle}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
