@@ -448,3 +448,105 @@ fn a_sketch_far_from_the_origin_is_solved_to_the_rounding_of_its_coordinates() {
         );
     }
 }
+
+#[test]
+fn a_point_goes_onto_a_circle_and_an_arc() {
+    let mut s = sketch();
+    let centre = s.point(p(1., 2.));
+    let circle = s.add(Entity::Circle { centre, radius: 5. });
+    let [start, end, a, b] = [p(4., 2.), p(1., 5.), p(1., 8.), p(-3., 2.)].map(|q| s.point(q));
+    let arc = s.add(Entity::Arc { centre, start, end });
+    s.constraints = vec![
+        Constraint::Fixed(centre),
+        Constraint::Radius(circle, 5.),
+        Constraint::Radius(arc, 3.),
+        Constraint::OnCircle { point: a, circle },
+        Constraint::OnCircle {
+            point: b,
+            circle: arc,
+        },
+    ];
+    let report = solve(&mut s).expect("each point can reach its circle");
+    // Both ends of the arc and both points turn about the centre.
+    assert_eq!(report.freedom, 4);
+    for (point, radius) in [(a, 5.), (b, 3.)] {
+        let found = (at(&s, point) - at(&s, centre)).length();
+        assert!((found - radius).abs() <= SOLVED, "{found} is not {radius}");
+    }
+}
+
+#[test]
+fn equal_lines_have_one_length_and_equal_circles_one_radius() {
+    let (mut s, c) = rectangle();
+    // The second dimension gives way to the sides being equal.
+    s.constraints.pop();
+    let [bottom, right] = [[c[0], c[1]], [c[1], c[2]]].map(|[a, b]| line(&mut s, a, b));
+    let circle = s.add(Entity::Circle {
+        centre: c[0],
+        radius: 1.,
+    });
+    let arc = s.add(Entity::Arc {
+        centre: c[0],
+        start: c[1],
+        end: c[1],
+    });
+    s.constraints.extend([
+        Constraint::Equal(bottom, right),
+        Constraint::Equal(circle, arc),
+    ]);
+    let report = solve(&mut s).expect("the height and radius are free");
+    assert_eq!(report.freedom, 0);
+    near(at(&s, c[2]), p(4., 4.));
+    assert!(
+        matches!(s.entities[circle.0], Entity::Circle { radius, .. } if (radius - 4.).abs() <= SOLVED)
+    );
+}
+
+#[test]
+fn a_line_and_a_circle_cannot_be_equal() {
+    let (mut s, c) = rectangle();
+    let side = line(&mut s, c[0], c[1]);
+    let circle = s.add(Entity::Circle {
+        centre: c[0],
+        radius: 1.,
+    });
+    s.constraints = vec![Constraint::Equal(side, circle)];
+    assert_eq!(solve(&mut s), Err(SolveError::Mismatch(0)));
+}
+
+#[test]
+fn a_midpoint_is_halfway_along_its_line() {
+    let mut s = sketch();
+    let [a, b, middle] = [p(1., 1.), p(7., 3.), p(2., 5.)].map(|q| s.point(q));
+    let l = line(&mut s, a, b);
+    s.constraints = vec![
+        Constraint::Fixed(a),
+        Constraint::Fixed(b),
+        Constraint::Midpoint {
+            point: middle,
+            line: l,
+        },
+    ];
+    assert_eq!(solve(&mut s).expect("the point is free").freedom, 0);
+    near(at(&s, middle), p(4., 2.));
+}
+
+#[test]
+fn symmetric_points_are_reflections_even_where_they_start_together() {
+    for start in [p(0., 3.), p(5., 1.)] {
+        let mut s = sketch();
+        let [o, along, a, b] = [p(0., 0.), p(4., 4.), p(5., 1.), start].map(|q| s.point(q));
+        let l = line(&mut s, o, along);
+        s.constraints = vec![
+            Constraint::Fixed(o),
+            Constraint::Fixed(along),
+            Constraint::Fixed(a),
+            Constraint::Symmetric {
+                points: [a, b],
+                line: l,
+            },
+        ];
+        assert_eq!(solve(&mut s).expect("one point is free").freedom, 0);
+        near(at(&s, b), p(1., 5.));
+    }
+}

@@ -137,6 +137,29 @@ pub enum Constraint {
     Vertical(EntityId),
     /// An arc's or circle's radius.
     Radius(EntityId, f64),
+    /// A point on the circle of an arc or circle. It may lie past the ends of an arc.
+    OnCircle {
+        /// The point.
+        point: EntityId,
+        /// The arc or circle.
+        circle: EntityId,
+    },
+    /// Two lines of one length, or two arcs or circles of one radius.
+    Equal(EntityId, EntityId),
+    /// A point halfway between a line's ends.
+    Midpoint {
+        /// The point.
+        point: EntityId,
+        /// The line.
+        line: EntityId,
+    },
+    /// Two points, each the other's reflection in a line.
+    Symmetric {
+        /// The points.
+        points: [EntityId; 2],
+        /// The line they are reflected in.
+        line: EntityId,
+    },
 }
 
 /// The points and curves of a sketch on a surface, and the constraints between them.

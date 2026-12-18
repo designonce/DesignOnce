@@ -99,8 +99,8 @@
 
 - `solve(&mut sketch)` moves the sketch's points and circles' radii until its constraints hold:
   fixed points, coincident points, tangents, distances between points or from a point to a line,
-  angles, parallels, perpendiculars, horizontals, verticals and radii. Each arc's end stays on its
-  circle.
+  angles, parallels, perpendiculars, horizontals, verticals, radii, points on circles, equal lines,
+  equal radii, midpoints and points symmetric about a line. Each arc's end stays on its circle.
 - Each constraint is one or two residual equations, with exact derivatives. The unknowns fall into
   groups no equation joins, and each group is solved by damped Newton steps (Levenberg–Marquardt),
   which move a free part as little as the steps allow. The sketch's size is the diagonal of the box

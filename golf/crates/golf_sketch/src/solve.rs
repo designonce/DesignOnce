@@ -126,6 +126,30 @@ enum Equation {
         start: usize,
         end: usize,
     },
+    /// The distance between a point and a centre, less the radius.
+    OnCircle {
+        point: usize,
+        centre: usize,
+        radius: Radius,
+    },
+    /// The length of the first line, less the second's.
+    SameLength([usize; 2], [usize; 2]),
+    /// The first radius, less the second.
+    SameRadius(Radius, Radius),
+    /// `x[a]` less the mean of the other two.
+    Halfway(usize, [usize; 2]),
+    /// How far the points are to the left of the line, added together.
+    Opposite {
+        points: [usize; 2],
+        start: usize,
+        end: usize,
+    },
+    /// How far the second point is past the first along the line.
+    Level {
+        points: [usize; 2],
+        start: usize,
+        end: usize,
+    },
 }
 
 fn point(x: &[f64], p: usize) -> Vector2 {
@@ -190,6 +214,26 @@ impl Equation {
             Equation::ArcEnd { centre, start, end } => {
                 let c = point(x, centre);
                 (point(x, end) - c).length() - (point(x, start) - c).length()
+            }
+            Equation::OnCircle {
+                point: p,
+                centre,
+                radius: r,
+            } => (point(x, p) - point(x, centre)).length() - radius(x, r),
+            Equation::SameLength(a, b) => along(a).length() - along(b).length(),
+            Equation::SameRadius(a, b) => radius(x, a) - radius(x, b),
+            Equation::Halfway(a, [b, c]) => x[a] - (x[b] + x[c]) / 2.,
+            Equation::Opposite {
+                points: [a, b],
+                start,
+                end,
+            } => {
+                let (s, e) = (point(x, start), point(x, end));
+                beside(point(x, a), s, e) + beside(point(x, b), s, e)
+            }
+            Equation::Level { points, start, end } => {
+                let line = along([start, end]);
+                along(points).dot(line) / line.length()
             }
         }
     }
@@ -296,6 +340,51 @@ impl Equation {
                 by_point(add, start, -to_start);
                 by_point(add, centre, to_start - to_end);
             }
+            Equation::OnCircle {
+                point,
+                centre,
+                radius,
+            } => {
+                let u = unit(point, centre);
+                by_point(add, point, u);
+                by_point(add, centre, -u);
+                by_radius(add, radius, -1.);
+            }
+            Equation::SameLength(a, b) => {
+                for ([s, e], sign) in [(a, 1.), (b, -1.)] {
+                    let u = unit(e, s) * sign;
+                    by_point(add, e, u);
+                    by_point(add, s, -u);
+                }
+            }
+            Equation::SameRadius(a, b) => {
+                by_radius(add, a, 1.);
+                by_radius(add, b, -1.);
+            }
+            Equation::Halfway(a, [b, c]) => {
+                add(a, 1.);
+                add(b, -0.5);
+                add(c, -0.5);
+            }
+            Equation::Opposite { points, start, end } => {
+                for p in points {
+                    by_beside(add, p, start, end);
+                }
+            }
+            Equation::Level {
+                points: [a, b],
+                start,
+                end,
+            } => {
+                let (d, q) = (point(x, end) - point(x, start), point(x, b) - point(x, a));
+                let length = d.length();
+                let by_q = d / length;
+                let by_d = q / length - d * (d.dot(q) / length.powi(3));
+                by_point(add, b, by_q);
+                by_point(add, a, -by_q);
+                by_point(add, end, by_d);
+                by_point(add, start, -by_d);
+            }
         }
     }
 
@@ -338,6 +427,17 @@ impl Equation {
             ]
             .concat(),
             Equation::ArcEnd { centre, start, end } => [p(centre), p(start), p(end)].concat(),
+            Equation::OnCircle {
+                point,
+                centre,
+                radius,
+            } => [p(point).to_vec(), p(centre).to_vec(), r(radius)].concat(),
+            Equation::SameLength(a, b) => [p(a[0]), p(a[1]), p(b[0]), p(b[1])].concat(),
+            Equation::SameRadius(a, b) => [r(a), r(b)].concat(),
+            Equation::Halfway(a, [b, c]) => vec![a, b, c],
+            Equation::Opposite { points, start, end } | Equation::Level { points, start, end } => {
+                [p(points[0]), p(points[1]), p(start), p(end)].concat()
+            }
         }
     }
 }
@@ -545,6 +645,35 @@ fn equations(
                 }
                 _ => return Err(mismatch()),
             },
+            Constraint::OnCircle { point, circle } => {
+                let (centre, radius) = round(circle)?;
+                vec![Equation::OnCircle {
+                    point: at(point)?,
+                    centre,
+                    radius,
+                }]
+            }
+            Constraint::Equal(a, b) => match (line(a), line(b)) {
+                (Ok(a), Ok(b)) => vec![Equation::SameLength(a, b)],
+                _ => vec![Equation::SameRadius(round(a)?.1, round(b)?.1)],
+            },
+            Constraint::Midpoint { point, line: l } => {
+                let (p, [s, e]) = (at(point)?, line(l)?);
+                vec![
+                    Equation::Halfway(p, [s, e]),
+                    Equation::Halfway(p + 1, [s + 1, e + 1]),
+                ]
+            }
+            Constraint::Symmetric {
+                points: [a, b],
+                line: l,
+            } => {
+                let (points, [start, end]) = ([at(a)?, at(b)?], directed(l)?);
+                vec![
+                    Equation::Opposite { points, start, end },
+                    Equation::Level { points, start, end },
+                ]
+            }
         };
         out.extend(rows.into_iter().map(|row| (Some(k), row)));
     }
@@ -906,6 +1035,29 @@ mod tests {
             Equation::ArcEnd {
                 centre: 0,
                 start: 2,
+                end: 6,
+            },
+            Equation::OnCircle {
+                point: 4,
+                centre: 0,
+                radius: arc,
+            },
+            Equation::OnCircle {
+                point: 4,
+                centre: 0,
+                radius,
+            },
+            Equation::SameLength([0, 2], [4, 6]),
+            Equation::SameRadius(arc, radius),
+            Equation::Halfway(0, [2, 4]),
+            Equation::Opposite {
+                points: [0, 2],
+                start: 4,
+                end: 6,
+            },
+            Equation::Level {
+                points: [0, 2],
+                start: 4,
                 end: 6,
             },
         ];
