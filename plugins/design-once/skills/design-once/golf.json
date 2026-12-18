@@ -1,17 +1,17 @@
 {
-  "version": "0.3.6.dev20261217221940",
+  "version": "0.3.6.dev20261217230822",
   "build_id": {
-    "linux": "2eaf33526b51c2b1fdc8e9b31dd3dc48",
-    "windows": "c9ed2362b3a88cd7cfd274425b1b4c16"
+    "linux": "192d44488976c975b5f1f62976693cf0",
+    "windows": "fd77ae66199d968e5b39503059bf10c6"
   },
   "channel": "beta",
   "protocol": "9",
-  "install": "python scripts/wheel_cache.py 0.3.6.dev20261217221940 --install",
-  "commit": "cbc701b8d1aef2ad9aca5c372b9de6ebd8271b2d",
+  "install": "python scripts/wheel_cache.py 0.3.6.dev20261217230822 --install",
+  "commit": "16069b383e32ebd1d252556ced6c2f77f758dd90",
   "source_repository": "designonce/DesignOnce",
   "npm": {
-    "version": "0.3.6-dev.20261217221940",
-    "cinema": "@design-once/cinema-js@0.3.6-dev.20261217221940",
-    "kernel": "@design-once/golf-js@0.3.6-dev.20261217221940"
+    "version": "0.3.6-dev.20261217230822",
+    "cinema": "@design-once/cinema-js@0.3.6-dev.20261217230822",
+    "kernel": "@design-once/golf-js@0.3.6-dev.20261217230822"
   }
 }
