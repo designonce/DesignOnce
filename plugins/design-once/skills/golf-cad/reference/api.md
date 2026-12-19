@@ -402,14 +402,16 @@ walls = reflected.tool_faces()
   a third neighbour crosses strictly inside it, as where a convex fillet ends under a ceiling or on
   a floor. One of those two neighbours must grow across the cut-off span, and the shortened edge
   cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop, or
-  mark may lie inside the lost region, and the face must stay one non-empty piece. A torus or sphere
-  corner patch may also be removed with another fillet while an adjacent cylindrical fillet keeps
-  running. It raises `UnsupportedError` (naming the blocking faces in `entities`) when a
-  neighbouring surface cannot be extended, an opening does not close, a neighbour would shrink
-  outside those rules, neighbours meet tangentially (or a partial fillet chain is removed outside
-  that corner-patch case), the closure is ambiguous, a grown face would cross another face,
-  coincident neighbours have opposite sense, a seam cannot be removed, or an intersection trace
-  fails.
+  mark may lie inside the lost region, and the face must stay one non-empty piece. Coincident
+  neighbours that join into one region merge under the lowest face key, while those remaining in
+  separate regions stay separate faces with their own handles and marks. A torus or sphere corner
+  patch may also be removed with another fillet while an adjacent cylindrical fillet keeps running.
+  It raises `UnsupportedError` (naming the blocking faces in both the error message and `entities`)
+  when a neighbouring surface cannot be extended, an opening does not close, a neighbour would
+  shrink outside those rules, neighbours meet tangentially (or a partial fillet chain is removed
+  outside that corner-patch case), the closure is ambiguous, the closure search reaches its limit, a
+  grown face would cross another face, coincident neighbours have opposite sense, a seam cannot be
+  removed, or an intersection trace fails.
 
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
@@ -931,11 +933,11 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 `part.features(chord=0.1, angle=15.0, occlusion=True)` analyzes the selected product in the part's
 local coordinates. Positive finite chord (mm) and angle (degrees) control mesh preparation. The
 returned `Features` records the effective `chord()`, `angle()` and `occlusion_enabled()` settings.
-It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `fillets()`, `chamfers()`, `occluded()`
-and `sharp_corners()` lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Read
-`recognition_skipped()` for `FeatureSkipped` rows. Each row and each preparation diagnostic has an
-optional `entity()` and an exact `debug_record_key()`. Tool bodies excluded from the product are
-outside the search. An empty product yields empty findings.
+It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `fillets()`, `chamfers()`, `blends()`,
+`occluded()` and `sharp_corners()` lists, `skipped()` descriptions and `preparation_skipped()`
+diagnostics. Read `recognition_skipped()` for `FeatureSkipped` rows. Each row and each preparation
+diagnostic has an optional `entity()` and an exact `debug_record_key()`. Tool bodies excluded from
+the product are outside the search. An empty product yields empty findings.
 
 Check `status()` for the overall search and `occlusion_status()` for region occlusion coverage. The
 `FeatureStatus` values are `Complete`, `Partial`, `Disabled` and `Failed`. Require `Complete` for
@@ -993,14 +995,19 @@ within their tolerance; otherwise they are `None`. Its axis starts at the end of
 the diameters are least. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A `Fillet`
 gives `faces()`, `min_radius()`, `max_radius()` in millimetres, `is_convex()`, `is_concave()` and
 `is_current(part)`. A `Chamfer` gives `faces()`, `width()` in millimetres and `is_current(part)`. A
-`SharpCorner` gives `vertices()`, `edges()` and `faces()`. An occluded `FeatureFaces` result has
-`faces()`. These geometry accessors now return typed handles in Python and JavaScript. Code that
-passed the old string IDs to another API must use the handle methods or obtain a record ID for the
-required revision. A pocket's `region()` is a number local to a report. `FeatureDiagnostic` gives
-`stage()`, `entity()` and `message()`. Diagnostic entity IDs refer to the analyzed revision.
-`stage_failures()` gives `FeatureStageFailure` entries for failures without a single entity. Each
-entry gives `stage()` and `message()`. `FeatureStage` identifies the operation, for example
-`Product`, `VisibilityMesh` or `Approaches`.
+`Blend` gives `fillets()`, `chamfers()`, `others()`, `faces()` and `is_current(part)`: `blends()`
+covers every fillet chain and chamfer once, with joining corner or fillet-end patches, so callers
+can pass `part.remove_faces(blend.faces())` to try removing a connected blend group in one call. A
+`Blend` group is a candidate selection rather than a promise that removal succeeds: S-blends with no
+step wall and half cylinders are expected refusals, and a group can miss a face that removal needs,
+in which case `remove_faces` refuses naming that face. A `SharpCorner` gives `vertices()`, `edges()`
+and `faces()`. An occluded `FeatureFaces` result has `faces()`. These geometry accessors now return
+typed handles in Python and JavaScript. Code that passed the old string IDs to another API must use
+the handle methods or obtain a record ID for the required revision. A pocket's `region()` is a
+number local to a report. `FeatureDiagnostic` gives `stage()`, `entity()` and `message()`.
+Diagnostic entity IDs refer to the analyzed revision. `stage_failures()` gives `FeatureStageFailure`
+entries for failures without a single entity. Each entry gives `stage()` and `message()`.
+`FeatureStage` identifies the operation, for example `Product`, `VisibilityMesh` or `Approaches`.
 
 ### Saved feature reports
 
