@@ -56,7 +56,11 @@ class NpmTest(unittest.TestCase):
             expected_url = "git+https://github.com/designonce/DesignOnce.git"
             self.assertEqual(manifest["repository"]["directory"], expected_path)
             self.assertEqual(manifest["repository"]["url"], expected_url)
-            self.assertEqual(manifest["homepage"], "https://github.com/designonce/DesignOnce")
+            self.assertEqual(manifest["homepage"], "https://www.designonce.ai/golf/")
+            readme = (self.out / name / "README.md").read_text(encoding="utf-8")
+            self.assertIn(manifest["homepage"], readme)
+            self.assertIn(f"{manifest['name']}@{manifest['version']}/", readme)
+            self.assertNotIn("{{version}}", readme)
         self.assertNotIn("golf_js_bg.wasm", cinema["files"])
         self.assertIn("LICENSE-three.txt", cinema["files"])
         self.assertIn("THIRD_PARTY_LICENSES.txt", golf["files"])
@@ -66,7 +70,7 @@ class NpmTest(unittest.TestCase):
             self.assertEqual(package["publishConfig"], {"access": "public"})
         readme = (self.out / "cinema-js/README.md").read_text()
         self.assertIn("assets: { kernelBaseUrl:", readme)
-        self.assertIn("not the page URL", readme)
+        self.assertIn("relative to `cinema.js`", readme)
         self.assertIn("TypeScript types are not shipped yet", readme)
         with self.assertRaisesRegex(ValueError, "not empty"):
             stage_npm.stage(self.shipping, self.out, "0.2.0")

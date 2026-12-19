@@ -252,13 +252,16 @@ def _single(args: argparse.Namespace) -> None:
             raise SystemExit(f"{dest} is generated and cannot be one of the sources")
         files[path] = (text.encode("utf-8"), False)
     files.update(_license_entries(args))
+    metadata, description = _metadata_with_readme(args)
+    metadata.extend(f"Project-URL: {link}" for link in args.project_url)
     _write_wheel(
         args.out,
         args.dist_info,
         files,
         _wheel_lines(args.tag, purelib=False),
-        _common_metadata(args),
+        metadata,
         {"entry_points.txt": _entry_points(args)},
+        description=description,
     )
 
 
@@ -306,13 +309,18 @@ def _launcher(args):
 _README_TYPES = {".md": "text/markdown", ".rst": "text/x-rst"}
 
 
-def _library(args):
+def _metadata_with_readme(args):
     metadata = _common_metadata(args)
     description = None
     if args.readme:
         content_type = _README_TYPES.get(os.path.splitext(args.readme)[1].lower(), "text/plain")
         metadata.append(f"Description-Content-Type: {content_type}")
         description = _read(args.readme).decode("utf-8")
+    return metadata, description
+
+
+def _library(args):
+    metadata, description = _metadata_with_readme(args)
     files = {}
     for entry in args.package:
         dest, path = entry.split("=", 1)
@@ -886,6 +894,8 @@ def main():
     p.set_defaults(func=_platform)
 
     p = sub.add_parser("single")
+    p.add_argument("--readme", help="Long description for PyPI.")
+    p.add_argument("--project-url", action="append", default=[], help="Project link in the form 'Label, URL'.")
     p.add_argument("--extra-entry-points", default="")
     common(p)
     p.add_argument("--tag", required=True, help="Whole compatibility tag, such as cp311-abi3-win_amd64.")

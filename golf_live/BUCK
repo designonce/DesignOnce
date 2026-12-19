@@ -167,7 +167,14 @@ WHEEL = dict(
     data = ":wheel-data",
     distribution = "design-once",
     command = "golf",
-    summary = "Runs golf CAD scripts for an agent, as an MCP server or commands",
+    summary = "Golf — open-source CAD in Python. Build, inspect and export 3D models with the golf CLI.",
+    single_readme = "pypi.md",
+    single_project_urls = {
+        "Homepage": "https://www.designonce.ai/golf/",
+        "Documentation": "https://github.com/designonce/DesignOnce/blob/main/golf_live/README.md",
+        "Source": "https://github.com/designonce/DesignOnce",
+        "Issues": "https://github.com/designonce/DesignOnce/issues",
+    },
     license_expression = "MIT OR Apache-2.0",
     license_files = {
         "LICENSE-APACHE": "oss//:LICENSE-APACHE",

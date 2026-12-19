@@ -46,6 +46,16 @@ class BinaryWheelsRuleTest(unittest.TestCase):
                 (Path(os.environ["SPLIT"]) / name).read_bytes(), (Path(os.environ["SERVE"]) / name).read_bytes()
             )
 
+    def test_pypi_description_and_links(self):
+        for path in Path(os.environ["PYPI"]).glob("*.whl"):
+            with zipfile.ZipFile(path) as archive:
+                metadata = BytesParser(policy=policy.default).parsebytes(
+                    archive.read("design_once-1.0.0.dist-info/METADATA")
+                )
+                self.assertEqual(metadata["Description-Content-Type"], "text/markdown")
+                self.assertEqual(metadata.get_payload(), "# Golf\n")
+                self.assertEqual(metadata["Project-URL"], "Homepage, https://example.org/golf/")
+
     def test_linked_layouts_match_the_standalone_wheels(self):
         for key in ("ALL", "SPLIT", "PYPI", "SERVE"):
             copied = Path(os.environ[key])

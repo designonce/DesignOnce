@@ -75,6 +75,12 @@ genrule(
     cmd = "printf 'fixture notices\\n' > $OUT",
 )
 
+genrule(
+    name = "fixture-readme",
+    out = "README.md",
+    cmd = "printf '# Golf\n' > $OUT",
+)
+
 [
     binary_wheels(
         name = name,
@@ -94,6 +100,8 @@ genrule(
         license_expression = "MIT OR Apache-2.0",
         license_files = {"LICENSE-MIT": "oss//:LICENSE-MIT"},
         third_party_licenses = ":fixture-notices",
+        single_readme = ":fixture-readme",
+        single_project_urls = {"Homepage": "https://example.org/golf/"},
         **options
     )
     for name, options in [

@@ -73,6 +73,8 @@ class WheelLayoutFixturesTest(unittest.TestCase):
             version="1.0.0",
             requires_python=">=3.11",
             summary="",
+            readme=None,
+            project_url=[],
             license_expression=None,
             license_file=[],
             command="golf",
