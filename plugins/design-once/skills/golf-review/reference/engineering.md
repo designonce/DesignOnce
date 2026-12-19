@@ -26,8 +26,8 @@ Use [golf-cad](../../golf-cad/SKILL.md) for commands and measurements, and
   every feature in a narrow check. A material, process or fastener guess is not a specification. If
   a correction changes the conclusion, re-rank the findings.
 - Ask a short question only where the answer changes a finding or proposed fix; keep working on
-  other checks. On hosted pages, ask and receive answers in **chat**, not in page forms or threads.
-  Show the feature and checked evidence in the viewer with the question.
+  other checks. Ask in **chat**, not in page forms. Show the feature in the viewer with the
+  question: [ask with a script](../../golf-cad/reference/live-commands.md#3-ask-with-a-script).
 
 ## Findings and review
 

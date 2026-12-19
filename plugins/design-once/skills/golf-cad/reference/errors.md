@@ -24,3 +24,10 @@ Golf kernel errors include `InvalidArgument` for invalid values, `WrongPart` for
 another part, and `NotFound` for an unknown ID. `Unsupported` identifies an operation the kernel
 does not implement. For `Failed`, inspect touching or tangent faces and the operation's dimensions.
 For `Opened`, Python can catch `OpenedError` and read its `part` to inspect the resulting sheets.
+For `FeatureUnavailable`, Python can catch `FeatureUnavailableError`. Read `skipped()` for an
+inconclusive hole ray. For a region check, read `occlusion_status()` and enable region occlusion on
+the relevant definition if disabled. See [feature coverage](api.md#features).
+
+For `AlignmentError`, check the part pair and coordinate frames. Supply a known `Location` to
+`compare_entities` if available. For `IncompleteMatchError`, inspect `matches.issues()` and report
+the uncertain entities. A failed lookup cannot establish that a feature disappeared.

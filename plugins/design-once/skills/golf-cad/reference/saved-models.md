@@ -52,12 +52,15 @@ reuse a fixed import, capture it with `golf snapshot` and bind the snapshot as a
 
 If you can capture external values, store them in a declared file or parameter. If the builder must
 read live environment or network values, use `cache = "volatile"`. Use `golf cache status` to see
-disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads. Pruning
-protects snapshots, explicitly requested results and reports.
+disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads,
+unreferenced `.golf/page-files/` entries (`page_files`), and expired part-comparison files
+(`part_changes`). Pruning protects snapshots, explicitly requested results and reports.
 
 A reused result keeps its saved bytes and fingerprint. Each run of a builder gives its parts new
 part keys, so a model built again has a new fingerprint even where its shapes are the same, and its
-consumers run again.
+consumers run again. Page geometry is split into a `.golf-index` plus one file per part shared
+across models, so sends still mesh a rebuilt model (not faster), but unchanged parts are not
+uploaded again; a moved (`move_by`) or recoloured part is a new part file.
 
 ## Keep alternatives and accepted designs
 
@@ -69,6 +72,18 @@ same entry and different `params`.
 - One-off size variant: `golf build bracket --param thickness=8 --out build/bracket-8mm`.
 - One-off builder: `golf build src/rib.py:build --model build/bracket --out build/rib-trial`.
 - One-off analysis: `golf analyse src/analysis/clearance.py:analyse --model build/machine`.
+- Private inspection: `golf analyse --scratch NAME` runs a declared analysis with its TOML inputs
+  and parameters, without rebuilding. It accepts analyses with no inputs. Named scratch refuses
+  `--model` and `--param`; build a missing or discarded model with `golf build TARGET` first, or
+  capture a missing snapshot with `golf snapshot TARGET --as N`.
+- One-off inspection:
+  `golf analyse --scratch src/probe.py:analyse --model build/machine --param limit=2`. A
+  `module:function` entry works too and requires an already built `--model` input.
+- Scratch returns a JSON-serialisable `Report.summary` or plain dict and input fingerprints only to
+  the command; no report, manifest, registration or page activity. It refuses `--out`, overlays and
+  private report values. Loaded geometry is read-only. Scratch blocks golf's report publication and
+  model-saving functions, including during imports and unpickling, but is not a sandbox: other side
+  effects remain possible.
 
 A one-off entry runs on every call against the saved inputs, not their current source. If its
 destination overlaps a named output or a snapshot, choose a separate `--out`. A parameter override
@@ -77,6 +92,27 @@ always needs its own `--out`. It leaves the named target unchanged.
 An entry that exactly one target declares, with no `--model` or `--out`, selects that target:
 `golf build bracket:round_corners` builds `bracket-round`. If several targets declare the entry,
 such as `bracket:build` for `bracket` and `bracket-thick`, Golf asks for a target name.
+
+Use `golf report list` for published reports, sorted by name, with manifest status, resolved path,
+`configured` and advisory `removable` flags. Unpublished declarations remain in `golf targets`. Use
+`golf report remove NAME` to retire a report without removing its TOML declaration. Removal rechecks
+safety and refuses unrelated files. On an artifact page, retirement is complete only after following
+its returned `page.next` through upload/deliver/write and checking the matching runtime
+acknowledgement. A `cleanup_warning` means removal succeeded but a stale registration remains:
+remove that registration and follow the returned page step. A `page_warning` does not undo local
+removal: fix its cause, run `golf page send --full`, and complete that page step. A warning that
+asks to republish the stage needs `golf page prepare` and a publish to the same URL first. Run
+`golf analyse NAME` to publish it again.
+
+Artifact sends allow at most 48 MiB for one model's index and part files, where a part file counts
+again for each separate part that uses it but not for placements of one part. The distinct index and
+part files of all models plus report overlays cannot exceed 64 MiB; a part file shared by several
+models counts once, including files already uploaded. Each report overlay also has a 32 MiB limit;
+all overlays have a 64 MiB limit. For a size refusal, place one shared `Part` at several locations
+instead of moved copies, reduce overlays and rerun the analysis, retire unneeded reports with
+`golf report remove NAME`, or split the assembly. Then follow the repair command's page step or send
+again. These limits lower the risk of a stalled load, not guarantee a successful load. Sending again
+alone cannot shrink oversized geometry.
 
 Use `golf snapshot list` to see baselines and `golf snapshot remove <name>` to delete one. Add
 `--replace` to a capture command to update an existing baseline.
@@ -166,7 +202,7 @@ class Axle:
 def build() -> Axle:
     part = g.Part.empty()
     part.set_name("axle")
-    (shaft,) = g.Sketch.circle(part, 4).extrude(part, 16)
+    (shaft,) = g.Sketch.circle(part, 4).extrude(part, 16).regions()
     (end,) = shaft.end_faces()
     return Axle(part, AxleFeatures(end))
 ```
@@ -194,7 +230,7 @@ def build() -> Roller:
     part = g.Part.empty()
     part.set_name("roller")
     ring = g.Sketch.circle(part, 12).cut(part, g.Sketch.circle(part, 4.2))
-    (wheel,) = ring.extrude(part, 12)
+    (wheel,) = ring.extrude(part, 12).regions()
     (rim,) = wheel.end_faces()
     return Roller(part, RollerFeatures(rim))
 ```
@@ -302,7 +338,7 @@ def build(axle: Axle) -> Axle:
     (body,) = part.bodies()
     plane = axle.features.end.plane(part)
     profile = g.Sketch.circle(part, 4).place_on(part, plane)
-    (extension,) = profile.extrude_add(part, body, 4)
+    (extension,) = profile.extrude_add(part, body, 4).regions()
     (axle.features.end,) = extension.end_faces()
     return axle
 ```
@@ -331,6 +367,10 @@ wraps an assembly, compare the component targets directly. Here `golf analyse ax
 the two local axles once.
 
 ## Run the machine example
+
+This fixture uses bare parts and assemblies to exercise target dependencies, snapshots and
+replacement with no feature consumers. For a design project, follow the
+[roller example](#four-rollers-one-shared-definition) and carry named features with each model.
 
 Start in a new project. Keep its generated `[project]` pin and environment. Replace the
 `[tool.golf]` section and its subtables with this configuration. Keep other sections, including the
@@ -412,8 +452,9 @@ params = { order = ["accepted", "working", "thick"], labels = ["Accepted", "Work
 ### Source assets and machine
 
 Use separate STEP files for supplier alternatives. This fixture generates simple assets in common
-coordinates. In production, keep the original files and record which release supplied each one. Run
-`make_assets.py` from the project root with its Python interpreter.
+coordinates. In production, keep the original files and record which release supplied each one.
+`make_assets.py` only writes these input files, so it is not a target: run it once from the project
+root with the project's Python interpreter. Run the builders below with `golf build`.
 
 ```python make_assets.py
 from pathlib import Path
@@ -436,6 +477,8 @@ export_step_file(original, "assets/original.step")
 ```
 
 ```python src/frame.py
+"""Reads the frame's STEP revisions."""
+
 from golf_py import import_step_file
 
 
@@ -459,6 +502,8 @@ def after():
 ```
 
 ```python src/bracket.py
+"""A 10 by 6 bracket and a version with rounded corners."""
+
 from golf_py import Axis, Part
 
 
@@ -480,6 +525,8 @@ One carrier places the bracket. Two occurrences of the carrier place the same br
 twice. The right occurrence also rotates the bracket's local placement.
 
 ```python src/machine.py
+"""Places the frame and two carriers that hold the bracket."""
+
 from golf_py import Assembly, Location
 
 
@@ -507,12 +554,16 @@ original + edited-local → modified-all or modified-one → fit checks
 ```
 
 Check the path and sharing in the import first. Here both carriers share one bracket. Keep the
-bracket in local coordinates so either carrier can place it. This example needs only geometry. When
-tracking features, return the component and its feature dataclass together, then update the matching
-feature records and named placements during reassembly. Take the replacement features from the
-edited result. After forking an assembly, read the new placements from the fork.
+bracket in local coordinates so either carrier can place it. This example uses a bare assembly. For
+an import generated by `golf init`, take the assembly from `model.assembly`. Save the extracted part
+with `model.report.for_part(part)` to keep its recognized features. For authored features, return
+the part with its feature dataclass. During reassembly, take the replacement feature records and
+named placements from the edited result. After forking an assembly, read the new placements from the
+fork. See [the STEP workflow](workflow.md#use-features-from-a-step-import).
 
 ```python src/original.py
+"""Reads the original frame assembly from its STEP file."""
+
 from frame import read_frame
 
 
@@ -521,6 +572,9 @@ def build():
 ```
 
 ```python src/extract/bracket.py
+"""Takes the bracket out of the original assembly."""
+
+
 def build(original):
     return original.placements[0].target.placements[0].target
 ```
@@ -529,6 +583,8 @@ Each modifier receives its own load of the saved bracket. Edit it in place. A ch
 leaves the cached extraction available for comparisons and other alternatives.
 
 ```python src/modify/bracket.py
+"""Thickens the bracket."""
+
 from golf_py import Part
 
 
@@ -538,6 +594,9 @@ def build(bracket):
 ```
 
 ```python src/reassemble.py
+"""Places the edited bracket in both carriers or in the right one only."""
+
+
 def replace_all(original, edited):
     # Both original placements refer to this carrier definition.
     carrier = original.placements[0].target
@@ -579,6 +638,8 @@ composed location. The report binds the overlay to the `context` argument, not t
 Part.
 
 ```python src/checks.py
+"""Measures the volume each frame revision and bracket change adds and removes."""
+
 from golf_py import Assembly
 from golf_live_worker.report import Overlay, Report
 
@@ -618,6 +679,9 @@ def analyse(before, after, context):
         overlays[name] = Overlay(geometry, model="context")
     return Report(volumes(delta), overlays)
 ```
+
+If using supplied files in this example, build and show both on the initial stage before running the
+analyses below.
 
 Run each command in its own process from the same checkout. Compare the supplier frames with
 `golf analyse supplied-change`. Build the named size variant with `golf build bracket-thick`.
@@ -659,9 +723,8 @@ A Golf upgrade does not change existing project configuration. Schema 1 keeps it
 configured outputs and rebuild behaviour. If you choose to migrate, update the bootstrap with the
 selected plugin's installer. Update the exact `design-once==…` pin in `[project].dependencies`. Run
 `uv sync` with the project's selected environment and the selected release's package index. For a
-non-default environment, set `UV_PROJECT_ENVIRONMENT` to that environment before the sync. If an old
-setup record says `nightly`, select the full or beta plugin explicitly. Full and beta releases use
-PyPI. For a branch release, keep the branch wheel index in the project.
+non-default environment, set `UV_PROJECT_ENVIRONMENT` to that environment before the sync. Full and
+beta releases use PyPI. For a branch release, keep the branch wheel index in the project.
 
 For example, convert the schema-1 entries
 
@@ -720,4 +783,5 @@ modules importable. If the runtime loaded classes from a file under a private mo
 A saved report records the fingerprints of its inputs. If an input changes, rerun the analysis to
 update the report and its overlays. Use
 `golf export transfer --out build/exports/model.golf-transfer` to write a viewer file. Viewing or
-publishing selected geometry generates transfers as needed.
+publishing generates split page files (`.golf-index` and per-part files) in `.golf/page-files/` on
+first need; `golf page files [model]` prints a model's fingerprint, index and part SHAs.
