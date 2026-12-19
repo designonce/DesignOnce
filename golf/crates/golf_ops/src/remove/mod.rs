@@ -4,11 +4,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Removing faces from a solid and extending their neighbours' surfaces to close each opening.
 
 mod closure;
+mod combine;
 mod crossing;
 mod edges;
 mod edit;
 mod opening;
+mod side;
 mod surfaces;
+mod walk;
 
 use golf_core::part::FaceKey;
 use golf_core::part::Operation;
@@ -38,6 +41,9 @@ pub enum RemoveReason {
     /// More than one closure agrees, or two events meet within tolerance.
     #[error("closure is ambiguous")]
     Ambiguous,
+    /// The closure search reached its step, candidate, expansion, or combination limit.
+    #[error("the closure search reached its limit")]
+    SearchLimit,
     /// A grown neighbour face crosses another kept face.
     #[error("grown face crosses another face")]
     Crosses,
@@ -64,16 +70,17 @@ pub enum RemoveReason {
 /// inside the lost region, and the face must stay one non-empty piece. Removing part of a smooth
 /// fillet chain refuses as tangent, except when a torus or sphere corner patch is removed with
 /// another fillet outside a kept cylindrical fillet's own chain. Any case that otherwise loses
-/// area, cannot be extended, does not close, is ambiguous, meets tangentially, crosses another
-/// face, has opposite-sense coincident neighbours, has unremovable seams, or fails an intersection
-/// trace is refused.
+/// area, cannot be extended, does not close, is ambiguous, reaches the search limit, meets
+/// tangentially, crosses another face, has opposite-sense coincident neighbours, has unremovable
+/// seams, or fails an intersection trace is refused.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `faces` is empty or an edge has more than two faces.
 /// [`OpError::Operation`] when a face is not of the part. [`OpError::Unsupported`] when a face is
-/// on a sheet. [`OpError::RemoveFailed`] with a [`RemoveReason`] and the input faces involved when
-/// an opening cannot be closed. [`OpError::EmptyResult`] when the result has no faces.
+/// on a sheet. [`OpError::RemoveFailed`] with a [`RemoveReason`] and the removed or kept faces the
+/// refusal is about when an opening cannot be closed. [`OpError::EmptyResult`] when the result has
+/// no faces.
 /// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
 /// [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open. Other errors
@@ -99,7 +106,7 @@ fn apply_remove_faces_local(operation: &mut Operation, faces: &[FaceKey]) -> Res
         let tolerance = tolerance_for(golf_spaces::Tolerance::Default, [part])?;
         let mut openings = opening::analyse(part, faces, tolerance)?;
         let closure = closure::plan_body(part, &mut openings, tolerance)?;
-        let planned = crossing::build_and_check(part, &openings, &closure, tolerance)?;
+        let planned = crossing::build_and_check(part, &mut openings, &closure, tolerance)?;
         (planned, tolerance)
     };
     edit::apply(operation, &planned, tolerance)?;

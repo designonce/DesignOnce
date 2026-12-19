@@ -32,6 +32,7 @@ pub type Thread = crate::features::Finding<golf::modelling_api::Thread>;
 pub type Pocket = crate::features::Finding<golf::modelling_api::Pocket>;
 pub type Fillet = crate::features::Finding<golf::modelling_api::Fillet>;
 pub type Chamfer = crate::features::Finding<golf::modelling_api::Chamfer>;
+pub type Blend = crate::features::Finding<golf::modelling_api::Blend>;
 pub type SharpCorner = crate::features::Finding<golf::modelling_api::SharpCorner>;
 pub type FeatureFaces = crate::features::Finding<golf::modelling_api::FeatureFaces>;
 

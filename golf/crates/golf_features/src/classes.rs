@@ -20,9 +20,11 @@ use golf_core::geometry::UVmm;
 use golf_core::geometry::VertexKey;
 use golf_core::intersect::IntersectError;
 use golf_core::part::Part;
+use golf_ops::blends::FilletKind;
 use golf_ops::blends::WHOLE_TURN;
 use golf_ops::blends::fillet_bend;
 use golf_ops::blends::fillet_shape;
+use golf_ops::blends::shares_wide_cylinder;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
@@ -309,6 +311,11 @@ fn fillet(part: &Part, faces: &[FaceKey]) -> Judged<RegionClass> {
         let Some(shape) = fillet_shape(part, key).map_err(|e| (key, e.into()))? else {
             return Ok(None);
         };
+        if matches!(shape.0, FilletKind::Cylindrical { .. })
+            && shares_wide_cylinder(part, key).map_err(|e| (key, e.into()))?
+        {
+            return Ok(None);
+        }
         let curvature = fillet_bend(part, key).map_err(|e| (key, e.into()))?;
         found.push((shape, curvature));
     }

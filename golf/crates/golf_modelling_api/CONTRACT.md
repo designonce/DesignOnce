@@ -114,8 +114,12 @@ attribution. Repeated materialisations have distinct histories.
   direction; its `faces` are that region's faces in `Groups`. `fillets` holds connected fillet
   chains (`Fillet`: `faces`, `min_radius`, `max_radius` and `convex`) from `Machined::fillets`.
   `chamfers` holds single-face and multi-face chamfer bands (`Chamfer`: `faces` and `width`) from
-  `Machined::chamfers`. Occluded groups use `FeatureFaces` records. Sharp corners name vertices,
-  faces and edges.
+  `Machined::chamfers`. `blends` holds connected blend groups (`Blend`: `fillets`, `chamfers`,
+  `others`, and `faces`) from `Machined::blends`, covering every fillet chain and chamfer once so
+  callers can pass `blend.faces` to `remove_faces`; a group is a candidate selection rather than a
+  promise that removal succeeds (S-blends with no step wall and half cylinders are expected
+  refusals, and a group can miss a face that removal needs, which the refusal then names). Occluded
+  groups use `FeatureFaces` records. Sharp corners name vertices, faces and edges.
 - Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
   both belonging to one thread. The nearest-point search has a 200-step limit; a found distance can
   be too long. Each wall's two points correspond to its two faces in source order.

@@ -143,6 +143,34 @@ impl Chamfer {
     }
 }
 
+/// A connected group of blend faces: fillet chains, chamfers, and joining corner or fillet-end
+/// patches. `features.blends()` covers every fillet chain and chamfer once; pass `blend.faces()`
+/// to `part.remove_faces(...)` to try removing the group together. A group is a candidate
+/// selection rather than a promise that removal succeeds (S-blends with no step wall and half
+/// cylinders are expected refusals).
+#[class(wraps = api::Blend, identity_copy)]
+impl Blend {
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
+    }
+    /// The fillet chains in the group.
+    fn fillets(&self) -> Vec<api::Fillet> {
+        self.children(&self.info.fillets)
+    }
+    /// The chamfer bands in the group.
+    fn chamfers(&self) -> Vec<api::Chamfer> {
+        self.children(&self.info.chamfers)
+    }
+    /// Joining corner patches and fillet-end faces that are neither a fillet nor a chamfer.
+    fn others(&self) -> Vec<api::Face> {
+        self.info.others.clone()
+    }
+    /// Every face of the group, for `part.remove_faces(blend.faces())`.
+    fn faces(&self) -> Vec<api::Face> {
+        self.info.faces.clone()
+    }
+}
+
 #[class(wraps = api::SharpCorner, identity_copy)]
 impl SharpCorner {
     fn is_current(&self, part: &api::Part) -> bool {

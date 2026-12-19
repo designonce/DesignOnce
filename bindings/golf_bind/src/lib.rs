@@ -176,6 +176,7 @@ golf_bind_macro::module! {
         features_extra::Pocket,
         features_extra::Fillet,
         features_extra::Chamfer,
+        features_extra::Blend,
         features_extra::SharpCorner,
         features_extra::FeatureFaces,
         features_extra::FeatureSkipped,

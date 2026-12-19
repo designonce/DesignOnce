@@ -28,6 +28,7 @@ use crate::ThreadSide;
 use crate::Vector3;
 
 mod roles;
+pub use roles::FEATURE_FORMAT_VERSION;
 pub use roles::FeatureHandles;
 pub use roles::FeatureRow;
 use roles::Map;
@@ -66,6 +67,9 @@ pub struct FeatureDetails<
     pub fillets: Vec<Fillet<F>>,
     /// Bands of chamfer faces, in the order of their first faces.
     pub chamfers: Vec<Chamfer<F>>,
+    /// Connected groups of fillet chains, chamfers, and joining corner or chamfer patches, in the
+    /// order of their first faces.
+    pub blends: Vec<Blend<F>>,
     /// Groups of neighbouring faces that no direction of approach reaches, in the order of their
     /// first faces.
     pub occluded: Vec<FeatureFaces<F>>,
@@ -279,6 +283,21 @@ pub struct Chamfer<F = crate::ModellingFace> {
     pub faces: Vec<F>,
     /// The slant width across the band, in millimetres.
     pub width: f64,
+}
+
+/// A connected group of blend faces: fillet chains, chamfers, and joining corner or chamfer
+/// patches.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Blend<F = crate::ModellingFace> {
+    /// The fillet chains in the group, in key order of their first faces.
+    pub fillets: Vec<Fillet<F>>,
+    /// The chamfer bands in the group, in key order of their first faces.
+    pub chamfers: Vec<Chamfer<F>>,
+    /// Joining corner patches and fillet-end faces that are neither a fillet nor a chamfer, in
+    /// key order.
+    pub others: Vec<F>,
+    /// Every face of the group, in key order.
+    pub faces: Vec<F>,
 }
 
 /// Inside corners no round tool reaches: vertices where three concave edges between three faces
@@ -515,6 +534,7 @@ impl Detected {
             pockets: Vec::new(),
             fillets: Vec::new(),
             chamfers: Vec::new(),
+            blends: Vec::new(),
             occluded: Vec::new(),
             sharp_corners: Vec::new(),
             skipped: Vec::new(),
@@ -662,6 +682,42 @@ impl Detected {
                     .map(|key| EntityId::from(golf_core::part::Entity::Thread(key))),
             })
             .collect();
+        let fillets: Vec<Fillet<EntityId>> = source
+            .fillets
+            .iter()
+            .map(|fillet| Fillet {
+                faces: fillet.faces.iter().copied().map(EntityId::from).collect(),
+                min_radius: fillet.min_radius,
+                max_radius: fillet.max_radius,
+                convex: fillet.bend == crate::Curvature::Convex,
+            })
+            .collect();
+        let chamfers: Vec<Chamfer<EntityId>> = source
+            .chamfers
+            .iter()
+            .map(|chamfer| Chamfer {
+                faces: chamfer
+                    .faces
+                    .iter()
+                    .map(|face| EntityId::from(face.face))
+                    .collect(),
+                width: chamfer.width,
+            })
+            .collect();
+        let blends: Vec<Blend<EntityId>> = source
+            .blends
+            .iter()
+            .map(|blend| Blend {
+                fillets: blend.fillets.iter().map(|&i| fillets[i].clone()).collect(),
+                chamfers: blend
+                    .chamfers
+                    .iter()
+                    .map(|&i| chamfers[i].clone())
+                    .collect(),
+                others: blend.others.iter().copied().map(EntityId::from).collect(),
+                faces: blend.faces.iter().copied().map(EntityId::from).collect(),
+            })
+            .collect();
         Self {
             thin_walls: source
                 .thin_walls
@@ -704,28 +760,9 @@ impl Detected {
                         .collect(),
                 })
                 .collect(),
-            fillets: source
-                .fillets
-                .iter()
-                .map(|fillet| Fillet {
-                    faces: fillet.faces.iter().copied().map(EntityId::from).collect(),
-                    min_radius: fillet.min_radius,
-                    max_radius: fillet.max_radius,
-                    convex: fillet.bend == crate::Curvature::Convex,
-                })
-                .collect(),
-            chamfers: source
-                .chamfers
-                .iter()
-                .map(|chamfer| Chamfer {
-                    faces: chamfer
-                        .faces
-                        .iter()
-                        .map(|face| EntityId::from(face.face))
-                        .collect(),
-                    width: chamfer.width,
-                })
-                .collect(),
+            fillets,
+            chamfers,
+            blends,
             occluded: source
                 .occluded
                 .iter()
@@ -1263,6 +1300,7 @@ mod tests {
             pockets: vec![],
             fillets: vec![],
             chamfers: vec![],
+            blends: vec![],
             occluded: vec![f.clone(), base.clone()],
             sharp_corners: vec![corner.clone()],
             skipped: skipped.clone(),

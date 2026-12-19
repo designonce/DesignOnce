@@ -104,6 +104,7 @@ _HANDLES = (
     golf_py.Pocket,
     golf_py.Fillet,
     golf_py.Chamfer,
+    golf_py.Blend,
     golf_py.Thread,
     golf_py.SharpCorner,
     golf_py.FeatureFaces,

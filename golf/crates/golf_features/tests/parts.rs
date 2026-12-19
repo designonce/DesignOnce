@@ -6,7 +6,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::PI;
 use core::f64::consts::SQRT_2;
-use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -52,9 +51,6 @@ fn machined(part: &Part) -> Machined {
     let groups = Groups::build(part, &hints);
     Machined::build(part, &hints, &groups, &approaches(part))
 }
-
-/// How far short of a whole turn a fillet stops, in radians, at the least.
-const WHOLE_TURN: f64 = 1e-5;
 
 /// How far an angle read from a file may be from its closed form by rounding.
 const ROUNDING: f64 = 1e-9;
@@ -103,7 +99,7 @@ const ROWS: [Counts; 10] = [
     ("nurbs_chamfer", [0, 0, 0, 0, 0, 0], &[], &[], &[], &[]),
     ("side_pockets_closed", [576, 48, 0, 528, 100, 56], &[(1, 72), (2, 32), (5, 4)], &[(240, 1)], &[], &[(24, 2)]),
     ("side_pockets_open", [464, 104, 0, 360, 76, 40], &[(1, 56), (2, 24), (3, 4)], &[(184, 1)], &[], &[(52, 2)]),
-    ("multifeature", [321, 140, 81, 100, 30, 0], &[(1, 21), (2, 9), (3, 1), (42, 1)], &[(4, 1), (6, 1), (8, 2), (17, 1), (21, 2)], &[(1, 11), (4, 3), (8, 2), (21, 2)], &[(1, 18), (4, 5), (8, 4), (20, 1), (50, 1)]),
+    ("multifeature", [321, 140, 81, 100, 26, 0], &[(1, 21), (2, 9), (3, 1), (42, 1)], &[(4, 1), (6, 1), (8, 2), (17, 1), (21, 2)], &[(1, 11), (4, 3), (8, 2), (21, 2)], &[(1, 18), (4, 5), (8, 4), (20, 1), (50, 1)]),
 ];
 
 /// The one part of a STEP file.
@@ -202,8 +198,15 @@ fn each_part_s_hints_and_groups_are_its_recorded_counts_and_keep_their_rules() {
         );
         for fillet in hints.concave_fillets.iter().chain(&hints.convex_fillets) {
             assert!(
-                matches!(fillet.kind, FilletKind::Toroidal { .. })
-                    || fillet.sweep.is_none_or(|sweep| sweep + WHOLE_TURN <= TAU),
+                match fillet.kind {
+                    FilletKind::Cylindrical { .. } => {
+                        fillet
+                            .sweep
+                            .is_some_and(|sweep| sweep <= PI + golf_features::SMOOTH_ANGLE)
+                    }
+                    FilletKind::Toroidal { .. } => true,
+                    FilletKind::Spherical { .. } => fillet.sweep.is_none(),
+                },
                 "{label}: {fillet:?}"
             );
             assert!(

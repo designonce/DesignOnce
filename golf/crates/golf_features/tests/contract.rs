@@ -3466,6 +3466,13 @@ fn a_box_chamfer_perimeter_bevel_and_bore_cone_are_chamfers_and_prisms_are_not()
     };
     assert_eq!(bevel.faces.len(), 4);
     assert!((bevel.width - slant).abs() <= ROUNDING, "{bevel:?}");
+    let [group] = &found.blends[..] else {
+        panic!("one blend group for four-plane chamfer: {:?}", found.blends);
+    };
+    assert!(group.fillets.is_empty());
+    assert_eq!(group.chamfers, vec![0]);
+    assert!(group.others.is_empty());
+    assert_eq!(group.faces.len(), 4);
 }
 
 #[test]
@@ -3496,6 +3503,13 @@ fn full_turn_torus_rounds_on_hole_entry_and_boss_base_are_fillets_and_a_torus_al
     assert_eq!(ring.bend, Curvature::Convex);
     assert_eq!(ring.faces.len(), 1);
     assert!((ring.min_radius - 1.).abs() <= ROUNDING);
+    let [ring_group] = &found.blends[..] else {
+        panic!("one blend group for rounded hole: {:?}", found.blends);
+    };
+    assert_eq!(ring_group.fillets, vec![0]);
+    assert!(ring_group.chamfers.is_empty());
+    assert!(ring_group.others.is_empty());
+    assert_eq!(ring_group.faces, ring.faces);
 
     // Boss base round is a concave full-turn torus fillet.
     let mut boss = block(20., 20., 5.);
@@ -3830,4 +3844,870 @@ fn failing_fillet_hint_is_skipped_by_face_without_dropping_valid_fillet_chain() 
         "valid face must not be blamed: {:?}",
         found.skipped
     );
+}
+
+#[test]
+fn keyhole_chamber_and_coaxial_short_arc_are_excluded_consistently_while_half_cylinder_stays() {
+    use core::f64::consts::PI;
+
+    let mut plate = block(40., 40., 10.);
+    cut(&mut plate, cylinder(6., 20.), (20., 20., -5.));
+    cut(&mut plate, block(16., 6., 20.), (20., 17., -5.));
+    cut(&mut plate, block(4., 12., 20.), (16., 20., -5.));
+
+    let cyl_faces: Vec<FaceKey> = plate
+        .faces()
+        .filter_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cylinder(_)
+            )
+            .then_some(k)
+        })
+        .collect();
+    assert_eq!(
+        cyl_faces.len(),
+        2,
+        "keyhole has wide and short coaxial arcs"
+    );
+
+    let hints = Hints::build(&plate);
+    let groups = Groups::build(&plate, &hints);
+    let machined = Machined::build_without_occlusion(&plate, &hints, &groups);
+
+    for &key in &cyl_faces {
+        assert!(
+            golf_ops::blends::fillet_face(&plate, key)
+                .expect("fillet_face")
+                .is_none(),
+            "fillet_face must reject keyhole cylinder face {key}"
+        );
+        assert!(
+            !hints.concave_fillets.iter().any(|f| f.face == key)
+                && !hints.convex_fillets.iter().any(|f| f.face == key),
+            "Hints must reject keyhole cylinder face {key}"
+        );
+        assert!(
+            !machined.fillets.iter().any(|c| c.faces.contains(&key)),
+            "Machined::fillets must reject keyhole cylinder face {key}"
+        );
+        for region in &groups.regions.regions {
+            if region.faces.contains(&key) {
+                assert!(
+                    !region
+                        .classes
+                        .iter()
+                        .any(|c| matches!(c, RegionClass::Fillet { .. })),
+                    "RegionClass::Fillet must reject keyhole cylinder face {key}"
+                );
+            }
+        }
+    }
+
+    // Half-cylinder slot end stays a fillet across all three paths.
+    let mut slot_sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    slot_sketch.segment(Point2::new(0., 0.), Point2::new(10., 0.));
+    slot_sketch
+        .arc(Point2::new(10., 3.), Point2::new(10., 0.), PI)
+        .expect("half-cylinder end");
+    slot_sketch.segment(Point2::new(10., 6.), Point2::new(0., 6.));
+    slot_sketch.segment(Point2::new(0., 6.), Point2::new(0., 0.));
+    let region = golf_sketch::regions(&golf_sketch::wires(&slot_sketch, 1e-9).expect("wires"))
+        .into_iter()
+        .next()
+        .expect("region");
+    let (slot_end, _) =
+        golf_ops::extrude(&region, &golf_spaces::Isometry3::IDENTITY, 8.).expect("extrude");
+    let half_key = slot_end
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cylinder(_)
+            )
+            .then_some(k)
+        })
+        .expect("half cylinder face");
+
+    let hints = Hints::build(&slot_end);
+    let groups = Groups::build(&slot_end, &hints);
+    let machined = Machined::build_without_occlusion(&slot_end, &hints, &groups);
+    assert!(
+        golf_ops::blends::fillet_face(&slot_end, half_key)
+            .expect("half fillet_face")
+            .is_some()
+    );
+    assert!(hints.convex_fillets.iter().any(|f| f.face == half_key));
+    assert!(machined.fillets.iter().any(|c| c.faces.contains(&half_key)));
+    let half_region = groups
+        .regions
+        .regions
+        .iter()
+        .find(|r| r.faces.contains(&half_key))
+        .expect("half region");
+    assert!(
+        half_region
+            .classes
+            .iter()
+            .any(|c| matches!(c, RegionClass::Fillet { .. })),
+        "half cylinder stays RegionClass::Fillet"
+    );
+}
+
+fn assert_blends_contract(found: &Machined) {
+    let mut seen_fillets = std::collections::BTreeSet::new();
+    let mut seen_chamfers = std::collections::BTreeSet::new();
+    let mut seen_faces = std::collections::BTreeSet::new();
+    for window in found.blends.windows(2) {
+        assert!(
+            window[0].faces.first() < window[1].faces.first(),
+            "blends must be ordered by first face: {:?}",
+            found.blends
+        );
+    }
+    for blend in &found.blends {
+        assert!(!blend.fillets.is_empty() || !blend.chamfers.is_empty());
+        assert!(blend.others.windows(2).all(|w| w[0] < w[1]));
+        assert!(blend.faces.windows(2).all(|w| w[0] < w[1]));
+        for &i in &blend.fillets {
+            assert!(seen_fillets.insert(i), "duplicate fillet chain {i}");
+        }
+        for &j in &blend.chamfers {
+            assert!(seen_chamfers.insert(j), "duplicate chamfer {j}");
+        }
+        for &face in &blend.faces {
+            assert!(
+                seen_faces.insert(face),
+                "face {face:?} appears in more than one blend group: {:?}",
+                found.blends
+            );
+        }
+    }
+    assert_eq!(seen_fillets.len(), found.fillets.len());
+    assert_eq!(seen_chamfers.len(), found.chamfers.len());
+}
+
+fn replace_plane_with_nurbs(part: Part, target: FaceKey) -> (Part, FaceKey) {
+    use golf_core::geometry::Circle;
+    use golf_core::geometry::Coedge;
+    use golf_core::geometry::Curve;
+    use golf_core::geometry::Line;
+    use golf_core::geometry::NurbsSurface;
+    use golf_core::geometry::Pcurve;
+    use golf_core::geometry::Placed;
+    use golf_core::nurbs::KnotVector;
+    use golf_core::nurbs::SplineSurface;
+    use golf_core::part::Operation;
+    use golf_spaces::Rigid;
+
+    let face_q = part.face(target).expect("target face");
+    let rec = face_q.record();
+    let old_iso = rec.surface_local().isometry;
+    let same_sense = rec.same_sense();
+    let knots = KnotVector::new(vec![0., 0., 80., 80.], 1, false).expect("linear knots");
+    let spline_surf = SplineSurface::new(
+        knots.clone(),
+        knots,
+        vec![
+            Vector3::new(-40., -40., 0.),
+            Vector3::new(-40., 40., 0.),
+            Vector3::new(40., -40., 0.),
+            Vector3::new(40., 40., 0.),
+        ],
+        None,
+    )
+    .expect("bilinear NURBS plane");
+    let (nurbs_surf, back) = NurbsSurface::standardised(spline_surf).expect("standardised");
+    let new_iso = Rigid::new(old_iso.raw() * back).expect("rigid");
+    let new_surf = Surface::Nurbs(nurbs_surf);
+    let placed = Placed::new(new_surf.clone(), new_iso);
+
+    let raw_loops: Vec<Vec<_>> = rec
+        .loops()
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|c| {
+                    let edge_q = part.edge(c.edge_key()).expect("edge");
+                    let [p0, p1] = edge_q.vertex_positions().expect("ends");
+                    let uv0 = placed.project(&p0.raw(), None).expect("uv0").0;
+                    let uv1 = placed.project(&p1.raw(), None).expect("uv1").0;
+                    let pc = match edge_q.record().shape(SHAPE.0, SHAPE.1).0 {
+                        golf_core::geometry::CurveKind::Circle => {
+                            let pm = edge_q.record().point_at_share_local(0.5);
+                            let uvm = placed.project(&pm, None).expect("uvm").0;
+                            let (circle, ciso) =
+                                Circle::through(&uv0, &uvm, &uv1).expect("circular pcurve");
+                            Arc::new(Pcurve::new(
+                                Curve::Circle(circle),
+                                Rigid::new(ciso).expect("rigid 2d"),
+                            ))
+                        }
+                        _ => {
+                            let (line, liso) = Line::between(&uv0, &uv1).expect("linear pcurve");
+                            Arc::new(Pcurve::new(
+                                Curve::Line(line),
+                                Rigid::new(liso).expect("rigid 2d"),
+                            ))
+                        }
+                    };
+                    (c.edge_key(), c.reversed, Some(pc))
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut op = Operation::new(part).expect("op opens");
+    {
+        let mut batch = op.batch().expect("batch");
+        let fref = batch.face(target).expect("fref");
+        let sref = batch.add_surface(Arc::new(new_surf)).expect("sref");
+        batch
+            .set_face_surface(fref, sref, new_iso, same_sense)
+            .expect("set surface");
+        let loops = raw_loops
+            .into_iter()
+            .map(|l| {
+                l.into_iter()
+                    .map(|(ek, reversed, pcurve)| Coedge {
+                        edge: batch.edge(ek).expect("edge ref"),
+                        reversed,
+                        pcurve,
+                    })
+                    .collect()
+            })
+            .collect();
+        batch.set_face_loops(fref, loops).expect("set loops");
+        batch.materialize().expect("materialize");
+    }
+    let (updated, changes) = op.commit().expect("commit");
+    assert!(
+        updated.validate().is_empty(),
+        "NURBS-replaced part validates: {:?}",
+        updated.validate()
+    );
+    let new_key = changes.face(target).expect("rev").expect("kept");
+    (updated, new_key)
+}
+
+#[test]
+fn blend_group_lone_fillet() {
+    let mut lone = block(20., 20., 10.);
+    let one_edge = lone
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 20.).abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("one top edge");
+    golf_ops::fillet(&mut lone, &[one_edge], 1.5).expect("lone fillet");
+    let hints = Hints::build(&lone);
+    let groups = Groups::build(&lone, &hints);
+    let found = Machined::build_without_occlusion(&lone, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(found.blends.len(), 1);
+    assert_eq!(found.blends[0].fillets, vec![0]);
+    assert!(found.blends[0].chamfers.is_empty());
+    assert!(found.blends[0].others.is_empty());
+    assert_eq!(found.blends[0].faces.len(), 1);
+}
+
+#[test]
+fn blend_group_box_corner_sphere() {
+    let mut corner = block(20., 20., 10.);
+    let corner_edges: Vec<_> = corner
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            ((p.x - 20.).abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING)
+                || ((p.y - 20.).abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING)
+                || ((p.x - 20.).abs() <= ROUNDING && (p.y - 20.).abs() <= ROUNDING)
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(corner_edges.len(), 3);
+    golf_ops::fillet(&mut corner, &corner_edges, 1.5).expect("corner fillet");
+    let hints = Hints::build(&corner);
+    let groups = Groups::build(&corner, &hints);
+    let found = Machined::build_without_occlusion(&corner, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(found.blends.len(), 1);
+    assert_eq!(found.blends[0].faces.len(), 4);
+    assert!(found.blends[0].others.is_empty());
+}
+
+#[test]
+fn blend_group_pocket_floor_and_corners() {
+    let mut pocket = block(30., 30., 15.);
+    cut(&mut pocket, block(16., 16., 10.), (7., 7., 6.));
+    let vert_edges: Vec<_> = pocket
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x > 6. && p.x < 24. && p.y > 6. && p.y < 24. && p.z > 6.5 && p.z < 14.5
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(vert_edges.len(), 4);
+    golf_ops::fillet(&mut pocket, &vert_edges, 2.0).expect("pocket corners");
+    let floor_edges: Vec<_> = pocket
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x > 6. && p.x < 24. && p.y > 6. && p.y < 24. && (p.z - 6.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(floor_edges.len(), 8);
+    golf_ops::fillet(&mut pocket, &floor_edges, 0.5).expect("pocket floor fillet");
+    let hints = Hints::build(&pocket);
+    let groups = Groups::build(&pocket, &hints);
+    let found = Machined::build_without_occlusion(&pocket, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(
+        found.blends.len(),
+        1,
+        "pocket fillets and tori form one group"
+    );
+    assert_eq!(found.blends[0].faces.len(), 12);
+}
+
+#[test]
+fn blend_group_fillet_ending_on_chamfer_corner_cone() {
+    let mut fil_cham = block(20., 20., 15.);
+    let v_edge = fil_cham
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 20.).abs() <= ROUNDING && (p.y - 20.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("vertical edge");
+    golf_ops::fillet(&mut fil_cham, &[v_edge], 2.0).expect("vertical fillet");
+    let top_edges: Vec<_> = fil_cham
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.z - 15.).abs() <= ROUNDING && (p.x > 17.5 || p.y > 17.5) && p.x > 5. && p.y > 5.
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(top_edges.len(), 3);
+    golf_ops::chamfer(&mut fil_cham, &top_edges, 1.0).expect("top chamfer");
+    let fil_cham_cone = fil_cham
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cone(_)
+            )
+            .then_some(k)
+        })
+        .expect("chamfer corner cone");
+    let hints = Hints::build(&fil_cham);
+    let groups = Groups::build(&fil_cham, &hints);
+    let found = Machined::build_without_occlusion(&fil_cham, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(
+        found.blends.len(),
+        1,
+        "vertical fillet + top chamfers + corner cone = 1 group"
+    );
+    assert_eq!(found.blends[0].fillets.len(), 1);
+    assert_eq!(found.blends[0].chamfers.len(), 1);
+    assert!(
+        found.blends[0].faces.contains(&fil_cham_cone),
+        "corner cone joins the group"
+    );
+    assert_eq!(found.blends[0].faces.len(), 4);
+}
+
+#[test]
+fn blend_group_half_cylinder_stays_standalone() {
+    use core::f64::consts::PI;
+
+    let mut slot_sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    slot_sketch.segment(Point2::new(0., 0.), Point2::new(15., 0.));
+    slot_sketch
+        .arc(Point2::new(15., 5.), Point2::new(15., 0.), PI)
+        .expect("half cylinder");
+    slot_sketch.segment(Point2::new(15., 10.), Point2::new(0., 10.));
+    slot_sketch.segment(Point2::new(0., 10.), Point2::new(0., 0.));
+    let slot_region = golf_sketch::regions(&golf_sketch::wires(&slot_sketch, 1e-9).expect("wires"))
+        .into_iter()
+        .next()
+        .expect("region");
+    let (mut slot_part, _) =
+        golf_ops::extrude(&slot_region, &golf_spaces::Isometry3::IDENTITY, 12.).expect("extrude");
+    let top_rim: Vec<_> = slot_part
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.z - 12.).abs() <= ROUNDING && p.x > 1.
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(top_rim.len(), 3);
+    golf_ops::chamfer(&mut slot_part, &top_rim, 0.8).expect("top chamfer");
+    let half_face = slot_part
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cylinder(_)
+            )
+            .then_some(k)
+        })
+        .expect("half cylinder face");
+    let hints = Hints::build(&slot_part);
+    let groups = Groups::build(&slot_part, &hints);
+    let found = Machined::build_without_occlusion(&slot_part, &hints, &groups);
+    assert_blends_contract(&found);
+    let half_group = found
+        .blends
+        .iter()
+        .find(|b| b.faces.contains(&half_face))
+        .expect("half cylinder group");
+    assert_eq!(
+        half_group.faces,
+        vec![half_face],
+        "half cylinder stays its own group"
+    );
+    assert!(half_group.chamfers.is_empty() && half_group.others.is_empty());
+}
+
+#[test]
+fn blend_group_mixed_half_cylinder_chain_stays_disjoint_from_other_blends() {
+    use core::f64::consts::PI;
+
+    // A half-cylinder end filleted along its top circular rim forms a mixed standalone chain
+    // containing both the half cylinder and the smooth torus. Replacing the top face with a NURBS
+    // face smooth to two other active fillet chains turns that top face into a patch of the other
+    // group; the torus from the standalone chain must stay out of that group so all groups remain
+    // pairwise disjoint.
+    let mut tab_sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    tab_sketch.segment(Point2::new(0., 0.), Point2::new(15., 0.));
+    tab_sketch
+        .arc(Point2::new(15., 5.), Point2::new(15., 0.), PI)
+        .expect("half cylinder");
+    tab_sketch.segment(Point2::new(15., 10.), Point2::new(0., 10.));
+    tab_sketch.segment(Point2::new(0., 10.), Point2::new(0., 0.));
+    let tab_region = golf_sketch::regions(&golf_sketch::wires(&tab_sketch, 1e-9).expect("wires"))
+        .into_iter()
+        .next()
+        .expect("region");
+    let (mut part, _) =
+        golf_ops::extrude(&tab_region, &golf_spaces::Isometry3::IDENTITY, 12.).expect("extrude");
+    cut(&mut part, block(4., 4., 5.), (5., 3., 7.));
+
+    let top_arc = part
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.z - 12.).abs() <= ROUNDING
+                && e.shape(SHAPE.0, SHAPE.1).0 == golf_core::geometry::CurveKind::Circle
+        })
+        .map(|(k, _)| k)
+        .expect("top semicircle edge");
+    golf_ops::fillet(&mut part, &[top_arc], 1.5).expect("semicircle top fillet");
+
+    let left_top = part
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x.abs() <= ROUNDING && (p.z - 12.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("left top edge");
+    golf_ops::fillet(&mut part, &[left_top], 1.0).expect("left top fillet");
+
+    let pocket_rim = part
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 5.).abs() <= ROUNDING && (p.z - 12.).abs() <= ROUNDING && p.y > 3. && p.y < 7.
+        })
+        .map(|(k, _)| k)
+        .expect("pocket top rim edge");
+    golf_ops::fillet(&mut part, &[pocket_rim], 0.5).expect("pocket rim fillet");
+
+    let top_plane = part
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(f.surface_local().geometry.as_ref(), Surface::Plane(_))
+                .then(|| {
+                    let b = part.face(k).expect("f").bounds_local().expect("b");
+                    ((b.min.z - 12.).abs() <= ROUNDING && (b.max.z - 12.).abs() <= ROUNDING)
+                        .then_some(k)
+                })
+                .flatten()
+        })
+        .expect("z = 12 top plane");
+    let (part, top_nurbs) = replace_plane_with_nurbs(part, top_plane);
+
+    let torus_face = part
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(f.surface_local().geometry.as_ref(), Surface::Torus(_)).then_some(k)
+        })
+        .expect("top torus face");
+    let half_cyl_face = part
+        .faces()
+        .find_map(|(k, f)| match f.surface_local().geometry.as_ref() {
+            Surface::Cylinder(c) if (c.radius() - 5.).abs() < 0.01 => Some(k),
+            _ => None,
+        })
+        .expect("half cylinder face");
+
+    let hints = Hints::build(&part);
+    let groups = Groups::build(&part, &hints);
+    let found = Machined::build_without_occlusion(&part, &hints, &groups);
+    assert_blends_contract(&found);
+
+    let mixed_chain = found
+        .fillets
+        .iter()
+        .find(|c| c.faces.contains(&half_cyl_face))
+        .expect("mixed half-cylinder fillet chain");
+    assert!(
+        mixed_chain.faces.contains(&torus_face),
+        "test setup must put both the half cylinder and its smooth torus in one fillet chain: {mixed_chain:?}"
+    );
+
+    let standalone_group = found
+        .blends
+        .iter()
+        .find(|b| b.faces.contains(&half_cyl_face))
+        .expect("standalone half-cylinder group");
+    assert!(standalone_group.faces.contains(&torus_face));
+    assert!(standalone_group.others.is_empty());
+
+    assert!(
+        hints.joins.values().any(|j| {
+            j.dihedral.is_smooth()
+                && j.faces == [top_nurbs.min(torus_face), top_nurbs.max(torus_face)]
+        }),
+        "torus from the standalone chain must meet the other blend's NURBS face smoothly"
+    );
+
+    let nurbs_group = found
+        .blends
+        .iter()
+        .find(|b| b.faces.contains(&top_nurbs))
+        .expect("blend group containing the NURBS face uniting the two active fillet chains");
+    assert_eq!(nurbs_group.fillets.len(), 2);
+    assert!(
+        !nurbs_group.faces.contains(&torus_face) && !nurbs_group.faces.contains(&half_cyl_face),
+        "standalone half-cylinder chain faces must not leak into adjacent blend group: {nurbs_group:?}"
+    );
+}
+
+#[test]
+fn blend_group_excludes_tangent_boss_and_sharp_bore_cylinders() {
+    let mut boss_part = block(30., 30., 8.);
+    let mut boss = cylinder(4., 10.);
+    boss.edit(|op| {
+        op.move_by(&golf_spaces::Isometry3::from_translation(Vector3::new(
+            15., 15., 8.,
+        )))
+    })
+    .expect("move boss");
+    golf_ops::boolean(&mut boss_part, &boss, BooleanOp::Fuse).expect("fuse boss");
+    let boss_rim = boss_part
+        .edges()
+        .find(|(_, e)| {
+            (e.point_at_share_local(0.5).z - 8.).abs() <= ROUNDING
+                && e.shape(SHAPE.0, SHAPE.1).0 == golf_core::geometry::CurveKind::Circle
+        })
+        .map(|(k, _)| k)
+        .expect("boss base rim");
+    golf_ops::fillet(&mut boss_part, &[boss_rim], 1.0).expect("boss base fillet");
+    let boss_cyl = boss_part
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cylinder(_)
+            )
+            .then_some(k)
+        })
+        .expect("boss cylinder");
+    let hints = Hints::build(&boss_part);
+    let groups = Groups::build(&boss_part, &hints);
+    let found = Machined::build_without_occlusion(&boss_part, &hints, &groups);
+    assert_blends_contract(&found);
+    assert!(
+        found.blends.iter().all(|b| !b.faces.contains(&boss_cyl)),
+        "tangent boss cylinder must stay out of blend groups"
+    );
+
+    let mut bore_part = block(20., 20., 10.);
+    // Centered inside the x = 20 wall so the cut cylinder sweeps more than 180° (a bore, not a
+    // half-cylinder fillet).
+    cut(&mut bore_part, cylinder(3., 20.), (18.5, 10., -5.));
+    let sharp_edge = bore_part
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 20.).abs() <= ROUNDING && (p.z - 10.).abs() <= ROUNDING && p.y < 7.
+        })
+        .map(|(k, _)| k)
+        .expect("edge running into bore");
+    golf_ops::fillet(&mut bore_part, &[sharp_edge], 1.0).expect("fillet into bore");
+    let bore_cyl = bore_part
+        .faces()
+        .find_map(|(k, f)| match f.surface_local().geometry.as_ref() {
+            golf_core::geometry::Surface::Cylinder(c) if (c.radius() - 3.).abs() < 0.01 => Some(k),
+            _ => None,
+        })
+        .expect("bore cylinder");
+    let hints = Hints::build(&bore_part);
+    let groups = Groups::build(&bore_part, &hints);
+    let found = Machined::build_without_occlusion(&bore_part, &hints, &groups);
+    assert_blends_contract(&found);
+    assert!(
+        found.blends.iter().all(|b| !b.faces.contains(&bore_cyl)),
+        "bore cylinder met at sharp edge must stay out of blend groups"
+    );
+}
+
+#[test]
+fn blend_group_two_fillets_bridged_by_smooth_middle_cone() {
+    let mut mid_cone = block(40., 40., 5.);
+    // Centered inside the y = 0 face so the chamber sweeps > 180° (a bore, not a fillet).
+    cut(&mut mid_cone, cylinder(6., 12.), (20., 3., -3.));
+    let front_verts: Vec<_> = mid_cone
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.y.abs() <= 0.1 && p.z > 1. && p.z < 4. && (p.x - 20.).abs() < 7.
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(front_verts.len(), 2);
+    golf_ops::fillet(&mut mid_cone, &front_verts, 2.0).expect("two corner fillets");
+    let top_chain: Vec<_> = mid_cone
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.z - 5.).abs() <= ROUNDING
+                && (e.shape(SHAPE.0, SHAPE.1).0 == golf_core::geometry::CurveKind::Circle
+                    || p.y.abs() <= ROUNDING)
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(
+        top_chain.len(),
+        5,
+        "two front straights + two fillet arcs + chamber arc"
+    );
+    // Chamfer distance 1.5 on a height-5 block leaves a wall shorter than 2 * slant width,
+    // so the planar bevels and open 3-cone band are not recognised as chamfers; the outer two
+    // cones join as fillet ends and the middle cone joins smoothly as a patch.
+    golf_ops::chamfer(&mut mid_cone, &top_chain, 1.5).expect("three smooth cones");
+    let hints = Hints::build(&mid_cone);
+    let groups = Groups::build(&mid_cone, &hints);
+    let found = Machined::build_without_occlusion(&mid_cone, &hints, &groups);
+    assert_blends_contract(&found);
+    assert!(
+        found.chamfers.is_empty(),
+        "open cone band beside wide bevels is not a recognised chamfer: {:?}",
+        found.chamfers
+    );
+    let [cone_group] = &found.blends[..] else {
+        panic!(
+            "expected one group with two fillets and three cones: {:?}",
+            found.blends
+        );
+    };
+    assert_eq!(cone_group.fillets.len(), 2);
+    assert_eq!(
+        cone_group.others.len(),
+        3,
+        "all three cones join: {cone_group:?}"
+    );
+    assert_eq!(cone_group.faces.len(), 5);
+}
+
+#[test]
+fn blend_group_excludes_countersink_cone() {
+    let mut csink = block(30., 30., 14.);
+    cut(&mut csink, cylinder(2., 16.), (15., 15., -1.));
+    let mut sink_cone = golf_ops::cone(2., 6., 8.).expect("sink cone").0;
+    sink_cone
+        .edit(|op| {
+            op.move_by(&golf_spaces::Isometry3::from_translation(Vector3::new(
+                15., 15., 6.,
+            )))
+        })
+        .expect("move sink cone");
+    golf_ops::boolean(&mut csink, &sink_cone, BooleanOp::Cut).expect("cut countersink cone");
+    cut(&mut csink, block(20., 6., 20.), (15., 12., -2.));
+    let slot_edge = csink
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x > 21. && (p.y - 12.).abs() <= ROUNDING && (p.z - 14.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("slot top edge into cone");
+    golf_ops::fillet(&mut csink, &[slot_edge], 1.0).expect("fillet into cone");
+    let csink_cone = csink
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cone(_)
+            )
+            .then_some(k)
+        })
+        .expect("countersink cone face");
+    let hints = Hints::build(&csink);
+    let groups = Groups::build(&csink, &hints);
+    let found = Machined::build_without_occlusion(&csink, &hints, &groups);
+    assert_blends_contract(&found);
+    let fillet_face = found
+        .fillets
+        .iter()
+        .flat_map(|ch| ch.faces.iter().copied())
+        .next()
+        .expect("slot fillet");
+    assert!(
+        hints
+            .joins
+            .values()
+            .any(|j| j.faces == [fillet_face.min(csink_cone), fillet_face.max(csink_cone)]),
+        "fillet must directly touch the countersink cone"
+    );
+    assert!(
+        found.blends.iter().all(|b| !b.faces.contains(&csink_cone)),
+        "countersink cone met by a fillet must stay out of blend groups"
+    );
+}
+
+#[test]
+fn blend_group_fillet_end_cone_with_unrecognised_wide_bevel() {
+    let mut wide_bevel = block(20., 20., 5.);
+    let v_edge = wide_bevel
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 20.).abs() <= ROUNDING && (p.y - 20.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("vertical edge");
+    golf_ops::fillet(&mut wide_bevel, &[v_edge], 2.0).expect("vertical fillet");
+    let top_two: Vec<_> = wide_bevel
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.z - 5.).abs() <= ROUNDING && (p.x > 17.5 || p.y > 17.5) && p.x > 5. && p.y > 5.
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(top_two.len(), 3, "two straight top edges and corner arc");
+    // Chamfer distance 1.5 on a height-5 block leaves a wall shorter than 2 * slant width,
+    // so the planar bevels are not recognised as chamfers, while the cone stays a fillet end.
+    golf_ops::chamfer(&mut wide_bevel, &top_two, 1.5).expect("wide bevel");
+    let bevel_cone = wide_bevel
+        .faces()
+        .find_map(|(k, f)| {
+            matches!(
+                f.surface_local().geometry.as_ref(),
+                golf_core::geometry::Surface::Cone(_)
+            )
+            .then_some(k)
+        })
+        .expect("bevel cone");
+    let hints = Hints::build(&wide_bevel);
+    let groups = Groups::build(&wide_bevel, &hints);
+    let found = Machined::build_without_occlusion(&wide_bevel, &hints, &groups);
+    assert_blends_contract(&found);
+    assert!(
+        found.chamfers.is_empty(),
+        "wide planar bevels must remain unrecognised: {:?}",
+        found.chamfers
+    );
+    let [bevel_group] = &found.blends[..] else {
+        panic!(
+            "expected one blend group with fillet and cone: {:?}",
+            found.blends
+        );
+    };
+    assert_eq!(bevel_group.fillets, vec![0]);
+    assert_eq!(bevel_group.others, vec![bevel_cone]);
+    assert_eq!(bevel_group.faces.len(), 2);
+}
+
+#[test]
+fn blend_group_nurbs_patch_joins_two_fillet_chains_but_not_one() {
+    let base_block = block(20., 15., 12.);
+    let left_vert = base_block
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            p.x.abs() <= ROUNDING && (p.y - 15.).abs() <= ROUNDING && (p.z - 6.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("left vertical edge");
+    let right_vert = base_block
+        .edges()
+        .find(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            (p.x - 20.).abs() <= ROUNDING
+                && (p.y - 15.).abs() <= ROUNDING
+                && (p.z - 6.).abs() <= ROUNDING
+        })
+        .map(|(k, _)| k)
+        .expect("right vertical edge");
+    let find_back_wall = |p: &Part| -> FaceKey {
+        p.faces()
+            .find_map(|(k, f)| {
+                matches!(f.surface_local().geometry.as_ref(), Surface::Plane(_))
+                    .then(|| {
+                        let b = p.face(k).expect("f").bounds_local().expect("b");
+                        ((b.min.y - 15.).abs() <= ROUNDING && (b.max.y - 15.).abs() <= ROUNDING)
+                            .then_some(k)
+                    })
+                    .flatten()
+            })
+            .expect("y = 15 planar wall")
+    };
+
+    // One fillet only: the NURBS face is smooth to a single fillet chain and must stay out.
+    let (mut one_fillet, _) = base_block.fork().expect("fork");
+    golf_ops::fillet(&mut one_fillet, &[left_vert], 1.5).expect("left fillet");
+    let back_one = find_back_wall(&one_fillet);
+    let (one_fillet, nurbs_one) = replace_plane_with_nurbs(one_fillet, back_one);
+    let hints = Hints::build(&one_fillet);
+    let groups = Groups::build(&one_fillet, &hints);
+    let found = Machined::build_without_occlusion(&one_fillet, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(found.fillets.len(), 1);
+    assert!(
+        found.blends.iter().all(|b| !b.faces.contains(&nurbs_one)),
+        "NURBS face smooth to only one fillet chain must stay out"
+    );
+
+    // Two distinct fillets: the NURBS face meets two different fillet chains smoothly and joins
+    // as a patch uniting both chains into one group.
+    let (mut two_fillets, _) = base_block.fork().expect("fork");
+    golf_ops::fillet(&mut two_fillets, &[left_vert, right_vert], 1.5).expect("two fillets");
+    let back_two = find_back_wall(&two_fillets);
+    let (two_fillets, nurbs_two) = replace_plane_with_nurbs(two_fillets, back_two);
+    let hints = Hints::build(&two_fillets);
+    let groups = Groups::build(&two_fillets, &hints);
+    let found = Machined::build_without_occlusion(&two_fillets, &hints, &groups);
+    assert_blends_contract(&found);
+    assert_eq!(found.fillets.len(), 2);
+    let [joined] = &found.blends[..] else {
+        panic!(
+            "expected two fillet chains and bridging NURBS face to form one group: {:?}",
+            found.blends
+        );
+    };
+    assert_eq!(joined.fillets, vec![0, 1]);
+    assert_eq!(joined.others, vec![nurbs_two]);
+    assert_eq!(joined.faces.len(), 3);
 }

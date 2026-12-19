@@ -1358,8 +1358,12 @@ torus |
   surfaces at one point (forming a new vertex where four faces would meet, such as removing a
   frustum's flat top) refuses as `Ambiguous`. Coincident neighbours of an opening with opposite
   outward sense refuse as `OppositeSense`; same-sense coincident neighbours with the same colour
-  join into one face keeping the lowest face key (joining split-cylinder far arcs when the far face
-  is one face), while same-sense coincident neighbours of different colours stay separate faces;
+  join into one face (keeping the lowest face key, and joining split-cylinder far arcs when the far
+  face is one face) where closing the opening connects them into one region, while coincident
+  neighbours that remain in separate connected regions stay separate faces keeping their own
+  handles, surface frames, pcurves, and marks (and same-sense coincident neighbours of different
+  colours stay separate faces); removal refuses with `WouldShrink` when one old coincident face
+  would end up in two regions or when a region bounded only by new edges has no single owner;
   unrelated split faces outside the opening stay as they are. Continued edges on one curve join into
   one edge (closing to a whole turn when a periodic edge closes on itself or forms a closed cycle of
   joins). Non-periodic NURBS kept edges extend one-sidedly in doubling steps up to the search box
@@ -1376,9 +1380,12 @@ torus |
   `Tangent`, except that a kept cylindrical fillet may remain across its own end edge when the
   removed face across that edge is a torus or sphere corner patch and another removed face of the
   same opening is a fillet outside the kept fillet's own chain. When an opening cannot be closed
-  cleanly, the call returns `OpError::RemoveFailed { reason, faces }` naming the input faces
-  involved (`NotExtended`, `DoesNotClose`, `WouldShrink`, `Tangent`, `Ambiguous`, `Crosses`,
-  `OppositeSense`, `Seam`, or `TraceFailed`) and leaves the part unchanged.
+  cleanly, the call returns `OpError::RemoveFailed { reason, faces }` naming the removed or kept
+  faces the refusal is about (`NotExtended`, `DoesNotClose`, `WouldShrink`, `Tangent`, `Ambiguous`,
+  `SearchLimit`, `Crosses`, `OppositeSense`, `Seam`, or `TraceFailed`), listing up to six faces in
+  the error message, and leaves the part unchanged. When an opening has more than one failing
+  corner, the reason and faces come from the first corner that fails in search order; `SearchLimit`
+  from the discarded-work budget can also depend on search order.
 - `scaled(part, by)` gives a new part, the part scaled about the origin: every point, length,
   parameter and tolerance `by` times its own, each entity with its source. Where the part chose its
   product, the new part chooses the owners its members became, none where it chose none; otherwise

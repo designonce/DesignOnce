@@ -50,7 +50,7 @@ pub struct Finding<T> {
 }
 
 impl<T> Finding<T> {
-    fn children<U: Clone>(&self, rows: &[U]) -> Vec<Finding<U>> {
+    pub(crate) fn children<U: Clone>(&self, rows: &[U]) -> Vec<Finding<U>> {
         rows.iter().map(|info| self.child(info)).collect()
     }
 
@@ -160,6 +160,14 @@ impl Features {
     }
     fn chamfers(&self) -> Vec<api::Chamfer> {
         self.children(&self.info.chamfers)
+    }
+    /// Connected groups covering every fillet chain and chamfer once, together with joining corner
+    /// or fillet-end patches. Pass `blend.faces()` to `part.remove_faces(...)` to try removing a
+    /// group in one call; a group is a candidate selection rather than a promise that removal
+    /// succeeds (S-blends with no step wall and half cylinders are expected refusals, and a group
+    /// can miss a face that removal needs, which the refusal then names).
+    fn blends(&self) -> Vec<api::Blend> {
+        self.children(&self.info.blends)
     }
     fn sharp_corners(&self) -> Vec<api::SharpCorner> {
         self.children(&self.info.sharp_corners)

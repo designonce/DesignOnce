@@ -353,16 +353,24 @@ class DisplayTest(unittest.TestCase):
         self.assertAlmostEqual(straight.max_radius(), 1.5)
         (chamfer,) = found.chamfers()
         self.assertAlmostEqual(chamfer.width(), 2**0.5, places=6)
+        blends = found.blends()
+        self.assertEqual(len(blends), 3)
+        blend = next(b for b in blends if b.fillets() and b.fillets()[0].faces() == straight.faces())
+        self.assertEqual([f.faces() for f in blend.fillets()], [straight.faces()])
+        self.assertEqual(blend.chamfers(), [])
+        self.assertEqual(blend.others(), [])
+        self.assertEqual(blend.faces(), straight.faces())
 
         report = g.FeatureReport()
         report.add(found)
-        saved_report, saved_fillet, saved_chamfer, restored_part = pickle.loads(
-            pickle.dumps((report, straight, chamfer, part), protocol=5)
+        saved_report, saved_fillet, saved_chamfer, saved_blend, restored_part = pickle.loads(
+            pickle.dumps((report, straight, chamfer, blend, part), protocol=5)
         )
         resolved = saved_report.resolve(restored_part)
         self.assertTrue(resolved.is_current(restored_part))
         self.assertEqual(len(resolved.fillets()), 2)
         self.assertEqual(len(resolved.chamfers()), 1)
+        self.assertEqual(len(resolved.blends()), 3)
         for resolved_fillet in resolved.fillets():
             self.assertTrue(resolved_fillet.is_current(restored_part))
             for face in resolved_fillet.faces():
@@ -371,12 +379,21 @@ class DisplayTest(unittest.TestCase):
             self.assertTrue(resolved_chamfer.is_current(restored_part))
             for face in resolved_chamfer.faces():
                 self.assertTrue(face.resolve(restored_part))
+        for resolved_blend in resolved.blends():
+            self.assertTrue(resolved_blend.is_current(restored_part))
+            for face in resolved_blend.faces():
+                self.assertTrue(face.resolve(restored_part))
         for face in saved_fillet.faces():
             self.assertIsInstance(face, g.Face)
             self.assertEqual(len(face.resolve(restored_part)), 1)
         for face in saved_chamfer.faces():
             self.assertIsInstance(face, g.Face)
             self.assertEqual(len(face.resolve(restored_part)), 1)
+        for face in saved_blend.faces():
+            self.assertIsInstance(face, g.Face)
+            self.assertEqual(len(face.resolve(restored_part)), 1)
+        self.assertEqual(len(saved_blend.fillets()), 1)
+        self.assertTrue(saved_blend.fillets()[0].faces()[0].resolve(restored_part))
 
         # Saved features and children never hide a reference to the part.
         ref = weakref.ref(restored_part)
@@ -388,14 +405,22 @@ class DisplayTest(unittest.TestCase):
         self.assertFalse(found.is_current(part))
         self.assertFalse(straight.is_current(part))
         self.assertFalse(chamfer.is_current(part))
+        self.assertFalse(blend.is_current(part))
 
-        # A valid payload with an unsupported saved feature format version is refused.
+        # A valid payload with an unsupported saved feature format version (including v3) is refused.
         _, (state,) = copyreg.dispatch_table[g.Fillet](straight)
-        old_state = (int(1).to_bytes(4, "little") + state[0][4:], *state[1:])
+        old_state = (int(3).to_bytes(4, "little") + state[0][4:], *state[1:])
         with self.assertRaisesRegex(
-            ValueError, "unsupported saved feature version 1; expected 3. Rebuild the feature report"
+            ValueError, "unsupported saved feature version 3; expected 4. Rebuild the feature report"
         ):
             g._restore_fillet(old_state)
+
+        _, (blend_state,) = copyreg.dispatch_table[g.Blend](blend)
+        old_blend_state = (int(3).to_bytes(4, "little") + blend_state[0][4:], *blend_state[1:])
+        with self.assertRaisesRegex(
+            ValueError, "unsupported saved feature version 3; expected 4. Rebuild the feature report"
+        ):
+            g._restore_blend(old_blend_state)
 
         # A saved feature payload shorter than the 4-byte version header is refused.
         short_state = (b"\x02\x00", *state[1:])
@@ -428,17 +453,18 @@ class DisplayTest(unittest.TestCase):
             self.assertAlmostEqual(a, b, places=6)
 
     def test_refused_remove_faces_raises_unsupported_with_entities(self):
-        # 1. Removing one side of a box refuses with DoesNotClose and names the +Z neighbour.
+        # 1. Removing one side of a box refuses with DoesNotClose and names the walking face
+        #    and neighbour along the step in both entities and the message.
         part = g.Part.cuboid(20, 20, 10)
         side = [f for f in part.faces() if abs(f.normal(part)[0] - 1) < self._COORD_TOL]
         self.assertEqual(len(side), 1)
         top = next(f for f in part.faces() if abs(f.normal(part)[2] - 1) < self._COORD_TOL)
-        with self.assertRaisesRegex(g.UnsupportedError, "opening does not close") as ctx:
+        with self.assertRaisesRegex(g.UnsupportedError, r"opening does not close \(Face\(") as ctx:
             part.remove_faces(side)
-        self.assertEqual(len(ctx.exception.entities), 1)
-        named = ctx.exception.entities[0]
-        self.assertIsInstance(named, g.Face)
-        self.assertEqual(named.resolve(part), [top])
+        self.assertEqual(len(ctx.exception.entities), 2)
+        self.assertTrue(all(isinstance(ent, g.Face) for ent in ctx.exception.entities))
+        resolved = [ent.resolve(part) for ent in ctx.exception.entities]
+        self.assertIn([top], resolved)
         self.assertEqual(part.num_faces(), 6)
 
         # 2. Removing one cylinder of a 3-edge corner fillet refuses with Tangent and names the
@@ -456,7 +482,7 @@ class DisplayTest(unittest.TestCase):
         rounded.fillet(corner_edges, 1.5)
         sphere = next(f for f in rounded.faces() if f.kind(rounded) == g.SurfaceKind.Sphere)
         one_cyl = next(f for f in rounded.faces() if f.kind(rounded) == g.SurfaceKind.Cylinder)
-        with self.assertRaisesRegex(g.UnsupportedError, "neighbour faces meet tangentially") as ctx:
+        with self.assertRaisesRegex(g.UnsupportedError, r"neighbour faces meet tangentially \(Face\(") as ctx:
             rounded.remove_faces([one_cyl])
         self.assertEqual(len(ctx.exception.entities), 1)
         named = ctx.exception.entities[0]

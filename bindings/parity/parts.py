@@ -214,6 +214,18 @@ def feature_values(part):
             [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()] for f in found.fillets()
         ],
         "chamfers": [[faces(c.faces()), c.width()] for c in found.chamfers()],
+        "blends": [
+            [
+                [
+                    [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()]
+                    for f in b.fillets()
+                ],
+                [[faces(c.faces()), c.width()] for c in b.chamfers()],
+                faces(b.others()),
+                faces(b.faces()),
+            ]
+            for b in found.blends()
+        ],
         "occluded": [faces(o.faces()) for o in found.occluded()],
         "sharp_corners": [
             [

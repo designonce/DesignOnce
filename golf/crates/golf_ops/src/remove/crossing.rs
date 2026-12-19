@@ -53,6 +53,7 @@ use super::edges::KeptContinuation;
 use super::edges::build_branch_curve;
 use super::opening::BodyOpenings;
 use super::surfaces::PreparedSurface;
+use super::surfaces::is_analytic;
 use crate::OpError;
 use crate::curves::Uncertainty;
 use crate::curves::pcurve_over;
@@ -116,10 +117,11 @@ pub(super) struct PlannedLoopCoedge {
     pub range: (Umm, Umm),
 }
 
-/// Complete planned state for one neighbour group representative face.
+/// Complete planned state for one surviving neighbour face.
 #[derive(Clone)]
 pub(super) struct PlannedFace {
     pub rep: FaceKey,
+    pub members: Vec<FaceKey>,
     pub removed_members: Vec<FaceKey>,
     pub surface: PreparedSurface,
     pub loops: Vec<Vec<PlannedLoopCoedge>>,
@@ -141,6 +143,7 @@ pub(super) struct PlannedBody {
     pub absorbed_edges: BTreeMap<EdgeKey, (EdgeKey, bool)>,
     pub new_edges: Vec<NewEdgePlan>,
     pub planned_faces: BTreeMap<FaceKey, PlannedFace>,
+    pub member_to_survivor: BTreeMap<FaceKey, FaceKey>,
     pub extra_face_updates: Vec<ExtraFaceUpdate>,
     pub removed_faces: BTreeSet<FaceKey>,
 }
@@ -264,7 +267,7 @@ fn is_curve_shared(part: &Part, curve_key: CurveKey, edge_key: EdgeKey) -> bool 
 /// planned geometry before any edit to `part`.
 pub(super) fn build_and_check(
     part: &Part,
-    openings: &BodyOpenings,
+    openings: &mut BodyOpenings,
     closure: &BodyClosure,
     tolerance: f64,
 ) -> Result<PlannedBody, OpError> {
@@ -276,7 +279,7 @@ pub(super) fn build_and_check(
 /// Builds the planned vertices, edges, updated faces, and loops from `closure`.
 fn assemble_planned_body(
     part: &Part,
-    openings: &BodyOpenings,
+    openings: &mut BodyOpenings,
     closure: &BodyClosure,
     tolerance: f64,
 ) -> Result<PlannedBody, OpError> {
@@ -776,6 +779,8 @@ fn assemble_planned_body(
 
     // Collect brand-new planned coedges contributed to each group from all openings.
     let mut group_new_coedges: BTreeMap<FaceKey, Vec<PlannedCoedge>> = BTreeMap::new();
+    let mut whole_loop_edge_evidence: BTreeMap<(FaceKey, usize), BTreeSet<FaceKey>> =
+        BTreeMap::new();
     for (op_idx, (op, op_cl)) in openings.openings.iter().zip(&closure.openings).enumerate() {
         // From corner walks:
         for (start_idx, _, chain) in &op_cl.walk_chains {
@@ -807,20 +812,23 @@ fn assemble_planned_body(
             let WholeLoopOutcome::Replace(chain) = outcome else {
                 continue;
             };
-            let Some(group) = op
-                .cycles
-                .get(cycle_idx)
-                .and_then(|c| c.coedges.first())
-                .map(|bc| bc.group)
-            else {
+            let Some(cycle) = op.cycles.get(cycle_idx) else {
                 continue;
             };
+            let Some(group) = cycle.coedges.first().map(|bc| bc.group) else {
+                continue;
+            };
+            let cycle_faces: BTreeSet<FaceKey> = cycle.coedges.iter().map(|bc| bc.face).collect();
             for &pc in chain {
                 if let Some(&gid) = local_to_global_new.get(&(op_idx, pc.edge_id)) {
                     let flip = local_new_flipped
                         .get(&(op_idx, pc.edge_id))
                         .copied()
                         .unwrap_or(false);
+                    whole_loop_edge_evidence
+                        .entry((group, gid))
+                        .or_default()
+                        .extend(cycle_faces.iter().copied());
                     group_new_coedges
                         .entry(group)
                         .or_default()
@@ -851,11 +859,19 @@ fn assemble_planned_body(
         tolerance,
     )?;
 
-    // Build planned loops for each neighbour group representative.
+    // Build planned faces for each neighbour group, partitioning coincident members that stay in
+    // separate connected regions before scheduling any deletions.
     let mut planned_faces: BTreeMap<FaceKey, PlannedFace> = BTreeMap::new();
+    let mut member_to_survivor: BTreeMap<FaceKey, FaceKey> = BTreeMap::new();
     let mut removed_faces = openings.removed.clone();
 
-    for (&rep, members) in &openings.group_members {
+    let groups_snapshot: Vec<(FaceKey, Vec<FaceKey>)> = openings
+        .group_members
+        .iter()
+        .map(|(&rep, members)| (rep, members.clone()))
+        .collect();
+
+    for (rep, members) in groups_snapshot {
         let rep_surf =
             openings
                 .surfaces
@@ -865,16 +881,15 @@ fn assemble_planned_body(
                     reason: RemoveReason::NotExtended,
                     faces: vec![rep],
                 })?;
-        let removed_members: Vec<FaceKey> = members.iter().copied().filter(|&m| m != rep).collect();
-        for &m in &removed_members {
-            removed_faces.insert(m);
-        }
 
-        // Gather all surviving kept coedges across all members of this group.
+        // Gather all surviving kept coedges across all members of this group, keeping each
+        // contributing member's original coedge so partitioned survivors keep their own pcurves.
         let mut directed: Vec<PlannedLoopCoedge> = Vec::new();
         let mut seen_kept: BTreeSet<(EdgeKey, bool)> = BTreeSet::new();
+        let mut kept_coedge_sources: BTreeMap<(EdgeKey, bool), Vec<(FaceKey, Coedge)>> =
+            BTreeMap::new();
 
-        for &member in members {
+        for &member in &members {
             let Some(nloops) = openings.neighbour_loops.get(&member) else {
                 continue;
             };
@@ -889,6 +904,10 @@ fn assemble_planned_body(
                         Some(&(keep, flip)) => (keep, c.reversed ^ flip),
                         None => (c.edge, c.reversed),
                     };
+                    kept_coedge_sources
+                        .entry((final_edge, final_rev))
+                        .or_default()
+                        .push((member, c.clone()));
                     // Deduplicate when two absorbed/kept edges mapped to the same joined edge.
                     if !seen_kept.insert((final_edge, final_rev)) {
                         continue;
@@ -949,20 +968,34 @@ fn assemble_planned_body(
             }
         }
 
-        // Chain directed coedges into closed loops and place the outer loop first.
-        let mut loops = chain_planned_loops(directed, rep)?;
-        order_outer_loop_first(&mut loops, &rep_surf);
-
-        planned_faces.insert(
+        // Chain directed coedges into closed loops, then partition by connected regions before
+        // deciding which members survive and which are merged away.
+        let loops = chain_planned_loops(directed, rep)?;
+        let partition_ctx = GroupPartitionContext {
+            kept_coedge_sources: &kept_coedge_sources,
+            kept_edge_updates: &kept_edge_updates,
+            new_edges: &new_edges,
+            whole_loop_edge_evidence: &whole_loop_edge_evidence,
+            tolerance,
+        };
+        let group_planned = partition_group_into_planned_faces(
+            part,
+            openings,
             rep,
-            PlannedFace {
-                rep,
-                removed_members,
-                surface: rep_surf.clone(),
-                loops,
-                tolerance: rep_surf.tolerance,
-            },
-        );
+            &members,
+            &rep_surf,
+            loops,
+            &partition_ctx,
+        )?;
+        for pf in group_planned {
+            for &m in &pf.removed_members {
+                removed_faces.insert(m);
+            }
+            for &m in &pf.members {
+                member_to_survivor.insert(m, pf.rep);
+            }
+            planned_faces.insert(pf.rep, pf);
+        }
     }
 
     // Build ExtraFaceUpdates for any untouched face outside any opening whose edges were absorbed
@@ -1053,6 +1086,7 @@ fn assemble_planned_body(
         absorbed_edges,
         new_edges,
         planned_faces,
+        member_to_survivor,
         extra_face_updates,
         removed_faces,
     })
@@ -1511,6 +1545,504 @@ fn order_outer_loop_first(loops: &mut [Vec<PlannedLoopCoedge>], surf: &PreparedS
     }
 }
 
+/// Closes `loops` into a `Domain` on `surface`, assigning one `EdgeId` per unique `PlanEdgeRef`
+/// (so seam coedges share an `EdgeId`) and returning the `EdgeId -> loop_indices` lookup.
+fn build_planned_domain(
+    loops: &[Vec<PlannedLoopCoedge>],
+    surface: &Placed<Surface>,
+    same_sense: bool,
+    face_key: FaceKey,
+    tolerance: f64,
+) -> Result<(golf_core::geometry::Domain, BTreeMap<EdgeId, Vec<usize>>), OpError> {
+    let mut edge_ids: BTreeMap<PlanEdgeRef, EdgeId> = BTreeMap::new();
+    let mut edge_to_loops: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+    let mut vert_ids: BTreeMap<PlanVertex, VertexId> = BTreeMap::new();
+    let mut open_loops: Vec<Vec<Open>> = Vec::with_capacity(loops.len());
+
+    for (loop_idx, l) in loops.iter().enumerate() {
+        let mut open_loop = Vec::with_capacity(l.len());
+        for c in l {
+            let next_e = edge_ids.len() as u64;
+            let eid = *edge_ids.entry(c.edge).or_insert(EdgeId(next_e));
+            let holders = edge_to_loops.entry(eid).or_default();
+            if !holders.contains(&loop_idx) {
+                holders.push(loop_idx);
+            }
+            let next_vs = vert_ids.len() as u64;
+            let sv = *vert_ids.entry(c.start).or_insert(VertexId(next_vs));
+            let next_ve = vert_ids.len() as u64;
+            let ev = *vert_ids.entry(c.end).or_insert(VertexId(next_ve));
+            open_loop.push(Open {
+                edge: eid,
+                reversed: c.reversed,
+                pcurve: c.pcurve.clone(),
+                range: (c.range.0.0, c.range.1.0),
+                start: sv,
+                end: ev,
+            });
+        }
+        open_loops.push(open_loop);
+    }
+
+    let domain =
+        close(surface.as_geometry(), same_sense, &open_loops, tolerance).map_err(|_| {
+            OpError::RemoveFailed {
+                reason: RemoveReason::DoesNotClose,
+                faces: vec![face_key],
+            }
+        })?;
+    Ok((domain, edge_to_loops))
+}
+
+fn would_shrink_err(faces: &[FaceKey]) -> OpError {
+    OpError::RemoveFailed {
+        reason: RemoveReason::WouldShrink,
+        faces: faces.to_vec(),
+    }
+}
+
+struct GroupPartitionContext<'a> {
+    kept_coedge_sources: &'a BTreeMap<(EdgeKey, bool), Vec<(FaceKey, Coedge)>>,
+    kept_edge_updates: &'a BTreeMap<EdgeKey, KeptEdgeUpdate>,
+    new_edges: &'a [NewEdgePlan],
+    whole_loop_edge_evidence: &'a BTreeMap<(FaceKey, usize), BTreeSet<FaceKey>>,
+    tolerance: f64,
+}
+
+/// Partitions a coincident neighbour group's chained loops into one [`PlannedFace`] per connected
+/// region, preserving separate surviving members with their own surface frames while keeping true
+/// merges under the lowest face key. Refuses when one old face would split into two regions or
+/// when a whole replacement loop has no unambiguous original face evidence.
+fn partition_group_into_planned_faces(
+    part: &Part,
+    openings: &mut BodyOpenings,
+    rep: FaceKey,
+    members: &[FaceKey],
+    rep_surf: &PreparedSurface,
+    mut loops: Vec<Vec<PlannedLoopCoedge>>,
+    ctx: &GroupPartitionContext<'_>,
+) -> Result<Vec<PlannedFace>, OpError> {
+    let domain_tol = ctx.tolerance.max(rep_surf.tolerance);
+    let (domain, edge_to_loops) = build_planned_domain(
+        &loops,
+        &rep_surf.surface,
+        rep_surf.same_sense,
+        rep,
+        domain_tol,
+    )?;
+    let outers: Vec<&golf_core::geometry::DomainLoop> = domain
+        .loops()
+        .iter()
+        .filter(|l| l.kind == LoopKind::Outer)
+        .collect();
+    let inners: Vec<&golf_core::geometry::DomainLoop> = domain
+        .loops()
+        .iter()
+        .filter(|l| l.kind == LoopKind::Inner)
+        .collect();
+
+    if outers.is_empty() {
+        return Err(would_shrink_err(members));
+    }
+
+    // Single connected region (including periodic bands bounded by two wrapping rims): keep the
+    // group representative and merge all other members into it.
+    if outers.len() == 1 {
+        order_outer_loop_first(&mut loops, rep_surf);
+        let removed_members: Vec<FaceKey> = members.iter().copied().filter(|&m| m != rep).collect();
+        return Ok(vec![PlannedFace {
+            rep,
+            members: members.to_vec(),
+            removed_members,
+            surface: rep_surf.clone(),
+            loops,
+            tolerance: rep_surf.tolerance,
+        }]);
+    }
+
+    // Multiple connected regions from one original face means that face would split.
+    if members.len() <= 1 {
+        return Err(would_shrink_err(&[rep]));
+    }
+
+    let num_regions = outers.len();
+    let mut region_loops: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); num_regions];
+    let mut assigned_loop: Vec<Option<usize>> = vec![None; loops.len()];
+
+    for (r, outer) in outers.iter().enumerate() {
+        for c in &outer.coedges {
+            let Some(eid) = c.edge() else {
+                continue;
+            };
+            let Some(loop_indices) = edge_to_loops.get(&eid) else {
+                continue;
+            };
+            for &loop_idx in loop_indices {
+                if let Some(prev_r) = assigned_loop[loop_idx]
+                    && prev_r != r
+                {
+                    return Err(would_shrink_err(members));
+                }
+                assigned_loop[loop_idx] = Some(r);
+                region_loops[r].insert(loop_idx);
+            }
+        }
+        if region_loops[r].is_empty() {
+            return Err(would_shrink_err(members));
+        }
+    }
+
+    // Assign each inner loop to its unique innermost enclosing outer region.
+    if !inners.is_empty() {
+        let check_tol = domain_tol;
+        let mut outer_domains: Vec<Arc<golf_core::geometry::Domain>> =
+            Vec::with_capacity(num_regions);
+        for loop_set in &region_loops {
+            let outer_slice: Vec<Vec<PlannedLoopCoedge>> =
+                loop_set.iter().map(|&idx| loops[idx].clone()).collect();
+            let (dom, _) = build_planned_domain(
+                &outer_slice,
+                &rep_surf.surface,
+                rep_surf.same_sense,
+                rep,
+                domain_tol,
+            )?;
+            outer_domains.push(Arc::new(dom));
+        }
+        let outer_geoms: Vec<FaceGeometry<'_>> = outer_domains
+            .iter()
+            .map(|dom| FaceGeometry {
+                surface: (&rep_surf.surface).into(),
+                domain: DomainRef::Shared(dom.clone()),
+                bounds: None,
+                leaves: None,
+                parts: None,
+                trim_precision: None,
+            })
+            .collect();
+        let outer_lows: Vec<golf_spaces::Point2> =
+            outer_geoms.iter().map(FaceGeometry::low).collect();
+        // Decide outer-loop nesting from points on each region's outer boundary rather than an
+        // interior point (which for an enclosing ring can fall inside a concentric inner island).
+        let outer_boundary_pts: Vec<Vec<Point3>> = outers
+            .iter()
+            .map(|outer| {
+                outer
+                    .coedges
+                    .iter()
+                    .filter(|c| c.edge().is_some())
+                    .map(|c| {
+                        let (from, to) = c.ends();
+                        let uv = c.pcurve.point(Umm(0.5 * (from.0 + to.0)));
+                        rep_surf.surface.point(uv)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        for inner in &inners {
+            let mut inner_indices = BTreeSet::new();
+            let mut sample_pts = Vec::new();
+            for c in &inner.coedges {
+                if let Some(eid) = c.edge()
+                    && let Some(loop_indices) = edge_to_loops.get(&eid)
+                {
+                    inner_indices.extend(loop_indices.iter().copied());
+                    let (from, to) = c.ends();
+                    let uv = c.pcurve.point(Umm(0.5 * (from.0 + to.0)));
+                    sample_pts.push(rep_surf.surface.point(uv));
+                }
+            }
+            if inner_indices.is_empty() || sample_pts.is_empty() {
+                return Err(would_shrink_err(members));
+            }
+            let enclosing: Vec<usize> = (0..num_regions)
+                .filter(|&r| {
+                    sample_pts
+                        .iter()
+                        .all(|pt| outer_geoms[r].holds(pt, outer_lows[r], check_tol))
+                })
+                .collect();
+            let target_r = match enclosing.as_slice() {
+                [only] => *only,
+                [] => return Err(would_shrink_err(members)),
+                many => {
+                    let innermost: Vec<usize> = many
+                        .iter()
+                        .copied()
+                        .filter(|&r| {
+                            !outer_boundary_pts[r].is_empty()
+                                && many.iter().all(|&other| {
+                                    other == r
+                                        || outer_boundary_pts[r].iter().all(|pt| {
+                                            outer_geoms[other].holds(
+                                                pt,
+                                                outer_lows[other],
+                                                check_tol,
+                                            )
+                                        })
+                                })
+                        })
+                        .collect();
+                    match innermost.as_slice() {
+                        [only] => *only,
+                        _ => return Err(would_shrink_err(members)),
+                    }
+                }
+            };
+            for loop_idx in inner_indices {
+                if let Some(prev_r) = assigned_loop[loop_idx]
+                    && prev_r != target_r
+                {
+                    return Err(would_shrink_err(members));
+                }
+                assigned_loop[loop_idx] = Some(target_r);
+                region_loops[target_r].insert(loop_idx);
+            }
+        }
+    }
+
+    if assigned_loop.iter().any(Option::is_none) {
+        return Err(would_shrink_err(members));
+    }
+
+    // Determine which original members belong to each connected region.
+    let mut region_owners: Vec<BTreeSet<FaceKey>> = vec![BTreeSet::new(); num_regions];
+    for (r, loop_set) in region_loops.iter().enumerate() {
+        for &loop_idx in loop_set {
+            for c in &loops[loop_idx] {
+                if let PlanEdgeRef::Kept(ek) = c.edge
+                    && let Some(sources) = ctx.kept_coedge_sources.get(&(ek, c.reversed))
+                {
+                    for &(member, _) in sources {
+                        region_owners[r].insert(member);
+                    }
+                }
+            }
+        }
+    }
+
+    // Any region with no kept edges (whole replacement loop) must be assigned from unambiguous
+    // original face evidence, or the removal refuses.
+    for (r, loop_set) in region_loops.iter().enumerate() {
+        if !region_owners[r].is_empty() {
+            continue;
+        }
+        let region_slice: Vec<Vec<PlannedLoopCoedge>> =
+            loop_set.iter().map(|&idx| loops[idx].clone()).collect();
+        let (dom, _) = build_planned_domain(
+            &region_slice,
+            &rep_surf.surface,
+            rep_surf.same_sense,
+            rep,
+            domain_tol,
+        )?;
+        let geom = FaceGeometry {
+            surface: (&rep_surf.surface).into(),
+            domain: DomainRef::Shared(Arc::new(dom)),
+            bounds: None,
+            leaves: None,
+            parts: None,
+            trim_precision: None,
+        };
+        let low = geom.low();
+        let check_tol = domain_tol;
+
+        let mut from_interior = BTreeSet::new();
+        for &member in members {
+            if region_owners.iter().any(|owners| owners.contains(&member)) {
+                continue;
+            }
+            let face = part.face(member)?;
+            if let Some(old_geom) = face.parametric_geometry_local()
+                && let Some(uv_in) = old_geom.domain.interior_point()
+                && geom.holds(&old_geom.surface.point(uv_in), low, check_tol)
+            {
+                from_interior.insert(member);
+            }
+        }
+        if from_interior.len() == 1 {
+            region_owners[r] = from_interior;
+            continue;
+        }
+        if from_interior.len() > 1 {
+            return Err(would_shrink_err(members));
+        }
+        let mut from_cycle = BTreeSet::new();
+        for &loop_idx in loop_set {
+            for c in &loops[loop_idx] {
+                if let PlanEdgeRef::New(nid) = c.edge
+                    && let Some(faces) = ctx.whole_loop_edge_evidence.get(&(rep, nid))
+                {
+                    from_cycle.extend(faces.iter().copied().filter(|f| members.contains(f)));
+                }
+            }
+        }
+        if from_cycle.len() != 1 {
+            return Err(would_shrink_err(members));
+        }
+        region_owners[r] = from_cycle;
+    }
+
+    // Refuse if any old member face would split into two regions or lose its area altogether.
+    for &member in members {
+        let count = region_owners
+            .iter()
+            .filter(|owners| owners.contains(&member))
+            .count();
+        if count != 1 {
+            return Err(would_shrink_err(&[member]));
+        }
+    }
+
+    // Emit one PlannedFace per region using the surviving (lowest-key) member's own surface frame.
+    let mut out = Vec::with_capacity(num_regions);
+    for (r, loop_set) in region_loops.iter().enumerate() {
+        let Some(&survivor) = region_owners[r].first() else {
+            return Err(OpError::RemoveFailed {
+                reason: RemoveReason::WouldShrink,
+                faces: members.to_vec(),
+            });
+        };
+        let region_members: Vec<FaceKey> = region_owners[r].iter().copied().collect();
+        let removed_members: Vec<FaceKey> = region_members
+            .iter()
+            .copied()
+            .filter(|&m| m != survivor)
+            .collect();
+        let raw_loops: Vec<Vec<PlannedLoopCoedge>> =
+            loop_set.iter().map(|&idx| loops[idx].clone()).collect();
+        let (survivor_surf, mut survivor_loops) = if survivor == rep {
+            (rep_surf.clone(), raw_loops)
+        } else {
+            rebuild_loops_for_survivor(part, openings, survivor, &raw_loops, ctx)?
+        };
+        order_outer_loop_first(&mut survivor_loops, &survivor_surf);
+        let tol = survivor_surf.tolerance;
+        out.push(PlannedFace {
+            rep: survivor,
+            members: region_members,
+            removed_members,
+            surface: survivor_surf,
+            loops: survivor_loops,
+            tolerance: tol,
+        });
+    }
+
+    Ok(out)
+}
+
+/// Rebuilds a partitioned survivor face's loop pcurves on that member's own surface frame,
+/// preserving its untouched kept pcurves and lazily extending bounded non-analytic surfaces if
+/// needed.
+fn rebuild_loops_for_survivor(
+    part: &Part,
+    openings: &mut BodyOpenings,
+    survivor: FaceKey,
+    raw_loops: &[Vec<PlannedLoopCoedge>],
+    ctx: &GroupPartitionContext<'_>,
+) -> Result<(PreparedSurface, Vec<Vec<PlannedLoopCoedge>>), OpError> {
+    for attempt in 0..2 {
+        let surf =
+            openings
+                .surfaces
+                .get(survivor)
+                .cloned()
+                .ok_or_else(|| OpError::RemoveFailed {
+                    reason: RemoveReason::NotExtended,
+                    faces: vec![survivor],
+                })?;
+        let built: Result<Vec<Vec<PlannedLoopCoedge>>, OpError> = raw_loops
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|c| {
+                        let pcurve = match c.edge {
+                            PlanEdgeRef::Kept(final_edge) => {
+                                if let Some(upd) = ctx.kept_edge_updates.get(&final_edge) {
+                                    fit_pcurve_for_face(
+                                        &surf,
+                                        &upd.space_curve,
+                                        upd.geometry.range,
+                                        ctx.tolerance,
+                                        upd.tolerance,
+                                        survivor,
+                                    )?
+                                } else {
+                                    let rec = part.edge_record(final_edge)?;
+                                    let source = ctx
+                                        .kept_coedge_sources
+                                        .get(&(final_edge, c.reversed))
+                                        .and_then(|list| {
+                                            list.iter()
+                                                .find(|&&(m, _)| m == survivor)
+                                                .or_else(|| list.first())
+                                        });
+                                    if let Some((member, orig_coedge)) = source {
+                                        kept_coedge_pcurve(
+                                            *member,
+                                            survivor,
+                                            &surf,
+                                            orig_coedge,
+                                            rec,
+                                            ctx.tolerance,
+                                        )?
+                                    } else {
+                                        fit_pcurve_for_face(
+                                            &surf,
+                                            &rec.owned_curve_local(),
+                                            rec.range(),
+                                            ctx.tolerance,
+                                            rec.tolerance(),
+                                            survivor,
+                                        )?
+                                    }
+                                }
+                            }
+                            PlanEdgeRef::New(nid) => {
+                                let ne = &ctx.new_edges[nid];
+                                fit_pcurve_for_face(
+                                    &surf,
+                                    &ne.space_curve,
+                                    ne.built.range,
+                                    ctx.tolerance,
+                                    ne.built.tolerance,
+                                    survivor,
+                                )?
+                            }
+                        };
+                        Ok(PlannedLoopCoedge {
+                            edge: c.edge,
+                            reversed: c.reversed,
+                            start: c.start,
+                            end: c.end,
+                            pcurve,
+                            range: c.range,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        match built {
+            Ok(rebuilt) => return Ok((surf, rebuilt)),
+            Err(OpError::RemoveFailed {
+                reason: RemoveReason::NotExtended,
+                ..
+            }) if attempt == 0
+                && !openings.surfaces.is_extended(survivor)
+                && !is_analytic(surf.surface.as_geometry()) =>
+            {
+                openings.surfaces.ensure_extended(survivor)?;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(OpError::RemoveFailed {
+        reason: RemoveReason::NotExtended,
+        faces: vec![survivor],
+    })
+}
+
 /// Builds a `FaceGeometry` for each planned face, checks growth against every old member face,
 /// and checks face-face crossings against every kept face whose box overlaps.
 fn check_growth_and_crossings(
@@ -1524,7 +2056,13 @@ fn check_growth_and_crossings(
     let mut planned_edges_by_face: BTreeMap<FaceKey, Vec<FaceEdgeGeom>> = BTreeMap::new();
     for (&rep, pf) in &planned.planned_faces {
         let surf_ref = &pf.surface.surface;
-        let domain = build_planned_domain(pf, surf_ref, tolerance)?;
+        let (domain, _) = build_planned_domain(
+            &pf.loops,
+            surf_ref,
+            pf.surface.same_sense,
+            pf.rep,
+            tolerance.max(pf.tolerance),
+        )?;
         let geom = FaceGeometry {
             trim_precision: None,
             surface: surf_ref.into(),
@@ -1557,6 +2095,7 @@ fn check_growth_and_crossings(
         let Some((new_geom, _)) = planned_geoms.get(&rep) else {
             continue;
         };
+        let members = pf.members.as_slice();
         let outer_count = new_geom
             .domain
             .loops()
@@ -1566,7 +2105,7 @@ fn check_growth_and_crossings(
         if outer_count != 1 || new_geom.domain.interior_point().is_none() {
             return Err(OpError::RemoveFailed {
                 reason: RemoveReason::WouldShrink,
-                faces: vec![rep],
+                faces: members.to_vec(),
             });
         }
 
@@ -1579,11 +2118,6 @@ fn check_growth_and_crossings(
                 PlanEdgeRef::Kept(ek) => planned.kept_edge_updates.contains_key(&ek),
             })
             .collect();
-        let members = openings
-            .group_members
-            .get(&rep)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
         for &old_face in members {
             let face = part.face(old_face)?;
             let Some(old_geom) = face.parametric_geometry_local() else {
@@ -1633,9 +2167,10 @@ fn check_growth_and_crossings(
                                     });
                                 }
                             };
-                            let (Some(&rep_a), Some(&rep_b)) =
-                                (openings.group_of.get(&fa), openings.group_of.get(&fb))
-                            else {
+                            let (Some(&rep_a), Some(&rep_b)) = (
+                                planned.member_to_survivor.get(&fa),
+                                planned.member_to_survivor.get(&fb),
+                            ) else {
                                 return Err(OpError::RemoveFailed {
                                     reason: RemoveReason::WouldShrink,
                                     faces: vec![old_face],
@@ -2024,50 +2559,6 @@ fn curve_spans_stay_in_face(
         }
     }
     true
-}
-
-/// Builds a `Domain` for a planned face via `golf_core::geometry::close`.
-fn build_planned_domain(
-    pf: &PlannedFace,
-    surface: &Placed<Surface>,
-    tolerance: f64,
-) -> Result<golf_core::geometry::Domain, OpError> {
-    let mut edge_ids: BTreeMap<PlanEdgeRef, EdgeId> = BTreeMap::new();
-    let mut vert_ids: BTreeMap<PlanVertex, VertexId> = BTreeMap::new();
-    let mut open_loops: Vec<Vec<Open>> = Vec::with_capacity(pf.loops.len());
-
-    for l in &pf.loops {
-        let mut open_loop = Vec::with_capacity(l.len());
-        for c in l {
-            let next_e = edge_ids.len() as u64;
-            let eid = *edge_ids.entry(c.edge).or_insert(EdgeId(next_e));
-            let next_vs = vert_ids.len() as u64;
-            let sv = *vert_ids.entry(c.start).or_insert(VertexId(next_vs));
-            let next_ve = vert_ids.len() as u64;
-            let ev = *vert_ids.entry(c.end).or_insert(VertexId(next_ve));
-            open_loop.push(Open {
-                edge: eid,
-                reversed: c.reversed,
-                pcurve: c.pcurve.clone(),
-                range: (c.range.0.0, c.range.1.0),
-                start: sv,
-                end: ev,
-            });
-        }
-        open_loops.push(open_loop);
-    }
-
-    let tol = tolerance.max(pf.tolerance);
-    close(
-        surface.as_geometry(),
-        pf.surface.same_sense,
-        &open_loops,
-        tol,
-    )
-    .map_err(|_| OpError::RemoveFailed {
-        reason: RemoveReason::DoesNotClose,
-        faces: vec![pf.rep],
-    })
 }
 
 /// Edge geometry summary for building `Known` stretches and boundary meeting seeds.
@@ -2473,5 +2964,291 @@ mod tests {
                 faces: vec![face_key],
             }
         );
+    }
+
+    #[test]
+    fn partition_group_whole_new_region_ownership_filters_members_and_requires_unique_owner() {
+        use golf_spaces::Isometry3;
+
+        use crate::remove::edges::BuiltBranchCurve;
+        use crate::remove::surfaces::NeighbourSurfaces;
+
+        const TOL: f64 = 1e-6;
+
+        // Build one solid with three coplanar top faces at `z = 10` (`x in [0, 9]`, `[11, 19]`,
+        // `[21, 30]`) by cutting two grooves across a 30x10x10 block.
+        let (mut part, _) = crate::cuboid(30., 10., 10.).expect("base block");
+        let (mut cut1, _) = crate::cuboid(2., 12., 3.).expect("cut 1");
+        cut1.edit(|op| op.move_by(&Isometry3::from_translation(Point3::new(9., -1., 8.))))
+            .expect("move cut 1");
+        let (mut cut2, _) = crate::cuboid(2., 12., 3.).expect("cut 2");
+        cut2.edit(|op| op.move_by(&Isometry3::from_translation(Point3::new(19., -1., 8.))))
+            .expect("move cut 2");
+        crate::boolean(&mut part, &cut1, crate::BooleanOp::Cut).expect("cut groove 1");
+        crate::boolean(&mut part, &cut2, crate::BooleanOp::Cut).expect("cut groove 2");
+
+        let mut top_faces: Vec<(f64, FaceKey)> = Vec::new();
+        let mut non_top_faces: Vec<FaceKey> = Vec::new();
+        let all_face_keys: Vec<FaceKey> = part.faces().map(|(fk, _)| fk).collect();
+        for fk in all_face_keys {
+            let face = part.face(fk).expect("face");
+            let geom = face.parametric_geometry_local().expect("face geom");
+            let uv = geom.domain.interior_point().expect("interior");
+            let pt = geom.surface.point(uv);
+            let n = geom.surface.normal(uv) * if face.same_sense() { 1. } else { -1. };
+            if (pt.z - 10.).abs() < 1e-4 && n.z > 0.99 {
+                top_faces.push((pt.x, fk));
+            } else {
+                non_top_faces.push(fk);
+            }
+        }
+        top_faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(top_faces.len(), 3, "expected 3 coplanar top faces");
+        let (f1, f2, f3) = (top_faces[0].1, top_faces[1].1, top_faces[2].1);
+        non_top_faces.sort();
+        let f_other = non_top_faces[0];
+        assert!(
+            f_other < f2,
+            "need a foreign-group face with lower key than f2 ({f_other:?} vs {f2:?})"
+        );
+
+        let rep = f1;
+        let rep_surfaces =
+            NeighbourSurfaces::new(&part, BTreeMap::from([(rep, TOL)])).expect("rep surface");
+        let rep_surf = rep_surfaces.base(rep).expect("rep base").clone();
+
+        // Helper building a 4-edge CCW rectangular loop on `rep_surf` (`z = 10`).
+        let make_rect_new_edges = |corners: [Point3; 4],
+                                   base_id: usize,
+                                   new_edges: &mut Vec<NewEdgePlan>|
+         -> Vec<PlannedLoopCoedge> {
+            let mut loop_coedges = Vec::with_capacity(4);
+            for i in 0..4 {
+                let a = corners[i];
+                let b = corners[(i + 1) % 4];
+                let (line, iso) = Line::between(&a, &b).expect("rect edge");
+                let len = line.length();
+                let rigid = Rigid::new(iso).expect("rigid");
+                let space_curve = SpaceCurve::Free(Arc::new(Placed::new(Curve::Line(line), rigid)));
+                let range = (Umm(0.), Umm(len));
+                let pcurve = fit_pcurve_for_face(&rep_surf, &space_curve, range, TOL, TOL, rep)
+                    .expect("fit rect pcurve");
+                let nid = base_id + i;
+                new_edges.push(NewEdgePlan {
+                    faces: [rep, f_other],
+                    start: PlanVertex::New(nid),
+                    end: PlanVertex::New(base_id + (i + 1) % 4),
+                    built: BuiltBranchCurve {
+                        curve: Curve::Line(line),
+                        isometry: rigid,
+                        range,
+                        pcurves: [pcurve.clone(), pcurve.clone()],
+                        tolerance: TOL,
+                    },
+                    space_curve,
+                });
+                loop_coedges.push(PlannedLoopCoedge {
+                    edge: PlanEdgeRef::New(nid),
+                    reversed: false,
+                    start: PlanVertex::New(nid),
+                    end: PlanVertex::New(base_id + (i + 1) % 4),
+                    pcurve,
+                    range,
+                });
+            }
+            loop_coedges
+        };
+
+        // Build Loop 0 from `f1`'s actual kept boundary coedges so region 0 is owned by `f1`.
+        let mut kept_coedge_sources: BTreeMap<(EdgeKey, bool), Vec<(FaceKey, Coedge)>> =
+            BTreeMap::new();
+        let mut loop0 = Vec::new();
+        let f1_outer = &part.face_record(f1).expect("f1").loops()[0];
+        for raw_coedge in f1_outer {
+            let coedge = raw_coedge.without_handle();
+            let ek = coedge.edge;
+            let rec = part.edge_record(ek).expect("edge record");
+            let [v0, v1] = rec.ends();
+            let (s_vk, e_vk) = if coedge.reversed { (v1, v0) } else { (v0, v1) };
+            let range = rec.range();
+            let pcurve =
+                kept_coedge_pcurve(f1, rep, &rep_surf, &coedge, rec, TOL).expect("kept pcurve");
+            kept_coedge_sources
+                .entry((ek, coedge.reversed))
+                .or_default()
+                .push((f1, coedge.clone()));
+            loop0.push(PlannedLoopCoedge {
+                edge: PlanEdgeRef::Kept(ek),
+                reversed: coedge.reversed,
+                start: PlanVertex::Existing(s_vk),
+                end: PlanVertex::Existing(e_vk),
+                pcurve,
+                range,
+            });
+        }
+
+        let make_openings = |members: &[FaceKey]| {
+            let reaches: BTreeMap<FaceKey, f64> = members.iter().map(|&m| (m, TOL)).collect();
+            let mut group_of = BTreeMap::new();
+            for &m in members {
+                group_of.insert(m, rep);
+            }
+            let mut group_members = BTreeMap::new();
+            group_members.insert(rep, members.to_vec());
+            BodyOpenings {
+                removed: BTreeSet::new(),
+                openings: Vec::new(),
+                neighbour_loops: BTreeMap::new(),
+                group_of,
+                group_members,
+                surfaces: NeighbourSurfaces::new(&part, reaches).expect("surfaces"),
+                group_internal_edges: BTreeSet::new(),
+            }
+        };
+
+        let kept_edge_updates = BTreeMap::new();
+
+        // Case A: a whole-new region covering both `f2` and `f3` (`from_interior` finds 2 members)
+        // must refuse with `WouldShrink`.
+        {
+            let mut members = vec![f1, f2, f3];
+            members.sort();
+            let mut new_edges = Vec::new();
+            let loop1 = make_rect_new_edges(
+                [
+                    Point3::new(11., 0., 10.),
+                    Point3::new(30., 0., 10.),
+                    Point3::new(30., 10., 10.),
+                    Point3::new(11., 10., 10.),
+                ],
+                0,
+                &mut new_edges,
+            );
+            let mut openings = make_openings(&members);
+            let evidence = BTreeMap::new();
+            let ctx = GroupPartitionContext {
+                kept_coedge_sources: &kept_coedge_sources,
+                kept_edge_updates: &kept_edge_updates,
+                new_edges: &new_edges,
+                whole_loop_edge_evidence: &evidence,
+                tolerance: TOL,
+            };
+            let err = partition_group_into_planned_faces(
+                &part,
+                &mut openings,
+                rep,
+                &members,
+                &rep_surf,
+                vec![loop0.clone(), loop1],
+                &ctx,
+            )
+            .err()
+            .expect("whole-new region enclosing two members must refuse");
+            assert!(
+                matches!(
+                    err,
+                    OpError::RemoveFailed {
+                        reason: RemoveReason::WouldShrink,
+                        ..
+                    }
+                ),
+                "expected WouldShrink, got {err:?}"
+            );
+        }
+
+        // Case B: a whole-new region outside original interiors falls back to `from_cycle`; a
+        // foreign face (`f_other < f2`) in `whole_loop_edge_evidence` must be filtered out so
+        // `f2` is chosen as the sole owner (and not `f_other`).
+        {
+            let mut members = vec![f1, f2];
+            members.sort();
+            let mut new_edges = Vec::new();
+            let loop1 = make_rect_new_edges(
+                [
+                    Point3::new(100., 0., 10.),
+                    Point3::new(110., 0., 10.),
+                    Point3::new(110., 10., 10.),
+                    Point3::new(100., 10., 10.),
+                ],
+                0,
+                &mut new_edges,
+            );
+            let mut openings = make_openings(&members);
+            let mut evidence = BTreeMap::new();
+            evidence.insert((rep, 0), BTreeSet::from([f_other, f2]));
+            let ctx = GroupPartitionContext {
+                kept_coedge_sources: &kept_coedge_sources,
+                kept_edge_updates: &kept_edge_updates,
+                new_edges: &new_edges,
+                whole_loop_edge_evidence: &evidence,
+                tolerance: TOL,
+            };
+            let planned = partition_group_into_planned_faces(
+                &part,
+                &mut openings,
+                rep,
+                &members,
+                &rep_surf,
+                vec![loop0.clone(), loop1],
+                &ctx,
+            )
+            .expect("foreign-group face in evidence must be filtered out leaving f2");
+            assert_eq!(planned.len(), 2);
+            assert_eq!(planned[0].rep, f1);
+            assert_eq!(
+                planned[1].rep, f2,
+                "foreign face {f_other:?} must not become the region survivor"
+            );
+            assert_eq!(planned[1].members, vec![f2]);
+        }
+
+        // Case C: when `whole_loop_edge_evidence` names two members of the group (`f2` and `f3`)
+        // on one whole-new region, `from_cycle.len() != 1` must refuse with `WouldShrink`.
+        {
+            let mut members = vec![f1, f2, f3];
+            members.sort();
+            let mut new_edges = Vec::new();
+            let loop1 = make_rect_new_edges(
+                [
+                    Point3::new(100., 0., 10.),
+                    Point3::new(110., 0., 10.),
+                    Point3::new(110., 10., 10.),
+                    Point3::new(100., 10., 10.),
+                ],
+                0,
+                &mut new_edges,
+            );
+            let mut openings = make_openings(&members);
+            let mut evidence = BTreeMap::new();
+            evidence.insert((rep, 0), BTreeSet::from([f2, f3]));
+            let ctx = GroupPartitionContext {
+                kept_coedge_sources: &kept_coedge_sources,
+                kept_edge_updates: &kept_edge_updates,
+                new_edges: &new_edges,
+                whole_loop_edge_evidence: &evidence,
+                tolerance: TOL,
+            };
+            let err = partition_group_into_planned_faces(
+                &part,
+                &mut openings,
+                rep,
+                &members,
+                &rep_surf,
+                vec![loop0, loop1],
+                &ctx,
+            )
+            .err()
+            .expect("whole-new region with two member faces in evidence must refuse");
+            assert!(
+                matches!(
+                    err,
+                    OpError::RemoveFailed {
+                        reason: RemoveReason::WouldShrink,
+                        ..
+                    }
+                ),
+                "expected WouldShrink, got {err:?}"
+            );
+        }
     }
 }

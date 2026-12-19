@@ -177,9 +177,10 @@ pub(super) fn apply(
                     let support_sk = support_surface.key;
                     let beside = part.edge_faces(ek)?;
                     let matched = beside.iter().find_map(|f| {
-                        let &(old_sk, old_iso, shift) = replaced_by_face.get(f)?;
+                        let survivor = planned.member_to_survivor.get(f).unwrap_or(f);
+                        let &(old_sk, old_iso, shift) = replaced_by_face.get(survivor)?;
                         (old_sk == support_sk && old_iso == rec.placement_local)
-                            .then_some((*f, shift))
+                            .then_some((*survivor, shift))
                     });
                     if let Some((rep, shift)) = matched
                         && let Some(&new_sref) = new_surface_refs.get(&rep)

@@ -12,6 +12,7 @@ use golf_ops::blends::FilletKind;
 use golf_ops::blends::fillet_bend;
 use golf_ops::blends::fillet_shape;
 use golf_ops::blends::is_fillet_end;
+use golf_ops::blends::shares_wide_cylinder;
 use itertools::Itertools;
 
 use crate::FeatureError;
@@ -60,6 +61,9 @@ fn fillet(part: &Part, key: FaceKey) -> Result<Option<(Curvature, Fillet)>, Feat
     let Some(bend) = fillet_bend(part, key)? else {
         return Ok(None);
     };
+    if matches!(kind, FilletKind::Cylindrical { .. }) && shares_wide_cylinder(part, key)? {
+        return Ok(None);
+    }
     let query = part.face(key)?;
     let axis = match sweep {
         Some(_) => query

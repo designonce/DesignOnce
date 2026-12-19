@@ -36,6 +36,7 @@ use golf_core::geometry::SpaceCurveError;
 
 mod approach;
 mod assembly;
+mod blends;
 mod chains;
 mod classes;
 mod coaxial;
@@ -73,6 +74,7 @@ pub use assembly::Instance;
 pub use assembly::PartOverlap;
 pub use assembly::PlacedHole;
 pub use assembly::SkippedPair;
+pub use blends::Blend;
 pub use chains::EdgeChain;
 pub use classes::Chamfer;
 pub use classes::ChamferFace;

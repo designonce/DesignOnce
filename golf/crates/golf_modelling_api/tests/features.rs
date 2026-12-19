@@ -1289,19 +1289,32 @@ fn refused_remove_faces_returns_unsupported_with_named_entities() -> golf_modell
                 .is_ok_and(|n| (n - Vector3::Z).length() <= FEATURE_TOL)
         })
         .expect("+Z top neighbour face");
+    let front = box_part
+        .faces()
+        .into_iter()
+        .find(|f| {
+            f.normal(&box_part)
+                .is_ok_and(|n| (n + Vector3::Y).length() <= FEATURE_TOL)
+        })
+        .expect("-Y front neighbour face");
     let err = box_part
         .remove_faces(&[side])
         .expect_err("removing one box side refuses");
     assert_eq!(err.kind, golf_modelling_api::ErrorKind::Unsupported);
     assert!(
-        err.message.contains("opening does not close"),
-        "expected DoesNotClose reason, got: {}",
+        err.message.contains("opening does not close (Face("),
+        "expected DoesNotClose reason with faces, got: {}",
         err.message
     );
-    let [Some(golf_modelling_api::EntityHandle::Face(named))] = err.entities.as_slice() else {
-        panic!("expected one named face handle, got: {:?}", err.entities);
+    let [
+        Some(golf_modelling_api::EntityHandle::Face(first)),
+        Some(golf_modelling_api::EntityHandle::Face(second)),
+    ] = err.entities.as_slice()
+    else {
+        panic!("expected two named face handles, got: {:?}", err.entities);
     };
-    assert_eq!(named.resolve(&box_part)?, vec![top]);
+    assert_eq!(first.resolve(&box_part)?, vec![top]);
+    assert_eq!(second.resolve(&box_part)?, vec![front]);
     assert_eq!(box_part.num_faces(), 6);
 
     // 2. Removing one cylinder of a 3-edge corner fillet chain refuses with Tangent and names the
@@ -1381,4 +1394,70 @@ fn skipped_entities_keep_their_issued_keys_through_two_saves() {
             assert_eq!(handle.expect("diagnostic").debug_record_key(), key);
         }
     }
+}
+
+#[test]
+fn blends_round_trip_remove_and_refuse_version_3_headers() -> golf_modelling_api::Result<()> {
+    use golf_modelling_api::Blend;
+    use golf_modelling_api::FEATURE_FORMAT_VERSION;
+    use golf_modelling_api::FeatureDetails;
+    use golf_modelling_api::FeatureRow;
+
+    assert_eq!(FEATURE_FORMAT_VERSION, 4);
+
+    let mut rounded = Part::cuboid(20., 20., 10., None)?;
+    let corner_edges = rounded
+        .edges()
+        .into_iter()
+        .filter(|e| {
+            let p = e.point_at(&rounded, 0.5).expect("mid");
+            ((p.x - 10.).abs() <= FEATURE_TOL && (p.z - 5.).abs() <= FEATURE_TOL)
+                || ((p.y - 10.).abs() <= FEATURE_TOL && (p.z - 5.).abs() <= FEATURE_TOL)
+                || ((p.x - 10.).abs() <= FEATURE_TOL && (p.y - 10.).abs() <= FEATURE_TOL)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(corner_edges.len(), 3);
+    rounded.fillet(&corner_edges, 1.5)?;
+
+    let found = rounded.features_with_occlusion(FEATURE_CHORD, FEATURE_ANGLE, false)?;
+    let [blend] = &found.blends[..] else {
+        panic!("expected one corner blend group, got: {:?}", found.blends);
+    };
+    assert_eq!(blend.fillets, found.fillets);
+    assert!(blend.chamfers.is_empty());
+    assert!(blend.others.is_empty());
+    assert_eq!(blend.faces.len(), 4);
+
+    // Pack and unpack both FeatureDetails and standalone Blend.
+    let (details_bytes, details_handles) = found.pack()?;
+    assert_eq!(
+        FeatureDetails::unpack(&details_bytes, &details_handles)?,
+        found
+    );
+    let (blend_bytes, blend_handles) = blend.pack()?;
+    assert_eq!(Blend::unpack(&blend_bytes, &blend_handles)?, *blend);
+
+    // Version 3 headers are refused for both FeatureDetails and Blend.
+    let old_details = details_bytes
+        .strip_prefix(b"golf.feature.4/")
+        .expect("v4 details prefix");
+    let mut v3_details = b"golf.feature.3/".to_vec();
+    v3_details.extend_from_slice(old_details);
+    let err = FeatureDetails::unpack(&v3_details, &details_handles)
+        .expect_err("version 3 FeatureDetails header must be refused");
+    assert!(err.message.contains("wrong feature type or version"));
+
+    let old_blend = blend_bytes
+        .strip_prefix(b"golf.feature.4/")
+        .expect("v4 blend prefix");
+    let mut v3_blend = b"golf.feature.3/".to_vec();
+    v3_blend.extend_from_slice(old_blend);
+    let err = Blend::unpack(&v3_blend, &blend_handles)
+        .expect_err("version 3 Blend header must be refused");
+    assert!(err.message.contains("wrong feature type or version"));
+
+    // Removing blend.faces restores the 6-face cuboid.
+    rounded.remove_faces(&blend.faces)?;
+    assert_eq!(rounded.num_faces(), 6);
+    Ok(())
 }

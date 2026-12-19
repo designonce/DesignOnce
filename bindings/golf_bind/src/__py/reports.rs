@@ -171,7 +171,7 @@ fn _restore_report(entries: Vec<py::Features>) -> PyResult<FeatureReport> {
 }
 
 /// The saved feature format version. Raised whenever a saved feature payload changes.
-const SAVED_FEATURE_VERSION: u32 = 3;
+const SAVED_FEATURE_VERSION: u32 = golf::modelling_api::FEATURE_FORMAT_VERSION;
 
 fn invalid(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("invalid saved feature: {e}"))
@@ -307,6 +307,7 @@ findings! {
     Pocket, _reduce_pocket, _restore_pocket;
     Fillet, _reduce_fillet, _restore_fillet;
     Chamfer, _reduce_chamfer, _restore_chamfer;
+    Blend, _reduce_blend, _restore_blend;
     SharpCorner, _reduce_corner, _restore_corner;
     FeatureFaces, _reduce_region, _restore_region;
 }

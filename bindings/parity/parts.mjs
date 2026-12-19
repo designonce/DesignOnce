@@ -345,6 +345,12 @@ function featureValues(part) {
       .fillets()
       .map((f) => [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()]),
     chamfers: found.chamfers().map((c) => [faces(c.faces()), c.width()]),
+    blends: found.blends().map((b) => [
+      b.fillets().map((f) => [faces(f.faces()), f.min_radius(), f.max_radius(), f.is_convex(), f.is_concave()]),
+      b.chamfers().map((c) => [faces(c.faces()), c.width()]),
+      faces(b.others()),
+      faces(b.faces()),
+    ]),
     occluded: found.occluded().map((o) => faces(o.faces())),
     sharp_corners: found.sharp_corners().map((c) => [
       c

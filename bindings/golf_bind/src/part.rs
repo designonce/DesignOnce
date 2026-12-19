@@ -1219,12 +1219,14 @@ impl Part {
     /// include the shortened end of a kept edge between two neighbours where a third neighbour
     /// crosses strictly inside it. One of those two neighbours must grow across the cut-off span, and the shortened edge
     /// cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop,
-    /// or mark may lie inside the lost region, and the face must stay one non-empty piece. A torus
-    /// or sphere corner patch may also be removed with another fillet while an adjacent
-    /// cylindrical fillet keeps running. Raises `UnsupportedError` (naming the offending faces in
-    /// `entities`) when a surface cannot be extended, an opening does not close, a face would
-    /// shrink outside those rules, neighbours meet tangentially (or a partial fillet chain is
-    /// removed outside that corner-patch case), the closure is ambiguous, a grown face would cross
+    /// or mark may lie inside the lost region, and the face must stay one non-empty piece.
+    /// Coincident neighbours that join into one region merge under the lowest face key, while
+    /// those remaining in separate regions stay separate faces with their own handles and marks. A torus or sphere corner patch may also be removed with another fillet
+    /// while an adjacent cylindrical fillet keeps running. Raises `UnsupportedError` (naming the
+    /// offending faces in the error message and `entities`) when a surface cannot be extended, an
+    /// opening does not close, a face would shrink outside those rules, neighbours meet
+    /// tangentially (or a partial fillet chain is removed outside that corner-patch case), the
+    /// closure is ambiguous, the closure search reaches its limit, a grown face would cross
     /// another face, coincident neighbours have opposite sense, a seam cannot be removed, or an
     /// intersection trace fails.
     #[bind(edit)]

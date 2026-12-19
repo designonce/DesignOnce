@@ -4,8 +4,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Fillet face recognition and smooth fillet chain joining.
 //!
 //! Main items: [`FilletKind`], [`FilletFace`], [`FilletChain`], [`BlendError`], [`BlendSkipped`],
-//! [`fillet_shape`], [`fillet_bend`], [`fillet_face`], [`is_fillet_end`],
-//! [`joins_fillet_chain`], [`continues_fillet_chain`] and [`fillet_chains`].
+//! [`fillet_shape`], [`fillet_bend`], [`shares_wide_cylinder`], [`fillet_face`],
+//! [`is_fillet_end`], [`joins_fillet_chain`], [`continues_fillet_chain`] and [`fillet_chains`].
 
 use core::f64::consts::PI;
 use core::f64::consts::TAU;
@@ -24,10 +24,12 @@ use golf_core::geometry::FaceKey;
 use golf_core::geometry::RelationError;
 use golf_core::geometry::SpaceCurveError;
 use golf_core::geometry::Surface;
+use golf_core::geometry::Turned;
 use golf_core::part::Part;
 use golf_spaces::ToleranceError;
 use golf_spaces::Vector3;
 use golf_spaces::real;
+use golf_spaces::rounding;
 
 /// How far from π, in radians, the angle between two faces may be for them to meet smoothly: one
 /// degree. This is a design value, not a rounding bound.
@@ -42,6 +44,12 @@ pub const WHOLE_TURN: f64 = 1e-5;
 /// Just under half a turn, excluding full-tube and half-tube pipe elbows and bent bars. This is a
 /// design value, not a rounding bound.
 pub const MAX_TORUS_TUBE_SWEEP: f64 = PI - SMOOTH_ANGLE;
+
+/// The largest angular sweep, in radians, of a cylindrical fillet face.
+///
+/// Half a turn plus [`SMOOTH_ANGLE`]: half cylinders stay fillets, while cylindrical walls turning
+/// past half a turn do not. This is a design value, not a rounding bound.
+pub const MAX_CYLINDER_SWEEP: f64 = PI + SMOOTH_ANGLE;
 
 /// The angular tolerance, in radians, an edge's curve shape and axis are recognised with.
 const EDGE_ANGLE: f64 = 1e-9;
@@ -149,7 +157,7 @@ pub struct FilletChain {
 
 /// The face's fillet shape and how far round its axis it turns, in radians.
 ///
-/// Accepts sphere faces, cylinder faces short of a whole turn by [`WHOLE_TURN`], and torus faces
+/// Accepts sphere faces, cylinder faces turning at most [`MAX_CYLINDER_SWEEP`], and torus faces
 /// short of a whole turn with tube sweep at most [`MAX_TORUS_TUBE_SWEEP`]. Also accepts full-turn
 /// torus rings tangent along one circle to a coaxial cylinder or cone and along the other to a
 /// perpendicular plane. Returns `Ok(None)` otherwise.
@@ -169,7 +177,7 @@ pub fn fillet_shape(
     let (kind, sweep) = match face.record().surface_local().geometry.as_ref() {
         Surface::Cylinder(c) => match face
             .angular_range()?
-            .filter(|&sweep| sweep + WHOLE_TURN <= TAU)
+            .filter(|&sweep| sweep <= MAX_CYLINDER_SWEEP)
         {
             Some(sweep) => (FilletKind::Cylindrical { radius: c.radius() }, Some(sweep)),
             None => return Ok(None),
@@ -272,13 +280,74 @@ pub fn is_fillet_end(
     Ok(true)
 }
 
-/// The face as a fillet, excluding pieces of one cylinder or torus surface that together turn a
-/// whole way round.
+/// Whether `key` is a cylinder face that shares its cylinder (same axis line and radius within the
+/// faces' tolerances) with another face of `part` turning more than [`MAX_CYLINDER_SWEEP`].
+///
+/// Scans `part`'s faces directly rather than pre-indexing cylinders by axis; measured at 11.6 ms
+/// across a 503-face part, so an axis index is deferred unless larger parts show a cost.
+///
+/// # Errors
+///
+/// - [`BlendError::Access`] when a face cannot be read from `part`.
+/// - [`BlendError::Domain`] when a candidate cylinder face's bounds or angular range cannot be
+///   built.
+/// - [`BlendError::Face`] when a candidate cylinder face's surface cannot be placed.
+pub fn shares_wide_cylinder(part: &Part, key: FaceKey) -> Result<bool, BlendError> {
+    let face_a = part.face(key)?;
+    let Surface::Cylinder(cyl_a) = face_a.record().surface_local().geometry.as_ref() else {
+        return Ok(false);
+    };
+    let radius_a = cyl_a.radius();
+    let tol_a = face_a.record().tolerance();
+    let Some(Turned::Axis(axis_a)) = face_a.surface()?.turned_about() else {
+        return Ok(false);
+    };
+    let bounds_a = face_a.bounds()?.raw();
+
+    for (other_key, other_rec) in part.faces() {
+        if other_key == key {
+            continue;
+        }
+        let Surface::Cylinder(cyl_b) = other_rec.surface_local().geometry.as_ref() else {
+            continue;
+        };
+        let radius_b = cyl_b.radius();
+        let tol_b = other_rec.tolerance();
+        let radius_tol = tol_a.max(tol_b).max(rounding::of(radius_a.max(radius_b)));
+        if (radius_a - radius_b).abs() > radius_tol {
+            continue;
+        }
+        let face_b = part.face(other_key)?;
+        let Some(Turned::Axis(axis_b)) = face_b.surface()?.turned_about() else {
+            continue;
+        };
+        let bounds_b = face_b.bounds()?.raw();
+        let union = bounds_a.union(&bounds_b);
+        let axis_tol = tol_a
+            .max(tol_b)
+            .max(rounding::of(rounding::size_of([union.min, union.max])));
+        if !axis_a.coaxial(&axis_b, &union, axis_tol) {
+            continue;
+        }
+        if face_b
+            .angular_range()?
+            .is_some_and(|sweep| sweep > MAX_CYLINDER_SWEEP)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The face as a fillet, excluding cylinder faces sharing a cylinder with a face turning more than
+/// [`MAX_CYLINDER_SWEEP`] and pieces of one cylinder or torus surface that together turn a whole
+/// way round.
 ///
 /// # Errors
 ///
 /// - [`BlendError::Access`] when a face or edge cannot be read from `part`.
 /// - [`BlendError::Domain`] when a face's domain or angular range cannot be built.
+/// - [`BlendError::Face`] when a face's surface cannot be placed.
 /// - [`BlendError::Relation`] when an edge's dihedral angle cannot be found.
 /// - [`BlendError::Tolerance`] when a face's tolerance is invalid.
 pub fn fillet_face(part: &Part, key: FaceKey) -> Result<Option<FilletFace>, BlendError> {
@@ -288,6 +357,9 @@ pub fn fillet_face(part: &Part, key: FaceKey) -> Result<Option<FilletFace>, Blen
     let Some(bend) = fillet_bend(part, key)? else {
         return Ok(None);
     };
+    if matches!(kind, FilletKind::Cylindrical { .. }) && shares_wide_cylinder(part, key)? {
+        return Ok(None);
+    }
     if matches!(
         kind,
         FilletKind::Cylindrical { .. } | FilletKind::Toroidal { .. }
@@ -1495,5 +1567,118 @@ mod tests {
         assert_eq!(chains[0].faces, vec![indep]);
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].entity, Entity::Edge(edge_af));
+    }
+
+    #[test]
+    fn keyhole_chamber_and_coaxial_short_arc_are_not_fillets_while_aligned_half_cylinders_stay() {
+        use golf_spaces::Isometry3;
+        use golf_spaces::Point2;
+
+        // Build a plate with a keyhole chamber (r = 6 centred at (20, 20)) opened on two sides:
+        // a slot along +X (width 6) and a narrower notch on the opposite side offset in +Y, leaving
+        // one wide cylindrical arc (> 190 deg) and one short arc (< 60 deg) on the exact same
+        // r = 6 cylinder.
+        let mut plate = crate::cuboid(40., 40., 10.).expect("plate").0;
+        let mut chamber = crate::cylinder(6., 20.).expect("chamber").0;
+        chamber
+            .edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(20., 20., -5.))))
+            .expect("move chamber");
+        crate::boolean(&mut plate, &chamber, crate::BooleanOp::Cut).expect("cut chamber");
+        let mut slot = crate::cuboid(16., 6., 20.).expect("slot").0;
+        slot.edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(20., 17., -5.))))
+            .expect("move slot");
+        crate::boolean(&mut plate, &slot, crate::BooleanOp::Cut).expect("cut slot");
+        let mut notch = crate::cuboid(4., 12., 20.).expect("notch").0;
+        notch
+            .edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(16., 20., -5.))))
+            .expect("move notch");
+        crate::boolean(&mut plate, &notch, crate::BooleanOp::Cut).expect("cut notch");
+
+        let cyls: Vec<(FaceKey, f64)> = plate
+            .faces()
+            .filter_map(|(k, rec)| {
+                let Surface::Cylinder(c) = rec.surface_local().geometry.as_ref() else {
+                    return None;
+                };
+                if (c.radius() - 6.).abs() > 1e-3 {
+                    return None;
+                }
+                let sweep = plate
+                    .face(k)
+                    .expect("face")
+                    .angular_range()
+                    .expect("range")?;
+                Some((k, sweep))
+            })
+            .collect();
+        assert_eq!(
+            cyls.len(),
+            2,
+            "keyhole splits cylinder into two arcs: {cyls:?}"
+        );
+        let wide = cyls
+            .iter()
+            .find(|(_, s)| *s > MAX_CYLINDER_SWEEP)
+            .expect("one arc turns past half a turn");
+        let short = cyls
+            .iter()
+            .find(|(_, s)| *s < PI / 2.)
+            .expect("one arc is short on the same cylinder");
+
+        assert_eq!(fillet_shape(&plate, wide.0).expect("wide shape"), None);
+        assert_eq!(fillet_face(&plate, wide.0).expect("wide face"), None);
+        assert!(
+            fillet_shape(&plate, short.0)
+                .expect("short shape")
+                .is_some(),
+            "short arc alone has cylinder fillet shape"
+        );
+        assert!(
+            shares_wide_cylinder(&plate, short.0).expect("shares wide"),
+            "short arc shares cylinder with wide chamber arc"
+        );
+        assert_eq!(
+            fillet_face(&plate, short.0).expect("short face"),
+            None,
+            "short coaxial arc of keyhole chamber is not a fillet"
+        );
+
+        // Two aligned half cylinders (180 deg each) on the same axis separated along Z stay
+        // fillets and do not reject each other.
+        let mut sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+        sketch.segment(Point2::new(0., 0.), Point2::new(10., 0.));
+        sketch
+            .arc(Point2::new(10., 3.), Point2::new(10., 0.), PI)
+            .expect("half circle");
+        sketch.segment(Point2::new(10., 6.), Point2::new(0., 6.));
+        sketch.segment(Point2::new(0., 6.), Point2::new(0., 0.));
+        let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("wires"))
+            .into_iter()
+            .next()
+            .expect("region");
+        let (mut bar, _) = crate::extrude(&region, &Isometry3::IDENTITY, 12.).expect("bar");
+        let mut mid_cut = crate::cuboid(10., 10., 4.).expect("mid cut").0;
+        mid_cut
+            .edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(8., -2., 4.))))
+            .expect("move mid cut");
+        crate::boolean(&mut bar, &mid_cut, crate::BooleanOp::Cut).expect("cut middle");
+
+        let halves: Vec<FaceKey> = bar
+            .faces()
+            .filter_map(|(k, rec)| {
+                matches!(rec.surface_local().geometry.as_ref(), Surface::Cylinder(_)).then_some(k)
+            })
+            .collect();
+        assert_eq!(halves.len(), 2, "two aligned half-cylinder faces");
+        for key in halves {
+            assert!(
+                !shares_wide_cylinder(&bar, key).expect("aligned half check"),
+                "aligned half cylinders must not reject each other"
+            );
+            assert!(
+                fillet_face(&bar, key).expect("half fillet").is_some(),
+                "half cylinder stays a fillet"
+            );
+        }
     }
 }

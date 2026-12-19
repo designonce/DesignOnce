@@ -586,19 +586,21 @@ fn removing_the_faces_of_a_hole_boss_or_pocket_leaves_the_part_without_it() {
         }
     }
 
-    // One side of the box does not close, naming the first neighbour along its boundary cycle.
+    // One side of the box does not close, naming the walking face and neighbour along the step.
     let box_ = plate();
     let side = faces_where(&box_, |p| p.x > 9.99);
     assert_eq!(side.len(), 1);
-    let side_first_neighbour = faces_where(&box_, |p| p.z > 4.99);
-    assert_eq!(side_first_neighbour.len(), 1);
+    let side_top = faces_where(&box_, |p| p.z > 4.99);
+    let side_front = faces_where(&box_, |p| p.y < -9.99);
+    assert_eq!(side_top.len(), 1);
+    assert_eq!(side_front.len(), 1);
     let err = edit_fork(&box_, |target| remove_faces(target, &side))
         .expect_err("one side of a box does not close");
     assert_eq!(
         err,
         OpError::RemoveFailed {
             reason: RemoveReason::DoesNotClose,
-            faces: side_first_neighbour,
+            faces: vec![side_top[0], side_front[0]],
         }
     );
 }
@@ -1096,14 +1098,16 @@ fn refusal_would_shrink_rib_annulus_and_marks_in_lost_spandrel() {
     let rib_top = faces_where(&dovetail, |p| p.y > 13.99);
     assert_eq!(rib_top.len(), 1);
     let rib_top_cap = faces_where(&dovetail, |p| (p.z - 10.).abs() < 0.01);
+    let rib_right_slope = faces_where(&dovetail, |p| p.x > 2.1 && p.y > 8.5 && p.y < 13.5);
     assert_eq!(rib_top_cap.len(), 1);
+    assert_eq!(rib_right_slope.len(), 1);
     let err = edit_fork(&dovetail, |t| remove_faces(t, &rib_top))
         .expect_err("dovetail rib top would shrink");
     assert_eq!(
         err,
         OpError::RemoveFailed {
             reason: RemoveReason::WouldShrink,
-            faces: rib_top_cap,
+            faces: vec![rib_top_cap[0], rib_right_slope[0]],
         }
     );
 
@@ -1291,14 +1295,16 @@ fn refusal_does_not_close_full_round_between_parallel_walls() {
     let full_round = faces_where(&rib, |p| p.x > 14.5);
     assert_eq!(full_round.len(), 1);
     let top_cap = faces_where(&rib, |p| (p.z - 8.).abs() < 0.01);
+    let front_wall = faces_where(&rib, |p| p.y.abs() < 0.01);
     assert_eq!(top_cap.len(), 1);
+    assert_eq!(front_wall.len(), 1);
     let err = edit_fork(&rib, |t| remove_faces(t, &full_round))
         .expect_err("full round between parallel walls does not close");
     assert_eq!(
         err,
         OpError::RemoveFailed {
             reason: RemoveReason::DoesNotClose,
-            faces: top_cap,
+            faces: vec![top_cap[0], front_wall[0]],
         }
     );
 }
@@ -1593,14 +1599,16 @@ fn refusal_mixed_valid_and_invalid_openings_leaves_part_unchanged() {
     let outer_side = faces_where(&with_h, |p| p.x > 9.99);
     assert_eq!(outer_side.len(), 1);
     let top_face = faces_where(&with_h, |p| p.z > 4.99);
+    let front_face = faces_where(&with_h, |p| p.y < -9.99);
     assert_eq!(top_face.len(), 1);
+    assert_eq!(front_face.len(), 1);
     mixed.extend(outer_side);
     let err = remove_faces(&mut with_h, &mixed).expect_err("mixed call refuses");
     assert_eq!(
         err,
         OpError::RemoveFailed {
             reason: RemoveReason::DoesNotClose,
-            faces: top_face,
+            faces: vec![top_face[0], front_face[0]],
         }
     );
     assert_part_unchanged(&with_h, &before_snapshot, "rollback unchanged");
@@ -5433,4 +5441,741 @@ fn removing_bevel_shortening_unit_domain_nurbs_edge_near_far_vertex() {
         .expect("ends");
     assert!((q0.raw().x.min(q1.raw().x) - notch_x).abs() <= RECORD_TOL);
     assert!((q0.raw().x.max(q1.raw().x) - 2000.).abs() <= RECORD_TOL);
+}
+
+#[test]
+fn refusal_message_lists_faces_and_search_limit() {
+    let (box_part, _) = cuboid(10., 10., 10.).expect("cuboid");
+    let keys: Vec<FaceKey> = box_part.faces().map(|(k, _)| k).collect();
+    assert_eq!(keys.len(), 6);
+
+    let none = OpError::RemoveFailed {
+        reason: RemoveReason::SearchLimit,
+        faces: Vec::new(),
+    };
+    assert_eq!(
+        none.to_string(),
+        "cannot remove faces: the closure search reached its limit"
+    );
+
+    let two = OpError::RemoveFailed {
+        reason: RemoveReason::DoesNotClose,
+        faces: vec![keys[0], keys[1]],
+    };
+    assert_eq!(
+        two.to_string(),
+        format!(
+            "cannot remove faces: opening does not close (Face({}), Face({}))",
+            keys[0], keys[1]
+        )
+    );
+
+    let six = OpError::RemoveFailed {
+        reason: RemoveReason::SearchLimit,
+        faces: keys.clone(),
+    };
+    let six_list = keys
+        .iter()
+        .map(|k| format!("Face({k})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_eq!(
+        six.to_string(),
+        format!("cannot remove faces: the closure search reached its limit ({six_list})")
+    );
+
+    let mut eight_keys = keys.clone();
+    eight_keys.push(keys[0]);
+    eight_keys.push(keys[1]);
+    let eight = OpError::RemoveFailed {
+        reason: RemoveReason::WouldShrink,
+        faces: eight_keys,
+    };
+    assert_eq!(
+        eight.to_string(),
+        format!(
+            "cannot remove faces: closing the opening would shrink a neighbour face ({six_list}, and 2 more)"
+        )
+    );
+}
+
+#[test]
+fn remove_fillets_on_stepped_pocket_with_l_shaped_wall() {
+    // Stepped block (left z = 12, right shelf z = 8) with a rectangular pocket spanning the step.
+    // The back pocket wall (y = 16) is L-shaped: its only kept edges lie at z >= 8 once the four
+    // vertical pocket corners and the floor loop are filleted, while its rim against the removed
+    // fillets extends down to z = 5. Removing the 12-face pocket blend group must close the
+    // L-shaped wall cleanly (matching the sharp stepped pocket) without exhausting the search in
+    // the opposite line direction.
+    let (mut sharp, _) = cuboid(30., 20., 12.).expect("base block");
+    let (mut step, _) = cuboid(16., 22., 5.).expect("step cut");
+    step.edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(15., -1., 8.))))
+        .expect("move step");
+    boolean(&mut sharp, &step, BooleanOp::Cut).expect("cut step");
+
+    let (mut pocket_tool, _) = cuboid(17., 12., 10.).expect("pocket tool");
+    pocket_tool
+        .edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(5., 4., 4.))))
+        .expect("move pocket");
+    boolean(&mut sharp, &pocket_tool, BooleanOp::Cut).expect("cut pocket");
+    assert!(
+        sharp.validate().is_empty(),
+        "sharp stepped pocket validates"
+    );
+
+    let (mut filleted, _) = sharp.fork().expect("fork");
+    let vert_edges: Vec<EdgeKey> = filleted
+        .edges()
+        .filter(|(_, e)| {
+            let p = e.point_at_share_local(0.5);
+            ((p.x - 5.).abs() < 0.01 || (p.x - 22.).abs() < 0.01)
+                && ((p.y - 4.).abs() < 0.01 || (p.y - 16.).abs() < 0.01)
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(vert_edges.len(), 4, "four vertical pocket corner edges");
+    fillet(&mut filleted, &vert_edges, 1.5).expect("vertical pocket corner fillets");
+
+    let floor_edges: Vec<EdgeKey> = filleted
+        .edges()
+        .filter(|(_, e)| (e.point_at_share_local(0.5).z - 4.).abs() < 0.01)
+        .map(|(k, _)| k)
+        .collect();
+    fillet(&mut filleted, &floor_edges, 1.0).expect("pocket floor fillets");
+    assert!(
+        filleted.validate().is_empty(),
+        "filleted stepped pocket validates"
+    );
+
+    let blend_faces: Vec<FaceKey> = filleted
+        .faces()
+        .filter_map(|(k, f)| {
+            (!matches!(f.surface_local().geometry.as_ref(), Surface::Plane(_))).then_some(k)
+        })
+        .collect();
+    assert!(!blend_faces.is_empty());
+
+    remove_faces(&mut filleted, &blend_faces)
+        .expect("removing pocket fillets on L-shaped wall succeeds");
+    assert!(
+        filleted.validate().is_empty(),
+        "after-removal part validates"
+    );
+    assert_matches_part(
+        &filleted,
+        &sharp,
+        RECORD_TOL,
+        "stepped pocket with L-shaped wall",
+    );
+}
+
+#[test]
+fn remove_keyhole_pocket_fillets_and_rim_chamfer() {
+    // Keyhole pocket: a >180-degree cylindrical chamber (r = 5 around (11, 15)) meeting a narrow
+    // straight slot (y in [13, 17], exiting the right face at x = 30). Each flat slot wall
+    // intersects the chamber cylinder along two vertical lines — the genuine slot edge at x > 11
+    // and a far spurious line across the chamber at x < 11. Filleting the two vertical
+    // chamber-to-slot junctions and chamfering the keyhole top rim produces a five-face curved
+    // group (two vertical fillets and three conical rim bevels) next to the wide cylinder and
+    // planar slot chamfers.
+    let base = placed_box(30., 30., 14., [0., 0., 0.]);
+    let chamber = moved(&centred_cylinder(5., 12.), 11., 15., 10.);
+    let slot = placed_box(21., 4., 12., [11., 13., 4.]);
+    let (tool, _) =
+        edit_fork(&chamber, |t| boolean(t, &slot, BooleanOp::Fuse)).expect("keyhole tool");
+    let (sharp, _) =
+        edit_fork(&base, |t| boolean(t, &tool, BooleanOp::Cut)).expect("sharp keyhole pocket");
+    assert!(sharp.validate().is_empty(), "sharp keyhole validates");
+
+    // Expected part when only the 2 vertical fillets + 3 conical rim bevels are removed (leaving
+    // the 2 planar chamfers along the straight slot top rim): cut the planar slot first, chamfer
+    // its two open top edges, then cut the sharp chamber.
+    let (slot_only, _) =
+        edit_fork(&base, |t| boolean(t, &slot, BooleanOp::Cut)).expect("slot only");
+    let slot_top_edges = edges_where(&slot_only, |a, b| {
+        let mid = a + (b - a) * 0.5;
+        (mid.z - 14.).abs() < 0.01 && mid.x > 11.5 && mid.x < 29.9 && mid.y > 12.5 && mid.y < 17.5
+    });
+    assert_eq!(
+        slot_top_edges.len(),
+        2,
+        "two straight top edges along the open keyhole slot"
+    );
+    let (slot_chamfered, _) =
+        edit_fork(&slot_only, |t| chamfer(t, &slot_top_edges, 0.6)).expect("chamfer slot top");
+    let (expected_slot_chamfered, _) =
+        edit_fork(&slot_chamfered, |t| boolean(t, &chamber, BooleanOp::Cut))
+            .expect("sharp chamber cut into chamfered slot");
+    assert!(
+        expected_slot_chamfered.validate().is_empty(),
+        "expected slot-chamfered keyhole validates"
+    );
+
+    let (mut blended, _) = sharp.fork().expect("fork sharp");
+    let vert_junctions = edges_where(&blended, |a, b| {
+        let mid = a + (b - a) * 0.5;
+        mid.x > 14.
+            && mid.x < 17.
+            && mid.z > 6.
+            && mid.z < 12.
+            && ((mid.y - 13.).abs() < 0.01 || (mid.y - 17.).abs() < 0.01)
+    });
+    assert_eq!(
+        vert_junctions.len(),
+        2,
+        "two vertical chamber-to-slot junction edges"
+    );
+    let fillet_rec = fillet(&mut blended, &vert_junctions, 1.0).expect("vertical keyhole fillets");
+    let fillet_faces: BTreeSet<FaceKey> = fillet_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fillet_faces.len(), 2);
+
+    let top_rim_edges = edges_where(&blended, |a, b| {
+        let mid = a + (b - a) * 0.5;
+        (mid.z - 14.).abs() < 0.01 && mid.x > 5. && mid.x < 29.9 && mid.y > 9. && mid.y < 21.
+    });
+    assert_eq!(
+        top_rim_edges.len(),
+        5,
+        "five keyhole top rim edges (chamber, two fillets, two slot walls)"
+    );
+    let chamfer_rec = chamfer(&mut blended, &top_rim_edges, 0.6).expect("keyhole top rim chamfer");
+    assert!(blended.validate().is_empty(), "blended keyhole validates");
+
+    // 1. Removing the 5 curved blend faces (2 vertical fillets + 3 conical rim bevels) shortens
+    //    the kept planar slot chamfers and matches the sharp keyhole with slot chamfers.
+    let mut five_face_group: Vec<FaceKey> = blended
+        .faces()
+        .filter_map(|(k, f)| {
+            if matches!(f.surface_local().geometry.as_ref(), Surface::Cone(_)) {
+                return Some(k);
+            }
+            if fillet_faces
+                .iter()
+                .any(|&orig| chamfer_rec.revisions.face(orig).ok().flatten() == Some(k))
+            {
+                return Some(k);
+            }
+            None
+        })
+        .collect();
+    five_face_group.sort();
+    assert_eq!(
+        five_face_group.len(),
+        5,
+        "two vertical fillets plus three conical rim bevels"
+    );
+
+    let (restored_five, _) = edit_fork(&blended, |t| remove_faces(t, &five_face_group))
+        .expect("removing the 5-face keyhole blend group succeeds");
+    assert!(
+        restored_five.validate().is_empty(),
+        "5-face keyhole removal validates"
+    );
+    assert_matches_part(
+        &restored_five,
+        &expected_slot_chamfered,
+        RECORD_TOL,
+        "keyhole 5-face blend group removal",
+    );
+
+    // 2. Removing all 7 keyhole blend faces (2 vertical fillets + all 5 top rim chamfers)
+    //    restores the sharp keyhole pocket.
+    let mut seven_face_group = five_face_group;
+    for e in &chamfer_rec.made {
+        if let Entity::Face(f) = *e
+            && !seven_face_group.contains(&f)
+        {
+            seven_face_group.push(f);
+        }
+    }
+    assert_eq!(seven_face_group.len(), 7);
+    let (restored_sharp, _) = edit_fork(&blended, |t| remove_faces(t, &seven_face_group))
+        .expect("removing all 7 keyhole blend faces succeeds");
+    assert!(
+        restored_sharp.validate().is_empty(),
+        "7-face keyhole removal validates"
+    );
+    assert_matches_part(
+        &restored_sharp,
+        &sharp,
+        RECORD_TOL,
+        "keyhole full blend removal",
+    );
+}
+
+#[test]
+fn coplanar_shelves_across_notch_stay_separate_with_handles_hole_and_pcurves() {
+    // Two coplanar shelves at z = 10 on either side of a central notch (x in [12, 18]), built from
+    // separate placed blocks so each shelf has its own plane frame origin ((0, 0, 10) vs
+    // (18, 0, 10)). The second (right) shelf also has an inner blind hole and a face mark. A
+    // single bridging bar fused along the raised back wall touches both shelves in one connected
+    // opening; removing the bar's faces must keep both shelves as separate faces with their own
+    // handles, surface frames, hole, mark, and new/updated coedge pcurves.
+    let base = placed_box(30., 16., 4., [0., 0., 0.]);
+    let left_block = placed_box(12., 12., 6., [0., 0., 4.]);
+    let right_block = placed_box(12., 12., 6., [18., 0., 4.]);
+    let back_wall = placed_box(30., 4., 11., [0., 12., 4.]);
+    let (p1, _) = edit_fork(&base, |t| boolean(t, &left_block, BooleanOp::Fuse)).expect("left");
+    let (p2, _) = edit_fork(&p1, |t| boolean(t, &right_block, BooleanOp::Fuse)).expect("right");
+    let (p3, _) = edit_fork(&p2, |t| boolean(t, &back_wall, BooleanOp::Fuse)).expect("back wall");
+    let hole_tool = moved(&centred_cylinder(2., 6.), 24., 5., 10.);
+    let (mut sharp, _) =
+        edit_fork(&p3, |t| boolean(t, &hole_tool, BooleanOp::Cut)).expect("right shelf hole");
+    let right_shelf_sharp = faces_where(&sharp, |p| (p.z - 10.).abs() < 0.01 && p.x > 18.);
+    assert_eq!(right_shelf_sharp.len(), 1, "one right shelf face");
+    let (mark_line, mark_iso) =
+        Line::between(&Point3::new(20., 2., 10.), &Point3::new(28., 2., 10.)).expect("mark line");
+    let mark_len = mark_line.length();
+    let mark_curve = SpaceCurve::Free(std::sync::Arc::new(Placed::new(
+        Curve::Line(mark_line),
+        Rigid::new(mark_iso).expect("rigid"),
+    )));
+    add_mark(
+        &mut sharp,
+        right_shelf_sharp[0],
+        &mark_curve,
+        (0., mark_len),
+        TEST_ENTITY_TOL,
+    )
+    .expect("add mark on right shelf");
+    assert!(sharp.validate().is_empty(), "sharp shelf part validates");
+
+    // Fuse a bridging bar across the notch along the back wall (down to the notch floor z = 4) so
+    // both shelves border one connected opening.
+    let bridge = placed_box(22., 2., 8., [4., 10., 4.]);
+    let (with_bridge, bridge_rec) =
+        edit_fork(&sharp, |t| boolean(t, &bridge, BooleanOp::Fuse)).expect("fuse bridge");
+    assert!(
+        with_bridge.validate().is_empty(),
+        "bridged shelf part validates"
+    );
+
+    let bridge_faces: Vec<FaceKey> = bridge_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(!bridge_faces.is_empty());
+
+    let left_before = faces_where(&with_bridge, |p| (p.z - 10.).abs() < 0.01 && p.x < 12.);
+    let right_before = faces_where(&with_bridge, |p| (p.z - 10.).abs() < 0.01 && p.x > 18.);
+    assert_eq!(left_before.len(), 1);
+    assert_eq!(right_before.len(), 1);
+    let shelf_a = left_before[0];
+    let shelf_b = right_before[0];
+    assert_ne!(shelf_a, shelf_b);
+
+    let origin_a = with_bridge
+        .face(shelf_a)
+        .expect("shelf_a")
+        .surface_local()
+        .isometry
+        * Point3::ZERO;
+    let origin_b = with_bridge
+        .face(shelf_b)
+        .expect("shelf_b")
+        .surface_local()
+        .isometry
+        * Point3::ZERO;
+    assert!(
+        (origin_a - origin_b).length() > 1.,
+        "the two shelves should have distinct surface frames ({origin_a:?} vs {origin_b:?})"
+    );
+    assert_eq!(
+        with_bridge
+            .face_record(shelf_b)
+            .expect("shelf_b rec")
+            .loops()
+            .len(),
+        2,
+        "second shelf has outer loop plus inner hole"
+    );
+    assert_eq!(
+        with_bridge.face_marks(shelf_b).count(),
+        1,
+        "second shelf starts with one mark"
+    );
+
+    let (restored, remove_rec) = edit_fork(&with_bridge, |t| remove_faces(t, &bridge_faces))
+        .expect("removing bridge across coplanar shelves succeeds");
+    assert!(restored.validate().is_empty(), "restored part validates");
+    assert_matches_part(
+        &restored,
+        &sharp,
+        RECORD_TOL,
+        "coplanar shelves across notch",
+    );
+
+    // Both shelves must survive with their own handles, surface frames, hole, mark, and coedges.
+    let a_after = remove_rec
+        .revisions
+        .face(shelf_a)
+        .expect("shelf_a revision")
+        .expect("left shelf survives");
+    let b_after = remove_rec
+        .revisions
+        .face(shelf_b)
+        .expect("shelf_b revision")
+        .expect("right shelf survives");
+    assert_ne!(a_after, b_after, "both shelves remain distinct faces");
+
+    let b_origin_after = restored
+        .face(b_after)
+        .expect("b_after")
+        .surface_local()
+        .isometry
+        * Point3::ZERO;
+    // Tight rounding bound (mm) for verifying an untouched plane frame origin stays identical.
+    const FRAME_ORIGIN_TOL: f64 = 1e-9;
+    assert!(
+        (b_origin_after - origin_b).length() < FRAME_ORIGIN_TOL,
+        "second shelf keeps its own surface frame ({b_origin_after:?} vs {origin_b:?})"
+    );
+    assert_eq!(
+        restored
+            .face_record(b_after)
+            .expect("b_after rec")
+            .loops()
+            .len(),
+        2,
+        "second shelf retains its inner hole loop"
+    );
+    assert_eq!(
+        restored.face_marks(b_after).count(),
+        1,
+        "second shelf retains its mark"
+    );
+    assert_eq!(
+        restored.face_marks(a_after).count(),
+        0,
+        "first shelf does not absorb second shelf's mark"
+    );
+
+    // Verify the rebuilt back edge on the second shelf (y = 12, z = 10, x > 18) is owned by
+    // b_after (not a_after) and all pcurves on restored match their 3D edges.
+    let right_back_edges = edges_where(&restored, |a, b| {
+        let mid = a + (b - a) * 0.5;
+        (mid.y - 12.).abs() < 0.01 && (mid.z - 10.).abs() < 0.01 && mid.x > 18.
+    });
+    assert_eq!(
+        right_back_edges.len(),
+        1,
+        "one rebuilt edge along right shelf back"
+    );
+    let right_back_faces = restored
+        .edge_faces(right_back_edges[0])
+        .expect("right back edge faces");
+    assert!(
+        right_back_faces.contains(&b_after) && !right_back_faces.contains(&a_after),
+        "rebuilt edge on second shelf must belong to b_after, got {right_back_faces:?}"
+    );
+    assert_edges_and_pcurves_consistent(&restored, FIT_TOL, "coplanar shelves across notch");
+}
+
+#[test]
+fn coplanar_concentric_island_with_hole_inside_ring_stays_separate() {
+    // A coplanar outer ring ([0..30]^2 minus [6..24]^2) and a concentric coplanar inner island
+    // ([10..20]^2) at z = 10, where the inner island carries a circular blind hole centered at
+    // (15, 15). Because the outer ring's filled outer loop has interior_point() at (15, 15) inside
+    // the island, assigning the island's inner hole must decide outer-loop nesting from points on
+    // the outer boundaries rather than interior points.
+    let outer_slab = placed_box(30., 30., 10., [0., 0., 0.]);
+    let moat_cut = placed_box(18., 18., 8., [6., 6., 4.]);
+    let (ring_part, _) =
+        edit_fork(&outer_slab, |t| boolean(t, &moat_cut, BooleanOp::Cut)).expect("moat cut");
+    let island_block = placed_box(10., 10., 6., [10., 10., 4.]);
+    let (with_island, _) =
+        edit_fork(&ring_part, |t| boolean(t, &island_block, BooleanOp::Fuse)).expect("island");
+    let hole_tool = moved(&centred_cylinder(2., 6.), 15., 15., 10.);
+    let (sharp, _) =
+        edit_fork(&with_island, |t| boolean(t, &hole_tool, BooleanOp::Cut)).expect("island hole");
+    assert!(sharp.validate().is_empty(), "concentric sharp validates");
+
+    // Fuse a bridging bar across the moat connecting the outer ring and the inner island in one
+    // connected opening.
+    let bridge = placed_box(8., 2., 8., [4., 14., 4.]);
+    let (with_bridge, bridge_rec) =
+        edit_fork(&sharp, |t| boolean(t, &bridge, BooleanOp::Fuse)).expect("fuse moat bridge");
+    assert!(
+        with_bridge.validate().is_empty(),
+        "concentric bridged part validates"
+    );
+    let bridge_faces: Vec<FaceKey> = bridge_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(!bridge_faces.is_empty());
+
+    let ring_before = faces_where(&with_bridge, |p| (p.z - 10.).abs() < 0.01 && p.x < 5.);
+    let island_before = faces_where(&with_bridge, |p| {
+        (p.z - 10.).abs() < 0.01 && p.x > 11. && p.x < 19. && p.y > 11. && p.y < 19.
+    });
+    assert_eq!(ring_before.len(), 1, "one outer ring top face");
+    assert_eq!(island_before.len(), 1, "one inner island top face");
+    assert_ne!(ring_before[0], island_before[0]);
+
+    let (restored, remove_rec) = edit_fork(&with_bridge, |t| remove_faces(t, &bridge_faces))
+        .expect("removing bridge between concentric ring and holed island succeeds");
+    assert!(
+        restored.validate().is_empty(),
+        "restored concentric part validates"
+    );
+    assert_matches_part(
+        &restored,
+        &sharp,
+        RECORD_TOL,
+        "concentric coplanar island with hole inside ring",
+    );
+
+    let ring_after = remove_rec
+        .revisions
+        .face(ring_before[0])
+        .expect("ring rev")
+        .expect("ring survives");
+    let island_after = remove_rec
+        .revisions
+        .face(island_before[0])
+        .expect("island rev")
+        .expect("island survives");
+    assert_ne!(ring_after, island_after);
+    assert_eq!(
+        restored
+            .face_record(island_after)
+            .expect("island rec")
+            .loops()
+            .len(),
+        2,
+        "inner island keeps its outer loop and circular hole"
+    );
+    assert_eq!(
+        restored
+            .face_record(ring_after)
+            .expect("ring rec")
+            .loops()
+            .len(),
+        2,
+        "outer ring keeps its outer loop and moat inner loop"
+    );
+}
+
+#[test]
+fn coincident_member_that_would_split_into_two_regions_refuses_would_shrink() {
+    // Two coplanar z = 10 faces in one coincident group: an H-shaped front face `F1` whose two
+    // posts ([0..10] x [0..14] and [20..30] x [0..14]) are joined by a recessed elevated neck
+    // ([10..20] x [10..12], z in [6..10] over an open tunnel z in [2..6]), and a separate back
+    // shelf `F2` ([0..30] x [18..24]). A narrower plug ([11..19] x [12..18]) connects `F1` and
+    // `F2` across the moat without sharing planes with x = 10 or x = 20. Removing the plug
+    // together with the neck's front, back, and underside faces forms one connected opening with a
+    // unique geometric closure that cuts `F1`'s neck off, splitting `F1` into two regions
+    // (`count != 1`).
+    let base = placed_box(30., 24., 2., [0., 0., 0.]);
+    let left_post = placed_box(10., 14., 8., [0., 0., 2.]);
+    let right_post = placed_box(10., 14., 8., [20., 0., 2.]);
+    let neck = placed_box(10., 2., 4., [10., 10., 6.]);
+    let back_shelf = placed_box(30., 6., 8., [0., 18., 2.]);
+    let plug = placed_box(8., 6., 12., [11., 12., 2.]);
+
+    let (p1, _) = edit_fork(&base, |t| boolean(t, &left_post, BooleanOp::Fuse)).expect("left");
+    let (p2, _) = edit_fork(&p1, |t| boolean(t, &right_post, BooleanOp::Fuse)).expect("right");
+    let (p3, _) = edit_fork(&p2, |t| boolean(t, &neck, BooleanOp::Fuse)).expect("neck");
+    let (p4, _) = edit_fork(&p3, |t| boolean(t, &back_shelf, BooleanOp::Fuse)).expect("back");
+    let (part, plug_rec) =
+        edit_fork(&p4, |t| boolean(t, &plug, BooleanOp::Fuse)).expect("fuse plug");
+    assert!(part.validate().is_empty(), "split-member setup validates");
+
+    let front_top = faces_where(&part, |p| (p.z - 10.).abs() < 0.01 && p.y < 14.);
+    let back_top = faces_where(&part, |p| (p.z - 10.).abs() < 0.01 && p.y > 18.);
+    assert_eq!(front_top.len(), 1, "front top starts as one H-shaped face");
+    assert_eq!(back_top.len(), 1, "back top is a second coplanar face");
+    let f1 = front_top[0];
+
+    let mut to_remove: Vec<FaceKey> = plug_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    // Add the neck's underside (z = 6), front wall (y = 10, z in [6..10]), and exposed back strips
+    // (y = 12, x in [10..20], z in [6..10]).
+    for f in faces_where(&part, |p| {
+        p.x > 10.1
+            && p.x < 19.9
+            && (((p.z - 6.).abs() < 0.01 && p.y > 10.1 && p.y < 11.9)
+                || ((p.y - 10.).abs() < 0.01 && p.z > 6.5 && p.z < 9.5)
+                || ((p.y - 12.).abs() < 0.01 && p.z > 6.5 && p.z < 9.5))
+    }) {
+        if !to_remove.contains(&f) {
+            to_remove.push(f);
+        }
+    }
+    assert!(
+        to_remove.len() >= 4,
+        "plug + neck underside + neck front + neck back"
+    );
+
+    let err = edit_fork(&part, |t| remove_faces(t, &to_remove))
+        .expect_err("splitting one coincident member into two regions must refuse");
+    match err {
+        OpError::RemoveFailed { reason, faces } => {
+            assert_eq!(
+                reason,
+                RemoveReason::WouldShrink,
+                "expected WouldShrink, got {reason:?} on {faces:?}"
+            );
+            assert_eq!(
+                faces,
+                vec![f1],
+                "refusal should name the splitting coincident member {f1:?}"
+            );
+        }
+        other => panic!("expected RemoveFailed::WouldShrink, got {other:?}"),
+    }
+}
+
+#[test]
+fn coincident_non_rep_survivor_absorbs_marked_member_while_rep_stays_separate() {
+    // Three coplanar z = 10 faces in one coincident group:
+    // - `f1` (lowest key, group representative): left shelf [0..10] x [0..12], stays separate;
+    // - `f2` (middle key, non-rep survivor): right-front shelf [16..30] x [0..5];
+    // - `f3` (highest key, absorbed): right-back shelf [16..30] x [7..12], carrying a face mark.
+    // A single rib [8..30] x [5..7] x [4..14] borders all three faces in one connected opening.
+    // Removing the rib keeps `f1` separate and merges `f2` + `f3` into survivor `f2` (not `f1`),
+    // migrating `f3`'s mark onto `f2` while preserving `f2`'s surface frame.
+    let base = placed_box(30., 12., 4., [0., 0., 0.]);
+    let left_block = placed_box(10., 12., 6., [0., 0., 4.]);
+    let right_whole = placed_box(14., 12., 6., [16., 0., 4.]);
+    let (p1, _) = edit_fork(&base, |t| boolean(t, &left_block, BooleanOp::Fuse)).expect("left");
+    let (mut sharp, _) =
+        edit_fork(&p1, |t| boolean(t, &right_whole, BooleanOp::Fuse)).expect("right whole");
+
+    let right_sharp = faces_where(&sharp, |p| (p.z - 10.).abs() < 0.01 && p.x > 16.);
+    assert_eq!(right_sharp.len(), 1);
+    let (mark_line, mark_iso) =
+        Line::between(&Point3::new(18., 9.5, 10.), &Point3::new(28., 9.5, 10.)).expect("mark line");
+    let mark_len = mark_line.length();
+    let mark_curve = SpaceCurve::Free(std::sync::Arc::new(Placed::new(
+        Curve::Line(mark_line),
+        Rigid::new(mark_iso).expect("rigid"),
+    )));
+    add_mark(
+        &mut sharp,
+        right_sharp[0],
+        &mark_curve,
+        (0., mark_len),
+        TEST_ENTITY_TOL,
+    )
+    .expect("mark on sharp right shelf");
+    assert!(sharp.validate().is_empty(), "sharp 3-member part validates");
+
+    // Build the 3-member starting part directly: left shelf `f1`, right-front `f2`, right-back
+    // `f3` (marked), plus the bridging rib `[8..30] x [5..7] x [4..14]`.
+    let right_front = placed_box(14., 5., 6., [16., 0., 4.]);
+    let right_back = placed_box(14., 5., 6., [16., 7., 4.]);
+    let rib = placed_box(22., 2., 10., [8., 5., 4.]);
+    let (q1, _) = edit_fork(&p1, |t| boolean(t, &right_front, BooleanOp::Fuse)).expect("rf");
+    let (mut q2, _) = edit_fork(&q1, |t| boolean(t, &right_back, BooleanOp::Fuse)).expect("rb");
+    let f3_before_rib = faces_where(&q2, |p| (p.z - 10.).abs() < 0.01 && p.x > 16. && p.y > 7.);
+    assert_eq!(f3_before_rib.len(), 1);
+    add_mark(
+        &mut q2,
+        f3_before_rib[0],
+        &mark_curve,
+        (0., mark_len),
+        TEST_ENTITY_TOL,
+    )
+    .expect("mark on f3");
+    let (with_rib, rib_rec) =
+        edit_fork(&q2, |t| boolean(t, &rib, BooleanOp::Fuse)).expect("fuse rib");
+    assert!(with_rib.validate().is_empty(), "ribbed part validates");
+
+    let rib_faces: Vec<FaceKey> = rib_rec
+        .made
+        .iter()
+        .filter_map(|e| match *e {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(!rib_faces.is_empty());
+
+    let f1 = faces_where(&with_rib, |p| (p.z - 10.).abs() < 0.01 && p.x < 10.)[0];
+    let f2 = faces_where(&with_rib, |p| {
+        (p.z - 10.).abs() < 0.01 && p.x > 16. && p.y < 5.
+    })[0];
+    let f3 = faces_where(&with_rib, |p| {
+        (p.z - 10.).abs() < 0.01 && p.x > 16. && p.y > 7.
+    })[0];
+    assert!(
+        f1 < f2 && f2 < f3,
+        "group representative must be f1 ({f1:?}), with non-rep survivor f2 ({f2:?}) absorbing f3 ({f3:?})"
+    );
+    assert_eq!(with_rib.face_marks(f1).count(), 0);
+    assert_eq!(with_rib.face_marks(f2).count(), 0);
+    assert_eq!(with_rib.face_marks(f3).count(), 1);
+
+    let origin_f2 = with_rib.face(f2).expect("f2").surface_local().isometry * Point3::ZERO;
+
+    let (restored, remove_rec) = edit_fork(&with_rib, |t| remove_faces(t, &rib_faces))
+        .expect("removing rib merges f2 and f3 into non-rep survivor f2");
+    assert!(restored.validate().is_empty(), "restored validates");
+    assert_matches_part(
+        &restored,
+        &sharp,
+        RECORD_TOL,
+        "non-rep survivor absorbs marked member while rep stays separate",
+    );
+
+    let f1_after = remove_rec
+        .revisions
+        .face(f1)
+        .expect("f1 rev")
+        .expect("rep f1 survives");
+    let f2_after = remove_rec
+        .revisions
+        .face(f2)
+        .expect("f2 rev")
+        .expect("non-rep f2 survives");
+    assert!(
+        remove_rec.revisions.face(f3).expect("f3 rev").is_none(),
+        "f3 is absorbed into f2"
+    );
+    assert_ne!(f1_after, f2_after);
+
+    const FRAME_ORIGIN_TOL: f64 = 1e-9;
+    let origin_f2_after = restored
+        .face(f2_after)
+        .expect("f2_after")
+        .surface_local()
+        .isometry
+        * Point3::ZERO;
+    assert!(
+        (origin_f2_after - origin_f2).length() < FRAME_ORIGIN_TOL,
+        "non-rep survivor keeps its own plane frame ({origin_f2_after:?} vs {origin_f2:?})"
+    );
+    assert_eq!(
+        restored.face_marks(f1_after).count(),
+        0,
+        "rep f1 must not receive f3's mark"
+    );
+    assert_eq!(
+        restored.face_marks(f2_after).count(),
+        1,
+        "non-rep survivor f2 must inherit f3's mark"
+    );
 }

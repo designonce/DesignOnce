@@ -10,21 +10,23 @@
   `convex_edges` give the edges concave or convex along any part of them, so an edge that is both is
   in both; `smooth_edges` gives the edges whose faces meet within `SMOOTH_ANGLE` of tangent along
   the whole edge. Each lists edges in key order.
-- A fillet is a face of a cylinder turning less than a whole turn about its axis by at least 1e-5
-  radians, a torus turning less than a whole turn about its axis with tube sweep at most
-  `MAX_TORUS_TUBE_SWEEP` (π less `SMOOTH_ANGLE`, excluding full-tube and half-tube pipe elbows and
-  bent bars), a full-turn torus fillet ring (a torus turning a whole way round its axis and less
-  than a whole turn round its tube, tangent within `SMOOTH_ANGLE` along one coaxial circle to a
-  coaxial cylinder or cone and along the other to a plane square to its axis), or a face of a
-  sphere, whose bend is `Convex` or `Concave`; it is in `convex_fillets` or `concave_fillets` by
-  that, in face key order. For a torus face that passes this shape test, its bend is taken across
-  its tube from its face sense: outward away from the tube's centre circle is `Convex` and towards
-  it is `Concave`. Other surfaces use `Face::curvature`. Its kind gives its radius (the cylinder's
-  or sphere's, or the torus's tube's) and, for a torus, its major radius and how far round its tube
-  it turns. A cylinder's or torus's fillet has its axis and how far round it turns. An end edge is a
-  circle within 1e-3 mm of the fillet's radius, and for a torus its circle normal is also square to
-  the torus axis within `SMOOTH_ANGLE`. Its `sides` are its neighbours across edges that are not end
-  edges, in key order, where there are exactly two different faces, and `None` otherwise.
+- A fillet is a face of a cylinder turning at most `MAX_CYLINDER_SWEEP` (π plus `SMOOTH_ANGLE`)
+  whose part has no other face on the same cylinder (same axis line and radius within the faces'
+  tolerances) turning more than `MAX_CYLINDER_SWEEP`, a torus turning less than a whole turn about
+  its axis with tube sweep at most `MAX_TORUS_TUBE_SWEEP` (π less `SMOOTH_ANGLE`, excluding
+  full-tube and half-tube pipe elbows and bent bars), a full-turn torus fillet ring (a torus turning
+  a whole way round its axis and less than a whole turn round its tube, tangent within
+  `SMOOTH_ANGLE` along one coaxial circle to a coaxial cylinder or cone and along the other to a
+  plane square to its axis), or a face of a sphere, whose bend is `Convex` or `Concave`; it is in
+  `convex_fillets` or `concave_fillets` by that, in face key order. For a torus face that passes
+  this shape test, its bend is taken across its tube from its face sense: outward away from the
+  tube's centre circle is `Convex` and towards it is `Concave`. Other surfaces use
+  `Face::curvature`. Its kind gives its radius (the cylinder's or sphere's, or the torus's tube's)
+  and, for a torus, its major radius and how far round its tube it turns. A cylinder's or torus's
+  fillet has its axis and how far round it turns. An end edge is a circle within 1e-3 mm of the
+  fillet's radius, and for a torus its circle normal is also square to the torus axis within
+  `SMOOTH_ANGLE`. Its `sides` are its neighbours across edges that are not end edges, in key order,
+  where there are exactly two different faces, and `None` otherwise.
 
 ## Groups
 
@@ -65,10 +67,11 @@
 
 ## Region classes
 
-- A region is a `Fillet` where every face is a cylinder or torus face short of a whole turn, a
-  full-turn torus fillet ring, or a sphere face, and the faces do not bend both ways (with torus
-  bend taken across the tube); its curvature is `Convex` or `Concave` where any face is, and `None`
-  where none is, and its radius is its first face's.
+- A region is a `Fillet` where every face is a cylinder face turning at most `MAX_CYLINDER_SWEEP`
+  with no wider face on the same cylinder, a torus face short of a whole turn with tube sweep at
+  most `MAX_TORUS_TUBE_SWEEP`, a full-turn torus fillet ring, or a sphere face, and the faces do not
+  bend both ways (with torus bend taken across the tube); its curvature is `Convex` or `Concave`
+  where any face is, and `None` where none is, and its radius is its first face's.
 - A region is a `Chamfer` where its faces are planes, cones and NURBS faces whose lines of constant
   `u`, or else of constant `v`, at the ends and middle of the parameter box are straight within 1e-6
   mm, and they make a band of one width between two rims:
@@ -308,6 +311,25 @@
   agree within 1e-3 mm, and each connected group is checked with the band chamfer rule using each
   one-plane chamfer's slant width. Each face appears in at most one chamfer, and chamfers come in
   the order of their first faces.
+- `blends` groups every reported fillet chain and chamfer into connected `Blend` groups (`fillets`,
+  `chamfers`, `others`, `faces`) using `Hints::joins` without recomputing dihedrals (an edge missing
+  from `joins` joins nothing). A fillet chain containing a half cylinder (cylinder sweep at least π
+  less `SMOOTH_ANGLE`) forms a group of its own and never joins another. All faces of one active
+  fillet chain or chamfer stay in one group. Before growing patches, a non-seed non-whole-turn cone
+  or NURBS face joins as a fillet end when an active fillet face meets it at a sharp end edge
+  (`is_fillet_end`) and it meets across a smooth edge a chamfer face, another cone or NURBS face, or
+  a plane along a straight edge. Then non-seed non-whole-turn cone, NURBS, sphere and torus faces
+  join repeatedly as patches across smooth edges to an active fillet face at an end edge, a chamfer
+  face, a fillet end, or another patch; a non-seed NURBS face that meets faces of two or more
+  distinct active fillet chains across smooth edges (side or end) also joins as a patch, while a
+  NURBS face smooth to only one fillet chain stays out. Units, fillet ends and patches join into
+  connected components across smooth edges and across any edge where one side is an active fillet
+  face. Every fillet chain and chamfer appears in exactly one group; components with neither are not
+  reported. Each group's `others` and `faces` are in key order, and groups come in the order of
+  their first faces. A `Blend` group is a candidate selection for `remove_faces` rather than a
+  promise that removal succeeds: S-blends with no step wall and half cylinders are expected
+  refusals, and a group can miss a face that removal needs (for example a smooth corner face outside
+  the grouping rules), in which case `remove_faces` refuses naming that face.
 
 ## Molded
 

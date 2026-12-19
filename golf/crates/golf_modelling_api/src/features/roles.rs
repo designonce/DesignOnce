@@ -78,6 +78,11 @@ pub(super) trait Map {
                 .iter()
                 .map(|v| self.chamfer(v))
                 .collect::<Result<_>>()?,
+            blends: row
+                .blends
+                .iter()
+                .map(|v| self.blend(v))
+                .collect::<Result<_>>()?,
             occluded: row
                 .occluded
                 .iter()
@@ -243,6 +248,30 @@ pub(super) trait Map {
                 .map(|&v| self.face(v))
                 .collect::<Result<_>>()?,
             width: row.width,
+        })
+    }
+    fn blend(&mut self, row: &Blend<Self::InFace>) -> Result<Blend<Self::OutFace>> {
+        Ok(Blend {
+            fillets: row
+                .fillets
+                .iter()
+                .map(|v| self.fillet(v))
+                .collect::<Result<_>>()?,
+            chamfers: row
+                .chamfers
+                .iter()
+                .map(|v| self.chamfer(v))
+                .collect::<Result<_>>()?,
+            others: row
+                .others
+                .iter()
+                .map(|&v| self.face(v))
+                .collect::<Result<_>>()?,
+            faces: row
+                .faces
+                .iter()
+                .map(|&v| self.face(v))
+                .collect::<Result<_>>()?,
         })
     }
     fn corner(
@@ -626,9 +655,25 @@ macro_rules! rows {
     )*}
 }
 
+macro_rules! feature_format_version {
+    () => {
+        4
+    };
+}
+
+/// Saved feature report and feature row format version.
+pub const FEATURE_FORMAT_VERSION: u32 = feature_format_version!();
+
 macro_rules! feature_header {
     ($name:ident) => {
-        concat!("golf.feature.3/", stringify!($name), "\0").as_bytes()
+        concat!(
+            "golf.feature.",
+            feature_format_version!(),
+            "/",
+            stringify!($name),
+            "\0"
+        )
+        .as_bytes()
     };
 }
 
@@ -641,6 +686,7 @@ rows! {
     Pocket => pocket,
     Fillet => fillet,
     Chamfer => chamfer,
+    Blend => blend,
     SharpCorner => corner,
     FeatureFaces => region,
     FeatureSkipped => skipped,
@@ -786,6 +832,7 @@ impl PartialEq for FeatureDetails {
             && self.pockets == other.pockets
             && self.fillets == other.fillets
             && self.chamfers == other.chamfers
+            && self.blends == other.blends
             && self.occluded == other.occluded
             && self.sharp_corners == other.sharp_corners
             && self.skipped == other.skipped
@@ -878,6 +925,15 @@ impl PartialEq for Fillet {
 impl PartialEq for Chamfer {
     fn eq(&self, other: &Self) -> bool {
         same_roles(&self.faces, &other.faces) && self.width == other.width
+    }
+}
+
+impl PartialEq for Blend {
+    fn eq(&self, other: &Self) -> bool {
+        self.fillets == other.fillets
+            && self.chamfers == other.chamfers
+            && same_roles(&self.others, &other.others)
+            && same_roles(&self.faces, &other.faces)
     }
 }
 

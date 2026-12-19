@@ -1700,12 +1700,14 @@ class Part:
         include the shortened end of a kept edge between two neighbours where a third neighbour
         crosses strictly inside it. One of those two neighbours must grow across the cut-off span, and the shortened edge
         cannot be removed whole or joined or extended at its other end. No kept vertex, inner loop,
-        or mark may lie inside the lost region, and the face must stay one non-empty piece. A torus
-        or sphere corner patch may also be removed with another fillet while an adjacent
-        cylindrical fillet keeps running. Raises `UnsupportedError` (naming the offending faces in
-        `entities`) when a surface cannot be extended, an opening does not close, a face would
-        shrink outside those rules, neighbours meet tangentially (or a partial fillet chain is
-        removed outside that corner-patch case), the closure is ambiguous, a grown face would cross
+        or mark may lie inside the lost region, and the face must stay one non-empty piece.
+        Coincident neighbours that join into one region merge under the lowest face key, while
+        those remaining in separate regions stay separate faces with their own handles and marks. A torus or sphere corner patch may also be removed with another fillet
+        while an adjacent cylindrical fillet keeps running. Raises `UnsupportedError` (naming the
+        offending faces in the error message and `entities`) when a surface cannot be extended, an
+        opening does not close, a face would shrink outside those rules, neighbours meet
+        tangentially (or a partial fillet chain is removed outside that corner-patch case), the
+        closure is ambiguous, the closure search reaches its limit, a grown face would cross
         another face, coincident neighbours have opposite sense, a seam cannot be removed, or an
         intersection trace fails.
 
@@ -2210,6 +2212,13 @@ class Features:
     def pockets(self) -> list[Pocket]: ...
     def fillets(self) -> list[Fillet]: ...
     def chamfers(self) -> list[Chamfer]: ...
+    def blends(self) -> list[Blend]:
+        """Connected groups covering every fillet chain and chamfer once, together with joining corner
+        or fillet-end patches. Pass `blend.faces()` to `part.remove_faces(...)` to try removing a
+        group in one call; a group is a candidate selection rather than a promise that removal
+        succeeds (S-blends with no step wall and half cylinders are expected refusals, and a group
+        can miss a face that removal needs, which the refusal then names).
+        """
     def sharp_corners(self) -> list[SharpCorner]: ...
     def occluded(self) -> list[FeatureFaces]:
         """Verified occluded regions. Warns for partial coverage and raises if unavailable."""
@@ -2977,6 +2986,23 @@ class Chamfer:
     def faces(self) -> list[Face]: ...
     def width(self) -> float:
         """The slant width across the band, in millimetres."""
+
+class Blend:
+    """A connected group of blend faces: fillet chains, chamfers, and joining corner or fillet-end
+    patches. `features.blends()` covers every fillet chain and chamfer once; pass `blend.faces()`
+    to `part.remove_faces(...)` to try removing the group together. A group is a candidate
+    selection rather than a promise that removal succeeds (S-blends with no step wall and half
+    cylinders are expected refusals).
+    """
+    def is_current(self, part: Part) -> bool: ...
+    def fillets(self) -> list[Fillet]:
+        """The fillet chains in the group."""
+    def chamfers(self) -> list[Chamfer]:
+        """The chamfer bands in the group."""
+    def others(self) -> list[Face]:
+        """Joining corner patches and fillet-end faces that are neither a fillet nor a chamfer."""
+    def faces(self) -> list[Face]:
+        """Every face of the group, for `part.remove_faces(blend.faces())`."""
 
 class SharpCorner:
     def is_current(self, part: Part) -> bool: ...

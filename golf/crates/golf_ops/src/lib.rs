@@ -409,14 +409,32 @@ pub enum OpError {
     #[error("the result would leave a body open: it is given back with {} sheets", .0.sheets.len())]
     Opened(Box<Opened>),
     /// [`remove_faces`] could not close an opening over the removed faces, with the reason and the
-    /// input faces involved.
-    #[error("cannot remove faces: {reason}")]
+    /// removed or kept faces the refusal is about.
+    #[error("cannot remove faces: {reason}{}", format_remove_faces(faces))]
     RemoveFailed {
         /// Why the opening could not be closed.
         reason: RemoveReason,
-        /// The input faces involved.
+        /// The removed or kept faces the refusal is about.
         faces: Vec<golf_core::part::FaceKey>,
     },
+}
+
+fn format_remove_faces(faces: &[golf_core::part::FaceKey]) -> String {
+    if faces.is_empty() {
+        return String::new();
+    }
+    const MAX_LISTED: usize = 6;
+    let shown = faces
+        .iter()
+        .take(MAX_LISTED)
+        .map(|f| format!("Face({f})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if faces.len() > MAX_LISTED {
+        format!(" ({shown}, and {} more)", faces.len() - MAX_LISTED)
+    } else {
+        format!(" ({shown})")
+    }
 }
 
 impl OpError {
